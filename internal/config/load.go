@@ -1,0 +1,437 @@
+package config
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/mrpdaemon/mh/adapters"
+	"github.com/mrpdaemon/mh/internal/xdg"
+)
+
+// Sources of config values other than files.
+const (
+	SourceDefault = "default"
+	SourceEnv     = "MH_SET"
+	SourceFlag    = "--set"
+)
+
+// Options are the inputs to Load that don't come from the environment.
+type Options struct {
+	Sets []string // --set key=value, in order
+}
+
+// Loaded is the effective config plus where each value came from.
+type Loaded struct {
+	Config *Config
+	// Sources maps dotted keys (as in KeyPath) to a file path or a Source* constant.
+	Sources    map[string]string
+	Warnings   []string
+	ConfigFile string // config.toml, or $MH_CONFIG; may not exist
+	ReposFile  string // config.d/repos.toml next to ConfigFile
+	// Models holds the subagent models as Claude Code family names (design §5.2).
+	Models SubagentModels
+
+	repoSources map[string][]string // repo name -> sources that define it
+}
+
+// SubagentModels are the builder and explorer models as the coordinator's
+// harness names them.
+type SubagentModels struct{ Builder, Explorer string }
+
+// ResolveModel returns the model an alias names, or m itself if it isn't an alias.
+func (c *Config) ResolveModel(m string) string {
+	if v, ok := c.Models[m]; ok {
+		return v
+	}
+	return m
+}
+
+type layer struct {
+	source string
+	data   map[string]any
+}
+
+// Load reads and validates the layered config. It reads MH_CONFIG and MH_SET
+// from the environment. When parsing succeeds but validation fails, it returns
+// the Loaded config together with the joined validation errors.
+func Load(ctx context.Context, opts Options) (*Loaded, error) {
+	l := &Loaded{Sources: map[string]string{}, repoSources: map[string][]string{}}
+	if err := l.locate(); err != nil {
+		return nil, err
+	}
+	layers, err := l.readLayers(opts)
+	if err != nil {
+		return nil, err
+	}
+	merged := map[string]any{}
+	for _, ly := range layers {
+		l.merge(merged, ly.data, nil, ly.source)
+		if repos, ok := ly.data["repos"].(map[string]any); ok {
+			for name := range repos {
+				if !slices.Contains(l.repoSources[name], ly.source) {
+					l.repoSources[name] = append(l.repoSources[name], ly.source)
+				}
+			}
+		}
+	}
+	l.fillDefaults(merged)
+
+	var buf strings.Builder
+	if err := toml.NewEncoder(&buf).Encode(merged); err != nil {
+		return nil, fmt.Errorf("encoding merged config: %w", err)
+	}
+	l.Config = &Config{}
+	if _, err := toml.Decode(buf.String(), l.Config); err != nil {
+		return nil, fmt.Errorf("merged config: %w", err)
+	}
+	return l, errors.Join(l.validate(ctx)...)
+}
+
+func (l *Loaded) locate() error {
+	if f := os.Getenv("MH_CONFIG"); f != "" {
+		f, err := xdg.ExpandHome(f)
+		if err != nil {
+			return err
+		}
+		if f, err = filepath.Abs(f); err != nil {
+			return err
+		}
+		if _, err := os.Stat(f); err != nil {
+			return fmt.Errorf("MH_CONFIG: %w", err)
+		}
+		l.ConfigFile = f
+	} else {
+		dir, err := xdg.ConfigDir()
+		if err != nil {
+			return err
+		}
+		l.ConfigFile = filepath.Join(dir, "config.toml")
+	}
+	l.ReposFile = filepath.Join(l.configDir(), "config.d", "repos.toml")
+	return nil
+}
+
+// configDir is the folder holding config.toml, config.d/ and, by default, hooks/.
+func (l *Loaded) configDir() string { return filepath.Dir(l.ConfigFile) }
+
+func (l *Loaded) readLayers(opts Options) ([]layer, error) {
+	var layers []layer
+	add := func(source, text string) error {
+		ly, err := l.parseFile(source, text)
+		if err != nil {
+			return err
+		}
+		layers = append(layers, ly)
+		return nil
+	}
+	if err := add(SourceDefault, defaultsTOML); err != nil {
+		return nil, err
+	}
+	names, err := fs.Glob(adapters.FS, "*.toml")
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range names {
+		b, err := fs.ReadFile(adapters.FS, n)
+		if err != nil {
+			return nil, err
+		}
+		if err := add(SourceDefault, string(b)); err != nil {
+			return nil, fmt.Errorf("built-in adapter %s: %w", n, err)
+		}
+	}
+
+	files := []string{l.ConfigFile}
+	more, err := filepath.Glob(filepath.Join(l.configDir(), "config.d", "*.toml"))
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(more)
+	for _, f := range append(files, more...) {
+		b, err := os.ReadFile(f)
+		if errors.Is(err, fs.ErrNotExist) && f == l.ConfigFile {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := add(f, string(b)); err != nil {
+			return nil, err
+		}
+	}
+
+	var envSets []string
+	for _, s := range strings.Split(os.Getenv("MH_SET"), ";") {
+		if s = strings.TrimSpace(s); s != "" {
+			envSets = append(envSets, s)
+		}
+	}
+	for _, set := range []struct {
+		source string
+		pairs  []string
+	}{{SourceEnv, envSets}, {SourceFlag, opts.Sets}} {
+		for _, kv := range set.pairs {
+			ly, err := l.parseSet(set.source, kv)
+			if err != nil {
+				return nil, err
+			}
+			layers = append(layers, ly)
+		}
+	}
+	return layers, nil
+}
+
+// parseFile decodes one TOML file, warning about keys the schema doesn't know.
+func (l *Loaded) parseFile(source, text string) (layer, error) {
+	md, err := toml.Decode(text, &Config{})
+	if err != nil {
+		return layer{}, fmt.Errorf("%s: %w", source, err)
+	}
+	for _, k := range md.Undecoded() {
+		l.Warnings = append(l.Warnings, fmt.Sprintf("%s: unknown key %s", source, KeyPath(k...)))
+	}
+	data := map[string]any{}
+	if _, err := toml.Decode(text, &data); err != nil {
+		return layer{}, fmt.Errorf("%s: %w", source, err)
+	}
+	return layer{source: source, data: data}, nil
+}
+
+// parseSet turns one key=value pair into a layer. String keys take the raw
+// text; other known keys parse it as a TOML value; unknown keys try TOML and
+// fall back to a string.
+func (l *Loaded) parseSet(source, kv string) (layer, error) {
+	path, raw, err := splitSet(kv)
+	if err != nil {
+		return layer{}, fmt.Errorf("%s %q: %w", source, kv, err)
+	}
+	name := KeyPath(path...)
+	var value any
+	t, known, err := schemaType(path)
+	if err != nil {
+		return layer{}, fmt.Errorf("%s %s: %w", source, name, err)
+	}
+	switch {
+	case !known:
+		l.Warnings = append(l.Warnings, fmt.Sprintf("%s: unknown key %s", source, name))
+		if value, err = parseValue(raw); err != nil {
+			value = raw
+		}
+	case t.Kind() == reflect.String:
+		value = raw
+	case t.Kind() == reflect.Struct || t.Kind() == reflect.Map:
+		return layer{}, fmt.Errorf("%s %s: is a table; set its keys instead", source, name)
+	default:
+		if value, err = parseValue(raw); err != nil || !fits(value, t) {
+			return layer{}, fmt.Errorf("%s %s: %q is not a valid %s", source, name, raw, typeName(t))
+		}
+	}
+	data := map[string]any{}
+	m := data
+	for _, seg := range path[:len(path)-1] {
+		next := map[string]any{}
+		m[seg] = next
+		m = next
+	}
+	m[path[len(path)-1]] = value
+	return layer{source: source, data: data}, nil
+}
+
+// CheckSet reports whether kv has the key=value shape --set needs, with a valid key.
+func CheckSet(kv string) error {
+	_, _, err := splitSet(kv)
+	return err
+}
+
+func splitSet(kv string) (path []string, raw string, err error) {
+	key, raw, ok := strings.Cut(kv, "=")
+	if !ok {
+		return nil, "", errors.New("want key=value")
+	}
+	if path, err = splitKey(key); err != nil {
+		return nil, "", err
+	}
+	return path, strings.TrimSpace(raw), nil
+}
+
+func parseValue(raw string) (any, error) {
+	var m map[string]any
+	if _, err := toml.Decode("v = "+raw, &m); err != nil {
+		return nil, err
+	}
+	if len(m) != 1 {
+		return nil, errors.New("not a single value")
+	}
+	return m["v"], nil
+}
+
+// schemaType returns the Go type a dotted key decodes into. known is false
+// when the schema lacks the key; err is set when the key goes through a value
+// that isn't a table.
+func schemaType(path []string) (t reflect.Type, known bool, err error) {
+	t = reflect.TypeFor[Config]()
+	for i, seg := range path {
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		switch t.Kind() {
+		case reflect.Struct:
+			f, ok := fieldByTag(t, seg)
+			if !ok {
+				return nil, false, nil
+			}
+			t = f.Type
+		case reflect.Map:
+			t = t.Elem()
+		default:
+			return nil, false, fmt.Errorf("%s is not a table", KeyPath(path[:i]...))
+		}
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t, true, nil
+}
+
+func fieldByTag(t reflect.Type, name string) (reflect.StructField, bool) {
+	for i := range t.NumField() {
+		if f := t.Field(i); tomlName(f) == name {
+			return f, true
+		}
+	}
+	return reflect.StructField{}, false
+}
+
+func tomlName(f reflect.StructField) string {
+	name, _, _ := strings.Cut(f.Tag.Get("toml"), ",")
+	return name
+}
+
+// fits reports whether a parsed TOML value decodes into t.
+func fits(v any, t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Bool:
+		_, ok := v.(bool)
+		return ok
+	case reflect.Int:
+		_, ok := v.(int64)
+		return ok
+	case reflect.Slice:
+		list, ok := v.([]any)
+		if !ok {
+			return false
+		}
+		for _, e := range list {
+			if !fits(e, t.Elem()) {
+				return false
+			}
+		}
+		return true
+	case reflect.String:
+		_, ok := v.(string)
+		return ok
+	}
+	return false
+}
+
+func typeName(t reflect.Type) string {
+	switch t.Kind() {
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Int:
+		return "integer"
+	case reflect.Slice:
+		return "array of " + typeName(t.Elem()) + "s"
+	}
+	return t.Kind().String()
+}
+
+// merge applies src onto dst: tables merge recursively, other values replace.
+func (l *Loaded) merge(dst, src map[string]any, prefix []string, source string) {
+	for k, v := range src {
+		path := append(slices.Clone(prefix), k)
+		key := KeyPath(path...)
+		if sv, ok := v.(map[string]any); ok {
+			dv, ok := dst[k].(map[string]any)
+			if !ok {
+				l.clearSources(key)
+				dv = map[string]any{}
+				dst[k] = dv
+			}
+			l.merge(dv, sv, path, source)
+			continue
+		}
+		l.clearSources(key)
+		dst[k] = v
+		l.Sources[key] = source
+	}
+}
+
+func (l *Loaded) clearSources(key string) {
+	delete(l.Sources, key)
+	for k := range l.Sources {
+		if strings.HasPrefix(k, key+".") {
+			delete(l.Sources, k)
+		}
+	}
+}
+
+// fillDefaults adds defaults that depend on other values: hooks_dir, the
+// per-repo defaults, and max_arg_bytes for headless harnesses.
+func (l *Loaded) fillDefaults(merged map[string]any) {
+	set := func(m map[string]any, path []string, v any) {
+		if _, ok := m[path[len(path)-1]]; !ok {
+			m[path[len(path)-1]] = v
+			l.Sources[KeyPath(path...)] = SourceDefault
+		}
+	}
+	table := func(m map[string]any, k string) map[string]any {
+		t, ok := m[k].(map[string]any)
+		if !ok {
+			t = map[string]any{}
+			m[k] = t
+		}
+		return t
+	}
+	set(table(merged, "paths"), []string{"paths", "hooks_dir"}, filepath.Join(l.configDir(), "hooks"))
+
+	repos, _ := merged["repos"].(map[string]any)
+	for name, v := range repos {
+		r, ok := v.(map[string]any)
+		if !ok {
+			continue // reported when decoding
+		}
+		p := func(k string) []string { return []string{"repos", name, k} }
+		set(r, p("path"), "{code_dir}/"+name)
+		set(r, p("label"), name)
+		set(r, p("kind"), "git")
+		delivery := "merge"
+		if r["kind"] == "github" {
+			delivery = "pr"
+		}
+		set(r, p("delivery"), delivery)
+		set(r, p("default_branch"), "")
+		set(r, p("init"), []any{})
+		set(r, p("slow_init"), false)
+		set(r, p("scoping"), true)
+		set(r, p("branch_template"), "")
+	}
+
+	harnesses, _ := merged["harnesses"].(map[string]any)
+	for name, v := range harnesses {
+		if h, ok := v.(map[string]any); ok {
+			if hl, ok := h["headless"].(map[string]any); ok {
+				set(hl, []string{"harnesses", name, "headless", "max_arg_bytes"}, int64(100000))
+			}
+		}
+	}
+}

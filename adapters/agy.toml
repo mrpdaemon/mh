@@ -1,0 +1,21 @@
+[harnesses.agy]
+kind = "headless"
+
+[harnesses.agy.headless]
+# -p takes the prompt as its value, so it must come last.
+argv = ["agy", "--output-format", "json", "@model", "@effort", "--dangerously-skip-permissions", "@resume", "-p", "{prompt}"]
+prompt_via = "arg"
+max_arg_bytes = 100000
+
+[harnesses.agy.headless.groups]
+model = ["--model", "{model}"]
+effort = ["--effort", "{effort}"]
+resume = ["--conversation", "{session}"]
+
+[harnesses.agy.headless.output]
+format = "json"
+response = ["response"]
+session = "conversation_id"
+status = "status"
+success = ["SUCCESS"]
+usage = "usage"

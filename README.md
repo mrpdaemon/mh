@@ -27,6 +27,84 @@ If `go` isn't on your `PATH`, the Makefile runs Go inside a
 
 ```sh
 mh version
+mh config show [--json]     # effective config, with where each value came from
+```
+
+Every command accepts `--set key=value` (repeatable) to override a config key
+for that run.
+
+## Configuration
+
+`mh` reads its config in layers, each overriding the one before:
+
+1. built-in defaults, including the built-in harnesses (`agy`, and `fake` for tests);
+2. `~/.config/mh/config.toml` (or `$XDG_CONFIG_HOME/mh/config.toml`), or the
+   file named by `$MH_CONFIG`;
+3. `config.d/*.toml` next to that file, in file-name order. `repos.toml` there
+   holds the registered repos;
+4. `MH_SET="key=value;key=value"`, then `--set key=value` flags.
+
+Tables merge key by key; strings, numbers and arrays replace. Unknown keys
+print a warning. For `MH_SET` and `--set`, string keys take the text as is and
+other keys take a TOML value, e.g. `--set 'repos.mh.init=["make"]'`.
+
+```toml
+[paths]
+code_dir  = "~/Code"                 # default
+tasks_dir = "{code_dir}/tasks"       # default
+hooks_dir = "~/.config/mh/hooks"     # default: hooks/ next to config.toml
+
+[identity]
+display_name  = "<you>"
+github_owner  = "<owner>"
+review_marker = "[agent driven review on behalf of <you> - human review to follow]"
+
+[models]                             # aliases; roles take an alias or a model ID
+strongest = "opus"                   # default
+reviewer  = ""                       # default: the reviewer harness's own model
+
+[branch]
+standalone_template = "{task}"       # default; may use {task} and {name}
+
+[repos.mh]
+path           = "{code_dir}/mh"     # default
+label          = "mh"                # default: the repo name
+kind           = "git"               # git | github
+delivery       = "merge"             # merge | pr; default pr for github, else merge
+default_branch = ""                  # empty: detect from origin/HEAD, else main
+init           = []                  # shell commands run in each new worktree
+slow_init      = false
+scoping        = true
+branch_template = ""                 # overrides branch.standalone_template
+
+[roles.coordinator]                  # defaults shown
+harness = "claude-code"
+model   = "strongest"
+effort  = "high"
+
+[roles.builder]                      # must be a Claude model: opus, sonnet,
+model = "strongest"                  # haiku, fable or claude-<family>-…
+[roles.explorer]
+model = "strongest"
+
+[roles.reviewer]
+harness = "agy"
+model   = "reviewer"
+effort  = "high"
+timeout = "30m"
+
+[tracker]
+kind         = "none"                # none | linear
+default_team = ""
+id_pattern   = "[A-Z][A-Z0-9]+-[0-9]+"
+url_template = ""                    # e.g. "https://linear.app/<ws>/issue/{id}"
+
+[runner]
+kind    = "tmux"                     # tmux | foreground
+session = "mh"
+
+[harnesses.claude-code]
+launch_args = []                     # extra claude arguments
 ```
 
 ## License

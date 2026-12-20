@@ -1,0 +1,49 @@
+# Built-in defaults (design §5.2). Harness adapters are added from adapters/.
+# hooks_dir and per-repo defaults depend on other values and are filled in by Load.
+
+[paths]
+code_dir = "~/Code"
+tasks_dir = "{code_dir}/tasks"
+
+[identity]
+display_name = ""
+github_owner = ""
+review_marker = ""
+
+[models]
+strongest = "opus"
+reviewer = ""
+
+[branch]
+standalone_template = "{task}"
+template = "{project}/{task}"
+
+[roles.coordinator]
+harness = "claude-code"
+model = "strongest"
+effort = "high"
+
+[roles.builder]
+model = "strongest"
+
+[roles.explorer]
+model = "strongest"
+
+[roles.reviewer]
+harness = "agy"
+model = "reviewer"
+effort = "high"
+timeout = "30m"
+
+[tracker]
+kind = "none"
+default_team = ""
+id_pattern = "[A-Z][A-Z0-9]+-[0-9]+"
+url_template = ""
+
+[runner]
+kind = "tmux"
+session = "mh"
+
+[harnesses.claude-code]
+launch_args = []

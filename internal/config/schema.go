@@ -1,0 +1,115 @@
+// Package config loads mh's layered configuration (design §5): built-in
+// defaults, config.toml, config.d/*.toml, MH_SET and --set.
+package config
+
+import _ "embed"
+
+//go:embed defaults.toml
+var defaultsTOML string
+
+// Config is the effective configuration. Paths are absolute after Load.
+type Config struct {
+	Paths     Paths               `toml:"paths"`
+	Identity  Identity            `toml:"identity"`
+	Models    map[string]string   `toml:"models"`
+	Branch    Branch              `toml:"branch"`
+	Repos     map[string]*Repo    `toml:"repos"`
+	Roles     Roles               `toml:"roles"`
+	Tracker   Tracker             `toml:"tracker"`
+	Runner    Runner              `toml:"runner"`
+	Harnesses map[string]*Harness `toml:"harnesses"`
+}
+
+type Paths struct {
+	CodeDir  string `toml:"code_dir"`
+	TasksDir string `toml:"tasks_dir"`
+	HooksDir string `toml:"hooks_dir"`
+}
+
+type Identity struct {
+	DisplayName  string `toml:"display_name"`
+	GithubOwner  string `toml:"github_owner"`
+	ReviewMarker string `toml:"review_marker"`
+}
+
+type Branch struct {
+	StandaloneTemplate string `toml:"standalone_template"`
+	Template           string `toml:"template"`
+}
+
+type Repo struct {
+	Path           string   `toml:"path"`
+	Label          string   `toml:"label"`
+	Kind           string   `toml:"kind"`
+	Delivery       string   `toml:"delivery"`
+	DefaultBranch  string   `toml:"default_branch"`
+	Init           []string `toml:"init"`
+	SlowInit       bool     `toml:"slow_init"`
+	Scoping        bool     `toml:"scoping"`
+	BranchTemplate string   `toml:"branch_template"`
+}
+
+type Roles struct {
+	Coordinator Role         `toml:"coordinator"`
+	Builder     SubagentRole `toml:"builder"`
+	Explorer    SubagentRole `toml:"explorer"`
+	Reviewer    Role         `toml:"reviewer"`
+}
+
+// Role is a role that runs in its own harness.
+type Role struct {
+	Harness string `toml:"harness"`
+	Model   string `toml:"model"`
+	Effort  string `toml:"effort"`
+	Timeout string `toml:"timeout"`
+}
+
+// SubagentRole runs as a subagent of the coordinator's harness.
+type SubagentRole struct {
+	Model string `toml:"model"`
+}
+
+type Tracker struct {
+	Kind        string `toml:"kind"`
+	DefaultTeam string `toml:"default_team"`
+	IDPattern   string `toml:"id_pattern"`
+	URLTemplate string `toml:"url_template"`
+}
+
+type Runner struct {
+	Kind    string `toml:"kind"`
+	Session string `toml:"session"`
+	// TmuxSocket adds -L <socket> to every tmux call. Internal, for tests.
+	TmuxSocket string `toml:"tmux_socket"`
+}
+
+// Harness is either the built-in claude-code harness, which only takes
+// launch_args, or a declarative headless adapter (design §13.1).
+type Harness struct {
+	Kind       string    `toml:"kind"`
+	LaunchArgs []string  `toml:"launch_args"`
+	Headless   *Headless `toml:"headless"`
+}
+
+type Headless struct {
+	Argv        []string            `toml:"argv"`
+	PromptVia   string              `toml:"prompt_via"`
+	MaxArgBytes int                 `toml:"max_arg_bytes"`
+	Groups      map[string][]string `toml:"groups"`
+	Output      Output              `toml:"output"`
+}
+
+type Output struct {
+	Format   string   `toml:"format"`
+	Response []string `toml:"response"`
+	Session  string   `toml:"session"`
+	Status   string   `toml:"status"`
+	Success  []string `toml:"success"`
+	Usage    string   `toml:"usage"`
+}
+
+// Built-in harness and role names.
+const (
+	HarnessClaudeCode = "claude-code"
+	KindHeadless      = "headless"
+)

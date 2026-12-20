@@ -1,0 +1,467 @@
+package config_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/testutil"
+)
+
+var ctx = context.Background()
+
+// setup writes config.toml plus config.d files (names relative to the config
+// folder, e.g. "config.d/repos.toml") into a fresh hermetic env.
+func setup(t *testing.T, files map[string]string) *testutil.Environment {
+	t.Helper()
+	e := testutil.Env(t)
+	for name, content := range files {
+		p := filepath.Join(filepath.Dir(e.ConfigFile), name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return e
+}
+
+func mustLoad(t *testing.T, sets ...string) *config.Loaded {
+	t.Helper()
+	l, err := config.Load(ctx, config.Options{Sets: sets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func loadErr(t *testing.T, want string, sets ...string) {
+	t.Helper()
+	_, err := config.Load(ctx, config.Options{Sets: sets})
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %v, want it to contain %q", err, want)
+	}
+}
+
+func hasWarning(l *config.Loaded, sub string) bool {
+	return slices.ContainsFunc(l.Warnings, func(w string) bool { return strings.Contains(w, sub) })
+}
+
+func TestDefaults(t *testing.T) {
+	e := setup(t, nil)
+	l := mustLoad(t)
+	c := l.Config
+	if c.Paths.CodeDir != filepath.Join(e.Home, "Code") || c.Paths.TasksDir != filepath.Join(e.Home, "Code", "tasks") {
+		t.Errorf("paths = %+v", c.Paths)
+	}
+	if c.Paths.HooksDir != filepath.Join(e.ConfigHome, "mh", "hooks") {
+		t.Errorf("hooks_dir = %q", c.Paths.HooksDir)
+	}
+	if got := c.ResolveModel(c.Roles.Coordinator.Model); got != "opus" {
+		t.Errorf("coordinator model = %q", got)
+	}
+	if got := c.ResolveModel(c.Roles.Reviewer.Model); got != "" {
+		t.Errorf("reviewer model = %q, want empty", got)
+	}
+	if l.Models != (config.SubagentModels{Builder: "opus", Explorer: "opus"}) {
+		t.Errorf("models = %+v", l.Models)
+	}
+	for _, h := range []string{"claude-code", "agy", "fake"} {
+		if c.Harnesses[h] == nil {
+			t.Errorf("harness %s missing", h)
+		}
+	}
+	if agy := c.Harnesses["agy"].Headless; agy.MaxArgBytes != 100000 || agy.Argv[len(agy.Argv)-2] != "-p" {
+		t.Errorf("agy = %+v", agy)
+	}
+	if c.Runner.Kind != "tmux" || c.Tracker.Kind != "none" || c.Branch.StandaloneTemplate != "{task}" {
+		t.Errorf("config = %+v", c)
+	}
+	if len(l.Warnings) != 0 {
+		t.Errorf("warnings: %v", l.Warnings)
+	}
+	if l.ReposFile != filepath.Join(e.ConfigHome, "mh", "config.d", "repos.toml") {
+		t.Errorf("repos file = %q", l.ReposFile)
+	}
+}
+
+func TestLayering(t *testing.T) {
+	e := setup(t, map[string]string{
+		"config.toml": `
+[paths]
+code_dir = "/code"
+[runner]
+kind = "foreground"
+session = "from-config"
+[identity]
+display_name = "config"
+github_owner = "config"
+review_marker = "config"
+[repos.a]
+label = "A from config"
+init = ["one", "two"]
+`,
+		"config.d/10-a.toml": `
+[identity]
+github_owner = "10-a"
+review_marker = "10-a"
+[repos.a]
+init = ["replaced"]
+`,
+		"config.d/20-b.toml": `
+[identity]
+review_marker = "20-b"
+[repos.a]
+delivery = "pr"
+`,
+		"config.d/notes.txt": "not toml",
+	})
+	t.Setenv("MH_SET", "runner.session=env; tracker.kind=linear ;")
+	l := mustLoad(t, "runner.session=flag")
+	c := l.Config
+	dir := filepath.Dir(e.ConfigFile)
+
+	if c.Paths.CodeDir != "/code" || c.Paths.TasksDir != "/code/tasks" {
+		t.Errorf("paths = %+v", c.Paths)
+	}
+	if c.Identity != (config.Identity{DisplayName: "config", GithubOwner: "10-a", ReviewMarker: "20-b"}) {
+		t.Errorf("identity = %+v", c.Identity)
+	}
+	if c.Runner.Session != "flag" || c.Runner.Kind != "foreground" || c.Tracker.Kind != "linear" {
+		t.Errorf("runner = %+v, tracker = %+v", c.Runner, c.Tracker)
+	}
+	a := c.Repos["a"]
+	if a.Label != "A from config" || a.Delivery != "pr" || !slices.Equal(a.Init, []string{"replaced"}) {
+		t.Errorf("repo a = %+v", a)
+	}
+	for key, want := range map[string]string{
+		"paths.code_dir":              e.ConfigFile,
+		"paths.tasks_dir":             config.SourceDefault,
+		"identity.github_owner":       filepath.Join(dir, "config.d", "10-a.toml"),
+		"identity.review_marker":      filepath.Join(dir, "config.d", "20-b.toml"),
+		"runner.session":              config.SourceFlag,
+		"tracker.kind":                config.SourceEnv,
+		"repos.a.init":                filepath.Join(dir, "config.d", "10-a.toml"),
+		"repos.a.path":                config.SourceDefault,
+		"harnesses.agy.headless.argv": config.SourceDefault,
+	} {
+		if got := l.Sources[key]; got != want {
+			t.Errorf("source of %s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestRepoDefaults(t *testing.T) {
+	setup(t, map[string]string{"config.toml": `
+[paths]
+code_dir = "/code"
+[repos.plain]
+[repos.gh]
+kind = "github"
+[repos.custom]
+path = "~/src/custom"
+kind = "github"
+delivery = "merge"
+scoping = false
+`})
+	l := mustLoad(t)
+	home := os.Getenv("HOME")
+	for name, want := range map[string]config.Repo{
+		"plain":  {Path: "/code/plain", Label: "plain", Kind: "git", Delivery: "merge", Scoping: true},
+		"gh":     {Path: "/code/gh", Label: "gh", Kind: "github", Delivery: "pr", Scoping: true},
+		"custom": {Path: filepath.Join(home, "src", "custom"), Label: "custom", Kind: "github", Delivery: "merge"},
+	} {
+		got := *l.Config.Repos[name]
+		got.Init = nil
+		if !reflectEqual(got, want) {
+			t.Errorf("repo %s = %+v, want %+v", name, got, want)
+		}
+		if !hasWarning(l, "repo "+name+": ") {
+			t.Errorf("no missing-path warning for %s: %v", name, l.Warnings)
+		}
+	}
+}
+
+func reflectEqual(a, b config.Repo) bool {
+	return a.Path == b.Path && a.Label == b.Label && a.Kind == b.Kind && a.Delivery == b.Delivery &&
+		a.DefaultBranch == b.DefaultBranch && a.SlowInit == b.SlowInit && a.Scoping == b.Scoping &&
+		a.BranchTemplate == b.BranchTemplate
+}
+
+func TestRepoPathMustBeGit(t *testing.T) {
+	e := setup(t, nil)
+	origin := testutil.Origin(t)
+	clone := testutil.Clone(t, origin)
+	plain := filepath.Join(e.Root, "plain")
+	if err := os.Mkdir(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustLoad(t, "repos.good.path="+clone)
+	loadErr(t, "is not a git repository", "repos.bad.path="+plain)
+}
+
+func TestInitAndHookConflict(t *testing.T) {
+	e := setup(t, nil)
+	hooks := filepath.Join(e.Root, "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooks, "init-r"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustLoad(t, "paths.hooks_dir="+hooks, "repos.r.path=/nonexistent/r")
+	mustLoad(t, "paths.hooks_dir="+hooks, `repos.other.init=["make"]`, "repos.other.path=/nonexistent/o")
+	loadErr(t, "both init and the hook", "paths.hooks_dir="+hooks, `repos.r.init=["make"]`, "repos.r.path=/nonexistent/r")
+}
+
+func TestUnknownKeysWarn(t *testing.T) {
+	e := setup(t, map[string]string{"config.toml": `
+bogus = 1
+[runner]
+colour = "blue"
+[repos.r]
+path = "/nonexistent/r"
+nope = true
+[roles.builder]
+harness = "agy"
+`})
+	l := mustLoad(t, "runner.shape=round")
+	for _, w := range []string{
+		e.ConfigFile + ": unknown key bogus",
+		e.ConfigFile + ": unknown key runner.colour",
+		e.ConfigFile + ": unknown key repos.r.nope",
+		e.ConfigFile + ": unknown key roles.builder.harness",
+		"--set: unknown key runner.shape",
+	} {
+		if !hasWarning(l, w) {
+			t.Errorf("missing warning %q in %v", w, l.Warnings)
+		}
+	}
+}
+
+func TestParseErrorsNameTheFile(t *testing.T) {
+	e := setup(t, map[string]string{"config.d/bad.toml": "[runner]\nkind = 3\n"})
+	loadErr(t, filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "bad.toml"))
+	setup(t, map[string]string{"config.toml": "[runner\n"})
+	loadErr(t, "config.toml")
+}
+
+func TestMHConfig(t *testing.T) {
+	e := setup(t, nil)
+	alt := filepath.Join(e.Root, "alt")
+	if err := os.MkdirAll(filepath.Join(alt, "config.d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(alt, "mh.toml"), []byte("[runner]\nsession = \"alt\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(alt, "config.d", "x.toml"), []byte("[tracker]\nkind = \"linear\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MH_CONFIG", filepath.Join(alt, "mh.toml"))
+	l := mustLoad(t)
+	if l.Config.Runner.Session != "alt" || l.Config.Tracker.Kind != "linear" {
+		t.Errorf("runner = %+v, tracker = %+v", l.Config.Runner, l.Config.Tracker)
+	}
+	if l.ReposFile != filepath.Join(alt, "config.d", "repos.toml") || l.Config.Paths.HooksDir != filepath.Join(alt, "hooks") {
+		t.Errorf("repos file %q, hooks %q", l.ReposFile, l.Config.Paths.HooksDir)
+	}
+
+	t.Setenv("MH_CONFIG", filepath.Join(alt, "missing.toml"))
+	loadErr(t, "MH_CONFIG")
+
+	// Without MH_CONFIG a missing config.toml is fine.
+	testutil.Unsetenv(t, "MH_CONFIG")
+	if err := os.Remove(e.ConfigFile); err != nil {
+		t.Fatal(err)
+	}
+	mustLoad(t)
+}
+
+func TestSetTyping(t *testing.T) {
+	setup(t, nil)
+	l := mustLoad(t,
+		"identity.display_name=123",
+		"identity.github_owner=a=b",
+		`repos.r.init=["make", "make test"]`,
+		"repos.r.slow_init=true",
+		"repos.r.path=/nonexistent/r",
+		`repos."my.repo".path=/nonexistent/m`,
+		"harnesses.agy.headless.max_arg_bytes=5",
+		"models.fast=claude-haiku-5-5",
+		"roles.explorer.model=fast",
+	)
+	c := l.Config
+	if c.Identity.DisplayName != "123" || c.Identity.GithubOwner != "a=b" {
+		t.Errorf("identity = %+v", c.Identity)
+	}
+	t.Setenv("MH_SET", "models.strongest = sonnet ; identity.display_name =  Me ")
+	if l := mustLoad(t); l.Models.Builder != "sonnet" || l.Config.Identity.DisplayName != "Me" {
+		t.Errorf("spaces around MH_SET values kept: %+v, %q", l.Models, l.Config.Identity.DisplayName)
+	}
+	testutil.Unsetenv(t, "MH_SET")
+	if r := c.Repos["r"]; !r.SlowInit || !slices.Equal(r.Init, []string{"make", "make test"}) {
+		t.Errorf("repo r = %+v", r)
+	}
+	if c.Repos["my.repo"] == nil || l.Sources[`repos."my.repo".path`] != config.SourceFlag {
+		t.Errorf("quoted repo name: %v", l.Sources)
+	}
+	if c.Harnesses["agy"].Headless.MaxArgBytes != 5 {
+		t.Errorf("max_arg_bytes = %d", c.Harnesses["agy"].Headless.MaxArgBytes)
+	}
+	if l.Models.Explorer != "haiku" || l.Models.Builder != "opus" {
+		t.Errorf("models = %+v", l.Models)
+	}
+
+	for _, c := range []struct{ set, want string }{
+		{"repos.r.slow_init=yes", "not a valid boolean"},
+		{"repos.r.init=make", "not a valid array of strings"},
+		{"repos.r.init=[1]", "not a valid array of strings"},
+		{"harnesses.agy.headless.max_arg_bytes=lots", "not a valid integer"},
+		{"runner=x", "is a table"},
+		{"repos.r=x", "is a table"},
+		{"runner..kind=x", "invalid key"},
+		{"=x", "invalid key"},
+		{"paths.code_dir.x=1", "paths.code_dir is not a table"},
+		{"novalue", "want key=value"},
+	} {
+		loadErr(t, c.want, c.set)
+	}
+
+	// Unknown keys try TOML, then fall back to a string, with a warning.
+	l = mustLoad(t, "extra.n=3", "extra.s=hello world")
+	if !hasWarning(l, "unknown key extra.n") {
+		t.Errorf("warnings: %v", l.Warnings)
+	}
+
+	t.Setenv("MH_SET", "runner.kind")
+	loadErr(t, "MH_SET")
+}
+
+func TestClaudeFamily(t *testing.T) {
+	for in, want := range map[string]string{
+		"opus": "opus", "sonnet": "sonnet", "haiku": "haiku", "fable": "fable",
+		"claude-opus-5-5": "opus", "claude-sonnet-5-5": "sonnet", "claude-haiku-4-5-20251001": "haiku",
+		"claude-fable-5-2": "fable",
+		"claude-opus":      "", "claude-opus-": "", "claude-3-5-sonnet": "", "gemini-3-pro": "",
+		"Opus": "", "": "", "claude-mystery-1": "",
+	} {
+		got, ok := config.ClaudeFamily(in)
+		if got != want || ok != (want != "") {
+			t.Errorf("ClaudeFamily(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+}
+
+func TestValidation(t *testing.T) {
+	setup(t, nil)
+	mustLoad(t, "roles.builder.model=claude-sonnet-5-5", "models.strongest=claude-opus-5-5")
+	for _, c := range []struct {
+		sets []string
+		want string
+	}{
+		{[]string{"models.strongest=gemini-3-pro"}, `roles.builder.model (from default): "gemini-3-pro" (alias models.strongest, from --set) isn't a Claude model`},
+		{[]string{"roles.coordinator.model=reviewer"}, `roles.coordinator.model (from --set): "reviewer" resolves to an empty model`},
+		{[]string{"roles.explorer.model=gpt-9"}, `roles.explorer.model (from --set): "gpt-9" isn't a Claude model`},
+		{[]string{"roles.coordinator.harness=agy"}, `can't run the coordinator`},
+		{[]string{"roles.reviewer.harness=claude-code"}, `isn't headless`},
+		{[]string{"roles.reviewer.harness=nope"}, `no harness named "nope"`},
+		{[]string{"roles.reviewer.timeout=soon"}, "roles.reviewer.timeout"},
+		{[]string{"roles.reviewer.timeout=-1m"}, "roles.reviewer.timeout"},
+		{[]string{"tracker.kind=jira"}, `"jira" must be one of none, linear`},
+		{[]string{"tracker.id_pattern=[A-"}, "invalid regular expression"},
+		{[]string{"tracker.url_template=https://x/{issue}"}, "unknown variable {issue}"},
+		{[]string{"tracker.url_template=https://x/issues"}, "must contain {id}"},
+		{[]string{"runner.kind=screen"}, "runner.kind"},
+		{[]string{"runner.session="}, "runner.session"},
+		{[]string{"branch.standalone_template={project}/{task}"}, "unknown variable {project}"},
+		{[]string{"branch.standalone_template="}, "must not be empty"},
+		{[]string{"branch.template={proj}/{task}"}, "unknown variable {proj}"},
+		{[]string{"branch.template={task"}, "unbalanced brace"},
+		{[]string{"paths.code_dir={code_dir}/x"}, "none are allowed here"},
+		{[]string{"paths.tasks_dir=relative/tasks"}, "must be an absolute path"},
+		{[]string{"paths.tasks_dir={home}/tasks"}, "unknown variable {home}"},
+		{[]string{"repos.r.kind=svn", "repos.r.path=/nonexistent/r"}, `repos.r.kind (from --set): "svn" must be one of git, github`},
+		{[]string{"repos.r.delivery=email", "repos.r.path=/nonexistent/r"}, "repos.r.delivery"},
+		{[]string{"repos.r.branch_template={project}/{task}", "repos.r.path=/nonexistent/r"}, "repos.r.branch_template"},
+		{[]string{"repos.-bad.path=/nonexistent/r"}, "invalid repo name"},
+		{[]string{"harnesses.claude-code.kind=headless"}, "claude-code is built in"},
+		{[]string{"harnesses.x.kind=other"}, `harnesses.x.kind (from --set): "other" must be "headless"`},
+		{[]string{"harnesses.x.kind=headless"}, "harnesses.x.headless.argv"},
+		{[]string{"harnesses.agy.launch_args=[\"x\"]"}, "only applies to claude-code"},
+		{[]string{"harnesses.agy.headless.prompt_via=pipe"}, "prompt_via"},
+		{[]string{"harnesses.fake.headless.prompt_via=file"}, "needs {prompt_file} in argv"},
+		{[]string{`harnesses.agy.headless.argv=["agy", "@nope", "{prompt}"]`}, "group @nope is not defined"},
+		{[]string{`harnesses.agy.headless.argv=["agy", "{bogus}", "{prompt}"]`}, "unknown variable {bogus}"},
+		{[]string{"harnesses.agy.headless.output.format=xml"}, "output.format"},
+		{[]string{"harnesses.agy.headless.output.response=[]"}, "must not be empty for json output"},
+	} {
+		_, err := config.Load(ctx, config.Options{Sets: c.sets})
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: error = %v, want %q", c.sets, err, c.want)
+		}
+	}
+
+	// All errors are reported together, and the config still comes back.
+	l, err := config.Load(ctx, config.Options{Sets: []string{"tracker.kind=x", "runner.kind=y"}})
+	if l == nil || err == nil || !strings.Contains(err.Error(), "tracker.kind") || !strings.Contains(err.Error(), "runner.kind") {
+		t.Errorf("l = %v, err = %v", l != nil, err)
+	}
+}
+
+func TestShow(t *testing.T) {
+	e := setup(t, map[string]string{"config.toml": "[tracker]\nkind = \"linear\"\n[repos.r]\npath = \"/nonexistent/r\"\n"})
+	l := mustLoad(t, "runner.session=flag")
+
+	var b bytes.Buffer
+	if err := l.WriteTOML(&b); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{
+		"[paths]\ncode_dir = ",
+		"kind = \"linear\"  # " + e.ConfigFile + "\n",
+		"session = \"flag\"  # --set\n",
+		"[repos.r]\npath = \"/nonexistent/r\"  # " + e.ConfigFile + "\n",
+		"init = []  # default\n",
+		"[harnesses.agy.headless.groups]\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("TOML output lacks %q:\n%s", want, out)
+		}
+	}
+	// Keys that don't apply and were never set are left out.
+	if strings.Contains(out, "timeout = \"\"") || strings.Contains(out, "[harnesses.claude-code]\nkind") {
+		t.Errorf("unset keys shown:\n%s", out)
+	}
+	// The output is valid TOML.
+	var parsed map[string]any
+	if err := tomlDecode(out, &parsed); err != nil {
+		t.Errorf("output isn't TOML: %v", err)
+	}
+
+	b.Reset()
+	if err := l.WriteJSON(&b); err != nil {
+		t.Fatal(err)
+	}
+	var j struct {
+		Config  map[string]map[string]any `json:"config"`
+		Sources map[string]string         `json:"sources"`
+	}
+	if err := json.Unmarshal(b.Bytes(), &j); err != nil {
+		t.Fatal(err)
+	}
+	if j.Config["tracker"]["kind"] != "linear" || j.Sources["tracker.kind"] != e.ConfigFile || j.Sources["runner.session"] != "--set" {
+		t.Errorf("json = %s", b.String())
+	}
+	if _, ok := j.Config["roles"]["coordinator"].(map[string]any)["timeout"]; ok {
+		t.Error("unset timeout in JSON")
+	}
+}

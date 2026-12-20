@@ -1,0 +1,184 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/mrpdaemon/mh/internal/fsx"
+)
+
+// RepoEntry is a new [repos.<name>] block. Empty fields are left out so their
+// defaults apply.
+type RepoEntry struct {
+	Name, Path, Label, Kind, Delivery, DefaultBranch string
+}
+
+// AddRepo appends a [repos.<name>] block to ReposFile, leaving the rest of the
+// file untouched (design §5.3). It refuses names that are already configured.
+func (l *Loaded) AddRepo(e RepoEntry) error {
+	if _, ok := l.Config.Repos[e.Name]; ok {
+		return fmt.Errorf("repo %q already exists (defined in %s)", e.Name, strings.Join(l.repoSources[e.Name], ", "))
+	}
+	if !repoName.MatchString(e.Name) {
+		return fmt.Errorf("invalid repo name %q; use letters, digits, '.', '_' and '-'", e.Name)
+	}
+	text, err := readOptional(l.ReposFile)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		b.WriteString("\n")
+	}
+	if text != "" {
+		b.WriteString("\n")
+	}
+	fmt.Fprintf(&b, "[%s]\n", KeyPath("repos", e.Name))
+	for _, f := range []struct{ k, v string }{
+		{"path", e.Path}, {"label", e.Label}, {"kind", e.Kind},
+		{"delivery", e.Delivery}, {"default_branch", e.DefaultBranch},
+	} {
+		if f.v != "" {
+			fmt.Fprintf(&b, "%s = %s\n", f.k, tomlValue(f.v))
+		}
+	}
+	return writeChecked(l.ReposFile, b.String(), e.Name, true)
+}
+
+// RemoveRepo deletes the [repos.<name>] block, and any [repos.<name>.…]
+// subtables, from ReposFile. It refuses when the repo is also defined in
+// another file, or when its header isn't found.
+func (l *Loaded) RemoveRepo(name string) error {
+	if _, ok := l.Config.Repos[name]; !ok {
+		return fmt.Errorf("no repo named %q", name)
+	}
+	var elsewhere []string
+	for _, s := range l.repoSources[name] {
+		if s != l.ReposFile {
+			elsewhere = append(elsewhere, s)
+		}
+	}
+	if len(elsewhere) > 0 {
+		return fmt.Errorf("repo %q is defined in %s; remove it there by hand (nothing was changed)", name, strings.Join(elsewhere, ", "))
+	}
+	text, err := readOptional(l.ReposFile)
+	if err != nil {
+		return err
+	}
+	lines := strings.SplitAfter(text, "\n")
+	start, end := -1, len(lines)
+	for i, line := range lines {
+		segs, ok := tableHeader(line)
+		if !ok {
+			continue
+		}
+		inside := len(segs) >= 2 && segs[0] == "repos" && segs[1] == name
+		if start < 0 && inside && len(segs) == 2 {
+			start = i
+		} else if start >= 0 && !inside {
+			end = i
+			break
+		}
+	}
+	if start < 0 {
+		return fmt.Errorf("no [%s] header in %s; edit it by hand (nothing was changed)", KeyPath("repos", name), l.ReposFile)
+	}
+	// Comment lines directly above a header belong to that header's block,
+	// except a run that starts the file, which likely describes the whole file.
+	if s := commentsAbove(lines, start); s > 0 {
+		start = s
+	}
+	if end < len(lines) {
+		end = commentsAbove(lines, end)
+	}
+	out := strings.Join(append(lines[:start:start], lines[end:]...), "")
+	if end == len(lines) {
+		out = strings.TrimRight(out, "\n") + "\n"
+		if strings.TrimSpace(out) == "" {
+			out = ""
+		}
+	}
+	return writeChecked(l.ReposFile, out, name, false)
+}
+
+// commentsAbove returns the first line of the comment run directly above line i.
+func commentsAbove(lines []string, i int) int {
+	for i > 0 && strings.HasPrefix(strings.TrimSpace(lines[i-1]), "#") {
+		i--
+	}
+	return i
+}
+
+// tableHeader parses a [table] or [[array]] header line into key segments.
+func tableHeader(line string) ([]string, bool) {
+	s := strings.TrimSpace(line)
+	opener, closer := "[", "]"
+	if strings.HasPrefix(s, "[[") {
+		opener, closer = "[[", "]]"
+	}
+	if !strings.HasPrefix(s, opener) {
+		return nil, false
+	}
+	s = s[len(opener):]
+	// Find the closing bracket outside quotes.
+	end := -1
+	for i := 0; i < len(s) && end < 0; i++ {
+		switch s[i] {
+		case '"':
+			j := closingQuote(s[i:])
+			if j < 0 {
+				return nil, false
+			}
+			i += j
+		case '\'':
+			j := strings.IndexByte(s[i+1:], '\'')
+			if j < 0 {
+				return nil, false
+			}
+			i += j + 1
+		case ']':
+			end = i
+		}
+	}
+	if end < 0 || !strings.HasPrefix(s[end:], closer) {
+		return nil, false
+	}
+	if rest := strings.TrimSpace(s[end+len(closer):]); rest != "" && !strings.HasPrefix(rest, "#") {
+		return nil, false
+	}
+	segs, err := splitKey(s[:end])
+	return segs, err == nil
+}
+
+// writeChecked parses text before writing it atomically, and checks the repo
+// is present or absent as intended.
+func writeChecked(path, text, name string, wantRepo bool) error {
+	var parsed struct {
+		Repos map[string]any `toml:"repos"`
+	}
+	if _, err := toml.Decode(text, &parsed); err != nil {
+		return fmt.Errorf("editing %s would leave invalid TOML; edit it by hand (nothing was changed): %w", path, err)
+	}
+	if _, ok := parsed.Repos[name]; ok != wantRepo {
+		return fmt.Errorf("editing %s didn't work as expected; edit it by hand (nothing was changed)", path)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return fsx.WriteFileAtomic(path, []byte(text), 0o644)
+}
+
+func readOptional(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return string(b), err
+}

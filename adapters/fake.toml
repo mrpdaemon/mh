@@ -1,0 +1,18 @@
+# Test adapter backed by `mh internal fake-agent`.
+[harnesses.fake]
+kind = "headless"
+
+[harnesses.fake.headless]
+argv = ["{mh}", "internal", "fake-agent", "@resume"]
+prompt_via = "stdin"
+
+[harnesses.fake.headless.groups]
+resume = ["--session", "{session}"]
+
+[harnesses.fake.headless.output]
+format = "json"
+response = ["response"]
+session = "conversation_id"
+status = "status"
+success = ["SUCCESS"]
+usage = "usage"
