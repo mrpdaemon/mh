@@ -1,0 +1,210 @@
+// Package gitx is a thin wrapper over the git CLI (design §7). Every call runs
+// `git -C <dir>`, captures stdout and stderr, and returns *Error on failure.
+package gitx
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// DebugOut receives the command line of every git call when MH_DEBUG=1.
+var DebugOut io.Writer = os.Stderr
+
+// Error is a failed git command.
+type Error struct {
+	Dir      string
+	Args     []string
+	Stderr   string
+	ExitCode int // -1 if git didn't run or was killed
+	Err      error
+}
+
+func (e *Error) Error() string {
+	msg := strings.TrimSpace(e.Stderr)
+	if msg == "" {
+		msg = e.Err.Error()
+	}
+	return fmt.Sprintf("%s: %s", CommandLine(e.Dir, e.Args), msg)
+}
+
+func (e *Error) Unwrap() error { return e.Err }
+
+// FetchError is a failed fetch. Callers treat it as a warning and carry on
+// with local refs.
+type FetchError struct{ Err error }
+
+func (e *FetchError) Error() string { return "fetch failed: " + e.Err.Error() }
+func (e *FetchError) Unwrap() error { return e.Err }
+
+// IsWarning reports whether err is warning-class, such as a failed fetch.
+func IsWarning(err error) bool {
+	var fe *FetchError
+	return errors.As(err, &fe)
+}
+
+// CommandLine renders a git call as a shell-quoted command line.
+func CommandLine(dir string, args []string) string {
+	parts := []string{"git", "-C", shellQuote(dir)}
+	for _, a := range args {
+		parts = append(parts, shellQuote(a))
+	}
+	return strings.Join(parts, " ")
+}
+
+func shellQuote(s string) string {
+	safe := func(r rune) bool {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			strings.ContainsRune("-_./=:@+,^{}~", r)
+	}
+	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !safe(r) }) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// run executes git in dir and returns its stdout.
+func run(ctx context.Context, dir string, args ...string) (string, error) {
+	if os.Getenv("MH_DEBUG") == "1" {
+		fmt.Fprintln(DebugOut, "+ "+CommandLine(dir, args))
+	}
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	// Don't wait on children such as ssh that keep the pipes open after git is killed.
+	cmd.WaitDelay = 5 * time.Second
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		code := -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		}
+		return stdout.String(), &Error{Dir: dir, Args: args, Stderr: stderr.String(), ExitCode: code, Err: err}
+	}
+	return stdout.String(), nil
+}
+
+// runLine is run with surrounding whitespace trimmed from stdout.
+func runLine(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := run(ctx, dir, args...)
+	return strings.TrimSpace(out), err
+}
+
+// exitCode returns the exit code of a git *Error, or -1.
+func exitCode(err error) int {
+	var ge *Error
+	if errors.As(err, &ge) {
+		return ge.ExitCode
+	}
+	return -1
+}
+
+// CommonDir returns the absolute path of the repository's common git dir,
+// which for a linked worktree is the main checkout's .git.
+func CommonDir(ctx context.Context, dir string) (string, error) {
+	return runLine(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+}
+
+// TopLevel returns the root of the working tree containing dir.
+func TopLevel(ctx context.Context, dir string) (string, error) {
+	return runLine(ctx, dir, "rev-parse", "--show-toplevel")
+}
+
+// IsRepo reports whether dir is inside a git working tree.
+func IsRepo(ctx context.Context, dir string) bool {
+	out, err := runLine(ctx, dir, "rev-parse", "--is-inside-work-tree")
+	return err == nil && out == "true"
+}
+
+// DefaultBranch returns configured if non-empty, else the branch origin/HEAD
+// points at, else "main".
+func DefaultBranch(ctx context.Context, repo, configured string) string {
+	if configured != "" {
+		return configured
+	}
+	// Not --short, which is ambiguous when a local branch is named origin/<b>.
+	out, err := runLine(ctx, repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+	if b, ok := strings.CutPrefix(out, "refs/remotes/origin/"); err == nil && ok && b != "" {
+		return b
+	}
+	return "main"
+}
+
+// Clone clones url into dir, which must not exist yet. Missing parents are created.
+func Clone(ctx context.Context, url, dir string) error {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return err
+	}
+	_, err = run(ctx, filepath.Dir(dir), "clone", "--quiet", "--", url, dir)
+	return err
+}
+
+// RemoteURL returns the configured URL of remote name.
+func RemoteURL(ctx context.Context, repo, name string) (string, error) {
+	return runLine(ctx, repo, "remote", "get-url", "--", name)
+}
+
+// Fetch fetches ref from origin, updating origin/<ref>. Failures are returned
+// as *FetchError.
+func Fetch(ctx context.Context, repo, ref string) error {
+	if _, err := run(ctx, repo, "fetch", "--quiet", "origin", ref); err != nil {
+		return &FetchError{Err: err}
+	}
+	return nil
+}
+
+// PullFFOnly fast-forwards the checked-out branch from origin/<branch>.
+func PullFFOnly(ctx context.Context, repo, branch string) error {
+	_, err := run(ctx, repo, "pull", "--quiet", "--ff-only", "origin", branch)
+	return err
+}
+
+// FetchIntoBranch fast-forwards a branch that isn't checked out (`fetch origin b:b`).
+func FetchIntoBranch(ctx context.Context, repo, branch string) error {
+	_, err := run(ctx, repo, "fetch", "--quiet", "origin", branch+":"+branch)
+	return err
+}
+
+// CurrentBranch returns the checked-out branch, or "" when HEAD is detached.
+func CurrentBranch(ctx context.Context, dir string) (string, error) {
+	out, err := runLine(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil && exitCode(err) == 1 {
+		return "", nil
+	}
+	return out, err
+}
+
+// Head returns the commit ID of HEAD.
+func Head(ctx context.Context, dir string) (string, error) {
+	return runLine(ctx, dir, "rev-parse", "--verify", "HEAD")
+}
+
+// StatusPorcelain returns `git status --porcelain=v1 -z` output; empty means clean.
+func StatusPorcelain(ctx context.Context, dir string) (string, error) {
+	return run(ctx, dir, "status", "--porcelain=v1", "-z")
+}
+
+// AheadBehind counts commits on HEAD but not upstream (ahead), and on upstream
+// but not HEAD (behind).
+func AheadBehind(ctx context.Context, dir, upstream string) (ahead, behind int, err error) {
+	out, err := runLine(ctx, dir, "rev-list", "--left-right", "--count", "HEAD..."+upstream)
+	if err != nil {
+		return 0, 0, err
+	}
+	if _, err := fmt.Sscanf(out, "%d %d", &ahead, &behind); err != nil {
+		return 0, 0, fmt.Errorf("parsing rev-list output %q: %w", out, err)
+	}
+	return ahead, behind, nil
+}

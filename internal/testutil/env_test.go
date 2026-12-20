@@ -3,6 +3,7 @@ package testutil
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -17,11 +18,12 @@ func TestEnv(t *testing.T) {
 	e := Env(t)
 
 	for k, want := range map[string]string{
-		"HOME":              e.Home,
-		"XDG_CONFIG_HOME":   e.ConfigHome,
-		"XDG_DATA_HOME":     e.DataHome,
-		"MH_CONFIG":         e.ConfigFile,
-		"GIT_CONFIG_GLOBAL": e.GitConfig,
+		"HOME":                    e.Home,
+		"XDG_CONFIG_HOME":         e.ConfigHome,
+		"XDG_DATA_HOME":           e.DataHome,
+		"MH_CONFIG":               e.ConfigFile,
+		"GIT_CONFIG_GLOBAL":       e.GitConfig,
+		"GIT_CEILING_DIRECTORIES": filepath.Dir(e.Root),
 	} {
 		if got := os.Getenv(k); got != want {
 			t.Errorf("%s = %q, want %q", k, got, want)

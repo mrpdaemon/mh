@@ -84,12 +84,14 @@ func Env(t testing.TB) *Environment {
 		"MH_CONFIG":           e.ConfigFile,
 		"GIT_CONFIG_GLOBAL":   e.GitConfig,
 		"GIT_CONFIG_NOSYSTEM": "1",
-		"GIT_AUTHOR_NAME":     GitName,
-		"GIT_AUTHOR_EMAIL":    GitEmail,
-		"GIT_COMMITTER_NAME":  GitName,
-		"GIT_COMMITTER_EMAIL": GitEmail,
-		"GIT_TERMINAL_PROMPT": "0",
-		"GIT_EDITOR":          "true",
+		// Stop repo discovery above the test's temp dirs, in case TMPDIR is in a checkout.
+		"GIT_CEILING_DIRECTORIES": filepath.Dir(root),
+		"GIT_AUTHOR_NAME":         GitName,
+		"GIT_AUTHOR_EMAIL":        GitEmail,
+		"GIT_COMMITTER_NAME":      GitName,
+		"GIT_COMMITTER_EMAIL":     GitEmail,
+		"GIT_TERMINAL_PROMPT":     "0",
+		"GIT_EDITOR":              "true",
 	} {
 		t.Setenv(k, v)
 	}
