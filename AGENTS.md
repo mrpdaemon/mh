@@ -1,0 +1,101 @@
+# Agent instructions for mh
+
+`mh` is a Go CLI plus agent prompts for running software work as tasks. The
+design for the current milestone is `docs/design/m0.md`. Read the sections your
+change touches before starting.
+
+## Building and testing: use `make`, never `go`
+
+All building, testing, linting and dependency changes go through the Makefile.
+Never call `go`, `gofmt` or `golangci-lint` directly: on some machines Go is only
+available inside a toolbox container, and the Makefile is what reaches it
+(design §4.1).
+
+| Command | Use |
+|---|---|
+| `make build` | build `bin/mh` |
+| `make test` | all unit tests |
+| `make test PKG=./internal/gitx RUN=TestContainedIn` | focused tests while iterating |
+| `make test TESTFLAGS=-v` | extra `go test` flags |
+| `make test-race` | tests with the race detector |
+| `make e2e` | end-to-end tests (build the binary, drive the CLI) |
+| `make lint` | golangci-lint plus a gofmt check |
+| `make fmt` | gofmt the module |
+| `make golden` | regenerate prompt golden files |
+| `make tidy` | `go mod tidy`, after adding or removing imports |
+| `make check` | lint, test and e2e: run once at the end of a round |
+
+`GO*`, `CGO_*` and `MH_*` variables reach the tests whether they're set in the
+environment or on the make command line, e.g. `MH_DEBUG=1 make test` or
+`make test MH_TEST_TMUX=0`.
+
+Don't run `make install`: it writes outside the repo.
+
+## Dependencies
+
+Only `github.com/spf13/cobra` and `github.com/BurntSushi/toml`, plus the
+standard library. Adding anything else needs the maintainer's approval.
+
+## Test conventions
+
+- **Hermetic.** Every test that touches the environment, git, config or the
+  binary calls `testutil.Env(t)` first. It points `HOME`, the XDG dirs,
+  `MH_CONFIG` and git's global config at temp dirs, fixes the git identity, and
+  unsets inherited `MH_*` (except `MH_TEST_*` and `MH_E2E`), `GIT_*`, `TMUX*`
+  and `CLAUDE*` variables. Since it uses `t.Setenv`, those tests can't call
+  `t.Parallel`.
+- **Never touch the user's machine:** no writes outside `t.TempDir()`, no reads
+  of the real `~/.config/mh` or `~/.claude`, and no network access.
+- **tmux** tests use a private server (`-L mh-test-<random>`), kill it on
+  cleanup, and skip when tmux is missing or `MH_TEST_TMUX=0`. Never talk to the
+  default tmux server.
+- **Git fixtures** come from `testutil` (bare origin plus clones). Tests drive the
+  real git CLI, always with the command's directory inside a temp dir, never the
+  mh checkout itself.
+- **Agents** are exercised with the fake headless adapter (`mh internal
+  fake-agent`), never a real, paid harness.
+- **Prompt output** is covered by golden files. Regenerate with `make golden`
+  and review the diff.
+- **e2e** tests live in `e2e/`, build the binary once, and only run under
+  `make e2e`.
+- Iterate with focused tests and run `make check` once at the end.
+
+## Prompt authoring rules (design §11.4)
+
+Prompt files live in `prompts/` and are embedded in the binary.
+
+- **Written fresh** from the v2 workflow spec. Don't copy text from other prompt
+  collections, and keep anything specific to one workplace or person out.
+- **Base and playbook sections describe outcomes and constraints.** They never
+  name a harness tool (Agent, SendMessage, Bash, …). Tool-specific guidance lives
+  only in `prompts/harness/`.
+- **Procedural steps `mh` can do are `mh` commands.** The prompt names the
+  command, not how to do it by hand.
+- **Keep each section short.** The whole coordinator prompt should stay under
+  about 600 lines rendered.
+- Every file is a `text/template`. Facts come from the template data contract in
+  design §11.3; shared sections are pulled in with
+  `{{template "shared/<file>.md" .}}`.
+
+## Keep the README in sync
+
+Any change to user-visible commands, flags, config keys or behavior updates
+`README.md` in the same change.
+
+## Public repo hygiene
+
+This repository is public. Don't commit personal or machine-specific details:
+home paths, private hostnames or mounts, employer references, or usernames
+other than the GitHub owner. Use placeholders such as `<you>` and `ABC-12`.
+
+## Code style
+
+- Commands in `internal/cli` stay thin and call into the other packages.
+- Exit codes: 0 success, 1 failure, 2 usage errors. Argument validators and
+  unknown subcommands map to 2 automatically, as long as every command is added
+  inside `newRoot` before `enforceUsageErrors` runs and group commands have no
+  `RunE`. Don't use `MarkFlagRequired` or
+  cobra flag groups, whose errors would exit 1. Check flags in `RunE` and return
+  `cli.Usagef(…)`.
+- Errors go to stderr. Agent-facing commands accept `--json`.
+- Comments only where the code isn't self-explanatory, usually one line.

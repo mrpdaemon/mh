@@ -1,0 +1,64 @@
+# The only build entry point, for people and agents alike (docs/design/m0.md §4.1).
+# Go runs directly when it's on PATH; otherwise inside the toolbox container
+# named by GO_TOOLBOX, which keeps the working directory but not the environment.
+
+GO_TOOLBOX ?= go-dev
+PREFIX     ?= $(HOME)/.local
+PKG        ?= ./...
+RUN        ?=
+TESTFLAGS  ?=
+
+VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -X main.version=$(VERSION)
+
+# Single-quote $(1) for the shell.
+sq = '$(subst ','\'',$(1))'
+
+# GO*, CGO_* and MH_* variables set in the environment or on the make command line.
+FORWARD_VARS := $(foreach v,$(filter GO% CGO_% MH_%,$(.VARIABLES)),$(if $(filter environment command,$(firstword $(origin $v))),$(v)))
+
+ifneq ($(shell command -v go 2>/dev/null),)
+  WITH_GO :=
+else ifneq ($(shell command -v toolbox 2>/dev/null),)
+  WITH_GO := toolbox run -c $(GO_TOOLBOX) env $(foreach v,$(FORWARD_VARS),$(call sq,$(v)=$(value $(v))))
+else
+  WITH_GO = $(error go is not on PATH and toolbox is not installed: install Go 1.27+, or create a toolbox container with Go and set GO_TOOLBOX (default go-dev))
+endif
+
+# Echo a Go command, then run it (in the container if needed). The forwarded
+# variables aren't echoed, since GO* can match credentials such as GOOGLE_*.
+gorun = @echo $(call sq,$(1)) && $(WITH_GO) $(1)
+
+.DEFAULT_GOAL := build
+.PHONY: build install test test-race e2e lint fmt golden tidy check
+
+build:
+	$(call gorun,CGO_ENABLED=0 go build -ldflags '$(LDFLAGS)' -o bin/mh ./cmd/mh)
+
+install: build
+	install -d "$(PREFIX)/bin"
+	install -m 0755 bin/mh "$(PREFIX)/bin/mh"
+
+test:
+	$(call gorun,go test $(PKG) -run $(call sq,$(RUN)) $(TESTFLAGS))
+
+test-race:
+	$(call gorun,CGO_ENABLED=1 go test -race $(PKG) -run $(call sq,$(RUN)) $(TESTFLAGS))
+
+e2e:
+	$(call gorun,MH_E2E=1 go test ./e2e/... -run $(call sq,$(RUN)) $(TESTFLAGS))
+
+lint:
+	$(call gorun,golangci-lint run ./...)
+	$(call gorun,sh -c 'files=$$(gofmt -l .); test -z "$$files" || { echo "gofmt needed:"; echo "$$files"; exit 1; }')
+
+fmt:
+	$(call gorun,gofmt -w .)
+
+golden:
+	$(call gorun,go test ./internal/prompt -update)
+
+tidy:
+	$(call gorun,go mod tidy)
+
+check: lint test e2e

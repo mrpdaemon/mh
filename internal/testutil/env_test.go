@@ -1,0 +1,71 @@
+package testutil
+
+import (
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestEnv(t *testing.T) {
+	t.Setenv("TMUX", "/tmp/tmux-1000/default,1,0")
+	t.Setenv("MH_SET", "runner.kind=foreground")
+	t.Setenv("MH_WORKTREE", "/somewhere")
+	t.Setenv("GIT_DIR", "/somewhere/.git")
+	t.Setenv("CLAUDE_CONFIG_DIR", "/somewhere/.claude")
+	t.Setenv("MH_TEST_TMUX", "0")
+	e := Env(t)
+
+	for k, want := range map[string]string{
+		"HOME":              e.Home,
+		"XDG_CONFIG_HOME":   e.ConfigHome,
+		"XDG_DATA_HOME":     e.DataHome,
+		"MH_CONFIG":         e.ConfigFile,
+		"GIT_CONFIG_GLOBAL": e.GitConfig,
+	} {
+		if got := os.Getenv(k); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	if got := os.Getenv("MH_TEST_TMUX"); got != "0" {
+		t.Errorf("MH_TEST_TMUX = %q, want it kept", got)
+	}
+	for _, k := range []string{"TMUX", "MH_SET", "MH_WORKTREE", "GIT_DIR", "CLAUDE_CONFIG_DIR"} {
+		if v, ok := os.LookupEnv(k); ok {
+			t.Errorf("%s still set to %q", k, v)
+		}
+	}
+	if !strings.HasPrefix(e.Home, e.Root) {
+		t.Errorf("home %q outside root %q", e.Home, e.Root)
+	}
+	if _, err := os.Stat(e.ConfigFile); err != nil {
+		t.Errorf("config file: %v", err)
+	}
+}
+
+func TestEnvGitIsolated(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	e := Env(t)
+	for key, want := range map[string]string{
+		"init.defaultBranch": "main",
+		"user.name":          "",
+	} {
+		cmd := exec.Command("git", "config", "--get", key)
+		cmd.Dir = e.Root
+		out, _ := cmd.Output()
+		if got := strings.TrimSpace(string(out)); got != want {
+			t.Errorf("git config %s = %q, want %q", key, got, want)
+		}
+	}
+	cmd := exec.Command("git", "var", "GIT_AUTHOR_IDENT")
+	cmd.Dir = e.Root
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git var: %v", err)
+	}
+	if !strings.HasPrefix(string(out), GitName+" <"+GitEmail+">") {
+		t.Errorf("author ident %q", out)
+	}
+}
