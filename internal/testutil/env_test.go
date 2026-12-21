@@ -71,3 +71,25 @@ func TestEnvGitIsolated(t *testing.T) {
 		t.Errorf("author ident %q", out)
 	}
 }
+
+func TestGuards(t *testing.T) {
+	Env(t)
+	for _, argv := range [][]string{
+		{"tmux", "ls"}, {"tmux", "-L", "other", "ls"}, {"tmux", "-L", "mh-test-x", "-S", "/tmp/elsewhere", "ls"},
+		{"tmux", "-L", "mh-test-x"}, {"claude", "--version"}, {"agy", "--version"},
+	} {
+		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "testutil:") {
+			t.Errorf("%v wasn't refused: %v, %q", argv, err, out)
+		}
+	}
+}
+
+func TestGuardPassesTestSocket(t *testing.T) {
+	Env(t)
+	Tmux(t)
+	out, err := exec.Command("tmux", "-L", "mh-test-x", "-V").Output()
+	if err != nil || !strings.HasPrefix(string(out), "tmux ") {
+		t.Errorf("tmux -V through the guard: %v, %q", err, out)
+	}
+}

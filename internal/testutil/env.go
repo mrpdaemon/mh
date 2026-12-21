@@ -4,6 +4,7 @@ package testutil
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,14 +29,14 @@ type Environment struct {
 }
 
 // keepVar reports whether an inherited variable may reach tests. Other MH_*,
-// GIT_* and Claude Code variables would leak the caller's session, overrides or
+// GIT_*, Claude Code and Anthropic API variables would leak the caller's session, overrides or
 // real config into tests.
 func keepVar(name string) bool {
 	switch {
 	case strings.HasPrefix(name, "MH_TEST_"), name == "MH_E2E":
 		return true
 	case strings.HasPrefix(name, "MH_"), strings.HasPrefix(name, "GIT_"),
-		strings.HasPrefix(name, "CLAUDE"), strings.HasPrefix(name, "TMUX"):
+		strings.HasPrefix(name, "CLAUDE"), strings.HasPrefix(name, "ANTHROPIC_"), strings.HasPrefix(name, "TMUX"):
 		return false
 	}
 	return true
@@ -95,7 +96,34 @@ func Env(t testing.TB) *Environment {
 	} {
 		t.Setenv(k, v)
 	}
+	installGuards(t, filepath.Join(root, "guard-bin"))
 	return e
+}
+
+// installGuards puts scripts first on PATH that keep tests off the user's tmux
+// server and away from real, paid agent CLIs. tmux ignores an unusable
+// TMUX_TMPDIR and falls back to the default socket, so only a PATH guard works.
+func installGuards(t testing.TB, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tmux := "echo 'testutil: tmux needs a private socket from testutil.Tmux' >&2; exit 1\n"
+	if real, err := exec.LookPath("tmux"); err == nil {
+		// Only "-L mh-test-… <command>": any other flag, such as -S, could pick another server.
+		real = "'" + strings.ReplaceAll(real, "'", `'\''`) + "'"
+		tmux = `[ "$1" = -L ] && case "$2" in mh-test-*) case "$3" in -V | [!-]*) exec ` + real + ` "$@" ;; esac ;; esac` + "\n" + tmux
+	}
+	writeFile(t, filepath.Join(dir, "tmux"), "#!/bin/sh\n"+tmux)
+	for _, name := range []string{"claude", "agy"} {
+		writeFile(t, filepath.Join(dir, name), "#!/bin/sh\necho 'testutil: the real "+name+" is disabled in tests' >&2\nexit 1\n")
+	}
+	for _, name := range []string{"tmux", "claude", "agy"} {
+		if err := os.Chmod(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // Unsetenv removes an environment variable for the duration of the test.

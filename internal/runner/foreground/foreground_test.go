@@ -1,0 +1,44 @@
+package foreground
+
+import (
+	"context"
+	"os/exec"
+	"slices"
+	"testing"
+
+	"github.com/mrpdaemon/mh/internal/runner"
+	"github.com/mrpdaemon/mh/internal/testutil"
+)
+
+func TestOpen(t *testing.T) {
+	var dir, argv0 string
+	var argv, env []string
+	r := &Runner{Exec: func(d, a0 string, a, e []string) error {
+		dir, argv0, argv, env = d, a0, a, e
+		return nil
+	}}
+	testutil.Env(t)
+	t.Setenv("MH_ROLE", "stale")
+	_, err := r.Open(context.Background(), runner.SessionSpec{
+		Task: "t1", TaskDir: "/tasks/t1",
+		Env:          map[string]string{"MH_TASK": "t1"},
+		AgentEnv:     map[string]string{"MH_ROLE": "coordinator"},
+		AgentCommand: []string{"sh", "-c", "true"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, _ := exec.LookPath("sh")
+	if dir != "/tasks/t1" || argv0 != sh || !slices.Equal(argv, []string{"sh", "-c", "true"}) {
+		t.Errorf("exec %q %q %v", dir, argv0, argv)
+	}
+	if !slices.Contains(env, "MH_ROLE=coordinator") || !slices.Contains(env, "MH_TASK=t1") || slices.Contains(env, "MH_ROLE=stale") {
+		t.Errorf("env = %v", env)
+	}
+	if _, ok, _ := r.Find(context.Background(), "t1", "/tasks/t1"); ok {
+		t.Error("Find found something")
+	}
+	if _, err := r.Open(context.Background(), runner.SessionSpec{AgentCommand: []string{"mh-no-such-binary"}}); err == nil {
+		t.Error("Open with a missing binary succeeded")
+	}
+}

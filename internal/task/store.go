@@ -3,11 +3,9 @@ package task
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -42,15 +40,7 @@ func withLock(taskDir string, fn func() error) error {
 	if err := os.MkdirAll(meta, 0o755); err != nil {
 		return err
 	}
-	lf, err := os.OpenFile(filepath.Join(meta, LockName), os.O_CREATE|os.O_RDWR, 0o644)
-	if err != nil {
-		return err
-	}
-	defer lf.Close()
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
-		return fmt.Errorf("locking %s: %w", lf.Name(), err)
-	}
-	return fn()
+	return fsx.WithLock(filepath.Join(meta, LockName), fn)
 }
 
 // Update loads task.toml under the lock, lets fn change it, and saves it. If

@@ -1,0 +1,60 @@
+// Package foreground is the foreground runner (design §10.2): mh execs into the
+// agent command in the task folder.
+package foreground
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"syscall"
+
+	"github.com/mrpdaemon/mh/internal/runner"
+)
+
+type Runner struct {
+	// Exec replaces the process with argv run in dir; nil means chdir and
+	// syscall.Exec. Tests swap it.
+	Exec func(dir, argv0 string, argv, env []string) error
+	// DebugOut receives the agent command when MH_DEBUG=1.
+	DebugOut io.Writer
+}
+
+func (r *Runner) Name() string { return "foreground" }
+
+// Open execs the agent command and only returns on failure.
+func (r *Runner) Open(_ context.Context, s runner.SessionSpec) (runner.Handle, error) {
+	if len(s.AgentCommand) == 0 {
+		return runner.Handle{}, errors.New("no agent command")
+	}
+	path, err := exec.LookPath(s.AgentCommand[0])
+	if err != nil {
+		return runner.Handle{}, err
+	}
+	env := runner.Environ(os.Environ(), s.Env, s.AgentEnv)
+	if os.Getenv("MH_DEBUG") == "1" && r.DebugOut != nil {
+		fmt.Fprintln(r.DebugOut, "+ "+runner.Quote(s.AgentCommand))
+	}
+	execFn := r.Exec
+	if execFn == nil {
+		execFn = execIn
+	}
+	return runner.Handle{}, execFn(s.TaskDir, path, s.AgentCommand, env)
+}
+
+func execIn(dir, argv0 string, argv, env []string) error {
+	if err := os.Chdir(dir); err != nil {
+		return err
+	}
+	return syscall.Exec(argv0, argv, env)
+}
+
+func (r *Runner) Find(context.Context, string, string) (runner.Handle, bool, error) {
+	return runner.Handle{}, false, nil
+}
+
+func (r *Runner) Focus(context.Context, runner.Handle) error { return nil }
+
+func (r *Runner) Close(context.Context, runner.Handle) error { return nil }

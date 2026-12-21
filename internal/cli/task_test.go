@@ -52,7 +52,8 @@ func TestTaskNew(t *testing.T) {
 
 	code, out, errOut := run(t, "task", "new", "t1", "--repos", "app,2", "--issue", "abc-1", "--from", "ABC-2")
 	if code != ExitOK || !strings.Contains(out, "app: ready, new branch t1 from origin/main") || !strings.Contains(out, "lib: ready") ||
-		!strings.Contains(out, "issues added: ABC-1, ABC-2") || !strings.Contains(errOut, "behaving as --no-run") {
+		!strings.Contains(out, "issues added: ABC-1, ABC-2") ||
+		!strings.Contains(errOut, "mh: warning: tmux runner: ") || !strings.Contains(errOut, "start it later with: mh task run t1") {
 		t.Fatalf("new: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	code, out, errOut = run(t, "task", "new", "t1", "--repos", "app", "--no-run")
@@ -62,6 +63,10 @@ func TestTaskNew(t *testing.T) {
 	code, out, _ = run(t, "task", "new", "t2", "--repos", "app", "--base", "nope", "--no-run")
 	if code != ExitFailure || !strings.Contains(out, "app: FAILED: base nope not found") {
 		t.Errorf("bad base: exit %d, stdout %q", code, out)
+	}
+	code, _, errOut = run(t, "task", "new", "t2", "--repos", "app", "--base", "nope")
+	if code != ExitFailure || !strings.Contains(errOut, "not starting the coordinator; fix the failures, then run: mh task run t2") {
+		t.Errorf("failed repo with launch: exit %d, stderr %q", code, errOut)
 	}
 
 	t.Chdir(filepath.Join(tasks, "t1", "app"))

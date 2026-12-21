@@ -17,12 +17,12 @@ import (
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
-func newTaskCmd() *cobra.Command {
+func newTaskCmd(version string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "task",
 		Short: "Create and inspect tasks",
 	}
-	cmd.AddCommand(newTaskNewCmd(), newTaskListCmd(), newTaskShowCmd(), newTaskResolveCmd(),
+	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskShowCmd(), newTaskResolveCmd(),
 		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd())
 	return cmd
 }
@@ -76,7 +76,7 @@ func splitList(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
 }
 
-func newTaskNewCmd() *cobra.Command {
+func newTaskNewCmd(version string) *cobra.Command {
 	var repos, issues []string
 	var base, from string
 	var noRun bool
@@ -132,10 +132,24 @@ func newTaskNewCmd() *cobra.Command {
 			for _, r := range res.Repos {
 				printRepoResult(cmd, r)
 			}
-			if !noRun {
-				fmt.Fprintln(cmd.ErrOrStderr(), "mh: note: this mh can't launch the coordinator yet; behaving as --no-run")
+			if err := failures(res.Repos); err != nil {
+				if !noRun {
+					fmt.Fprintf(cmd.ErrOrStderr(), "mh: not starting the coordinator; fix the failures, then run: mh task run %s\n", args[0])
+				}
+				return err
 			}
-			return failures(res.Repos)
+			if noRun {
+				return nil
+			}
+			name := args[0]
+			if f, err := task.Load(res.Dir); err == nil && f.FullName != "" {
+				name = f.FullName
+			}
+			// The task exists either way, so a launch failure is only a warning (§10.1).
+			if err := startCoordinator(cmd, version, c, name, res.Dir, from); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\nmh: start it later with: mh task run %s\n", err, args[0])
+			}
+			return nil
 		},
 	}
 	f := cmd.Flags()
@@ -224,6 +238,38 @@ func failures(results []*task.RepoResult) error {
 		return fmt.Errorf("failed: %s", strings.Join(failed, ", "))
 	}
 	return nil
+}
+
+func newTaskRunCmd(version string) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:               "run [<task>]",
+		Short:             "Focus the task's coordinator window, or start the coordinator",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: completeArgs(completeTaskNames),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			c := l.Config
+			var hint string
+			if len(args) == 1 {
+				hint = args[0]
+			}
+			e, err := findTask(cmd, c, hint)
+			if err != nil {
+				return err
+			}
+			if e.Err != nil {
+				return e.Err
+			}
+			if !e.Managed() {
+				return fmt.Errorf("%s isn't managed by mh (no .mh/task.toml)", e.Dir)
+			}
+			return startCoordinator(cmd, version, c, e.FullName(), e.Dir, "")
+		},
+	}
+	return cmd
 }
 
 func newTaskListCmd() *cobra.Command {
