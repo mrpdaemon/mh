@@ -50,7 +50,9 @@ type Worktree struct {
 // FilePath returns the path of task.toml in taskDir.
 func FilePath(taskDir string) string { return filepath.Join(taskDir, MetaDir, FileName) }
 
-// IsManaged reports whether taskDir has a .mh/task.toml.
+// IsManaged reports whether taskDir has a readable-looking .mh/task.toml.
+// Entry.Managed is broader: any task folder with .mh/, even if task.toml is
+// missing or broken.
 func IsManaged(taskDir string) bool {
 	fi, err := os.Stat(FilePath(taskDir))
 	return err == nil && fi.Mode().IsRegular()

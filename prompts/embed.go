@@ -4,5 +4,5 @@ package prompts
 
 import "embed"
 
-//go:embed shared roles playbooks harness
+//go:embed shared roles playbooks harness facts
 var FS embed.FS

@@ -1,0 +1,262 @@
+package prompt
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/mrpdaemon/mh/prompts"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden files in testdata/")
+
+func sampleData(role string, withTask bool, trackerKind string) *Data {
+	d := &Data{
+		Role:     role,
+		Version:  "test",
+		Identity: Identity{"Pat", "pat", "[agent driven review on behalf of Pat - human review to follow]"},
+		Paths:    Paths{"/code", "/code/tasks"},
+		Models:   Models{"opus", "opus"},
+		Reviewer: Reviewer{"agy", "gemini-x", ReviewerCommand},
+		Tracker:  Tracker{Kind: trackerKind, IDPattern: "[A-Z][A-Z0-9]+-[0-9]+"},
+		Repos: []Repo{
+			{Name: "api", Label: "API", Path: "/code/api", Kind: "github", DefaultBranch: "main", Delivery: "pr", Scoping: true},
+			{Name: "lib", Label: "lib", Path: "/code/lib", Kind: "git", DefaultBranch: "main", Delivery: "merge", SlowInit: true, Scoping: true},
+		},
+		Resolution: Resolution{Status: "none", Cwd: "/home/pat"},
+		Harness:    "claude-code",
+	}
+	if role == RoleReviewer {
+		d.Harness = "agy"
+	}
+	if trackerKind == "linear" {
+		d.Tracker.DefaultTeam = "ABC"
+		d.Tracker.URLTemplate = "https://linear.app/ws/issue/{id}"
+	}
+	if withTask {
+		d.Resolution = Resolution{Status: "found", Cwd: "/code/tasks/fix-foo", Matches: []string{"fix-foo"}}
+		d.Task = &Task{
+			Name: "fix-foo", FullName: "fix-foo", Dir: "/code/tasks/fix-foo",
+			Issues: []string{"ABC-12"}, Source: "ABC-12", Playbook: "coordinated",
+			Worktrees: []Worktree{
+				{Dir: "api", Path: "/code/tasks/fix-foo/api", Repo: "api", Branch: "fix-foo",
+					Base: "origin/main", Delivery: "pr", DefaultBranch: "main"},
+				{Dir: "lib", Path: "/code/tasks/fix-foo/lib", Repo: "lib", Branch: "fix-foo",
+					Base: "origin/main", Delivery: "merge", DefaultBranch: "main", SlowInit: true},
+			},
+		}
+		if role == RoleBuilder {
+			d.Step = 2
+		}
+	}
+	return d
+}
+
+func render(t *testing.T, d *Data) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := Render(&b, d); err != nil {
+		t.Fatalf("render %s: %v", d.Role, err)
+	}
+	return b.String()
+}
+
+type variant struct {
+	role     string
+	withTask bool
+	tracker  string
+}
+
+func (v variant) name() string {
+	task := "notask"
+	if v.withTask {
+		task = "task"
+	}
+	return fmt.Sprintf("%s-%s-%s", v.role, task, v.tracker)
+}
+
+// Only the coordinator's sections mention the tracker.
+func variants() []variant {
+	var out []variant
+	for _, role := range Roles {
+		trackers := []string{"none"}
+		if role == RoleCoordinator {
+			trackers = []string{"none", "linear"}
+		}
+		for _, withTask := range []bool{false, true} {
+			for _, tk := range trackers {
+				out = append(out, variant{role, withTask, tk})
+			}
+		}
+	}
+	return out
+}
+
+func TestGolden(t *testing.T) {
+	for _, v := range variants() {
+		t.Run(v.name(), func(t *testing.T) {
+			out := render(t, sampleData(v.role, v.withTask, v.tracker))
+			if strings.Contains(out, "<no value>") {
+				t.Error("rendered <no value>")
+			}
+			if strings.Contains(out, "\n\n\n") {
+				t.Error("rendered blank-line runs")
+			}
+			path := filepath.Join("testdata", v.name()+".golden")
+			if *update {
+				if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("%v (run make golden)", err)
+			}
+			if out != string(want) {
+				t.Errorf("output differs from %s; run make golden and review the diff", path)
+			}
+		})
+	}
+}
+
+func TestSectionOrder(t *testing.T) {
+	d := sampleData(RoleCoordinator, true, "none")
+	got, err := Sections(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"roles/coordinator/10-locate.md", "roles/coordinator/20-resume.md", "roles/coordinator/30-sources.md",
+		"roles/coordinator/40-task-doc.md", "roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
+		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-review-loop.md",
+		"playbooks/coordinated/30-parallelism.md", "playbooks/coordinated/40-deliver.md",
+		"harness/claude-code/coordinator.md", "facts/coordinator.md.tmpl",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("sections:\n%s", strings.Join(got, "\n"))
+	}
+
+	d = sampleData(RoleReviewer, true, "none")
+	if got, _ := Sections(d); got[len(got)-2] != "roles/reviewer/40-format.md" {
+		t.Errorf("reviewer (agy) got a harness add-on: %v", got)
+	}
+
+	d = sampleData(RoleCoordinator, true, "none")
+	d.Task.Playbook = "nope"
+	if _, err := Sections(d); err == nil || !strings.Contains(err.Error(), `unknown playbook "nope"`) {
+		t.Errorf("unknown playbook: %v", err)
+	}
+	d.Role = "nope"
+	if _, err := Sections(d); err == nil {
+		t.Error("unknown role rendered")
+	}
+}
+
+func TestVariants(t *testing.T) {
+	d := sampleData(RoleCoordinator, false, "none")
+	d.Resolution = Resolution{Status: "ambiguous", Cwd: "/code/tasks", Matches: []string{"a", "b"}}
+	if out := render(t, d); !strings.Contains(out, "Candidates: `a`, `b`.") {
+		t.Error("ambiguous resolution doesn't list candidates")
+	}
+
+	d = sampleData(RoleBuilder, true, "none")
+	d.Step = 0
+	out := render(t, d)
+	if strings.Contains(out, "step-N") || strings.Contains(out, "step-0") {
+		t.Error("builder without a step renders a step notes path")
+	}
+	if !strings.Contains(out, "the notes file your brief names") {
+		t.Error("builder without a step lacks the brief-named notes file")
+	}
+	d.Step = 3
+	if out := render(t, d); !strings.Contains(out, "`/code/tasks/fix-foo/notes/step-3-impl.md`") {
+		t.Error("builder notes path isn't absolute under the task folder")
+	}
+
+	d = sampleData(RoleCoordinator, true, "none")
+	d.Identity = Identity{}
+	d.Reviewer.Model = ""
+	d.Repos = nil
+	out = render(t, d)
+	if strings.Contains(out, "**User:**") || strings.Contains(out, "with model") || !strings.Contains(out, "none registered") {
+		t.Errorf("empty identity, reviewer model or repos rendered oddly:\n%s", out[strings.Index(out, "## Facts"):])
+	}
+}
+
+func TestTrackerTextDependsOnKind(t *testing.T) {
+	none := render(t, sampleData(RoleCoordinator, true, "none"))
+	linear := render(t, sampleData(RoleCoordinator, true, "linear"))
+	if strings.Contains(none, "Linear") || strings.Contains(none, "linear") {
+		t.Error("tracker none mentions Linear")
+	}
+	if !strings.Contains(linear, "Linear") || !strings.Contains(linear, "Offer to create an issue") {
+		t.Error("tracker linear lacks Linear instructions")
+	}
+}
+
+// Design §11.1.
+func TestFileSet(t *testing.T) {
+	want := []string{
+		"facts/builder.md.tmpl", "facts/coordinator.md.tmpl", "facts/explorer.md.tmpl", "facts/reviewer.md.tmpl",
+		"harness/claude-code/builder.md", "harness/claude-code/coordinator.md", "harness/claude-code/explorer.md",
+		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-review-loop.md",
+		"playbooks/coordinated/30-parallelism.md", "playbooks/coordinated/40-deliver.md",
+		"roles/builder/10-role.md", "roles/builder/20-brief-rules.md", "roles/builder/30-handoff.md",
+		"roles/coordinator/10-locate.md", "roles/coordinator/20-resume.md", "roles/coordinator/30-sources.md",
+		"roles/coordinator/40-task-doc.md", "roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
+		"roles/explorer/10-role.md", "roles/explorer/20-report.md",
+		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
+		"shared/file-protocol.md", "shared/gates.md", "shared/principles.md",
+	}
+	_, got, err := templates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("prompt files:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Design §11.4: only harness sections may name harness tools.
+var toolNames = regexp.MustCompile(`\b(Agent tool|SendMessage|Bash|AskUserQuestion|TodoWrite|WebFetch|Grep|Glob|Claude Code|run_in_background)\b|(^|[^\w/])/(clear|compact|new-task)\b`)
+
+func TestNoToolNamesOutsideHarness(t *testing.T) {
+	for _, bad := range []string{"use the Agent tool", "suggest `/clear`", "run /new-task", "call SendMessage."} {
+		if !toolNames.MatchString(bad) {
+			t.Fatalf("toolNames misses %q", bad)
+		}
+	}
+	_, names, err := templates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		if strings.HasPrefix(n, "harness/") {
+			continue
+		}
+		b, _ := fs.ReadFile(prompts.FS, n)
+		if m := toolNames.FindString(string(b)); m != "" {
+			t.Errorf("%s names harness tool %q; move it to harness/", n, m)
+		}
+	}
+}
+
+// Design §11.4 caps the rendered coordinator prompt at about 600 lines.
+func TestCoordinatorLength(t *testing.T) {
+	d := sampleData(RoleCoordinator, true, "linear")
+	for i := range 6 {
+		name := fmt.Sprintf("repo%d", i)
+		d.Repos = append(d.Repos, Repo{Name: name, Label: name, Path: "/code/" + name, Kind: "git", DefaultBranch: "main", Delivery: "merge"})
+		d.Task.Worktrees = append(d.Task.Worktrees, Worktree{Dir: name, Repo: name, Branch: "fix-foo", Base: "origin/main", Delivery: "merge", DefaultBranch: "main"})
+	}
+	if n := strings.Count(render(t, d), "\n"); n > 600 {
+		t.Errorf("coordinator prompt renders to %d lines, want <= 600", n)
+	}
+}

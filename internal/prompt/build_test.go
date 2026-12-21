@@ -1,0 +1,91 @@
+package prompt
+
+import (
+	"bytes"
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/testutil"
+)
+
+// TestBuild goes from a fixture config and task folders through Build and
+// Render, complementing the goldens, which start from hand-built Data.
+func TestBuild(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	main := testutil.Clone(t, testutil.Origin(t))
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[tracker]\nkind = \"linear\"\n"+
+		"[repos.app]\npath = \""+main+"\"\nlabel = \"The App\"\ndelivery = \"pr\"\n")
+	managed := filepath.Join(tasks, "fix-foo")
+	writeFile(t, task.FilePath(managed), "schema = 1\nname = \"fix-foo\"\nissues = [\"ABC-12\"]\n"+
+		"[[worktrees]]\ndir = \"app\"\nrepo = \"app\"\nbranch = \"fix-foo\"\nbase = \"origin/main\"\n")
+	legacy := filepath.Join(tasks, "legacy")
+	testutil.Git(t, main, "worktree", "add", "--quiet", "-b", "legacy", filepath.Join(legacy, "app"), "origin/main")
+	elsewhere := filepath.Join(e.Root, "elsewhere", "t2")
+	writeFile(t, task.FilePath(elsewhere), "schema = 1\nname = \"t2\"\n")
+
+	l, err := config.Load(context.Background(), config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := func(r Request) (string, []string, error) {
+		t.Helper()
+		d, warnings, err := Build(context.Background(), l, r)
+		if err != nil {
+			return "", warnings, err
+		}
+		var b bytes.Buffer
+		if err := Render(&b, d); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(b.String(), "<no value>") {
+			t.Errorf("%+v rendered <no value>", r)
+		}
+		return b.String(), warnings, nil
+	}
+
+	out, warnings, err := build(Request{Role: RoleCoordinator, Version: "v", Cwd: filepath.Join(managed, "notes")})
+	if err != nil || len(warnings) > 0 {
+		t.Fatalf("cwd: %v, %v", err, warnings)
+	}
+	for _, want := range []string{
+		"This session belongs to task `fix-foo`",
+		"playbook `coordinated`. Issues: `ABC-12`.",
+		"`app/`: repo `app`, branch `fix-foo`, cut from `origin/main`; delivery `pr`, default branch `main`",
+		"`app` (The App): `" + main + "`; git, delivery `pr`, default branch `main`",
+		"**Tracker:** `linear`",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("coordinator lacks %q", want)
+		}
+	}
+
+	// An unmanaged task found from the working directory renders as no task, with a warning.
+	out, warnings, err = build(Request{Role: RoleCoordinator, Cwd: filepath.Join(legacy, "app")})
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "isn't managed by mh") ||
+		!strings.Contains(out, "mh found no task for this session (working directory") || strings.Contains(out, "Candidates") {
+		t.Errorf("unmanaged cwd: %v, %v", err, warnings)
+	}
+	if _, _, err = build(Request{Role: RoleBuilder, Task: "legacy"}); err == nil || !strings.Contains(err.Error(), "isn't managed by mh") {
+		t.Errorf("unmanaged --task: %v", err)
+	}
+
+	// An unmatched MH_TASK doesn't claim the working directory was searched.
+	out, warnings, err = build(Request{Role: RoleCoordinator, EnvTask: "nope", Cwd: filepath.Join(managed, "notes")})
+	if err != nil || len(warnings) != 1 || strings.Contains(out, "(working directory") || !strings.Contains(out, "mh found no task for this session.") {
+		t.Errorf("unmatched MH_TASK: %v, %v", err, warnings)
+	}
+
+	// A known folder works outside tasks_dir, and wins over the hints.
+	out, _, err = build(Request{Role: RoleReviewer, TaskDir: elsewhere, Task: "fix-foo"})
+	if err != nil || !strings.Contains(out, "**Task:** `t2` in `"+elsewhere+"`") {
+		t.Errorf("TaskDir: %v\n%s", err, out)
+	}
+	if _, _, err = build(Request{Role: RoleReviewer, TaskDir: e.Root}); err == nil {
+		t.Error("TaskDir accepted a folder that isn't a task")
+	}
+}

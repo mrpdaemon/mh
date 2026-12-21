@@ -59,6 +59,21 @@ mh repo init
   `MH_REPO`, `MH_MAIN_CHECKOUT`, `MH_WORKTREE`, `MH_TASK` and `MH_TASK_DIR` set,
   and their output is appended to `<task>/.mh/init-<worktree>.log`.
 
+### Prompts
+
+```sh
+mh role coordinator|reviewer|builder|explorer [--task <name|ID>] [--step N]
+```
+
+Prints the prompt for a role: its sections, the playbook (coordinator only),
+notes for the role's harness, and a facts block built from your config and the
+task. The task is `--task` (a name or issue ID) if given, else `$MH_TASK`,
+else the task folder containing the current directory. A `--task` that matches
+no task, several tasks, or a folder mh doesn't manage is an error. The same
+problems with `$MH_TASK` or the current directory print a warning, and the
+prompt prints without a task; an unmatched `$MH_TASK` doesn't fall back to the
+current directory. `--step` is for builder and explorer briefs.
+
 ## Configuration
 
 `mh` reads its config in layers, each overriding the one before:

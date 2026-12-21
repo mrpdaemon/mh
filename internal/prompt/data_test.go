@@ -1,0 +1,98 @@
+package prompt
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/testutil"
+)
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewData(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	main := testutil.Clone(t, testutil.Origin(t))
+	writeFile(t, e.ConfigFile, `[paths]
+tasks_dir = "`+tasks+`"
+[identity]
+display_name = "Pat"
+[models]
+reviewer = "gemini-x"
+[roles.builder]
+model = "claude-sonnet-9"
+[repos.app]
+path = "`+main+`"
+slow_init = true
+[repos.gh]
+path = "`+filepath.Join(e.Root, "missing")+`"
+kind = "github"
+`)
+	taskDir := filepath.Join(tasks, "fix-foo")
+	writeFile(t, task.FilePath(taskDir), `schema = 1
+name = "fix-foo"
+issues = ["ABC-12"]
+source = "see ABC-12"
+[[worktrees]]
+dir = "app"
+repo = "app"
+branch = "fix-foo"
+base = "origin/main"
+[[worktrees]]
+dir = "gone"
+repo = "gone"
+branch = "fix-foo"
+base = "origin/main"
+`)
+	l, err := config.Load(context.Background(), config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := task.Resolve(context.Background(), l.Config, "fix-foo", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d := NewData(context.Background(), l, Input{Role: RoleBuilder, Version: "v1", Step: 2, Cwd: "/x", Resolution: res})
+	if d.Harness != "claude-code" || d.Models.Builder != "sonnet" || d.Models.Explorer != "opus" ||
+		d.Reviewer != (Reviewer{"agy", "gemini-x", ReviewerCommand}) || d.Identity.DisplayName != "Pat" || d.Step != 2 {
+		t.Errorf("data %+v", d)
+	}
+	if d.Resolution.Status != "found" || d.Resolution.Cwd != "/x" || len(d.Resolution.Matches) != 1 {
+		t.Errorf("resolution %+v", d.Resolution)
+	}
+	wantRepos := []Repo{
+		{Name: "app", Label: "app", Path: main, Kind: "git", DefaultBranch: "main", Delivery: "merge", SlowInit: true, Scoping: true},
+		{Name: "gh", Label: "gh", Path: filepath.Join(e.Root, "missing"), Kind: "github", Delivery: "pr", Scoping: true},
+	}
+	if len(d.Repos) != 2 || d.Repos[0] != wantRepos[0] || d.Repos[1] != wantRepos[1] {
+		t.Errorf("repos %+v", d.Repos)
+	}
+	tk := d.Task
+	if tk == nil || tk.Dir != taskDir || tk.Playbook != DefaultPlaybook || tk.Source != "see ABC-12" || len(tk.Worktrees) != 2 {
+		t.Fatalf("task %+v", tk)
+	}
+	if w := tk.Worktrees[0]; w != (Worktree{Dir: "app", Path: filepath.Join(taskDir, "app"), Repo: "app", Branch: "fix-foo",
+		Base: "origin/main", Delivery: "merge", DefaultBranch: "main", SlowInit: true}) {
+		t.Errorf("worktree %+v", w)
+	}
+	if w := tk.Worktrees[1]; w.Delivery != "" || w.DefaultBranch != "" {
+		t.Errorf("unregistered repo's worktree %+v", w)
+	}
+
+	if d := NewData(context.Background(), l, Input{Role: RoleReviewer}); d.Harness != "agy" || d.Task != nil || d.Resolution.Status != "none" {
+		t.Errorf("reviewer without a lookup: %+v", d)
+	}
+}

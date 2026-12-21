@@ -1,0 +1,19 @@
+## Facts
+
+From mh {{.Version}}.
+
+{{with .Task -}}
+- **Task:** `{{.FullName}}` in `{{.Dir}}`.
+- **Worktrees** in the task folder:
+{{- range .Worktrees}}
+  - `{{.Dir}}/`: repo `{{.Repo}}`, branch `{{.Branch}}`, default branch `{{or .DefaultBranch "unknown"}}`
+{{- else}} none.
+{{- end}}
+{{- else -}}
+- **Task:** none found; the brief says where to look.
+{{- end}}
+- **Main checkouts** (read-only reference):
+{{- range .Repos}}
+  - `{{.Name}}`: `{{.Path}}`
+{{- else}} none registered.
+{{- end}}

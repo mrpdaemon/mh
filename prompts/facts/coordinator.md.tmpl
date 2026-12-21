@@ -1,0 +1,28 @@
+## Facts
+
+From mh {{.Version}} and the user's mh config. The sections above refer to these.
+
+{{with .Task -}}
+- **Task:** `{{.FullName}}` in `{{.Dir}}`, playbook `{{.Playbook}}`.
+{{- with .Issues}} Issues: {{range $i, $id := .}}{{if $i}}, {{end}}`{{$id}}`{{end}}.{{end}}
+{{- with .Source}} Recorded source: `{{.}}`.{{end}}
+- **Worktrees** in the task folder:
+{{- range .Worktrees}}
+  - `{{.Dir}}/`: repo `{{.Repo}}`, branch `{{.Branch}}`, cut from `{{.Base}}`; delivery `{{or .Delivery "unknown"}}`, default branch `{{or .DefaultBranch "unknown"}}`{{if .SlowInit}}; slow-init{{end}}
+{{- else}} none yet.
+{{- end}}
+{{- else -}}
+- **Task:** none found.
+{{- end}}
+- **Main checkouts** (reference only):
+{{- range .Repos}}
+  - `{{.Name}}`{{if ne .Label .Name}} ({{.Label}}){{end}}: `{{.Path}}`; {{.Kind}}, delivery `{{.Delivery}}`, default branch `{{or .DefaultBranch "unknown"}}`{{if .SlowInit}}; slow-init{{end}}
+{{- else}} none registered.
+{{- end}}
+- **Reviews:** `{{.Reviewer.Command}}` runs the `{{.Reviewer.Harness}}` harness{{with .Reviewer.Model}} with model `{{.}}`{{end}}.
+- **Subagent models:** `{{.Models.Builder}}` for builders, `{{.Models.Explorer}}` for explorers.
+- **Tracker:** {{if eq .Tracker.Kind "none"}}none.{{else}}`{{.Tracker.Kind}}`{{with .Tracker.DefaultTeam}}, default team `{{.}}`{{end}}; issue IDs match `{{.Tracker.IDPattern}}`{{with .Tracker.URLTemplate}}; issue URLs look like `{{.}}`{{end}}.{{end}}
+{{- with .Identity}}{{if or .DisplayName .GithubOwner .ReviewMarker}}
+- **User:**{{with .DisplayName}} {{.}}.{{end}}{{with .GithubOwner}} GitHub owner `{{.}}`.{{end}}{{with .ReviewMarker}} Review marker, which starts any review comment you post on the user's behalf: `{{.}}`.{{end}}
+{{- end}}{{end}}
+- **Folders:** code `{{.Paths.CodeDir}}`, tasks `{{.Paths.TasksDir}}`.

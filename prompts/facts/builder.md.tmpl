@@ -1,0 +1,16 @@
+## Facts
+
+From mh {{.Version}}.
+
+{{with .Task -}}
+- **Task:** `{{.FullName}}` in `{{.Dir}}`.
+- **Worktrees** in the task folder:
+{{- range .Worktrees}}
+  - `{{.Dir}}/`: repo `{{.Repo}}`, branch `{{.Branch}}`, default branch `{{or .DefaultBranch "unknown"}}`{{if .SlowInit}}; slow-init{{end}}
+{{- else}} none.
+{{- end}}
+{{- else -}}
+- **Task:** none found; the brief says where to work.
+{{- end}}
+- **Main checkouts** (never edit):
+{{- range $i, $r := .Repos}}{{if $i}},{{end}} `{{$r.Path}}`{{else}} none registered{{end}}.
