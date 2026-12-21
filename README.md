@@ -33,6 +33,32 @@ mh config show [--json]     # effective config, with where each value came from
 Every command accepts `--set key=value` (repeatable) to override a config key
 for that run.
 
+### Repos
+
+```sh
+mh repo add <path|url> [--name N] [--kind git|github] [--delivery merge|pr]
+                       [--label L] [--default-branch B]
+mh repo list [--json]
+mh repo rm <name>
+mh repo sync [name...]
+mh repo init
+```
+
+- `repo add` registers a main checkout by appending a `[repos.<name>]` block to
+  `config.d/repos.toml`. Given a URL, it first clones into `{code_dir}/<name>`.
+  The name defaults to the folder or URL basename, `kind` is detected from
+  the origin URL (`github` for github.com), and the default branch is detected
+  from `origin/HEAD` each time it's needed unless `--default-branch` is given.
+- `repo rm` removes the block again and never touches the checkout.
+- `repo sync` updates each repo's default branch: `git pull --ff-only` when it's
+  checked out, `git fetch origin <b>:<b>` otherwise. It reports every failure
+  and exits 1 if there were any.
+- `repo init`, run inside a task worktree, re-runs the repo's init steps:
+  the `init` commands (each with `sh -c`), or else an executable
+  `{hooks_dir}/init-<name>` hook. They run from the worktree's top level with
+  `MH_REPO`, `MH_MAIN_CHECKOUT`, `MH_WORKTREE`, `MH_TASK` and `MH_TASK_DIR` set,
+  and their output is appended to `<task>/.mh/init-<worktree>.log`.
+
 ## Configuration
 
 `mh` reads its config in layers, each overriding the one before:

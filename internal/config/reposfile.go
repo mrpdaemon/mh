@@ -22,11 +22,8 @@ type RepoEntry struct {
 // AddRepo appends a [repos.<name>] block to ReposFile, leaving the rest of the
 // file untouched (design §5.3). It refuses names that are already configured.
 func (l *Loaded) AddRepo(e RepoEntry) error {
-	if _, ok := l.Config.Repos[e.Name]; ok {
-		return fmt.Errorf("repo %q already exists (defined in %s)", e.Name, strings.Join(l.repoSources[e.Name], ", "))
-	}
-	if !repoName.MatchString(e.Name) {
-		return fmt.Errorf("invalid repo name %q; use letters, digits, '.', '_' and '-'", e.Name)
+	if err := l.CheckNewRepoName(e.Name); err != nil {
+		return err
 	}
 	text, err := readOptional(l.ReposFile)
 	if err != nil {
@@ -50,6 +47,17 @@ func (l *Loaded) AddRepo(e RepoEntry) error {
 		}
 	}
 	return writeChecked(l.ReposFile, b.String(), e.Name, true)
+}
+
+// CheckNewRepoName checks that name is valid and not configured yet.
+func (l *Loaded) CheckNewRepoName(name string) error {
+	if _, ok := l.Config.Repos[name]; ok {
+		return fmt.Errorf("repo %q already exists (defined in %s)", name, strings.Join(l.repoSources[name], ", "))
+	}
+	if !repoName.MatchString(name) {
+		return fmt.Errorf("invalid repo name %q; use letters, digits, '.', '_' and '-'", name)
+	}
+	return nil
 }
 
 // RemoveRepo deletes the [repos.<name>] block, and any [repos.<name>.…]

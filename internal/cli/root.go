@@ -55,7 +55,7 @@ func newRoot(version string, stdout, stderr io.Writer) *cobra.Command {
 		return &UsageError{Err: err}
 	})
 	root.PersistentFlags().StringArray("set", nil, "override a config key, as key=value (repeatable)")
-	root.AddCommand(newVersionCmd(version), newConfigCmd())
+	root.AddCommand(newVersionCmd(version), newConfigCmd(), newRepoCmd())
 	// Add cobra's built-in commands now so enforceUsageErrors covers them too.
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()
