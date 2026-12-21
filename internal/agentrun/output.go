@@ -5,11 +5,15 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/mrpdaemon/mh/internal/events"
 )
 
 var (
 	summaryLine = regexp.MustCompile(`^## Summary\s*$`)
+	countsLine  = regexp.MustCompile(`(?m)^- Findings: (\d+) high, (\d+) medium, (\d+) low\s*$`)
 	// CSI and OSC sequences, then any other two-byte escape.
 	ansi = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]`)
 )
@@ -46,6 +50,23 @@ func Summary(findings string) string {
 		}
 	}
 	return strings.TrimRight(strings.Join(lines[:end], "\n"), "\n \t\r") + "\n"
+}
+
+// findingCounts parses the counts line of a findings summary, or returns nil
+// when there is none.
+func findingCounts(summary string) *events.Findings {
+	m := countsLine.FindStringSubmatch(summary)
+	if m == nil {
+		return nil
+	}
+	var n [3]int
+	for i := range n {
+		var err error
+		if n[i], err = strconv.Atoi(m[i+1]); err != nil {
+			return nil
+		}
+	}
+	return &events.Findings{High: n[0], Medium: n[1], Low: n[2]}
 }
 
 // logTail returns the last n lines of the log at path, with ANSI codes stripped.

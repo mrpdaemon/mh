@@ -2,10 +2,12 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -13,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/task"
 )
@@ -23,7 +26,7 @@ func newTaskCmd(version string) *cobra.Command {
 		Short: "Create, inspect and tear down tasks",
 	}
 	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskShowCmd(), newTaskResolveCmd(),
-		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd())
+		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd())
 	return cmd
 }
 
@@ -128,6 +131,9 @@ func newTaskNewCmd(version string) *cobra.Command {
 			fmt.Fprintf(out, "\ntask %s: %s (%s)\n", args[0], res.Dir, state)
 			if len(res.Added) > 0 {
 				fmt.Fprintf(out, "  issues added: %s\n", strings.Join(res.Added, ", "))
+			}
+			for _, w := range res.Warnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}
 			for _, r := range res.Repos {
 				printRepoResult(cmd, r)
@@ -546,9 +552,12 @@ func newTaskAddIssueCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			added, err := task.AddIssues(e, norm)
+			added, warnings, err := task.AddIssues(e, norm)
 			if err != nil {
 				return err
+			}
+			for _, w := range warnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}
 			out := cmd.OutOrStdout()
 			if asJSON {
@@ -561,7 +570,10 @@ func newTaskAddIssueCmd() *cobra.Command {
 				if added == nil {
 					added = []string{}
 				}
-				return writeJSON(out, map[string]any{"task": e.FullName(), "added": added, "already_recorded": skipped})
+				if warnings == nil {
+					warnings = []string{}
+				}
+				return writeJSON(out, map[string]any{"task": e.FullName(), "added": added, "already_recorded": skipped, "warnings": warnings})
 			}
 			for _, id := range norm {
 				if slices.Contains(added, id) {
@@ -651,4 +663,84 @@ func newTaskAddWorktreeCmd() *cobra.Command {
 	f.StringVar(&o.Branch, "branch", "", "branch name (default: <task branch>-<name>)")
 	f.BoolVar(&asJSON, "json", false, "print JSON")
 	return cmd
+}
+
+func newTaskEventsCmd() *cobra.Command {
+	var since int64
+	var types []string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "events [<task>]",
+		Short: "Print a task's event log",
+		Long: "Print a task's event log (.mh/events.jsonl), oldest first.\n\n" +
+			"--since <seq> prints only the events after that seq, and --type keeps only the given\n" +
+			"types (repeatable). --json prints JSON Lines: each event exactly as stored, one per line.",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: completeArgs(completeTaskNames),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if since < 0 {
+				return Usagef("--since must be 0 or more")
+			}
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			e, err := findTask(cmd, l.Config, firstArg(args))
+			if err != nil {
+				return err
+			}
+			if !e.Managed() {
+				return fmt.Errorf("%s isn't managed by mh (no %s/), so it has no event log", e.Dir, task.MetaDir)
+			}
+			res, err := events.Read(e.Dir, since)
+			if err != nil {
+				return err
+			}
+			if res.Malformed > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: skipped %d malformed line(s) in %s\n",
+					res.Malformed, filepath.Join(e.Dir, task.MetaDir, events.FileName))
+			}
+			evs := res.Events
+			if len(types) > 0 {
+				evs = slices.DeleteFunc(evs, func(ev events.Event) bool { return !slices.Contains(types, ev.Type) })
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				enc := json.NewEncoder(out)
+				enc.SetEscapeHTML(false)
+				for _, ev := range evs {
+					if err := enc.Encode(ev); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			if len(evs) == 0 {
+				fmt.Fprintln(out, "no events")
+				return nil
+			}
+			for _, ev := range evs {
+				printEvent(out, ev)
+			}
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.Int64Var(&since, "since", 0, "print only the events with a seq above this")
+	f.StringArrayVar(&types, "type", nil, "print only events of this type (repeatable)")
+	f.BoolVar(&asJSON, "json", false, "print JSON Lines, one event per line")
+	return cmd
+}
+
+func printEvent(out io.Writer, ev events.Event) {
+	var data bytes.Buffer
+	if err := json.Compact(&data, ev.Data); err != nil {
+		data.Reset()
+		data.Write(ev.Data)
+	}
+	fmt.Fprintf(out, "%d  %s  %s  %s", ev.Seq, ev.TS.Local().Format("2006-01-02 15:04:05"), ev.Type, data.String())
+	if ev.Session != "" {
+		fmt.Fprintf(out, "  session=%s", ev.Session)
+	}
+	fmt.Fprintln(out)
 }

@@ -29,6 +29,41 @@ func branchExists(t *testing.T, repo, branch string) bool {
 	return cmd.Run() == nil
 }
 
+// loggedEvent is an event as stored in .mh/events.jsonl.
+type loggedEvent struct {
+	Seq  int64
+	Type string
+	Task string
+	Data json.RawMessage
+}
+
+// readEvents reads taskDir's event log directly, checking that every line
+// parses and that seqs run from 1 without gaps.
+func readEvents(t *testing.T, taskDir string) []loggedEvent {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(taskDir, ".mh", "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evs []loggedEvent
+	for i, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		var ev loggedEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil || ev.Seq != int64(i+1) {
+			t.Fatalf("line %d of %s's log: %v: %s", i+1, taskDir, err, line)
+		}
+		evs = append(evs, ev)
+	}
+	return evs
+}
+
+func eventTypes(evs []loggedEvent) []string {
+	var types []string
+	for _, ev := range evs {
+		types = append(types, ev.Type)
+	}
+	return types
+}
+
 // TestLifecycle drives the §14 flow: register repos, create tasks, review,
 // land by squash, archive, and refuse then force-delete unpushed work.
 func TestLifecycle(t *testing.T) {
@@ -71,6 +106,15 @@ func TestLifecycle(t *testing.T) {
 	}
 	if wt.Dir != "app-x" || wt.Branch != "t1-x" || wt.Outcome != "ready" || !exists(filepath.Join(t1, "app-x", ".git")) {
 		t.Errorf("add-worktree: %+v", wt)
+	}
+	var issues struct {
+		Added, Warnings []string
+	}
+	if err := json.Unmarshal([]byte(mustMH(t, t1, "task", "add-issue", "ABC-13", "abc-12", "--json").stdout), &issues); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(issues.Added, []string{"ABC-13"}) || issues.Warnings == nil || len(issues.Warnings) > 0 {
+		t.Errorf("add-issue: %+v", issues)
 	}
 	mustMH(t, e.Root, "task", "new", "t2", "--repos", "app,lib", "--no-run")
 
@@ -160,6 +204,21 @@ func TestLifecycle(t *testing.T) {
 		if !exists(p) {
 			t.Errorf("%s is missing", p)
 		}
+	}
+	evs := readEvents(t, archived)
+	if got, want := eventTypes(evs), []string{"task.created", "worktree.added", "worktree.added", "worktree.added",
+		"issues.added", "run.started", "run.finished", "archived"}; !slices.Equal(got, want) {
+		t.Errorf("t1's events: %v, want %v", got, want)
+	}
+	for _, ev := range evs {
+		if ev.Task != "t1" {
+			t.Errorf("event %d is for task %q", ev.Seq, ev.Task)
+		}
+	}
+	if !strings.Contains(string(evs[0].Data), `"issues":["ABC-12"]`) || !strings.Contains(string(evs[3].Data), `"dir":"app-x"`) ||
+		!strings.Contains(string(evs[4].Data), `"ids":["ABC-13"]`) || !strings.Contains(string(evs[6].Data), `"findings":{`) ||
+		!strings.Contains(string(evs[7].Data), `"original_path":"`+t1+`"`) {
+		t.Errorf("t1's events: %+v", evs)
 	}
 	if exists(t1) || exists(filepath.Join(archived, "app")) || exists(filepath.Join(archived, "app-x")) || exists(filepath.Join(archived, "lib")) {
 		t.Errorf("t1's worktrees weren't removed")

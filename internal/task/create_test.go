@@ -319,18 +319,22 @@ func TestAddIssuesConcurrently(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := AddIssues(e, []string{fmt.Sprintf("ABC-1%02d", i)}); err != nil {
+			if _, _, err := AddIssues(e, []string{fmt.Sprintf("ABC-1%02d", i)}); err != nil {
 				t.Error(err)
 			}
 		}()
 	}
 	wg.Wait()
-	added, err := AddIssues(e, []string{"ABC-1", "ABC-2"})
+	added, _, err := AddIssues(e, []string{"ABC-1", "ABC-2"})
 	if err != nil || !slices.Equal(added, []string{"ABC-2"}) {
 		t.Errorf("added %v, %v", added, err)
 	}
 	if tf, _ := Load(e.Dir); len(tf.Issues) != 22 {
 		t.Errorf("issues %v", tf.Issues)
+	}
+	// task.created, then one issues.added per call that added something.
+	if evs := logged(t, e.Dir); len(evs) != 22 || evs[21].Seq != 22 {
+		t.Errorf("%d events", len(evs))
 	}
 }
 

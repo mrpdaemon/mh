@@ -110,6 +110,7 @@ mh task add-issue [<task>] <ID>... [--json]
 mh task list [--json]
 mh task show [<task>] [--json]
 mh task resolve [hint] [--json]
+mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
 mh task archive [--force] <task>
 mh task delete [--force] <task>
 ```
@@ -153,7 +154,8 @@ and `-`, starting with a letter or digit.
   `slow_init` repos, and fails if the folder exists as anything but that same
   worktree.
 - `task add-issue` records issue IDs. If the first argument is an issue ID, all
-  arguments are IDs; otherwise the first one names the task.
+  arguments are IDs; otherwise the first one names the task. Its `--json`
+  output has `task`, `added`, `already_recorded` and `warnings`.
 - `task list` shows every active task, including v2-style folders without
   `.mh/` (as `unmanaged`), with each worktree's branch, uncommitted changes, and
   commits ahead and behind `origin/<default>` (from local refs; nothing is
@@ -161,6 +163,11 @@ and `-`, starting with a letter or digit.
 - `task resolve` finds a task by name, issue ID, or the current directory, and
   prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
   directory point at different tasks). It exits 0 only for `found`.
+- `task events` prints the task's event log, oldest first: one line per event
+  with its seq, local time, type and data. `--since <seq>` prints only the
+  events after that seq, and `--type` (repeatable) keeps only those types.
+  `--json` prints JSON Lines, each event exactly as stored. It's refused for a
+  task without `.mh/`.
 - `task archive` and `task delete` tear a task down: they remove its worktrees
   (recorded ones and any other linked worktree in the folder) and their
   branches, then archive moves the folder to `{tasks_dir}/.archived-tasks/<name>`
@@ -186,6 +193,12 @@ and `-`, starting with a letter or digit.
 Where `<task>` is optional, it defaults to the task containing the current
 directory. A given `<task>` may be a name or an issue ID, and wins over the
 current directory.
+
+Each managed task has an append-only event log, `<task>/.mh/events.jsonl`: mh
+adds a line, numbered by a per-task `seq`, whenever it does something to the
+task. Read it with `mh task events`; agents use `--since <seq>` to see only
+what's new. [docs/events.md](docs/events.md) describes the format and every
+event type.
 
 ### Prompts
 
@@ -398,7 +411,7 @@ built-in agy argv won't reach it.
 | Config | `~/.config/mh/` (`config.toml`, `config.d/`, `hooks/`), or next to `$MH_CONFIG` |
 | Generated Claude Code plugin | `~/.local/share/mh/claude-code/plugin/` |
 | Tasks | `{tasks_dir}/<name>/`, archived under `{tasks_dir}/.archived-tasks/` |
-| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `runner.toml`, `runs/`, init logs, `archive.toml` |
+| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, init logs, `archive.toml` |
 
 `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` move the first two, on macOS as well.
 

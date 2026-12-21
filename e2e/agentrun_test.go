@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -96,6 +97,15 @@ func TestAgentRunSIGTERM(t *testing.T) {
 	}
 	if b, err := os.ReadFile(out); err != nil || string(b) != "old findings\n" {
 		t.Errorf("--out is %q, %v", b, err)
+	}
+	// The run's own PID is in run.started, and a cancelled run still logs run.failed.
+	evs := readEvents(t, taskDir)
+	if got := eventTypes(evs); !slices.Equal(got, []string{"task.created", "worktree.added", "run.started", "run.failed"}) {
+		t.Fatalf("events %v", got)
+	}
+	if want := `"pid":` + strconv.Itoa(cmd.Process.Pid) + `}`; !strings.HasSuffix(string(evs[2].Data), want) ||
+		!strings.Contains(string(evs[3].Data), `"reason":"cancelled"`) {
+		t.Errorf("events %+v", evs[2:])
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for alive(pid) {

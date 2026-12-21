@@ -75,8 +75,8 @@ func TestTaskNew(t *testing.T) {
 		t.Errorf("add-issue from cwd: exit %d, %q", code, out)
 	}
 	code, out, _ = run(t, "task", "add-issue", "t2", "ABC-4", "--json")
-	var added struct{ Added []string }
-	if code != ExitOK || json.Unmarshal([]byte(out), &added) != nil || len(added.Added) != 1 {
+	var added struct{ Added, Warnings []string }
+	if code != ExitOK || json.Unmarshal([]byte(out), &added) != nil || len(added.Added) != 1 || added.Warnings == nil || len(added.Warnings) > 0 {
 		t.Errorf("add-issue t2: exit %d, %q", code, out)
 	}
 	if code, _, _ := run(t, "task", "add-issue", "t2"); code != ExitUsage {

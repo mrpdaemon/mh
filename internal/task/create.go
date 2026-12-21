@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
 )
 
 // NewOptions are the inputs of `mh task new` (design §9.4). The caller
@@ -24,10 +25,11 @@ type NewOptions struct {
 
 // NewResult is the outcome of task new.
 type NewResult struct {
-	Dir     string
-	Created bool     // task.toml didn't exist before
-	Added   []string // issue IDs added to task.toml
-	Repos   []*RepoResult
+	Dir      string
+	Created  bool     // task.toml didn't exist before
+	Added    []string // issue IDs added to task.toml
+	Repos    []*RepoResult
+	Warnings []string
 }
 
 // Failed reports whether any repo failed.
@@ -56,16 +58,25 @@ func New(ctx context.Context, c *config.Config, o NewOptions) (*NewResult, error
 	if id, ok := IssueFromSource(c, o.From); ok {
 		issues = append(issues, id)
 	}
+	var saved File
 	err = loadOrCreate(dir, o.Name, func(f *File, created bool) error {
 		res.Created = created
 		res.Added = addIssues(f, issues)
 		if f.Source == "" {
 			f.Source = o.From
 		}
+		saved = *f
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	switch {
+	case res.Created:
+		logWarning(&res.Warnings, dir, saved.FullName, events.TaskCreated,
+			events.TaskCreatedData{Source: saved.Source, Issues: saved.Issues, Playbook: saved.Playbook})
+	case len(res.Added) > 0:
+		logWarning(&res.Warnings, dir, saved.FullName, events.IssuesAdded, events.IssuesAddedData{IDs: res.Added})
 	}
 	seen := map[string]bool{}
 	for _, r := range o.Repos {
@@ -124,17 +135,21 @@ func AddWorktree(ctx context.Context, c *config.Config, e *Entry, o WorktreeOpti
 }
 
 // AddIssues records issue IDs, already normalized, in a managed task and
-// returns the ones that weren't there yet.
-func AddIssues(e *Entry, ids []string) ([]string, error) {
+// returns the ones that weren't there yet, plus warnings about logging them.
+func AddIssues(e *Entry, ids []string) (added, warnings []string, err error) {
 	if err := requireManaged(e); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var added []string
-	err := Update(e.Dir, func(f *File) error {
+	var name string
+	err = Update(e.Dir, func(f *File) error {
 		added = addIssues(f, ids)
+		name = f.FullName
 		return nil
 	})
-	return added, err
+	if err == nil && len(added) > 0 {
+		logWarning(&warnings, e.Dir, name, events.IssuesAdded, events.IssuesAddedData{IDs: added})
+	}
+	return added, warnings, err
 }
 
 func requireManaged(e *Entry) error {

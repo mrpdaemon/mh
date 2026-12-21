@@ -15,6 +15,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/repo"
@@ -409,6 +410,10 @@ func finishArchive(e *Entry, wts []*tearWorktree, dest string, stamp time.Time, 
 		return
 	}
 	res.ArchivedTo = dest
+	// An unmanaged folder has no log; archive.toml below creates its .mh/.
+	if fi, err := os.Stat(filepath.Join(dest, MetaDir)); err == nil && fi.IsDir() {
+		logWarning(&res.Warnings, dest, e.FullName(), events.Archived, events.ArchivedData{OriginalPath: e.Dir, Dest: dest})
+	}
 
 	af := ArchiveFile{OriginalPath: e.Dir, Archived: stamp}
 	if root, err := ClaudeProjectsDir(); err != nil {

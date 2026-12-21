@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/initrun"
 )
@@ -146,6 +147,12 @@ func setup(ctx context.Context, c *config.Config, taskDir string, s worktreeSpec
 		return fail("created %s but couldn't record it: %v", res.Path, err)
 	}
 	res.Outcome = Ready
+	outcome := events.OutcomeReady
+	if res.Reused {
+		outcome = events.OutcomeReused
+	}
+	logWarning(&res.Warnings, taskDir, f.FullName, events.WorktreeAdded, events.WorktreeAddedData{
+		Dir: res.Dir, Repo: s.repo, Branch: res.Branch, Base: res.Base, BaseSHA: baseSHA, Outcome: outcome})
 	runInit(ctx, c, taskDir, f.FullName, res, stdio)
 	return res
 }
@@ -206,6 +213,8 @@ func adopt(ctx context.Context, c *config.Config, taskDir string, f *File, res *
 		return res
 	}
 	res.Outcome = Adopted
+	logWarning(&res.Warnings, taskDir, f.FullName, events.WorktreeAdded, events.WorktreeAddedData{
+		Dir: res.Dir, Repo: res.Repo, Branch: branch, Outcome: events.OutcomeAdopted})
 	return res
 }
 

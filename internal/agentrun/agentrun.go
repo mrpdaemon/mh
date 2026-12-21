@@ -6,6 +6,7 @@ package agentrun
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +18,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/harness/headless"
 	"github.com/mrpdaemon/mh/internal/prompt"
@@ -93,6 +95,7 @@ type run struct {
 	model, effort         string
 	timeout               time.Duration
 	paths                 Paths
+	taskName              string // the event log envelope's task
 	session               string // the session to resume
 	briefText, promptText string
 }
@@ -121,6 +124,8 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 	rec := &Record{Role: req.Role, Harness: r.harnessName, Model: r.model, Effort: r.effort,
 		Resume: req.Resume, Brief: r.brief, Out: r.out, Started: time.Now().UTC()}
 	before, outBefore := snapshot(ctx, r.taskDir), fileState(r.out)
+	r.logEvent(o, events.RunStarted, events.RunStartedData{Role: req.Role, Harness: r.harnessName, Model: r.model,
+		Brief: r.brief, Out: r.out, Resume: req.Resume, PID: os.Getpid()})
 	res, runErr := r.invoke(ctx)
 	// A cancelled run still gets its second snapshot.
 	if changed := before.changed(snapshot(context.WithoutCancel(ctx), r.taskDir)); len(changed) > 0 {
@@ -161,14 +166,29 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 			o.Summary = Summary(findings)
 		}
 	}
-	if o.Failure != "" {
+	if o.Failure == "" {
+		d := events.RunFinishedData{Out: r.out, Session: o.Session, DurationS: int64(rec.Finished.Sub(rec.Started) / time.Second),
+			Findings: findingCounts(o.Summary)}
+		if rec.Usage != "" && json.Valid([]byte(rec.Usage)) {
+			d.Usage = json.RawMessage(rec.Usage)
+		}
+		r.logEvent(o, events.RunFinished, d)
+	} else {
 		o.LogTail = logTail(r.paths.Log, 15)
+		r.logEvent(o, events.RunFailed, events.RunFailedData{Out: r.out, Reason: events.Truncate(o.Failure, 1024), Session: o.Session})
 	}
 	rec.Session, rec.Failure, rec.Warnings = o.Session, o.Failure, o.Warnings
 	if err := writeRecord(r.paths.Record, rec); err != nil {
 		o.Warnings = append(o.Warnings, "couldn't save the run record: "+err.Error())
 	}
 	return o, nil
+}
+
+// logEvent appends to the task's event log; a failure is only a warning.
+func (r *run) logEvent(o *Outcome, typ string, data any) {
+	if err := task.LogEvent(r.taskDir, r.taskName, typ, data); err != nil {
+		o.Warnings = append(o.Warnings, err.Error())
+	}
 }
 
 // saveSession records the session of a run whose harness started. A fresh
@@ -216,6 +236,9 @@ func validate(c *config.Config, req Request) (*run, error) {
 		return nil, fmt.Errorf("--out %s exists and isn't a regular file", req.Out)
 	}
 	r.paths = StatePaths(r.taskDir, r.out)
+	if f, err := task.Load(r.taskDir); err == nil {
+		r.taskName = f.FullName
+	}
 
 	r.brief = abs(req.Cwd, req.Brief)
 	if fi, err := os.Stat(r.brief); err != nil || !fi.Mode().IsRegular() {
