@@ -130,6 +130,37 @@ problems with `$MH_TASK` or the current directory print a warning, and the
 prompt prints without a task; an unmatched `$MH_TASK` doesn't fall back to the
 current directory. `--step` is for builder and explorer briefs.
 
+### Headless agents
+
+```sh
+mh agent run <role> --brief <file> --out <file> [--resume]
+```
+
+Runs a role through its headless harness (in practice the reviewer, with
+`roles.reviewer.harness`) and saves what it found. `--out` must be in the
+`notes/` folder of a task made with `mh task new`, and the harness runs from
+that task folder. A fresh run sends the role's prompt and then the brief.
+`--resume` continues the session saved by the last run for the same `--out`,
+sending the brief as a follow-up round.
+
+- mh records every worktree's HEAD and status before and after the run, and
+  warns `HEAD or status changed during the run in: <dirs>` if any changed. It
+  also warns if `--out` itself changed during the run.
+- After `roles.<role>.timeout`, or on Ctrl-C, the harness's process group gets
+  SIGTERM, then SIGKILL 10 seconds later.
+- **Success:** the response from its last `## Summary` line on replaces
+  `--out` (the whole response, with a warning, if there's no such line). mh
+  prints `findings: <path>`, `session: <id>`, any warnings, and the
+  `## Summary` section.
+- **Failure** (the harness didn't start, a non-zero exit, a status outside the
+  adapter's `success` values, an empty or unparseable response, a timeout or an
+  interrupt): `--out` is left alone, and mh prints `REVIEW FAILED: <reason>`,
+  the log path and the log's last 15 lines to stderr, and exits 1.
+- State lives in `<task>/.mh/runs/<out-name>.*`: `.session`, the harness's
+  stdout (`.json`) and stderr (`.log`), the prompt sent (`.prompt.md`), and a
+  record of the run (`.toml`). A fresh run that started but reported no
+  session discards the saved one, so it leaves nothing to `--resume`.
+
 ## Configuration
 
 `mh` reads its config in layers, each overriding the one before:

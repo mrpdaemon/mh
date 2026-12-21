@@ -1,0 +1,344 @@
+// Package agentrun is `mh agent run` (design §13.3): it runs a role through
+// its headless harness against a brief, and turns the response into a
+// findings file next to the brief in the task's notes/ folder.
+package agentrun
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/fsx"
+	"github.com/mrpdaemon/mh/internal/harness/headless"
+	"github.com/mrpdaemon/mh/internal/prompt"
+	"github.com/mrpdaemon/mh/internal/task"
+)
+
+// NotesDir is the task subfolder findings files must live in.
+const NotesDir = "notes"
+
+// Request is one `mh agent run`. Brief and Out are resolved against Cwd.
+type Request struct {
+	Role, Brief, Out string
+	Resume           bool
+	Cwd, Version     string
+
+	// For tests: the {mh} binary, extra harness environment, and the
+	// SIGTERM-to-SIGKILL grace period. Zero values use the engine's defaults.
+	MH        string
+	Env       []string
+	KillGrace time.Duration
+}
+
+// Outcome is what a run that started produced. Failure is "" on success.
+type Outcome struct {
+	Out      string // absolute findings path
+	Session  string
+	Warnings []string
+	Summary  string // the findings' ## Summary section, on success
+	Failure  string
+	Log      string   // the harness's stderr log
+	LogTail  []string // its last lines, ANSI codes stripped, on failure
+}
+
+// Paths are a run's state files in <task>/.mh/runs/, keyed by the findings file name.
+type Paths struct{ Session, JSON, Log, Prompt, Record string }
+
+// StatePaths returns the state files for findings file out of the task in taskDir.
+func StatePaths(taskDir, out string) Paths {
+	base := filepath.Join(taskDir, task.MetaDir, "runs", filepath.Base(out))
+	return Paths{
+		Session: base + ".session",
+		JSON:    base + ".json",
+		Log:     base + ".log",
+		Prompt:  base + ".prompt.md",
+		Record:  base + ".toml",
+	}
+}
+
+// Record is the run record in <out-basename>.toml.
+type Record struct {
+	Role     string    `toml:"role"`
+	Harness  string    `toml:"harness"`
+	Model    string    `toml:"model"`
+	Effort   string    `toml:"effort"`
+	Resume   bool      `toml:"resume"`
+	Brief    string    `toml:"brief"`
+	Out      string    `toml:"out"`
+	Session  string    `toml:"session"`
+	Started  time.Time `toml:"started"`
+	Finished time.Time `toml:"finished"`
+	Duration string    `toml:"duration"`
+	ExitCode int       `toml:"exit_code"`
+	Failure  string    `toml:"failure,omitempty"`
+	Warnings []string  `toml:"warnings,omitempty"`
+	Usage    string    `toml:"usage,omitempty"` // raw JSON as the harness reported it
+}
+
+// run is a validated request.
+type run struct {
+	req                   Request
+	brief, out, taskDir   string
+	harnessName           string
+	adapter               *config.Headless
+	model, effort         string
+	timeout               time.Duration
+	paths                 Paths
+	session               string // the session to resume
+	briefText, promptText string
+}
+
+// Run validates the request, runs the harness and writes the findings. It
+// returns an error when the run couldn't start: bad arguments, config or
+// state. A run that started returns an Outcome, failed or not.
+func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
+	r, err := validate(l.Config, req)
+	if err != nil {
+		return nil, err
+	}
+	o := &Outcome{Out: r.out, Log: r.paths.Log}
+	if err := r.buildPrompt(ctx, l, o); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(r.paths.Session), 0o755); err != nil {
+		return nil, err
+	}
+	if r.adapter.PromptVia != headless.ViaFile {
+		if err := fsx.WriteFileAtomic(r.paths.Prompt, []byte(r.promptText), 0o600); err != nil {
+			return nil, err
+		}
+	}
+
+	rec := &Record{Role: req.Role, Harness: r.harnessName, Model: r.model, Effort: r.effort,
+		Resume: req.Resume, Brief: r.brief, Out: r.out, Started: time.Now().UTC()}
+	before, outBefore := snapshot(ctx, r.taskDir), fileState(r.out)
+	res, runErr := r.invoke(ctx)
+	// A cancelled run still gets its second snapshot.
+	if changed := before.changed(snapshot(context.WithoutCancel(ctx), r.taskDir)); len(changed) > 0 {
+		o.Warnings = append(o.Warnings, "HEAD or status changed during the run in: "+strings.Join(changed, ", "))
+	}
+	if fileState(r.out) != outBefore {
+		o.Warnings = append(o.Warnings, r.out+" was modified during the run")
+	}
+	rec.Finished = time.Now().UTC()
+	rec.Duration = rec.Finished.Sub(rec.Started).Round(time.Second).String()
+
+	switch {
+	case runErr != nil:
+		o.Failure = runErr.Error()
+		rec.ExitCode = -1
+	default:
+		rec.ExitCode = res.ExitCode
+		if res.WriteErr != nil {
+			o.Warnings = append(o.Warnings, "couldn't save the harness output in "+filepath.Dir(r.paths.Log)+": "+res.WriteErr.Error())
+		}
+		if res.Output != nil {
+			rec.Usage = string(res.Output.Usage)
+			o.Session = res.Output.Session
+		}
+		if err := r.saveSession(o.Session); err != nil {
+			o.Warnings = append(o.Warnings, "couldn't save the session: "+err.Error())
+		}
+		o.Failure = res.Failure()
+	}
+	if o.Failure == "" {
+		findings, ok := Findings(res.Output.Response)
+		if !ok {
+			o.Warnings = append(o.Warnings, "the response has no \"## Summary\" line; saved the whole response")
+		}
+		if err := fsx.WriteFileAtomic(r.out, []byte(findings), 0o644); err != nil {
+			o.Failure = "writing the findings: " + err.Error()
+		} else {
+			o.Summary = Summary(findings)
+		}
+	}
+	if o.Failure != "" {
+		o.LogTail = logTail(r.paths.Log, 15)
+	}
+	rec.Session, rec.Failure, rec.Warnings = o.Session, o.Failure, o.Warnings
+	if err := writeRecord(r.paths.Record, rec); err != nil {
+		o.Warnings = append(o.Warnings, "couldn't save the run record: "+err.Error())
+	}
+	return o, nil
+}
+
+// saveSession records the session of a run whose harness started. A fresh
+// run without one drops the old session, so --resume never continues an
+// older conversation; a run that never started leaves it alone.
+func (r *run) saveSession(session string) error {
+	if session != "" {
+		return fsx.WriteFileAtomic(r.paths.Session, []byte(session+"\n"), 0o644)
+	}
+	if r.req.Resume {
+		return nil
+	}
+	if err := os.Remove(r.paths.Session); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func validate(c *config.Config, req Request) (*run, error) {
+	r := &run{req: req}
+	var err error
+	if r.harnessName, r.adapter, err = roleHarness(c, req.Role); err != nil {
+		return nil, err
+	}
+	role := roleConfig(c, req.Role)
+	r.model, r.effort = c.ResolveModel(role.Model), role.Effort
+	// Load validates the reviewer's timeout as positive; an empty one would mean none.
+	if role.Timeout != "" {
+		if r.timeout, err = time.ParseDuration(role.Timeout); err != nil {
+			return nil, fmt.Errorf("roles.%s.timeout: %w", req.Role, err)
+		}
+	}
+
+	r.out = abs(req.Cwd, req.Out)
+	notes := filepath.Dir(r.out)
+	r.taskDir = filepath.Dir(notes)
+	if filepath.Base(notes) != NotesDir || !task.IsManaged(r.taskDir) {
+		return nil, fmt.Errorf("--out %s must be in the %s/ folder of a task made with mh task new (one with %s)",
+			req.Out, NotesDir, filepath.Join(task.MetaDir, task.FileName))
+	}
+	if fi, err := os.Stat(notes); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("--out %s: %s is not a folder", req.Out, notes)
+	}
+	if fi, err := os.Stat(r.out); err == nil && !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("--out %s exists and isn't a regular file", req.Out)
+	}
+	r.paths = StatePaths(r.taskDir, r.out)
+
+	r.brief = abs(req.Cwd, req.Brief)
+	if fi, err := os.Stat(r.brief); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("--brief %s: no such file", req.Brief)
+	}
+	b, err := os.ReadFile(r.brief)
+	if err != nil {
+		return nil, err
+	}
+	r.briefText = string(b)
+
+	if req.Resume {
+		if !usesSession(r.adapter) {
+			return nil, fmt.Errorf("--resume: harness %q never passes {session}, so it can't resume a run", r.harnessName)
+		}
+		s, err := os.ReadFile(r.paths.Session)
+		if err == nil {
+			r.session = strings.TrimSpace(string(s))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if r.session == "" {
+			return nil, fmt.Errorf("--resume: no saved session for %s (the earlier run may have failed); run again without --resume", filepath.Base(r.out))
+		}
+	}
+	return r, nil
+}
+
+// roleHarness returns the headless adapter a role runs with.
+func roleHarness(c *config.Config, role string) (string, *config.Headless, error) {
+	switch role {
+	case prompt.RoleBuilder, prompt.RoleExplorer:
+		return "", nil, fmt.Errorf("the %s runs as a subagent of the coordinator's harness, not through mh agent run", role)
+	case prompt.RoleCoordinator, prompt.RoleReviewer:
+	default:
+		return "", nil, fmt.Errorf("unknown role %q", role)
+	}
+	name := roleConfig(c, role).Harness
+	h := c.Harnesses[name]
+	if h == nil || h.Kind != config.KindHeadless || h.Headless == nil {
+		return "", nil, fmt.Errorf("the %s's harness %q isn't headless, so mh agent run can't run it (roles.%s.harness)", role, name, role)
+	}
+	return name, h.Headless, nil
+}
+
+// usesSession reports whether the adapter's argv passes {session}, directly or through a group.
+func usesSession(h *config.Headless) bool {
+	for _, a := range h.Argv {
+		args := []string{a}
+		if name, ok := strings.CutPrefix(a, "@"); ok {
+			args = h.Groups[name]
+		}
+		for _, g := range args {
+			if strings.Contains(g, "{session}") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func roleConfig(c *config.Config, role string) config.Role {
+	if role == prompt.RoleCoordinator {
+		return c.Roles.Coordinator
+	}
+	return c.Roles.Reviewer
+}
+
+func abs(cwd, p string) string {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(cwd, p)
+}
+
+func (r *run) buildPrompt(ctx context.Context, l *config.Loaded, o *Outcome) error {
+	var b strings.Builder
+	if r.req.Resume {
+		fmt.Fprintf(&b, "## Follow-up review round\n\n%s\n\nReply with the complete current findings; they replace `%s`.\n",
+			strings.TrimSpace(r.briefText), r.out)
+		r.promptText = b.String()
+		return nil
+	}
+	d, warnings, err := prompt.Build(ctx, l, prompt.Request{
+		Role: r.req.Role, Version: r.req.Version, TaskDir: r.taskDir, Cwd: r.req.Cwd,
+	})
+	if err != nil {
+		return err
+	}
+	o.Warnings = append(o.Warnings, warnings...)
+	if err := prompt.Render(&b, d); err != nil {
+		return err
+	}
+	fmt.Fprintf(&b, "\n\n## Brief\n\n- Task folder: %s\n- Findings file, which mh writes from your final response: %s\n\n%s\n",
+		r.taskDir, r.out, strings.TrimSpace(r.briefText))
+	r.promptText = b.String()
+	return nil
+}
+
+func (r *run) invoke(ctx context.Context) (*headless.Result, error) {
+	stdout, err := os.Create(r.paths.JSON)
+	if err != nil {
+		return nil, err
+	}
+	defer stdout.Close()
+	stderr, err := os.Create(r.paths.Log)
+	if err != nil {
+		return nil, err
+	}
+	defer stderr.Close()
+	return headless.Run(ctx, r.adapter, headless.Invocation{
+		Prompt: r.promptText, Model: r.model, Effort: r.effort, Session: r.session,
+		PromptFile: r.paths.Prompt, MH: r.req.MH, Dir: r.taskDir, Env: r.req.Env,
+		Timeout: r.timeout, KillGrace: r.req.KillGrace, Stdout: stdout, Stderr: stderr,
+	})
+}
+
+func writeRecord(path string, rec *Record) error {
+	var buf bytes.Buffer
+	enc := toml.NewEncoder(&buf)
+	enc.Indent = ""
+	if err := enc.Encode(rec); err != nil {
+		return err
+	}
+	return fsx.WriteFileAtomic(path, buf.Bytes(), 0o644)
+}
