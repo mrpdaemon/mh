@@ -59,6 +59,62 @@ mh repo init
   `MH_REPO`, `MH_MAIN_CHECKOUT`, `MH_WORKTREE`, `MH_TASK` and `MH_TASK_DIR` set,
   and their output is appended to `<task>/.mh/init-<worktree>.log`.
 
+### Tasks
+
+```sh
+mh task new <name> [--repos a,b] [--issue ID]... [--base <ref>] [--from <source>] [--no-run]
+mh task add-repo <task> <repo>
+mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
+mh task add-issue [<task>] <ID>... [--json]
+mh task list [--json]
+mh task show [<task>] [--json]
+mh task resolve [hint] [--json]
+```
+
+A task is the folder `{tasks_dir}/<name>`, holding one git worktree per repo and
+mh's own state in `.mh/task.toml`. Names use lowercase letters, digits, `.`, `_`
+and `-`, starting with a letter or digit.
+
+- `task new` creates the task, or adds to it when run again. Repos come from
+  `--repos` (names or menu numbers) or, when stdin is a terminal, a menu. For
+  each repo it fetches the default branch, then adds the worktree `<task>/<repo>`
+  on a branch rendered from the repo's `branch_template` or
+  `branch.standalone_template`, starting from `--base` or `origin/<default>`.
+  Then it records the worktree and runs the repo's init steps. It prints what was
+  ready, reused, adopted, skipped or failed, and exits 1 if anything failed.
+  - A branch that already exists, and that no other task records, is reused.
+    A branch another task records, or one that would clash with an existing
+    branch as a ref directory (`<b>/…`, or a prefix of `<b>`), is refused.
+  - An existing `<task>/<repo>` is skipped. If it's a worktree of that repo that
+    task.toml doesn't record yet (such as a v2-style task folder), it's
+    adopted: recorded with its current branch, without running init. A
+    recorded worktree whose folder was deleted is created again.
+  - `--issue` IDs must match `tracker.id_pattern`; they're stored uppercase.
+    `--from` is recorded as the task's source the first time. If the whole
+    `--from` is one issue ID, or a `tracker.url_template` URL (optionally
+    followed by a title slug, query or fragment), that ID is recorded as well.
+  - Launching the coordinator isn't available yet, so `task new` always behaves
+    as with `--no-run`.
+- `task add-repo` does the same for one more repo of an existing task.
+- `task add-worktree` adds the parallel worktree `<repo>-<x>` on branch
+  `<task branch>-<x>`, starting from the task's branch for that repo (else
+  `origin/<default>`), with the same checks and init. It's refused for
+  `slow_init` repos, and fails if the folder exists as anything but that same
+  worktree.
+- `task add-issue` records issue IDs. If the first argument is an issue ID, all
+  arguments are IDs; otherwise the first one names the task.
+- `task list` shows every active task, including v2-style folders without
+  `.mh/` (as `unmanaged`), with each worktree's branch, uncommitted changes, and
+  commits ahead and behind `origin/<default>` (from local refs; nothing is
+  fetched). `task show` prints one task in full.
+- `task resolve` finds a task by name, issue ID, or the current directory, and
+  prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
+  directory point at different tasks). It exits 0 only for `found`.
+
+Where `<task>` is optional, it defaults to the task containing the current
+directory. A given `<task>` may be a name or an issue ID, and wins over the
+current directory.
+
 ### Prompts
 
 ```sh

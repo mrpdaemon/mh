@@ -59,5 +59,6 @@ func newRoleCmd(version string) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&taskHint, "task", "", "task name or issue ID (default: $MH_TASK, else the task containing the current directory)")
 	cmd.Flags().IntVar(&step, "step", 0, "design step number, for builder and explorer briefs")
+	_ = cmd.RegisterFlagCompletionFunc("task", completeTaskNames)
 	return cmd
 }

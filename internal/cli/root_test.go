@@ -6,10 +6,11 @@ import (
 	"testing"
 )
 
+// run runs mh with stdin that isn't a terminal.
 func run(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errb bytes.Buffer
-	code = Execute("1.2.3-test", args, &out, &errb)
+	code = execute("1.2.3-test", args, strings.NewReader(""), &out, &errb)
 	return code, out.String(), errb.String()
 }
 

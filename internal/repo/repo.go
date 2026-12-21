@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
@@ -332,4 +333,38 @@ func Sync(ctx context.Context, c *config.Config, names []string) ([]SyncResult, 
 		results = append(results, res)
 	}
 	return results, nil
+}
+
+// Menu lists the repos as `mh task new`'s menu shows them, numbered from 1 in
+// the order Select uses.
+func Menu(c *config.Config) []string {
+	var lines []string
+	for i, name := range sortedNames(c) {
+		r := c.Repos[name]
+		lines = append(lines, fmt.Sprintf("%d) %s (%s)", i+1, r.Label, r.Path))
+	}
+	return lines
+}
+
+// Select turns repo names or 1-based menu numbers into repo names, in the
+// order given and without duplicates. An unknown name or number is an error.
+func Select(c *config.Config, items []string) ([]string, error) {
+	names := sortedNames(c)
+	var out []string
+	for _, it := range items {
+		name := it
+		if n, err := strconv.Atoi(it); err == nil && c.Repos[it] == nil {
+			if n < 1 || n > len(names) {
+				return nil, fmt.Errorf("no repo number %d; there are %d", n, len(names))
+			}
+			name = names[n-1]
+		}
+		if c.Repos[name] == nil {
+			return nil, fmt.Errorf("no repo named %q", name)
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
 }

@@ -1,0 +1,608 @@
+package cli
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/repo"
+	"github.com/mrpdaemon/mh/internal/task"
+)
+
+func newTaskCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "task",
+		Short: "Create and inspect tasks",
+	}
+	cmd.AddCommand(newTaskNewCmd(), newTaskListCmd(), newTaskShowCmd(), newTaskResolveCmd(),
+		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd())
+	return cmd
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// taskNames lists the active tasks' names for completion.
+func taskNames(cmd *cobra.Command) []string {
+	l, _ := loadConfig(cmd)
+	if l == nil {
+		return nil
+	}
+	entries, _ := task.List(l.Config.Paths.TasksDir)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.FullName())
+	}
+	return names
+}
+
+func completeTaskNames(cmd *cobra.Command, _ []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
+	return taskNames(cmd), cobra.ShellCompDirectiveNoFileComp
+}
+
+// completeArgs completes position i of args with fns[i].
+func completeArgs(fns ...cobra.CompletionFunc) cobra.CompletionFunc {
+	return func(cmd *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
+		if len(args) >= len(fns) {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return fns[len(args)](cmd, args, toComplete)
+	}
+}
+
+// findTask looks up a command's <task> argument, or the task containing the
+// working directory when it's empty.
+func findTask(cmd *cobra.Command, c *config.Config, hint string) (*task.Entry, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	return task.Find(cmd.Context(), c, hint, cwd)
+}
+
+// splitList splits comma- or space-separated input.
+func splitList(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+}
+
+func newTaskNewCmd() *cobra.Command {
+	var repos, issues []string
+	var base, from string
+	var noRun bool
+	cmd := &cobra.Command{
+		Use:   "new <name>",
+		Short: "Create a task folder with a worktree per repo, or add to an existing one",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := task.ValidateName(args[0]); err != nil {
+				return &UsageError{Err: err}
+			}
+			if cmd.Flags().Changed("base") && base == "" {
+				return Usagef("--base needs a ref")
+			}
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			c := l.Config
+			ids, err := task.NormalizeIssues(c, issues)
+			if err != nil {
+				return &UsageError{Err: err}
+			}
+			var items []string
+			for _, r := range repos {
+				items = append(items, splitList(r)...)
+			}
+			if len(items) == 0 {
+				if items, err = repoMenu(cmd, c); err != nil {
+					return err
+				}
+			}
+			names, err := repo.Select(c, items)
+			if err != nil {
+				return fmt.Errorf("%w (nothing was changed)", err)
+			}
+			res, err := task.New(cmd.Context(), c, task.NewOptions{
+				Name: args[0], Repos: names, Issues: ids, Base: base, From: from,
+				Stdio: task.Stdio{In: cmd.InOrStdin(), Out: cmd.OutOrStdout()},
+			})
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			state := "existing task"
+			if res.Created {
+				state = "created"
+			}
+			fmt.Fprintf(out, "\ntask %s: %s (%s)\n", args[0], res.Dir, state)
+			if len(res.Added) > 0 {
+				fmt.Fprintf(out, "  issues added: %s\n", strings.Join(res.Added, ", "))
+			}
+			for _, r := range res.Repos {
+				printRepoResult(cmd, r)
+			}
+			if !noRun {
+				fmt.Fprintln(cmd.ErrOrStderr(), "mh: note: this mh can't launch the coordinator yet; behaving as --no-run")
+			}
+			return failures(res.Repos)
+		},
+	}
+	f := cmd.Flags()
+	f.StringSliceVar(&repos, "repos", nil, "repos to add, as names or menu numbers (comma-separated; default: ask)")
+	f.StringArrayVar(&issues, "issue", nil, "issue ID the task addresses (repeatable)")
+	f.StringVar(&base, "base", "", "ref to branch from in every repo (default: origin/<default branch>)")
+	f.StringVar(&from, "from", "", "where the work comes from: an issue ID or URL, or free text")
+	f.BoolVar(&noRun, "no-run", false, "don't launch the coordinator")
+	_ = cmd.RegisterFlagCompletionFunc("repos", completeRepoList)
+	return cmd
+}
+
+// completeRepoList completes the last name of a comma-separated --repos value.
+func completeRepoList(cmd *cobra.Command, _ []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
+	i := strings.LastIndex(toComplete, ",")
+	prefix := toComplete[:i+1]
+	chosen := strings.Split(toComplete[:max(i, 0)], ",")
+	names, dir := completeRepoNames(true)(cmd, chosen, "")
+	for j := range names {
+		names[j] = prefix + names[j]
+	}
+	return names, dir | cobra.ShellCompDirectiveNoSpace
+}
+
+// repoMenu asks which repos to use when stdin is a terminal.
+func repoMenu(cmd *cobra.Command, c *config.Config) ([]string, error) {
+	if !isTerminal(cmd.InOrStdin()) {
+		return nil, Usagef("--repos is required when stdin is not a terminal")
+	}
+	menu := repo.Menu(c)
+	if len(menu) == 0 {
+		return nil, fmt.Errorf("no repos registered; add one with mh repo add <path|url>")
+	}
+	w := cmd.ErrOrStderr()
+	for _, line := range menu {
+		fmt.Fprintln(w, line)
+	}
+	fmt.Fprint(w, "Repos (numbers or names, comma-separated): ")
+	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if err != nil && line == "" {
+		return nil, Usagef("no repos chosen")
+	}
+	items := splitList(line)
+	if len(items) == 0 {
+		return nil, Usagef("no repos chosen")
+	}
+	return items, nil
+}
+
+func printRepoResult(cmd *cobra.Command, r *task.RepoResult) {
+	out := cmd.OutOrStdout()
+	for _, w := range r.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s: %s\n", r.Dir, w)
+	}
+	switch r.Outcome {
+	case task.Ready:
+		how := "new branch " + r.Branch + " from " + r.Base
+		if r.Reused {
+			how = "reused existing branch " + r.Branch
+		}
+		fmt.Fprintf(out, "  %s: ready, %s\n", r.Dir, how)
+	case task.Adopted:
+		fmt.Fprintf(out, "  %s: adopted existing worktree on branch %s\n", r.Dir, r.Branch)
+	case task.Skipped:
+		fmt.Fprintf(out, "  %s: skipped: %s\n", r.Dir, r.Reason)
+	case task.Failed:
+		fmt.Fprintf(out, "  %s: FAILED: %s\n", r.Dir, r.Reason)
+	}
+	if r.InitError != "" {
+		fmt.Fprintf(out, "  %s (init): FAILED: %s\n    re-run with: %s\n", r.Repo, r.InitError, r.InitHint)
+	}
+}
+
+// failures returns an error naming the failed repos, or nil.
+func failures(results []*task.RepoResult) error {
+	var failed []string
+	for _, r := range results {
+		if r.Outcome == task.Failed {
+			failed = append(failed, r.Dir)
+		}
+		if r.InitError != "" {
+			failed = append(failed, r.Repo+" (init)")
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("failed: %s", strings.Join(failed, ", "))
+	}
+	return nil
+}
+
+func newTaskListCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List active tasks with their worktrees' git state",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			infos, err := task.ListInfo(cmd.Context(), l.Config)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				return writeJSON(out, infos)
+			}
+			if len(infos) == 0 {
+				fmt.Fprintf(out, "no tasks in %s\n", l.Config.Paths.TasksDir)
+				return nil
+			}
+			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "TASK\tWORKTREE\tBRANCH\tSTATE")
+			for _, in := range infos {
+				name := in.Name
+				switch {
+				case in.Error != "":
+					name += " (broken)"
+					fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", in.Error)
+				case !in.Managed:
+					name += " (unmanaged)"
+				}
+				if len(in.Worktrees) == 0 {
+					fmt.Fprintf(tw, "%s\t-\t-\t-\n", name)
+				}
+				for _, w := range in.Worktrees {
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", name, w.Dir, orDash(w.Branch), worktreeState(w))
+				}
+			}
+			return tw.Flush()
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	return cmd
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// worktreeState summarizes a worktree's live state in one line.
+func worktreeState(w task.WorktreeInfo) string {
+	if !w.Exists {
+		return "missing"
+	}
+	var parts []string
+	if w.Branch != "" && w.CurrentBranch != w.Branch {
+		parts = append(parts, "on "+orDash(w.CurrentBranch))
+	}
+	if w.Dirty {
+		parts = append(parts, "uncommitted changes")
+	} else {
+		parts = append(parts, "clean")
+	}
+	if w.Upstream != "" && w.Error == "" {
+		parts = append(parts, fmt.Sprintf("+%d -%d vs %s", w.Ahead, w.Behind, w.Upstream))
+	}
+	if w.Error != "" {
+		parts = append(parts, "error: "+w.Error)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func newTaskShowCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:               "show [<task>]",
+		Short:             "Show a task and its worktrees' git state (default: the task containing the current directory)",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: completeArgs(completeTaskNames),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			e, err := findTask(cmd, l.Config, firstArg(args))
+			if err != nil {
+				return err
+			}
+			in := task.Describe(cmd.Context(), l.Config, e)
+			out := cmd.OutOrStdout()
+			if asJSON {
+				if err := writeJSON(out, in); err != nil {
+					return err
+				}
+				if in.Error != "" {
+					return &ExitError{Code: ExitFailure}
+				}
+				return nil
+			}
+			printTask(out, in)
+			if in.Error != "" {
+				return fmt.Errorf("%s", in.Error)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	return cmd
+}
+
+func firstArg(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return args[0]
+}
+
+func printTask(out io.Writer, in *task.Info) {
+	tw := tabwriter.NewWriter(out, 0, 0, 1, ' ', 0)
+	fmt.Fprintf(tw, "task:\t%s\n", in.Name)
+	fmt.Fprintf(tw, "folder:\t%s\n", in.Dir)
+	if !in.Managed {
+		fmt.Fprintf(tw, "managed:\tno (v2-style folder without %s/)\n", task.MetaDir)
+	}
+	if in.Created != nil {
+		fmt.Fprintf(tw, "created:\t%s\n", in.Created.Format("2006-01-02 15:04:05 MST"))
+	}
+	if in.Playbook != "" {
+		fmt.Fprintf(tw, "playbook:\t%s\n", in.Playbook)
+	}
+	if len(in.Issues) > 0 {
+		fmt.Fprintf(tw, "issues:\t%s\n", strings.Join(in.Issues, ", "))
+	}
+	if in.Source != "" {
+		fmt.Fprintf(tw, "source:\t%s\n", in.Source)
+	}
+	_ = tw.Flush()
+	if len(in.Worktrees) == 0 {
+		fmt.Fprintln(out, "worktrees: none")
+		return
+	}
+	fmt.Fprintln(out, "worktrees:")
+	for _, w := range in.Worktrees {
+		fmt.Fprintf(out, "  %s (repo %s)\n", w.Dir, orDash(w.Repo))
+		tw := tabwriter.NewWriter(out, 0, 0, 1, ' ', 0)
+		fmt.Fprintf(tw, "    path:\t%s\n", w.Path)
+		fmt.Fprintf(tw, "    branch:\t%s\n", orDash(w.Branch))
+		if w.Base != "" {
+			fmt.Fprintf(tw, "    base:\t%s (%s)\n", w.Base, shortSHA(w.BaseSHA))
+		}
+		if !w.Recorded {
+			fmt.Fprintf(tw, "    recorded:\tno\n")
+		}
+		fmt.Fprintf(tw, "    state:\t%s\n", worktreeState(w))
+		_ = tw.Flush()
+	}
+}
+
+func shortSHA(s string) string {
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
+}
+
+func newTaskResolveCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "resolve [hint]",
+		Short: "Find the task a name, issue ID or the current directory points to",
+		Long: "Find the task a name, issue ID or the current directory points to.\n\n" +
+			"Prints the status (found, none, ambiguous or conflict) and the matching tasks.\n" +
+			"Exits 0 when exactly one task is found, else 1.",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: completeArgs(completeTaskNames),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			cwd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			res, err := task.Resolve(cmd.Context(), l.Config, firstArg(args), cwd)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				if err := writeJSON(out, res); err != nil {
+					return err
+				}
+			} else {
+				fmt.Fprintln(out, res.Status)
+				if res.CwdTask != "" {
+					fmt.Fprintf(out, "current directory: %s\n", res.CwdTask)
+				}
+				for _, m := range res.Matches {
+					fmt.Fprintf(out, "%s\t%s\n", m.Name, m.Dir)
+				}
+			}
+			if res.Status != task.Found {
+				return &ExitError{Code: ExitFailure}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	return cmd
+}
+
+func newTaskAddRepoCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:               "add-repo <task> <repo>",
+		Short:             "Add a repo's worktree to a task",
+		Args:              cobra.ExactArgs(2),
+		ValidArgsFunction: completeArgs(completeTaskNames, completeRepoNames(true)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			e, err := findTask(cmd, l.Config, args[0])
+			if err != nil {
+				return err
+			}
+			r, err := task.AddRepo(cmd.Context(), l.Config, e, args[1], task.Stdio{In: cmd.InOrStdin(), Out: cmd.OutOrStdout()})
+			if err != nil {
+				return err
+			}
+			printRepoResult(cmd, r)
+			return failures([]*task.RepoResult{r})
+		},
+	}
+}
+
+func newTaskAddIssueCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "add-issue [<task>] <ID>...",
+		Short: "Record issue IDs the task addresses",
+		Long: "Record issue IDs the task addresses.\n\n" +
+			"If the first argument is an issue ID, all arguments are IDs and the task is the one\n" +
+			"containing the current directory. Otherwise the first argument names the task.",
+		Args:              cobra.MinimumNArgs(1),
+		ValidArgsFunction: completeArgs(completeTaskNames),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			c := l.Config
+			hint, ids := "", args
+			if !task.IsIssueID(c, args[0]) {
+				hint, ids = args[0], args[1:]
+			}
+			if len(ids) == 0 {
+				return Usagef("no issue IDs given")
+			}
+			norm, err := task.NormalizeIssues(c, ids)
+			if err != nil {
+				return &UsageError{Err: err}
+			}
+			e, err := findTask(cmd, c, hint)
+			if err != nil {
+				return err
+			}
+			added, err := task.AddIssues(e, norm)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				skipped := []string{}
+				for _, id := range norm {
+					if !slices.Contains(added, id) {
+						skipped = append(skipped, id)
+					}
+				}
+				if added == nil {
+					added = []string{}
+				}
+				return writeJSON(out, map[string]any{"task": e.FullName(), "added": added, "already_recorded": skipped})
+			}
+			for _, id := range norm {
+				if slices.Contains(added, id) {
+					fmt.Fprintf(out, "%s: added to %s\n", id, e.FullName())
+				} else {
+					fmt.Fprintf(out, "%s: already recorded\n", id)
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	return cmd
+}
+
+func newTaskAddWorktreeCmd() *cobra.Command {
+	var o task.WorktreeOptions
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "add-worktree [<task>] <repo> --name <x>",
+		Short: "Add a parallel worktree <repo>-<x> to a task",
+		Long: "Add a parallel worktree <repo>-<x> to a task, on branch <task branch>-<x> unless\n" +
+			"--branch is given. It branches from the task's branch for the repo unless --base is\n" +
+			"given, else from origin/<default branch>. <task> defaults to the task containing the\n" +
+			"current directory. Refused for slow_init repos.",
+		Args: cobra.RangeArgs(1, 2),
+		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
+			switch len(args) {
+			case 0:
+				repos, _ := completeRepoNames(true)(cmd, args, toComplete)
+				return append(taskNames(cmd), repos...), cobra.ShellCompDirectiveNoFileComp
+			case 1:
+				return completeRepoNames(true)(cmd, args, toComplete)
+			}
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if o.Name == "" {
+				return Usagef("--name is required")
+			}
+			if err := task.ValidateName(o.Name); err != nil {
+				return &UsageError{Err: err}
+			}
+			for _, fl := range []string{"base", "branch"} {
+				if v, _ := cmd.Flags().GetString(fl); cmd.Flags().Changed(fl) && v == "" {
+					return Usagef("--%s must not be empty", fl)
+				}
+			}
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			hint := ""
+			o.Repo = args[len(args)-1]
+			if len(args) == 2 {
+				hint = args[0]
+			}
+			e, err := findTask(cmd, l.Config, hint)
+			if err != nil {
+				return err
+			}
+			// With --json, init output goes to stderr so stdout stays JSON.
+			stdio := task.Stdio{In: cmd.InOrStdin(), Out: cmd.OutOrStdout()}
+			if asJSON {
+				stdio.Out = cmd.ErrOrStderr()
+			}
+			r, err := task.AddWorktree(cmd.Context(), l.Config, e, o, stdio)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				if err := writeJSON(cmd.OutOrStdout(), r); err != nil {
+					return err
+				}
+				if r.Failed() {
+					return &ExitError{Code: ExitFailure}
+				}
+				return nil
+			}
+			printRepoResult(cmd, r)
+			return failures([]*task.RepoResult{r})
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&o.Name, "name", "", "suffix for the folder and branch, e.g. step-2")
+	f.StringVar(&o.Base, "base", "", "ref to branch from (default: the task's branch for the repo)")
+	f.StringVar(&o.Branch, "branch", "", "branch name (default: <task branch>-<name>)")
+	f.BoolVar(&asJSON, "json", false, "print JSON")
+	return cmd
+}
