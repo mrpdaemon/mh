@@ -6,12 +6,21 @@ repo it touches, and plain files (`task.md`, `design.md`, `progress.md`,
 design, gets your approval, then drives builder subagents and an independent
 reviewer until the work is delivered.
 
-**Status:** early development (milestone M0). Nothing here is usable yet. The
-design is in [`docs/design/m0.md`](docs/design/m0.md).
+**Status:** milestone M0, the smallest `mh` that can build the rest of `mh`.
+Expect rough edges and breaking changes. The design is in
+[`docs/design/m0.md`](docs/design/m0.md).
+
+## Requirements
+
+- git 2.38 or later
+- tmux 3.0 or later, for the default runner
+- [Claude Code](https://docs.claude.com/en/docs/claude-code), which runs the
+  coordinator and its subagents
+- a headless agent CLI for reviews: `agy` by default (`roles.reviewer.harness`)
 
 ## Building
 
-Requires GNU make, git, and Go 1.27 or later.
+Building needs GNU make and Go 1.27 or later.
 
 ```sh
 make build        # produces bin/mh
@@ -23,6 +32,32 @@ If `go` isn't on your `PATH`, the Makefile runs Go inside a
 [Toolbx](https://containertoolbx.org/) container, named by `GO_TOOLBOX`
 (default `go-dev`).
 
+## Getting started
+
+```sh
+make install                          # mh into ~/.local/bin; make sure it's on PATH
+mh repo add ~/Code/myapp              # or a clone URL
+mh task new fix-login --repos myapp --from ABC-12
+```
+
+`task new` creates `{tasks_dir}/fix-login` with a worktree of `myapp` on branch
+`fix-login`, then opens a tmux window with a shell and a Claude Code
+coordinator. The coordinator reads the source, writes `task.md` and
+`design.md`, and waits for you to approve the design. It then has builder
+subagents implement it step by step and runs the reviewer
+(`mh agent run reviewer`) on each step. For `merge` repos it lands the work on
+the default branch once you approve the landing; for `pr` repos it opens pull
+requests (untested until a later milestone). `mh task run fix-login` reopens
+a task's coordinator, which picks up from its files. When it's done:
+
+```sh
+mh task archive fix-login
+```
+
+`mh task archive` checks that nothing would be lost (uncommitted changes,
+unlanded commits), removes the worktrees and branches, and keeps the task's
+files under `{tasks_dir}/.archived-tasks/`.
+
 ## Usage
 
 ```sh
@@ -31,7 +66,12 @@ mh config show [--json]     # effective config, with where each value came from
 ```
 
 Every command accepts `--set key=value` (repeatable) to override a config key
-for that run.
+for that run. `MH_DEBUG=1` echoes every git, tmux and agent command mh runs to
+stderr.
+
+Shell completion, including task and repo names, comes from
+`mh completion bash|zsh|fish`; for example
+`source <(mh completion bash)` in `~/.bashrc`.
 
 ### Repos
 
@@ -302,6 +342,49 @@ session = "mh"
 [harnesses.claude-code]
 launch_args = []                     # extra claude arguments
 ```
+
+### Headless harnesses
+
+A role with a headless harness (the reviewer) runs through a declarative
+adapter. `agy` and `fake` are built in; you can override their keys or add
+your own:
+
+```toml
+[harnesses.myagent]
+kind = "headless"
+
+[harnesses.myagent.headless]
+argv          = ["myagent", "--json", "@model", "@resume", "-p", "{prompt}"]
+prompt_via    = "arg"                # arg | stdin | file
+max_arg_bytes = 100000               # arg mode refuses larger prompts
+
+[harnesses.myagent.headless.groups]  # "@name" expands only when all its placeholders are set
+model  = ["--model", "{model}"]
+resume = ["--resume", "{session}"]
+
+[harnesses.myagent.headless.output]
+format   = "json"                    # json | text
+response = ["response"]              # dotted paths; the first non-empty wins
+session  = "conversation_id"
+status   = "status"                  # optional
+success  = ["SUCCESS"]               # optional; any other status is a failure
+usage    = "usage"                   # optional; recorded as is
+```
+
+Placeholders are `{prompt}` (arg mode), `{prompt_file}` (file mode), `{model}`,
+`{effort}`, `{session}` (empty on a fresh run) and `{mh}` (the running mh).
+Point a role at it with `roles.reviewer.harness = "myagent"`.
+
+### Where things live
+
+| What | Where |
+|---|---|
+| Config | `~/.config/mh/` (`config.toml`, `config.d/`, `hooks/`), or next to `$MH_CONFIG` |
+| Generated Claude Code plugin | `~/.local/share/mh/claude-code/plugin/` |
+| Tasks | `{tasks_dir}/<name>/`, archived under `{tasks_dir}/.archived-tasks/` |
+| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `runner.toml`, `runs/`, init logs, `archive.toml` |
+
+`$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` move the first two, on macOS as well.
 
 ## License
 

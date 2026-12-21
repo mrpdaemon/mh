@@ -22,37 +22,20 @@ func TestAgentRun(t *testing.T) {
 	app := testutil.Clone(t, testutil.Origin(t))
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
 		"[roles.reviewer]\nharness = \"fake\"\n")
-	mh := func(dir string, env []string, args ...string) (code int, stdout, stderr string) {
-		t.Helper()
-		var out, errb bytes.Buffer
-		cmd := exec.Command(mhBin, args...)
-		cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &out, &errb
-		cmd.Env = append(os.Environ(), env...)
-		err := cmd.Run()
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			code = exitErr.ExitCode()
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		return code, out.String(), errb.String()
-	}
-	if code, _, errOut := mh(e.Root, nil, "task", "new", "t1", "--repos", "app", "--no-run"); code != 0 {
-		t.Fatalf("task new: %s", errOut)
-	}
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
 	taskDir := filepath.Join(tasks, "t1")
 	writeFile(t, filepath.Join(taskDir, "notes", "b.md"), "Review it.\n")
 
 	script := filepath.Join(e.Root, "script.json")
 	writeFile(t, script, `{"touch":["`+filepath.Join(taskDir, "app", "x.txt")+`"]}`)
-	code, out, errOut := mh(taskDir, []string{"MH_FAKE_SCRIPT=" + script}, "agent", "run", "reviewer", "--brief", "notes/b.md", "--out", "notes/r.md")
-	if code != 0 || !strings.HasPrefix(out, "findings: "+filepath.Join(taskDir, "notes", "r.md")+"\nsession: fake-session\n"+
+	r := mh(t, taskDir, []string{"MH_FAKE_SCRIPT=" + script}, "agent", "run", "reviewer", "--brief", "notes/b.md", "--out", "notes/r.md")
+	if r.code != 0 || !strings.HasPrefix(r.stdout, "findings: "+filepath.Join(taskDir, "notes", "r.md")+"\nsession: fake-session\n"+
 		"WARNING: HEAD or status changed during the run in: app\n\n## Summary\n") {
-		t.Fatalf("agent run: exit %d, stdout %q, stderr %q", code, out, errOut)
+		t.Fatalf("agent run: %+v", r)
 	}
-	code, out, errOut = mh(taskDir, nil, "agent", "run", "reviewer", "--brief", "notes/b.md", "--out", "notes/r.md", "--resume")
-	if code != 0 || !strings.Contains(out, "session: fake-session\n") {
-		t.Errorf("resume: exit %d, stdout %q, stderr %q", code, out, errOut)
+	r = mh(t, taskDir, nil, "agent", "run", "reviewer", "--brief", "notes/b.md", "--out", "notes/r.md", "--resume")
+	if r.code != 0 || !strings.Contains(r.stdout, "session: fake-session\n") {
+		t.Errorf("resume: %+v", r)
 	}
 }
 
@@ -63,11 +46,7 @@ func TestAgentRunSIGTERM(t *testing.T) {
 	app := testutil.Clone(t, testutil.Origin(t))
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
 		"[roles.reviewer]\nharness = \"fake\"\n")
-	create := exec.Command(mhBin, "task", "new", "t1", "--repos", "app", "--no-run")
-	create.Dir = e.Root
-	if out, err := create.CombinedOutput(); err != nil {
-		t.Fatalf("task new: %v\n%s", err, out)
-	}
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
 	taskDir := filepath.Join(tasks, "t1")
 	writeFile(t, filepath.Join(taskDir, "notes", "b.md"), "Review it.\n")
 	out := filepath.Join(taskDir, "notes", "r.md")
@@ -157,14 +136,4 @@ func alive(pid int) bool {
 	}
 	fields := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
 	return len(fields) == 0 || fields[0] != "Z"
-}
-
-func writeFile(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
 }

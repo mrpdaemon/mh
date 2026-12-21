@@ -21,11 +21,8 @@ import (
 // socket paths are limited to about 100 bytes.
 func Tmux(t testing.TB) string {
 	t.Helper()
-	if os.Getenv("MH_TEST_TMUX") == "0" {
-		t.Skip("MH_TEST_TMUX=0")
-	}
-	if err := exec.Command("tmux", "-L", "mh-test-probe", "-V").Run(); err != nil {
-		t.Skip("tmux not installed")
+	if !HaveTmux() {
+		t.Skip("tmux not installed, or MH_TEST_TMUX=0")
 	}
 	dir, err := os.MkdirTemp("/tmp", "mh-tmux-")
 	if err != nil {
@@ -50,6 +47,11 @@ func Tmux(t testing.TB) string {
 		_ = os.RemoveAll(dir)
 	})
 	return socket
+}
+
+// HaveTmux reports whether tmux tests may run: tmux is installed and MH_TEST_TMUX isn't 0.
+func HaveTmux() bool {
+	return os.Getenv("MH_TEST_TMUX") != "0" && exec.Command("tmux", "-L", "mh-test-probe", "-V").Run() == nil
 }
 
 // killServer kills the server and waits for its processes, so none outlive
