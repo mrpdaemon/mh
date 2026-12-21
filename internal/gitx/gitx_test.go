@@ -194,6 +194,10 @@ func TestBranchState(t *testing.T) {
 	if b, err := gitx.CurrentBranch(ctx, clone); err != nil || b != "main" {
 		t.Errorf("CurrentBranch = %q, %v", b, err)
 	}
+	testutil.Git(t, clone, "tag", "main")
+	if b, err := gitx.CurrentBranch(ctx, clone); err != nil || b != "main" {
+		t.Errorf("CurrentBranch with a tag of the same name = %q, %v", b, err)
+	}
 	status, err := gitx.StatusPorcelain(ctx, clone)
 	if err != nil || status != "" {
 		t.Errorf("clean status = %q, %v", status, err)

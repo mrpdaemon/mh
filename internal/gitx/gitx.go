@@ -179,11 +179,12 @@ func FetchIntoBranch(ctx context.Context, repo, branch string) error {
 
 // CurrentBranch returns the checked-out branch, or "" when HEAD is detached.
 func CurrentBranch(ctx context.Context, dir string) (string, error) {
-	out, err := runLine(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	// Not --short, which gives heads/<b> when a tag shares the branch's name.
+	out, err := runLine(ctx, dir, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil && exitCode(err) == 1 {
 		return "", nil
 	}
-	return out, err
+	return strings.TrimPrefix(out, "refs/heads/"), err
 }
 
 // Head returns the commit ID of HEAD.

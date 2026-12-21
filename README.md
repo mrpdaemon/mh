@@ -70,6 +70,8 @@ mh task add-issue [<task>] <ID>... [--json]
 mh task list [--json]
 mh task show [<task>] [--json]
 mh task resolve [hint] [--json]
+mh task archive [--force] <task>
+mh task delete [--force] <task>
 ```
 
 A task is the folder `{tasks_dir}/<name>`, holding one git worktree per repo and
@@ -119,6 +121,27 @@ and `-`, starting with a letter or digit.
 - `task resolve` finds a task by name, issue ID, or the current directory, and
   prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
   directory point at different tasks). It exits 0 only for `found`.
+- `task archive` and `task delete` tear a task down: they remove its worktrees
+  (recorded ones and any other linked worktree in the folder) and their
+  branches, then archive moves the folder to `{tasks_dir}/.archived-tasks/<name>`
+  (adding a timestamp if that name is taken), and delete removes it. Last, they
+  close the tmux window mh opened for the task; a window that only shares the
+  task's name is left open.
+  - First they fetch each repo's default branch and check, changing nothing,
+    for uncommitted changes and for branches whose work would be lost. A branch
+    is safe if it's merged into `origin/<default>`, pushed to `origin/<branch>`,
+    or landed by squash or rebase (merging it into `origin/<default>` would
+    change nothing). A detached `HEAD` with commits that aren't safe by the
+    same rules, and an unreadable `task.toml`, are problems too. With any
+    problem they print it, change nothing and exit 1; `--force` goes ahead
+    anyway.
+  - The default branch, and a branch checked out in another worktree, are kept.
+  - If removing anything fails, the task folder is kept and the command exits 1.
+  - Archive records the original path, the time, and the Claude Code transcript
+    folders of the task and its worktrees (under `$CLAUDE_CONFIG_DIR/projects`
+    or `~/.claude/projects`) in `.mh/archive.toml`.
+  - Running it from inside the task folder works; it prints a reminder to `cd`
+    elsewhere.
 
 Where `<task>` is optional, it defaults to the task containing the current
 directory. A given `<task>` may be a name or an issue ID, and wins over the

@@ -20,10 +20,10 @@ import (
 func newTaskCmd(version string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "task",
-		Short: "Create and inspect tasks",
+		Short: "Create, inspect and tear down tasks",
 	}
 	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskShowCmd(), newTaskResolveCmd(),
-		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd())
+		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd())
 	return cmd
 }
 

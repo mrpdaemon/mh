@@ -219,6 +219,12 @@ func readState(taskDir string) (state, error) {
 	return st, err
 }
 
+// RecordedWindow returns the window ID Open recorded for the task, or "".
+func RecordedWindow(taskDir string) string {
+	st, _ := readState(taskDir)
+	return st.Window
+}
+
 // exactSession makes a target match the session name exactly, not as a prefix.
 func exactSession(name string) string { return "=" + name }
 
