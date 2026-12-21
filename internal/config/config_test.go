@@ -363,6 +363,9 @@ func TestClaudeFamily(t *testing.T) {
 func TestValidation(t *testing.T) {
 	setup(t, nil)
 	mustLoad(t, "roles.builder.model=claude-sonnet-5-5", "models.strongest=claude-opus-5-5")
+	// Braces around anything but a lowercase name are literal in argv, so inline JSON works.
+	mustLoad(t, `harnesses.agy.headless.argv=["agy", "--settings", '{"permissions":{"deny":["write_file(*)"]}}', "@ro", "-p", "{prompt}"]`,
+		`harnesses.agy.headless.groups.ro=["--settings", '{"x":{"y":1}}', "{model}"]`)
 	for _, c := range []struct {
 		sets []string
 		want string
@@ -400,6 +403,11 @@ func TestValidation(t *testing.T) {
 		{[]string{"harnesses.fake.headless.prompt_via=file"}, "needs {prompt_file} in argv"},
 		{[]string{`harnesses.agy.headless.argv=["agy", "@nope", "{prompt}"]`}, "group @nope is not defined"},
 		{[]string{`harnesses.agy.headless.argv=["agy", "{bogus}", "{prompt}"]`}, "unknown variable {bogus}"},
+		{[]string{`harnesses.agy.headless.argv=["agy", "{Model}", "{prompt}"]`}, "unknown variable {Model}"},
+		{[]string{`harnesses.agy.headless.argv=["agy", "{ model }", "{prompt}"]`}, "unknown variable { model }"},
+		{[]string{`harnesses.agy.headless.argv=["agy", "{_model}", "{prompt}"]`}, "unknown variable {_model}"},
+		{[]string{`harnesses.agy.headless.groups.model=["--model", "{bogus}"]`}, "harnesses.agy.headless.groups.model (from --set): unknown variable {bogus}"},
+		{[]string{`harnesses.agy.headless.groups.model=['{"a":"{bogus}"}']`}, "unknown variable {bogus}"},
 		{[]string{"harnesses.agy.headless.output.format=xml"}, "output.format"},
 		{[]string{"harnesses.agy.headless.output.response=[]"}, "must not be empty for json output"},
 	} {

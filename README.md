@@ -373,7 +373,23 @@ usage    = "usage"                   # optional; recorded as is
 
 Placeholders are `{prompt}` (arg mode), `{prompt_file}` (file mode), `{model}`,
 `{effort}`, `{session}` (empty on a fresh run) and `{mh}` (the running mh).
+Other braces are passed through as written, so arguments may hold inline JSON.
 Point a role at it with `roles.reviewer.harness = "myagent"`.
+
+**A read-only reviewer.** mh writes the findings file itself, so the reviewer
+never needs to write files. To have agy refuse its file-writing tool, add a
+per-run `--settings` deny rule to its argv:
+
+```toml
+[harnesses.agy.headless]
+argv = ["agy", "--output-format", "json", "@model", "@effort", "--dangerously-skip-permissions",
+        "--settings", '{"permissions":{"deny":["write_file(*)"]}}', "@resume", "-p", "{prompt}"]
+```
+
+The reviewer can still run commands such as tests, and a shell command can
+still write files; add `command(…)` deny rules if you need that blocked too.
+An `argv` override replaces the whole built-in list, so later changes to the
+built-in agy argv won't reach it.
 
 ### Where things live
 

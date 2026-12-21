@@ -39,6 +39,8 @@ func ClaudeFamily(model string) (string, bool) {
 var (
 	repoName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	templateVar = regexp.MustCompile(`\{([^{}]*)\}`)
+	// argVar matches engine placeholders plus near-misses like {Model}; other braces, e.g. JSON, are literal.
+	argVar = regexp.MustCompile(`\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}`)
 	// Placeholders allowed in headless argv (design §13.1).
 	headlessVars = []string{"prompt", "prompt_file", "model", "effort", "session", "mh"}
 )
@@ -80,6 +82,16 @@ func (v *validator) vars(key, s string, allowed ...string) bool {
 		return false
 	}
 	return true
+}
+
+// argVars checks the placeholders in a headless argv or group entry.
+func (v *validator) argVars(key, s string) {
+	for _, m := range argVar.FindAllStringSubmatch(s, -1) {
+		if !slices.Contains(headlessVars, m[1]) || m[0] != "{"+m[1]+"}" {
+			v.errorf(key, "unknown variable %s; allowed: {%s}", m[0], strings.Join(headlessVars, "}, {"))
+			return
+		}
+	}
 }
 
 func (v *validator) oneOf(key, value string, allowed ...string) {
@@ -176,11 +188,11 @@ func (v *validator) harnesses() {
 				}
 				continue
 			}
-			v.vars(key("headless", "argv"), a, headlessVars...)
+			v.argVars(key("headless", "argv"), a)
 		}
 		for _, g := range sortedKeys(hl.Groups) {
 			for _, a := range hl.Groups[g] {
-				v.vars(key("headless", "groups", g), a, headlessVars...)
+				v.argVars(key("headless", "groups", g), a)
 			}
 		}
 		v.oneOf(key("headless", "output", "format"), hl.Output.Format, "json", "text")

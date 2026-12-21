@@ -67,6 +67,15 @@ func TestExpandBuiltins(t *testing.T) {
 			t.Errorf("%s %v:\n got %s\nwant %s", tc.adapter, tc.vars, got, tc.want)
 		}
 	}
+	settings := `{"permissions":{"deny":["write_file(*)"]}}`
+	ro := &config.Headless{Argv: []string{"agy", "--settings", settings, "@ro", "{prompt}"},
+		Groups: map[string][]string{"ro": {"--settings", settings, "--model", "{model}"}}}
+	for model, want := range map[string]int{"": 4, "m": 8} {
+		argv, err := Expand(ro, map[string]string{"prompt": "p", "model": model})
+		if err != nil || len(argv) != want || argv[2] != settings || (model != "" && argv[4] != settings) {
+			t.Errorf("inline JSON argv with model %q = %q, %v", model, argv, err)
+		}
+	}
 	if len(h["agy"].Groups) == 0 || h["agy"].MaxArgBytes != 100000 {
 		t.Errorf("agy adapter %+v", h["agy"])
 	}
