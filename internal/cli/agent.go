@@ -23,8 +23,8 @@ func newAgentCmd(version string) *cobra.Command {
 	run := &cobra.Command{
 		Use:   "run <role> --brief <file> --out <file> [--resume]",
 		Short: "Run a role through its headless harness and save its findings",
-		Long: `Run a role (normally the reviewer) through its headless harness, from the
-task folder, with the role's prompt and the brief. The response from its last
+		Long: `Run a role through its headless harness, from the task folder, with the
+role's prompt and the brief. Only the reviewer runs this way. The response from its last
 "## Summary" line on is written to --out, which must be in the notes/ folder
 of a task made with mh task new. --resume continues the session of the last
 run for the same --out.`,
@@ -34,6 +34,9 @@ run for the same --out.`,
 			role := args[0]
 			if !slices.Contains(prompt.Roles, role) {
 				return Usagef("unknown role %q; use one of %s", role, strings.Join(prompt.Roles, ", "))
+			}
+			if role == prompt.RoleCoordinator {
+				return Usagef("the coordinator runs interactively, not through mh agent run")
 			}
 			if role == prompt.RoleBuilder || role == prompt.RoleExplorer {
 				return Usagef("the %s runs as a subagent of the coordinator's harness, not through mh agent run", role)

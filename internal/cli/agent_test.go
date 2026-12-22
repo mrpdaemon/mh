@@ -42,7 +42,7 @@ func TestAgentRun(t *testing.T) {
 	if code, _, _ := run(t, "agent", "nope"); code != ExitUsage {
 		t.Errorf("unknown subcommand: exit %d", code)
 	}
-	if code, _, errOut := agentRun(t, "coordinator", "--brief", "notes/b.md", "--out", "notes/r.md"); code != ExitFailure || !strings.Contains(errOut, "isn't headless") {
+	if code, _, errOut := agentRun(t, "coordinator", "--brief", "notes/b.md", "--out", "notes/r.md"); code != ExitUsage || !strings.Contains(errOut, "runs interactively") {
 		t.Errorf("coordinator: exit %d, stderr %q", code, errOut)
 	}
 	if code, _, errOut := agentRun(t, "reviewer", "--brief", "notes/b.md", "--out", "r.md"); code != ExitFailure || !strings.Contains(errOut, "must be in the notes/ folder") {
@@ -59,10 +59,10 @@ func TestAgentRun(t *testing.T) {
 	}
 
 	script := filepath.Join(e.Root, "script.json")
-	writeTestFile(t, script, `{"exit_code":4,"stderr":"boom\n"}`)
+	writeTestFile(t, script, `{"exit_code":4,"response":"no quota left","stderr":"boom\n"}`)
 	t.Setenv("MH_FAKE_SCRIPT", script)
 	code, out, errOut = agentRun(t, "reviewer", "--brief", "notes/b.md", "--out", "notes/r.md", "--resume")
-	if code != ExitFailure || out != "" || !strings.HasPrefix(errOut, "REVIEW FAILED: exit status 4\n") || !strings.Contains(errOut, "  boom\n") {
+	if code != ExitFailure || out != "" || !strings.HasPrefix(errOut, "REVIEW FAILED: exit status 4: no quota left\n") || !strings.Contains(errOut, "  boom\n") {
 		t.Errorf("failed run: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }

@@ -103,13 +103,17 @@ type Interactive interface {
 
 ## 4. Claude Code as a headless reviewer (item L)
 
-`adapters/claude-code.toml` adds a built-in headless table to `claude-code`. The shape below is a starting point; probes C1–C4 (§13) settle the flags.
+`adapters/claude-code.toml` adds a built-in headless table to `claude-code`. Probes C1–C4 (§13) settled the flags; §16 has their results.
 
 ```toml
 [harnesses.claude-code.headless]
 argv = [
   "claude", "-p", "--output-format", "json", "@model", "@effort", "@resume",
-  # read-only flags from probe C3
+  "--tools", "Bash,Read,Grep,Glob",
+  "--permission-mode", "dontAsk",
+  "--allowedTools", "Bash,Read,Grep,Glob",
+  "--strict-mcp-config",
+  "--settings", '{"autoMemoryEnabled":false,"verbose":false}',
 ]
 prompt_via = "stdin"
 
@@ -127,10 +131,12 @@ success  = ["success"]
 usage    = "usage"
 ```
 
-- **Read-only** works as it does for agy (M0 §18, step 12): the harness refuses its file-editing tools for the run, while shell commands still run, so the reviewer can run tests. A shell command can still write, so the tamper check stays the backstop.
-- **Failure detection.** Probe C1 may show that a failed run can report `subtype: success` with `is_error: true`. If so, the output schema gains an optional `failed` path, naming a boolean that marks the run as failed.
+- **Read-only** works as it does for agy (M0 §18, step 12): the harness refuses its file-editing tools for the run, while shell commands still run, so the reviewer can run tests. A shell command can still write, so the tamper check stays the backstop. `--tools` names the only tools the reviewer has, so it has no subagents either, and nothing a later Claude Code adds. `dontAsk` with `--allowedTools` lets those tools run and refuses anything else instead of asking.
+- **Isolation.** The reviewer gets no MCP servers (`--strict-mcp-config`), so it can't post through the user's connected services, and no auto-memory. Claude Code keys its memory by working directory, and the reviewer runs in the task folder, so it would otherwise read a Claude Code coordinator's notes.
+- **One JSON object.** Verbose output is an array of messages, which the engine can't read, so the adapter turns off a `verbose` setting.
+- **Failure detection.** A failed run can report `subtype: success` with `is_error: true` (probe C1), but every such run exited 1, and the engine checks the exit code first. So the output schema gains no `failed` path.
 - **The prompt goes through stdin,** so there's no argument size limit.
-- **Nested runs.** Probe C4 may show that `claude -p` refuses or misbehaves when started from inside a Claude Code session. If so, the engine drops the variables that cause it from the harness's environment.
+- **Nested runs.** `claude -p` works when started from inside a Claude Code session, and so does resuming it (probe C4), so the engine leaves the harness's environment alone.
 - The reviewer gets no harness notes, as with agy.
 - **README:** using Claude Code as the reviewer, for one task (§6) or in the config.
 
@@ -450,3 +456,50 @@ Filled in during implementation, one entry per change, naming the item and the s
 
 - **Item K (decided by the user):** the PATH warning is harness-neutral, since it applies to every interactive harness, so it no longer names `/mh:new-task`. It reads "mh is not on PATH, so the coordinator can't load its prompt" or "the coordinator will run <path>, not this mh (<self>)" (§3.3).
 - **Item K:** the registry, the launch helper (`launch.Coordinator`) and the PATH warning live in `internal/launch`; `Launch` and `Interactive` are in `internal/harness`. The registry can't be in `harness`, because `claudecode` imports `harness` for `Launch`, which would be an import cycle. It isn't in `cli`, because `mh up` is its own package, `internal/up`, and can't import `cli`. `Submit` is the helper's `submit` parameter, not a field of `Launch` (§3.3).
+- **Item L (decided by the user):** the Claude Code reviewer runs isolated: no MCP servers (`--strict-mcp-config`) and no auto-memory (`autoMemoryEnabled: false`). The user's `CLAUDE.md` files still load (§4, §14).
+- **Item L (decided by the user):** `mh agent run coordinator` is refused by role, like the builder and explorer, and exits 2: "the coordinator runs interactively, not through mh agent run". It was refused with exit 1 only because `claude-code` had no headless table, so the built-in one would have made it start working. This changes M0 §13.3, where the check was the harness's, and the "(the coordinator's)" case in M0 §18's step 11 entry.
+- **Item L (decided by the user):** when a run exits non-zero, the reason in `REVIEW FAILED: <reason>`, the run record and the `run.failed` event is `exit status N: <message>`. The message is the first non-blank line of the response, trimmed and cut to 200 characters. For an unknown model or an unreachable API, Claude Code puts its error message there (probe C1), but until this change mh gave the reason as just `exit status 1`. The log had a one-line hint for the unknown model and nothing for the unreachable API. It stays `exit status N` when the output has no response or can't be parsed, and for `text` output, whose first line may be part of a normal answer. Other reasons don't change. This changes M0 §13.3, step 8.
+- **Item L:** probes C1–C3, and C4 from a Claude Code session, ran with Claude Code 2.1.355 on `haiku` at low effort (§13).
+  - **C1:** on success, stdout is one JSON object with `result`, `session_id`, `subtype: success` and `usage`. An unknown model and an unreachable API both give `subtype: success` with `is_error: true` and exit 1, with the message in `result`. The unreachable API takes about 3 minutes to fail and prints nothing until then. An exceeded budget gives `subtype: error_max_budget_usd`, no `result`, and exit 1. No failure exited 0, so there's no `failed` path. An expired login, a usage limit and a failure midway through a run weren't tried. With verbose on, from the flag or from settings, stdout is an array; `"verbose":false` in `--settings` overrides a project's setting.
+  - **C2:** `--resume` keeps the context and the session ID. An unknown ID exits 1 with an empty stdout.
+  - **C3:** `--tools`, `--disallowedTools` and `dontAsk` with `--allowedTools` each refuse file edits, including a subagent's, while tests and compound commands run. The adapter combines the first and the last. `dontAsk` alone still lets subagents start, and a review could end before a background one does. A shell command could still write a file outside the working folder.
+  - **C4:** a run and its resume work with every `CLAUDE*` variable of the parent session kept, and the nested session is saved under its own ID. So the engine drops no variables. C4 ran before `dontAsk` and `"verbose":false` were added to the flags.
+  - The effect of `autoMemoryEnabled: false` wasn't tested; Claude Code accepts the setting.
+- **Item L:** the real check (§4, "Done when") ran the built-in reviewer with Claude Code 2.1.355 on `opus` at high effort, through `mh agent run` from a Claude Code session's shell with its `CLAUDE*` variables kept. It took two runs, a review and its `--resume`, on a small Python repo.
+  - **The planted bug:** a new "at least N" option compared with `>` instead of `>=`, and the commit's own tests passed. The brief gave the commit and the intended behavior, and didn't mention a bug. The review reported it as its one high finding, and the missing boundary test as a medium one. The findings started at `## Summary`.
+  - **The tamper warning:** a tracked file edited during the second run gave `WARNING: HEAD or status changed during the run in: words`. The first run, with no edit, gave no warning. The reviewer also noticed the edit itself and reported it as a low finding.
+  - **`--resume`:** after a commit that fixed the bug, the second run kept the session ID and dropped the fixed findings. It kept the one the brief said was still open.
+  - The final flags work nested in a Claude Code session, which C4 had tested only with the earlier ones. Neither run had a permission denial.
+- **Item L:** the agy trial (§5) ran on 2026-12-21 with agy 1.6.1, its coordinator on `gemini-4-neon-high`, and the prompts as printed for a Claude Code coordinator (mh 02a1c87). It was one small task: a new option in a small Python repo, with one builder step, a step review and a final review, both clean. So it shows what can happen, not what usually does. Below, everything was observed unless it's marked as inferred, untried, or from agy's own text (its changelog and tool descriptions).
+  - **The sandbox hid mh's config and the main checkouts.** agy runs commands in a sandbox that hides files outside the workspace, which was the task folder. The first `mh role` failed because it couldn't read the config. The first git command failed because a worktree's `.git` points into the main checkout. Both worked when rerun with `BypassSandbox: true`. The builder then hit the same two failures. The tests ran fine inside.
+  - **With the normal config, the first `mh role coordinator` would go wrong silently (inferred).** The trial got a clear error only because `MH_CONFIG` was set. agy's changelog says the sandbox also hides `~/.config`. Outside agy, with no config to be found, `mh role coordinator` exits 0 and prints a full prompt with the default folders, saying that mh found no task. Only a warning on stderr hints at the cause.
+  - **The coordinator prompt was cut.** agy showed about 10,000 characters of its 21.9 KB and saved the rest to a file, which the coordinator then read. The builder's 4.5 KB prompt arrived whole.
+  - **Claude models aren't available to subagents.** The tool's `Model` is a fixed list: `inherit`, three tiers (`flash_lite`, `flash`, `pro`) and named Gemini models. The prompt asked for `opus`. agy used `inherit` and didn't say so.
+  - **Permissions.** agy was in Auto mode, which its changelog calls the default. File edits and sandboxed commands ran without asking. agy's own reviewer first checks commands that leave the sandbox. Those took 4–23 s, and it approved all but one, including git's fetch, rebase and commit. **The exception was the first `mh agent run reviewer`, which waited for the user.** Its prompt described a permission mode the command didn't use; agy probably read the user's mh config instead of the scratch one (inferred).
+  - **"Always allow"** on that prompt saved a `command(mh)` rule in agy's global settings. The second review then ran with no check and no prompt. The rule is permanent and covers every `mh` command in every folder, including `mh task delete`.
+  - **The builder** was started with `invoke_subagent`, `Workspace: "inherit"` and `Model: "inherit"`. It ran on the coordinator's model, committed in the task's worktree, and reported with `send_message`, which woke the coordinator.
+  - **The flow held.** agy wrote the three task files, stopped for design approval before starting a builder, kept `progress.md` current around each hand-off, ran both reviews, and stopped again before pushing. That took about 12 minutes and at least 36 model calls. There's no Claude Code run of the same task to compare with.
+- **Item L, C4 from agy:** `claude -p` worked from an agy coordinator's shell, both times through `mh agent run`: exit 0, no permission denials, and findings starting at `## Summary`. Both runs were outside agy's sandbox. Inside it they'd probably fail, since agy's tool description says it has no network (inferred). The `CLAUDE*` variables weren't recorded, but the trial's launcher had unset them, so an agy started from a Claude Code session isn't covered. Neither is `--resume`.
+- **Item L, recommendations for item N (§7):** none is decided, and the ones that change §7 need the user's approval.
+  1. **Run `mh` and git with `BypassSandbox: true` from the first call,** since both failed without it in both agents. The harness notes (§7.4) arrive too late for the first call, so the skill and the agent files (§7.2) and the plain-text fallback (§7.3) must say it for `mh role`. The notes then say it for every `mh` and git command, and leave builds and tests in the sandbox. Untried: a sandbox rule that exposes mh's config and the main checkouts, which would avoid the checks. git would also need to write there.
+  2. **Tell the coordinator to read the whole prompt (§7.3).** "One tool call" doesn't hold at 10,000 characters. The skill should say that when the output is cut, the agent reads the saved file in full before acting.
+  3. **Take builder and explorer models from what agy accepts (§7.5),** and reject others at launch, because agy dropped `opus` without a word. The coordinator prompt's facts name these models too, so they need the same values.
+  4. **Plan for the first review's permission prompt (§7.1),** since a review otherwise waits until the user answers or saves a rule. `command(mh)` works but is too broad. `command(mh agent run)` and `command(mh role)` are untried; agy's tool description suggests rules match by prefix. The README should give the rule for the user to add, and mh shouldn't edit agy's settings.
+  5. **Pass the mode explicitly in `launch_args` (§7.1).** Auto was enough, but it was only the default, and a saved mode could replace it. `--mode auto` is from the changelog, untried.
+  6. **Harness notes (§7.4):**
+     - Start subagents with `Workspace: "inherit"`, never `branch` or `share`. `inherit` committed in the task's worktree; the tool description says the others make copies.
+     - Leave the model to the agent definition. Check first that its `model` wins over the tool's default, which is untested.
+     - Start reviews with `run_command` and `WaitMsBeforeAsync: 500`, then keep working or end the turn, without polling. The completion message woke the coordinator both times.
+     - Set `NotificationTimeoutSeconds` above the reviewer's timeout, 30 minutes by default. agy chose 900 s; what happens at that limit wasn't seen.
+     - Builders report to the coordinator with `send_message`.
+- **Item L, item N's probes after the trial (§13):** five are partly answered, and all still need their own run.
+  - **A1:** `MH_CONFIG`, `MH_TASK` and `MH_ROLE` reached agy's shell, and `MH_CONFIG` the builder's. agy ran its own server; a shared one wasn't tried. Open: `agy -i`, and the trust prompt, which wasn't recorded.
+  - **A4:** with `Workspace: "inherit"`, which the tool description calls the default, a subagent works in the task's worktree. Open: agents defined in `.agents/`, and several worktrees.
+  - **A6:** a finished background command wakes the coordinator, but both reviews took 9 s. Open: a wait of 10 minutes or more.
+  - **A7:** Auto mode let git and the checks run without prompts, and `mh` too except for the first review. `claude -p` had network access and saved its session, outside the sandbox. Open: checks that start a container or need the network.
+  - **A9:** agy added the task folder to its trusted workspaces and kept its conversations and logs in its own folder. The reviews left Claude Code transcripts, as usual. Open: what a launch through mh leaves.
+  - **Not covered at all:** `.agents/` agents and skills (A2, A3); parallel subagents and continuing a finished one (A5); context resets (A8). Nor were review fixes, explorers, landing, larger tasks or other models.
+  - **Model names:** `agy -p` accepted `--model gemini-4-neon-high`, with and without `--effort high`, and `--model gemini-4-neon --effort high`. All three ran `gemini-4-neon-high`, so this doesn't show whether `--effort` does anything. The trial passed no model flags, and agy chose Gemini Neon High: every recorded coordinator and builder call ran on `gemini-4-neon-high`, and none on `gemini-4-neon-low`. But 36 of agy's 72 model requests, some of them its own command checks, don't record their model, so what runs on `gemini-4-neon-low` is still unknown.
+- **Item L, open suggestions for any harness:** the trial raised two points that aren't specific to agy. Neither is decided.
+  - **A bare approval of a design with an open question.** agy asked its question and asked for approval in one message. The user answered only "Approved, go ahead.", and agy took its own recommendation as the answer. The prompts say not to guess the user's decisions, but not what such an approval means. The approval section could say either that it accepts the recommendation or that the question stays open.
+  - **`mh role` when `$MH_TASK` matches no task.** `mh role coordinator` exits 0 and prints the no-task prompt, while `mh role builder --task` with an unknown task fails. Failing in the first case too would expose a hidden config, whatever the prompt says.

@@ -213,7 +213,7 @@ func validate(c *config.Config, req Request) (*run, error) {
 	if r.harnessName, r.adapter, err = roleHarness(c, req.Role); err != nil {
 		return nil, err
 	}
-	role := roleConfig(c, req.Role)
+	role := c.Roles.Reviewer
 	r.model, r.effort = c.ResolveModel(role.Model), role.Effort
 	// Load validates the reviewer's timeout as positive; an empty one would mean none.
 	if role.Timeout != "" {
@@ -270,13 +270,15 @@ func validate(c *config.Config, req Request) (*run, error) {
 // roleHarness returns the headless adapter a role runs with.
 func roleHarness(c *config.Config, role string) (string, *config.Headless, error) {
 	switch role {
+	case prompt.RoleCoordinator:
+		return "", nil, errors.New("the coordinator runs interactively, not through mh agent run")
 	case prompt.RoleBuilder, prompt.RoleExplorer:
 		return "", nil, fmt.Errorf("the %s runs as a subagent of the coordinator's harness, not through mh agent run", role)
-	case prompt.RoleCoordinator, prompt.RoleReviewer:
+	case prompt.RoleReviewer:
 	default:
 		return "", nil, fmt.Errorf("unknown role %q", role)
 	}
-	name := roleConfig(c, role).Harness
+	name := c.Roles.Reviewer.Harness
 	h := c.Harnesses[name]
 	if !h.IsHeadless() {
 		return "", nil, fmt.Errorf("the %s's harness %q isn't headless, so mh agent run can't run it (roles.%s.harness)", role, name, role)
@@ -298,13 +300,6 @@ func usesSession(h *config.Headless) bool {
 		}
 	}
 	return false
-}
-
-func roleConfig(c *config.Config, role string) config.Role {
-	if role == prompt.RoleCoordinator {
-		return c.Roles.Coordinator
-	}
-	return c.Roles.Reviewer
 }
 
 func abs(cwd, p string) string {

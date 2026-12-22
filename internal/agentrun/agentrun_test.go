@@ -234,7 +234,7 @@ func TestFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, failure string
 	}{
-		{"exit", `{"exit_code":3,"session_id":"s-x","stderr":` + jsonString(noisy.String()) + `}`, "exit status 3"},
+		{"exit", `{"exit_code":3,"response":"no quota left","session_id":"s-x","stderr":` + jsonString(noisy.String()) + `}`, "exit status 3: no quota left"},
 		{"status", `{"status":"ERROR","session_id":"s-x"}`, `status "ERROR"`},
 		{"empty", `{"response":"  \n","session_id":"s-x"}`, "empty response"},
 		{"unparseable", `{"stdout":"not json"}`, "unparseable output"},
@@ -243,7 +243,8 @@ func TestFailures(t *testing.T) {
 			f := newFixture(t, "")
 			write(t, f.out(), "old findings\n")
 			o := f.mustRun(tc.script, false)
-			if !strings.HasPrefix(o.Failure, tc.failure) {
+			// The JSON decoder's error follows "unparseable output".
+			if o.Failure != tc.failure && (tc.name != "unparseable" || !strings.HasPrefix(o.Failure, tc.failure+": ")) {
 				t.Fatalf("failure %q, want %q", o.Failure, tc.failure)
 			}
 			if got := read(t, f.out()); got != "old findings\n" {
@@ -259,7 +260,7 @@ func TestFailures(t *testing.T) {
 			}
 			var b bytes.Buffer
 			PrintFailure(&b, o)
-			if !strings.HasPrefix(b.String(), "REVIEW FAILED: "+tc.failure) || !strings.Contains(b.String(), "log: "+f.paths().Log+"\n") {
+			if !strings.HasPrefix(b.String(), "REVIEW FAILED: "+o.Failure+"\n") || !strings.Contains(b.String(), "log: "+f.paths().Log+"\n") {
 				t.Errorf("report:\n%s", b.String())
 			}
 			if tc.name == "exit" {
@@ -417,7 +418,7 @@ func TestStartFailureKeepsSession(t *testing.T) {
 func TestOutModifiedWarning(t *testing.T) {
 	f := newFixture(t, "")
 	write(t, f.out(), "old findings\n")
-	o := f.mustRun(`{"touch":["`+f.out()+`"],"exit_code":2}`, false)
+	o := f.mustRun(`{"touch":["`+f.out()+`"],"exit_code":2,"response":""}`, false)
 	if o.Failure != "exit status 2" || len(o.Warnings) != 1 || o.Warnings[0] != f.out()+" was modified during the run" {
 		t.Fatalf("outcome %+v", o)
 	}
@@ -467,7 +468,7 @@ func TestValidation(t *testing.T) {
 		{"out is a folder", "reviewer", "notes/brief.md", "notes", "must be in the notes/ folder"},
 		{"missing brief", "reviewer", "notes/nope.md", "notes/r.md", "--brief notes/nope.md: no such file"},
 		{"brief is a folder", "reviewer", "notes", "notes/r.md", "no such file"},
-		{"interactive harness", "coordinator", "notes/brief.md", "notes/r.md", `harness "claude-code" isn't headless`},
+		{"interactive role", "coordinator", "notes/brief.md", "notes/r.md", "runs interactively"},
 		{"subagent role", "builder", "notes/brief.md", "notes/r.md", "runs as a subagent"},
 	} {
 		_, err := Run(context.Background(), f.l, Request{Role: tc.role, Brief: tc.brief, Out: tc.out, Cwd: f.taskDir})

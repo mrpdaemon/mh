@@ -83,16 +83,17 @@ func TestRunEventsUnnamedTask(t *testing.T) {
 
 func TestRunFailedEvent(t *testing.T) {
 	f := newFixture(t, "")
-	o := f.mustRun(`{"exit_code":3,"session_id":"s-x","stderr":"boom\n"}`, false)
-	if o.Failure == "" {
-		t.Fatal("expected a failure")
+	const failure = "exit status 3: You've hit your usage limit."
+	o := f.mustRun(`{"exit_code":3,"response":"You've hit your usage limit.\nTry again later.","session_id":"s-x","stderr":"boom\n"}`, false)
+	if o.Failure != failure {
+		t.Fatalf("failure %q, want %q", o.Failure, failure)
 	}
 	evs := f.runEvents()
 	if len(evs) != 2 || evs[0].Type != events.RunStarted || evs[1].Type != events.RunFailed {
 		t.Fatalf("events %+v", evs)
 	}
 	d := decode[events.RunFailedData](t, evs[1])
-	if d.Out != f.out() || d.Session != "s-x" || d.Reason != o.Failure || !strings.HasPrefix(d.Reason, "exit status 3") {
+	if d.Out != f.out() || d.Session != "s-x" || d.Reason != failure {
 		t.Errorf("run.failed %s", evs[1].Data)
 	}
 

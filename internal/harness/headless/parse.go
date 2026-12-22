@@ -15,7 +15,7 @@ import (
 // looked up by dotted path, and the first non-empty response path wins.
 func Parse(o config.Output, stdout []byte) (*Output, error) {
 	if o.Format == "text" {
-		return &Output{Response: string(stdout), StatusOK: true}, nil
+		return &Output{Response: string(stdout), StatusOK: true, Text: true}, nil
 	}
 	dec := json.NewDecoder(bytes.NewReader(stdout))
 	dec.UseNumber()

@@ -7,13 +7,15 @@ import (
 )
 
 // stubAgent logs each call's arguments (each in brackets), working directory and MH_ROLE/MH_TASK
-// to $STUB_LOG, and answers the `claude plugin` queries mh makes.
+// to $STUB_LOG, and answers the `claude plugin` queries mh makes. For `claude -p` it saves stdin
+// to $STUB_LOG.stdin, prints the file $STUB_RESULT and exits with $STUB_EXIT.
 const stubAgent = `#!/bin/sh
 { printf 'ARGS'; printf ' [%s]' "$@"; printf '\nPWD %s\nENV %s %s\n' "$PWD" "$MH_ROLE" "$MH_TASK"; } >> "$STUB_LOG"
 case "$*" in
 "plugin marketplace list --json") echo "${STUB_MARKETPLACES:-[]}" ;;
 "plugin list --json") echo "${STUB_PLUGINS:-[]}" ;;
 "plugin validate "*) [ -n "$STUB_VALIDATE_FAIL" ] && { echo "invalid manifest" >&2; exit 1; } ;;
+"-p "*) cat > "$STUB_LOG.stdin"; cat "$STUB_RESULT" || exit 99; exit "${STUB_EXIT:-0}" ;;
 esac
 exit 0
 `

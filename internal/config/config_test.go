@@ -365,6 +365,7 @@ func TestClaudeFamily(t *testing.T) {
 func TestValidation(t *testing.T) {
 	setup(t, nil)
 	mustLoad(t, "roles.builder.model=claude-sonnet-5-5", "models.strongest=claude-opus-5-5")
+	mustLoad(t, "roles.reviewer.harness=claude-code")
 	// Braces around anything but a lowercase name are literal in argv, so inline JSON works.
 	mustLoad(t, `harnesses.agy.headless.argv=["agy", "--settings", '{"permissions":{"deny":["write_file(*)"]}}', "@ro", "-p", "{prompt}"]`,
 		`harnesses.agy.headless.groups.ro=["--settings", '{"x":{"y":1}}', "{model}"]`)
@@ -376,7 +377,6 @@ func TestValidation(t *testing.T) {
 		{[]string{"roles.coordinator.model=reviewer"}, `roles.coordinator.model (from --set): "reviewer" resolves to an empty model`},
 		{[]string{"roles.explorer.model=gpt-9"}, `roles.explorer.model (from --set): "gpt-9" isn't a Claude model`},
 		{[]string{"roles.coordinator.harness=agy"}, `"agy" can't run the coordinator; interactive harnesses: claude-code`},
-		{[]string{"roles.reviewer.harness=claude-code"}, `isn't headless`},
 		{[]string{"roles.reviewer.harness=nope"}, `no harness named "nope"`},
 		{[]string{"roles.reviewer.timeout=soon"}, "roles.reviewer.timeout"},
 		{[]string{"roles.reviewer.timeout=-1m"}, "roles.reviewer.timeout"},
@@ -397,12 +397,12 @@ func TestValidation(t *testing.T) {
 		{[]string{"repos.r.delivery=email", "repos.r.path=/nonexistent/r"}, "repos.r.delivery"},
 		{[]string{"repos.r.branch_template={project}/{task}", "repos.r.path=/nonexistent/r"}, "repos.r.branch_template"},
 		{[]string{"repos.-bad.path=/nonexistent/r"}, "invalid repo name"},
-		{[]string{"harnesses.claude-code.kind=headless"}, "harnesses.claude-code.headless.argv (from default): must not be empty"},
+		{[]string{"harnesses.claude-code.headless.argv=[]"}, "harnesses.claude-code.headless.argv (from --set): must not be empty"},
 		{[]string{"harnesses.x.kind=other"}, `harnesses.x.kind (from --set): "other" must be "headless"`},
 		{[]string{"harnesses.x.kind=headless"}, "harnesses.x.headless.argv"},
 		{[]string{"harnesses.x.launch_args=[]"}, "harnesses.x (from default): needs a headless table (harnesses.x.headless)"},
 		{[]string{"harnesses.x.headless.prompt_via=arg"}, "harnesses.x.headless.argv"},
-		{[]string{"harnesses.claude-code.headless.prompt_via=arg"}, "harnesses.claude-code.headless.argv (from default): must not be empty"},
+		{[]string{"harnesses.claude-code.headless.prompt_via=arg"}, `harnesses.claude-code.headless.argv (from default): prompt_via "arg" needs {prompt} in argv`},
 		{[]string{"roles.builder.model="}, `roles.builder.model (from --set): "" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…`},
 		{[]string{"harnesses.agy.launch_args=[\"x\"]"}, "harnesses.agy.launch_args (from --set): only applies to interactive harnesses (claude-code)"},
 		{[]string{"harnesses.agy.headless.prompt_via=pipe"}, "prompt_via"},
@@ -451,7 +451,13 @@ format = "text"
 		}
 	}
 	setup(t, nil)
-	if l := mustLoad(t); l.Config.Harnesses["claude-code"].IsHeadless() || l.Config.Harnesses["nope"].IsHeadless() {
+	l := mustLoad(t)
+	for _, name := range []string{"claude-code", "agy", "fake"} {
+		if !l.Config.Harnesses[name].IsHeadless() {
+			t.Errorf("built-in %s isn't headless", name)
+		}
+	}
+	if (&config.Harness{}).IsHeadless() || l.Config.Harnesses["nope"].IsHeadless() {
 		t.Error("a harness without a headless table is headless")
 	}
 }

@@ -1,0 +1,24 @@
+# Reviews in Claude Code. The tool list leaves out the file-editing tools; shell commands still run.
+[harnesses.claude-code.headless]
+argv = [
+  "claude", "-p", "--output-format", "json", "@model", "@effort", "@resume",
+  "--tools", "Bash,Read,Grep,Glob",
+  "--permission-mode", "dontAsk",
+  "--allowedTools", "Bash,Read,Grep,Glob",
+  "--strict-mcp-config",
+  "--settings", '{"autoMemoryEnabled":false,"verbose":false}',
+]
+prompt_via = "stdin"
+
+[harnesses.claude-code.headless.groups]
+model = ["--model", "{model}"]
+effort = ["--effort", "{effort}"]
+resume = ["--resume", "{session}"]
+
+[harnesses.claude-code.headless.output]
+format = "json"
+response = ["result"]
+session = "session_id"
+status = "subtype"
+success = ["success"]
+usage = "usage"

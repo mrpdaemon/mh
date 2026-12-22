@@ -222,12 +222,13 @@ current directory. `--step` is for builder and explorer briefs.
 mh agent run <role> --brief <file> --out <file> [--resume]
 ```
 
-Runs a role through its headless harness (in practice the reviewer, with
-`roles.reviewer.harness`) and saves what it found. `--out` must be in the
-`notes/` folder of a task made with `mh task new`, and the harness runs from
-that task folder. A fresh run sends the role's prompt and then the brief.
-`--resume` continues the session saved by the last run for the same `--out`,
-sending the brief as a follow-up round.
+Runs a role through its headless harness and saves what it found. The role is
+the reviewer, with `roles.reviewer.harness`; the others are refused, since the
+coordinator runs interactively, and builders and explorers run as its
+subagents. `--out` must be in the `notes/` folder of a task made with
+`mh task new`, and the harness runs from that task folder. A fresh run sends the
+role's prompt and then the brief. `--resume` continues the session saved by the
+last run for the same `--out`, sending the brief as a follow-up round.
 
 - mh records every worktree's HEAD and status before and after the run, and
   warns `HEAD or status changed during the run in: <dirs>` if any changed. It
@@ -241,7 +242,10 @@ sending the brief as a follow-up round.
 - **Failure** (the harness didn't start, a non-zero exit, a status outside the
   adapter's `success` values, an empty or unparseable response, a timeout or an
   interrupt): `--out` is left alone, and mh prints `REVIEW FAILED: <reason>`,
-  the log path and the log's last 15 lines to stderr, and exits 1.
+  the log path and the log's last 15 lines to stderr, and exits 1. For a
+  non-zero exit, the reason is `exit status N`. With JSON output, the first line
+  of the response follows, cut to 200 characters, since that's where a harness
+  such as Claude Code says what went wrong.
 - State lives in `<task>/.mh/runs/<out-name>.*`: `.session`, the harness's
   stdout (`.json`) and stderr (`.log`), the prompt sent (`.prompt.md`), and a
   record of the run (`.toml`). A fresh run that started but reported no
@@ -291,7 +295,8 @@ start yourself. Run it again after upgrading mh to update that copy.
 
 `mh` reads its config in layers, each overriding the one before:
 
-1. built-in defaults, including the built-in harnesses (`agy`, and `fake` for tests);
+1. built-in defaults, including the built-in harnesses (`agy`, `claude-code`,
+   and `fake` for tests);
 2. `~/.config/mh/config.toml` (or `$XDG_CONFIG_HOME/mh/config.toml`), or the
    file named by `$MH_CONFIG`;
 3. `config.d/*.toml` next to that file, in file-name order. `repos.toml` there
@@ -369,8 +374,8 @@ Claude models: `opus`, `sonnet`, `haiku`, `fable`, or an ID like
 ### Headless harnesses
 
 A role with a headless harness (the reviewer) runs through a declarative
-adapter: the harness's `headless` table. `agy` and `fake` are built in; you can
-override their keys, add your own, or give `claude-code` a `headless` table:
+adapter: the harness's `headless` table. `agy`, `claude-code` and `fake` have
+built-in ones; you can override their keys or add your own harness:
 
 ```toml
 [harnesses.myagent.headless]
@@ -398,6 +403,22 @@ Point a role at it with `roles.reviewer.harness = "myagent"`. Having the table i
 what makes a harness headless; `kind = "headless"` is optional, and the only
 value `kind` takes.
 
+**Reviews in Claude Code.** Set the model along with the harness, since a model
+set for agy won't work in Claude Code:
+
+```toml
+[roles.reviewer]
+harness = "claude-code"
+model   = "opus"
+```
+
+The built-in adapter was tested with Claude Code 2.1.355. The reviewer gets only
+the Bash, Read, Grep and Glob tools, so it refuses file edits by default. It
+also runs without your MCP servers and without Claude Code's auto-memory, so it
+can't post through a connected service or read a Claude Code coordinator's
+notes. Your `CLAUDE.md` files still apply. `launch_args` is for the coordinator
+and doesn't reach reviews.
+
 **A read-only reviewer.** mh writes the findings file itself, so the reviewer
 never needs to write files. To have agy refuse its file-writing tool, add a
 per-run `--settings` deny rule to its argv:
@@ -408,8 +429,9 @@ argv = ["agy", "--output-format", "json", "@model", "@effort", "--dangerously-sk
         "--settings", '{"permissions":{"deny":["write_file(*)"]}}', "@resume", "-p", "{prompt}"]
 ```
 
-The reviewer can still run commands such as tests, and a shell command can
-still write files; add `command(…)` deny rules if you need that blocked too.
+With either harness, the reviewer can still run commands such as tests, and a
+shell command can still write files. For agy, add `command(…)` deny rules if you
+need that blocked too.
 An `argv` override replaces the whole built-in list, so later changes to the
 built-in agy argv won't reach it.
 

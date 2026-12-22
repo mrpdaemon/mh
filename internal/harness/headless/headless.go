@@ -68,6 +68,7 @@ type Output struct {
 	Response, Session, Status string
 	StatusOK                  bool   // status is one of output.success, or no success list applies
 	Usage                     []byte // raw JSON, or nil
+	Text                      bool   // Response is all of stdout, not a field of a JSON result
 }
 
 // Failure returns why the run failed (design §13.3), or "" if it succeeded.
@@ -78,7 +79,11 @@ func (r *Result) Failure() string {
 	case r.TimedOut:
 		return "timed out after " + r.Timeout.String()
 	case r.ExitCode != 0:
-		return fmt.Sprintf("exit status %d", r.ExitCode)
+		reason := fmt.Sprintf("exit status %d", r.ExitCode)
+		if m := r.message(); m != "" {
+			reason += ": " + m
+		}
+		return reason
 	case r.ParseErr != nil:
 		return "unparseable output: " + r.ParseErr.Error()
 	case !r.Output.StatusOK:
@@ -87,6 +92,24 @@ func (r *Result) Failure() string {
 		return "empty response"
 	}
 	return ""
+}
+
+// maxMessage is the most characters of the harness's message a failure shows.
+const maxMessage = 200
+
+// message returns the first non-blank line of a JSON response, which says why
+// a failed run failed. Text output gives "": its first line may be part of a
+// normal answer.
+func (r *Result) message() string {
+	if r.Output == nil || r.Output.Text {
+		return ""
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(r.Output.Response), "\n")
+	line = strings.TrimSpace(line)
+	if c := []rune(line); len(c) > maxMessage {
+		line = string(c[:maxMessage-1]) + "…"
+	}
+	return line
 }
 
 var placeholder = regexp.MustCompile(`\{([a-z_]+)\}`)

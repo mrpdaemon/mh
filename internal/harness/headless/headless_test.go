@@ -42,11 +42,18 @@ func builtins(t *testing.T) map[string]*config.Headless {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return map[string]*config.Headless{"agy": l.Config.Harnesses["agy"].Headless, "fake": l.Config.Harnesses["fake"].Headless}
+	adapters := map[string]*config.Headless{}
+	for _, name := range []string{"agy", "claude-code", "fake"} {
+		adapters[name] = l.Config.Harnesses[name].Headless
+	}
+	return adapters
 }
 
 func TestExpandBuiltins(t *testing.T) {
 	h := builtins(t)
+	const claude = "claude -p --output-format json"
+	const claudeFlags = " --tools Bash,Read,Grep,Glob --permission-mode dontAsk --allowedTools Bash,Read,Grep,Glob" +
+		` --strict-mcp-config --settings {"autoMemoryEnabled":false,"verbose":false}`
 	for _, tc := range []struct {
 		adapter string
 		vars    map[string]string
@@ -56,6 +63,12 @@ func TestExpandBuiltins(t *testing.T) {
 			"agy --output-format json --model m1 --effort high --dangerously-skip-permissions --conversation s1 -p do {model} it"},
 		{"agy", map[string]string{"prompt": "p"},
 			"agy --output-format json --dangerously-skip-permissions -p p"},
+		{"claude-code", nil, claude + claudeFlags},
+		{"claude-code", map[string]string{"model": "opus"}, claude + " --model opus" + claudeFlags},
+		{"claude-code", map[string]string{"effort": "high"}, claude + " --effort high" + claudeFlags},
+		{"claude-code", map[string]string{"session": "s1"}, claude + " --resume s1" + claudeFlags},
+		{"claude-code", map[string]string{"model": "opus", "effort": "high", "session": "s1"},
+			claude + " --model opus --effort high --resume s1" + claudeFlags},
 		{"fake", map[string]string{"mh": "/bin/mh"}, "/bin/mh internal fake-agent"},
 		{"fake", map[string]string{"mh": "/bin/mh", "session": "s1"}, "/bin/mh internal fake-agent --session s1"},
 	} {
@@ -162,6 +175,43 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestFailureMessage(t *testing.T) {
+	jsonOut := config.Output{Format: "json", Response: []string{"result"}, Status: "status", Success: []string{"ok"}}
+	response := func(s string) string {
+		b, err := json.Marshal(map[string]string{"result": s, "status": "ok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, tc := range []struct {
+		name   string
+		out    config.Output
+		stdout string
+		res    Result
+		want   string
+	}{
+		{"one line", jsonOut, response("No such model."), Result{ExitCode: 1}, "exit status 1: No such model."},
+		{"first non-blank line", jsonOut, response("\n \t\r\n  Not logged in \r\nRun /login.\n"), Result{ExitCode: 1}, "exit status 1: Not logged in"},
+		{"200 characters", jsonOut, response(strings.Repeat("é", 200)), Result{ExitCode: 1}, "exit status 1: " + strings.Repeat("é", 200)},
+		{"201 characters", jsonOut, response(strings.Repeat("é", 201)), Result{ExitCode: 1}, "exit status 1: " + strings.Repeat("é", 199) + "…"},
+		{"blank response", jsonOut, response(" \n"), Result{ExitCode: 1}, "exit status 1"},
+		{"no response", jsonOut, `{"status":"error"}`, Result{ExitCode: 1}, "exit status 1"},
+		{"no output", jsonOut, "", Result{ExitCode: 1}, "exit status 1"},
+		{"not JSON", jsonOut, "Error: quota exceeded", Result{ExitCode: 1}, "exit status 1"},
+		{"text", config.Output{Format: "text"}, "Here is the review.\n", Result{ExitCode: 1}, "exit status 1"},
+		{"timeout", jsonOut, response("Stopped."), Result{ExitCode: -1, TimedOut: true, Timeout: time.Second}, "timed out after 1s"},
+		{"cancelled", jsonOut, response("Stopped."), Result{ExitCode: -1, Cancelled: true}, "cancelled"},
+		{"status", jsonOut, `{"result":"Stopped.","status":"error"}`, Result{}, `status "error"`},
+		{"success", jsonOut, response("Fine."), Result{}, ""},
+	} {
+		tc.res.Output, tc.res.ParseErr = Parse(tc.out, []byte(tc.stdout))
+		if got := tc.res.Failure(); got != tc.want {
+			t.Errorf("%s: failure %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 type fake struct {
 	t      *testing.T
 	h      *config.Headless
@@ -222,7 +272,7 @@ func TestFakeAgent(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ script, want string }{
-		{`{"exit_code":3}`, "exit status 3"},
+		{`{"exit_code":3,"response":"no quota left"}`, "exit status 3: no quota left"},
 		{`{"status":"ERROR"}`, `status "ERROR"`},
 		{`{"response":"  \n"}`, "empty response"},
 		{`{"stdout":"oops, not json"}`, "unparseable output"},
