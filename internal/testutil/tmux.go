@@ -67,8 +67,9 @@ func InsideTmux(t testing.TB, socket, session string) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	pane := tmux("new-session", "-d", "-s", session, "-P", "-F", "#{pane_id}")
-	tmux("new-session", "-d", "-s", "client", "env -u TMUX -u TMUX_PANE tmux -L "+socket+" attach -t "+session)
+	// Without -n, tmux renames a window after its running command, at any time.
+	pane := tmux("new-session", "-d", "-s", session, "-n", "shell", "-P", "-F", "#{pane_id}")
+	tmux("new-session", "-d", "-s", "client", "-n", "client", "env -u TMUX -u TMUX_PANE tmux -L "+socket+" attach -t "+session)
 	for deadline := time.Now().Add(10 * time.Second); TmuxClientSession(t, socket) != session; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("no client attached to " + session)
