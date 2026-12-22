@@ -83,10 +83,34 @@ type Tracker struct {
 }
 
 type Runner struct {
-	Kind    string `toml:"kind"`
-	Session string `toml:"session"`
+	Kind        string   `toml:"kind"`
+	Layout      string   `toml:"layout"`
+	HomeSession string   `toml:"home_session"`
+	Session     string   `toml:"session"`
+	Pinned      []Pinned `toml:"pinned"`
 	// TmuxSocket adds -L <socket> to every tmux call. Internal, for tests.
 	TmuxSocket string `toml:"tmux_socket"`
+}
+
+// Pinned is a tmux window that isn't a task's. Each pane entry is a command to
+// run in that pane, or empty for a plain shell.
+type Pinned struct {
+	Name    string   `toml:"name" json:"name"`
+	Dir     string   `toml:"dir" json:"dir"`
+	Session string   `toml:"session" json:"session"`
+	Panes   []string `toml:"panes" json:"panes"`
+}
+
+// TaskSession returns the tmux session for a project's windows, or for windows
+// without a project when project is empty.
+func (r Runner) TaskSession(project string) string {
+	switch {
+	case r.Layout == LayoutSingle:
+		return r.Session
+	case project == "":
+		return r.HomeSession
+	}
+	return project
 }
 
 // Harness configures an agent CLI. LaunchArgs is for interactive harnesses (see
@@ -114,6 +138,12 @@ type Output struct {
 	Success  []string `toml:"success"`
 	Usage    string   `toml:"usage"`
 }
+
+// Values of runner.layout.
+const (
+	LayoutPerProject = "per-project"
+	LayoutSingle     = "single"
+)
 
 // Built-in harness and role names.
 const (

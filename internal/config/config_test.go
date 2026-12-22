@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -82,6 +83,9 @@ func TestDefaults(t *testing.T) {
 	}
 	if agy := c.Harnesses["agy"].Headless; agy.MaxArgBytes != 100000 || agy.Argv[len(agy.Argv)-2] != "-p" {
 		t.Errorf("agy = %+v", agy)
+	}
+	if r := c.Runner; r.Layout != "per-project" || r.HomeSession != "home" || r.Session != "mh" || len(r.Pinned) != 0 {
+		t.Errorf("runner = %+v", r)
 	}
 	if c.Runner.Kind != "tmux" || c.Tracker.Kind != "none" || c.Branch.StandaloneTemplate != "{task}" {
 		t.Errorf("config = %+v", c)
@@ -287,6 +291,107 @@ func TestMHConfig(t *testing.T) {
 	mustLoad(t)
 }
 
+func TestTaskSession(t *testing.T) {
+	r := config.Runner{Layout: config.LayoutPerProject, HomeSession: "home", Session: "mh"}
+	if a, b := r.TaskSession(""), r.TaskSession("proj"); a != "home" || b != "proj" {
+		t.Errorf("per-project: %q, %q", a, b)
+	}
+	r.Layout = config.LayoutSingle
+	if a, b := r.TaskSession(""), r.TaskSession("proj"); a != "mh" || b != "mh" {
+		t.Errorf("single: %q, %q", a, b)
+	}
+}
+
+func TestPinned(t *testing.T) {
+	const second = "[[runner.pinned]]\nname = \"b\"\ndir = \"{code_dir}/b\"\nsession = \"other\"\npanes = [\"make watch\"]\nshape = 1\n"
+	e := setup(t, map[string]string{
+		"config.toml":          "[paths]\ncode_dir = \"/nonexistent\"\n[[runner.pinned]]\nname = \"replaced\"\ndir = \"/\"\n",
+		"config.d/pinned.toml": "[[runner.pinned]]\nname = \"a\"\ndir = \"~\"\n" + second,
+	})
+	l := mustLoad(t)
+	want := []config.Pinned{
+		{Name: "a", Dir: e.Home, Session: "home", Panes: []string{"", ""}},
+		{Name: "b", Dir: "/nonexistent/b", Session: "other", Panes: []string{"make watch"}},
+	}
+	if !reflect.DeepEqual(l.Config.Runner.Pinned, want) {
+		t.Errorf("pinned = %+v, want %+v", l.Config.Runner.Pinned, want)
+	}
+	file := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "pinned.toml")
+	if got := l.Sources["runner.pinned"]; got != file {
+		t.Errorf("source = %q, want %q", got, file)
+	}
+	for _, w := range []string{"runner.pinned[1].dir: /nonexistent/b does not exist", file + ": unknown key runner.pinned.shape"} {
+		if !hasWarning(l, w) {
+			t.Errorf("missing warning %q in %v", w, l.Warnings)
+		}
+	}
+	if hasWarning(l, "runner.pinned[0]") {
+		t.Errorf("warnings: %v", l.Warnings)
+	}
+
+	l = mustLoad(t, "runner.layout=single", `runner.pinned=[{name = "s", dir = "/", panes = [], shape = 1}, {name = "s", dir = "/", session = "x"}]`)
+	want = []config.Pinned{
+		{Name: "s", Dir: "/", Session: "mh", Panes: []string{"", ""}},
+		{Name: "s", Dir: "/", Session: "x", Panes: []string{"", ""}},
+	}
+	if !reflect.DeepEqual(l.Config.Runner.Pinned, want) || !hasWarning(l, "--set: unknown key runner.pinned.shape") {
+		t.Errorf("--set: pinned = %+v, warnings %v", l.Config.Runner.Pinned, l.Warnings)
+	}
+
+	mustLoad(t, "runner.kind=foreground", "runner.home_session=", "runner.session=", "runner.pinned=[]")
+	mustLoad(t, "runner.layout=per-project", "runner.session=")
+	mustLoad(t, "runner.layout=single", "runner.home_session=")
+}
+
+func TestShowPinned(t *testing.T) {
+	e := setup(t, map[string]string{"config.toml": "[[runner.pinned]]\nname = \"a\"\ndir = \"/\"\npanes = [\"echo \\\"hi\\\"\", \"\"]\n[[runner.pinned]]\nname = \"b\"\ndir = \"/\"\n"})
+	show := func(l *config.Loaded) string {
+		t.Helper()
+		var b bytes.Buffer
+		if err := l.WriteTOML(&b); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	l := mustLoad(t)
+	out := show(l)
+	const value = `[{name = "a", dir = "/", session = "home", panes = ["echo \"hi\"", ""]}, {name = "b", dir = "/", session = "home", panes = ["", ""]}]`
+	if want := "pinned = " + value + "  # " + e.ConfigFile + "\n"; !strings.Contains(out, want) {
+		t.Errorf("TOML output lacks %q:\n%s", want, out)
+	}
+	var parsed config.Config
+	if err := tomlDecode(out, &parsed); err != nil || !reflect.DeepEqual(parsed.Runner, l.Config.Runner) {
+		t.Errorf("round trip: %v, %+v", err, parsed.Runner)
+	}
+	if got := mustLoad(t, "runner.pinned="+value).Config.Runner.Pinned; !reflect.DeepEqual(got, l.Config.Runner.Pinned) {
+		t.Errorf("--set with the printed value: %+v", got)
+	}
+
+	var b bytes.Buffer
+	if err := l.WriteJSON(&b); err != nil {
+		t.Fatal(err)
+	}
+	var j struct {
+		Config struct {
+			Runner struct {
+				Pinned []map[string]any `json:"pinned"`
+			} `json:"runner"`
+		} `json:"config"`
+		Sources map[string]string `json:"sources"`
+	}
+	if err := json.Unmarshal(b.Bytes(), &j); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"name": "b", "dir": "/", "session": "home", "panes": []any{"", ""}}
+	if p := j.Config.Runner.Pinned; len(p) != 2 || !reflect.DeepEqual(p[1], want) || j.Sources["runner.pinned"] != e.ConfigFile {
+		t.Errorf("json = %s", b.String())
+	}
+
+	if out := show(mustLoad(t, "runner.pinned=[]")); !strings.Contains(out, "pinned = []  # --set\n") {
+		t.Errorf("empty list:\n%s", out)
+	}
+}
+
 func TestSetTyping(t *testing.T) {
 	setup(t, nil)
 	l := mustLoad(t,
@@ -327,6 +432,10 @@ func TestSetTyping(t *testing.T) {
 		{"repos.r.init=make", "not a valid array of strings"},
 		{"repos.r.init=[1]", "not a valid array of strings"},
 		{"harnesses.agy.headless.max_arg_bytes=lots", "not a valid integer"},
+		{`runner.pinned=["x"]`, "not a valid array of tables"},
+		{`runner.pinned=[{name = 1}]`, "not a valid array of tables"},
+		{`runner.pinned={name = "x"}`, "not a valid array of tables"},
+		{"runner.pinned.name=x", "runner.pinned is not a table"},
 		{"runner=x", "is a table"},
 		{"repos.r=x", "is a table"},
 		{"runner..kind=x", "invalid key"},
@@ -384,7 +493,18 @@ func TestValidation(t *testing.T) {
 		{[]string{"tracker.url_template=https://x/{issue}"}, "unknown variable {issue}"},
 		{[]string{"tracker.url_template=https://x/issues"}, "must contain {id}"},
 		{[]string{"runner.kind=screen"}, "runner.kind"},
-		{[]string{"runner.session="}, "runner.session"},
+		{[]string{"runner.layout=single", "runner.session="}, "runner.session (from --set): must not be empty"},
+		{[]string{"runner.layout=grid"}, `runner.layout (from --set): "grid" must be one of per-project, single`},
+		{[]string{"runner.home_session="}, "runner.home_session (from --set): must not be empty"},
+		{[]string{"runner.home_session=a.b"}, `runner.home_session (from --set): "a.b" must not contain ':' or '.'`},
+		{[]string{"runner.session=a:b"}, `runner.session (from --set): "a:b" must not contain`},
+		{[]string{`runner.pinned=[{name="a", dir="/"}, {name="b"}]`}, "runner.pinned[1].dir (from --set): must not be empty"},
+		{[]string{`runner.pinned=[{dir="/"}]`}, "runner.pinned[0].name (from --set): must not be empty"},
+		{[]string{`runner.pinned=[{name="a", dir="src"}]`}, "runner.pinned[0].dir (from --set): \"src\" must be an absolute path"},
+		{[]string{`runner.pinned=[{name="a", dir="{home}"}]`}, "unknown variable {home}"},
+		{[]string{`runner.pinned=[{name="a", dir="/", session="x.y"}]`}, `runner.pinned[0].session (from --set): "x.y" must not contain`},
+		{[]string{`runner.pinned=[{name="a", dir="/"}, {name="a", dir="/", session="home"}]`},
+			`runner.pinned[1].name (from --set): runner.pinned[0] is also named "a" in session "home"`},
 		{[]string{"branch.standalone_template={project}/{task}"}, "unknown variable {project}"},
 		{[]string{"branch.standalone_template="}, "must not be empty"},
 		{[]string{"branch.template={proj}/{task}"}, "unknown variable {proj}"},

@@ -1,0 +1,224 @@
+// Package up opens the tmux windows that are missing: the pinned ones and one
+// per active task (M1 design §14.3).
+package up
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"slices"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/harness"
+	"github.com/mrpdaemon/mh/internal/launch"
+	"github.com/mrpdaemon/mh/internal/runner"
+	"github.com/mrpdaemon/mh/internal/runner/tmux"
+	"github.com/mrpdaemon/mh/internal/task"
+)
+
+type Options struct {
+	// Resume runs the coordinators' launch commands instead of only typing them.
+	Resume bool
+	// DryRun reports what would be created and changes nothing.
+	DryRun bool
+	// Version is mh's own, for the generated plugin.
+	Version string
+}
+
+// readyToArchive is the reason given for the window of a task in phase done.
+const readyToArchive = "phase done, ready to archive"
+
+type Outcome string
+
+const (
+	Created     Outcome = "created"
+	WouldCreate Outcome = "would create"
+	Open        Outcome = "open"
+	Skipped     Outcome = "skipped"
+	Failed      Outcome = "failed"
+)
+
+// Window is the outcome for one target.
+type Window struct {
+	Name string
+	// Session is where the window is or would go; empty when unknown.
+	Session string
+	Outcome Outcome
+	// Reason is set for Skipped and Failed, and for a task in phase done.
+	Reason string
+}
+
+type Result struct {
+	Windows []Window
+	// CommandTyped is set when a window with a coordinator command was created.
+	CommandTyped bool
+	// Attach is the session to attach to: the one for standalone tasks if a
+	// window is open there, else the first that has one, else empty.
+	Attach string
+}
+
+type upper struct {
+	l *config.Loaded
+	r *tmux.Runner
+	o Options
+}
+
+// Run opens every missing window. It never touches an existing one, and one
+// failure doesn't stop the rest. It returns an error when tmux can't be
+// queried, along with the outcomes so far.
+func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Result, error) {
+	rc := l.Config.Runner
+	if rc.Kind == "foreground" {
+		return nil, errors.New(`runner.kind is "foreground", so there are no tmux windows to open`)
+	}
+	entries, err := task.List(l.Config.Paths.TasksDir)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(entries, compareTasks)
+
+	u := &upper{l, r, o}
+	res := &Result{}
+	add := func(w Window, err error) error {
+		if err != nil {
+			return err
+		}
+		res.Windows = append(res.Windows, w)
+		if (w.Outcome == Created || w.Outcome == Open) && (res.Attach == "" || w.Session == rc.TaskSession("")) {
+			res.Attach = w.Session
+		}
+		return nil
+	}
+	for _, p := range rc.Pinned {
+		if err := add(u.pinned(ctx, p)); err != nil {
+			return res, err
+		}
+	}
+	for _, e := range entries {
+		w, err := u.task(ctx, e)
+		if err := add(w, err); err != nil {
+			return res, err
+		}
+		res.CommandTyped = res.CommandTyped || e.File != nil && w.Outcome == Created && w.Reason != readyToArchive
+	}
+	return res, nil
+}
+
+// compareTasks puts managed tasks first, oldest first, then broken ones, whose
+// age is unknown, then unmanaged folders.
+func compareTasks(a, b *task.Entry) int {
+	rank := func(e *task.Entry) int {
+		switch {
+		case e.File != nil:
+			return 0
+		case e.Err != nil:
+			return 1
+		}
+		return 2
+	}
+	if c := cmp.Compare(rank(a), rank(b)); c != 0 || a.File == nil {
+		return c
+	}
+	return a.File.Created.Compare(b.File.Created)
+}
+
+func (u *upper) pinned(ctx context.Context, p config.Pinned) (Window, error) {
+	w := Window{Name: p.Name, Session: p.Session}
+	if _, found, err := u.r.FindIn(ctx, p.Session, p.Name); err != nil || found {
+		return w.with(Open, ""), err
+	}
+	fi, err := os.Stat(p.Dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return w.with(Skipped, p.Dir+" does not exist"), nil
+	case err != nil:
+		return w.with(Failed, err.Error()), nil
+	case !fi.IsDir():
+		return w.with(Skipped, p.Dir+" is not a folder"), nil
+	}
+	if u.o.DryRun {
+		return w.with(WouldCreate, ""), nil
+	}
+	spec := tmux.WindowSpec{Session: p.Session, Name: p.Name, Dir: p.Dir}
+	for _, keys := range p.Panes {
+		spec.Panes = append(spec.Panes, tmux.Pane{Keys: keys, Submit: true})
+	}
+	return w.created(u.r.OpenWindow(ctx, spec)), nil
+}
+
+func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
+	w := Window{Name: e.FullName()}
+	if e.Err != nil {
+		return w.with(Failed, e.Err.Error()), nil
+	}
+	rc := u.l.Config.Runner
+	project := ""
+	if e.File != nil {
+		project = e.File.Project
+	}
+	w.Session = rc.TaskSession(project)
+	// Find searches every session, so it would take the pinned window for the task's.
+	if slices.ContainsFunc(rc.Pinned, func(p config.Pinned) bool { return p.Name == w.Name }) {
+		return w.with(Skipped, "a pinned window has the same name; rename it in runner.pinned"), nil
+	}
+	if e.File != nil && phaseDone(e.Dir) {
+		w.Reason = readyToArchive
+	}
+	h, found, err := u.r.Find(ctx, w.Name, e.Dir)
+	if err != nil {
+		return w, err
+	}
+	if found {
+		w.Session = h.Session
+		return w.with(Open, w.Reason), nil
+	}
+
+	if e.File == nil {
+		if u.o.DryRun {
+			return w.with(WouldCreate, ""), nil
+		}
+		return w.created(u.r.OpenWindow(ctx, tmux.WindowSpec{
+			Session: w.Session, Name: w.Name, Dir: e.Dir, Panes: []tmux.Pane{{}, {}},
+		})), nil
+	}
+	if u.o.DryRun {
+		// launch.Coordinator would write the harness's files, so only check the config.
+		if _, err := task.Config(ctx, u.l, e.Dir, e.File); err != nil {
+			return w.with(Failed, err.Error()), nil
+		}
+		return w.with(WouldCreate, w.Reason), nil
+	}
+	in := harness.Launch{Task: w.Name, TaskDir: e.Dir, Version: u.o.Version}
+	var spec runner.SessionSpec
+	if w.Reason == readyToArchive {
+		spec, err = launch.Idle(ctx, u.l, in)
+	} else {
+		spec, err = launch.Coordinator(ctx, u.l, in, u.o.Resume)
+	}
+	if err != nil {
+		return w.with(Failed, err.Error()), nil
+	}
+	return w.created(u.r.Open(ctx, spec)), nil
+}
+
+// phaseDone says whether the task's front matter is valid and in phase done.
+func phaseDone(taskDir string) bool {
+	res, err := frontmatter.Load(taskDir)
+	return err == nil && res.State == frontmatter.OK && res.FrontMatter.Phase == frontmatter.PhaseDone
+}
+
+func (w Window) with(o Outcome, reason string) Window {
+	w.Outcome, w.Reason = o, reason
+	return w
+}
+
+// created is the outcome of opening the window.
+func (w Window) created(_ runner.Handle, err error) Window {
+	if err != nil {
+		return w.with(Failed, err.Error())
+	}
+	return w.with(Created, w.Reason)
+}

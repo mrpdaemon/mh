@@ -22,6 +22,8 @@ type Runner interface {
 
 type SessionSpec struct {
 	Task, TaskDir string
+	// Session is the tmux session to open the window in.
+	Session string
 	// Env goes to every pane (MH_TASK, MH_TASK_DIR); AgentEnv only to the agent pane (MH_ROLE).
 	Env, AgentEnv map[string]string
 	// AgentCommand is the argv; the runner shell-quotes it when typing.

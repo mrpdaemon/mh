@@ -69,7 +69,7 @@ func TestCoordinator(t *testing.T) {
 		h.calls = nil
 		got, err := Coordinator(ctx, l, in, submit)
 		want := runner.SessionSpec{
-			Task: "ABC-1-x", TaskDir: dir,
+			Task: "ABC-1-x", TaskDir: dir, Session: "home",
 			Env:          map[string]string{"MH_TASK": "ABC-1-x", "MH_TASK_DIR": dir},
 			AgentEnv:     map[string]string{"MH_ROLE": "coordinator"},
 			AgentCommand: []string{"stub", "ABC-1", "1.2.3"},
@@ -83,6 +83,28 @@ func TestCoordinator(t *testing.T) {
 		}
 		if h.model != "stub-model" {
 			t.Errorf("submit %v: model %q", submit, h.model)
+		}
+	}
+
+	h.calls = nil
+	idle, err := Idle(ctx, l, in)
+	want := runner.SessionSpec{
+		Task: "ABC-1-x", TaskDir: dir, Session: "home",
+		Env:      map[string]string{"MH_TASK": "ABC-1-x", "MH_TASK_DIR": dir},
+		AgentEnv: map[string]string{"MH_ROLE": "coordinator"},
+	}
+	if err != nil || !reflect.DeepEqual(idle, want) || len(h.calls) != 0 {
+		t.Errorf("Idle: %+v, %v, calls %v\nwant %+v", idle, err, h.calls, want)
+	}
+
+	writeTask(t, dir, "schema = 2\nname = \"x\"\nproject = \"p\"\n[roles.coordinator]\nharness = \"stub\"\n")
+	for layout, want := range map[string]string{config.LayoutPerProject: "p", config.LayoutSingle: "mh"} {
+		l, err := config.Load(ctx, config.Options{Sets: []string{"runner.layout=" + layout}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Coordinator(ctx, l, in, true); err != nil || got.Session != want {
+			t.Errorf("%s: session %q, %v; want %q", layout, got.Session, err, want)
 		}
 	}
 

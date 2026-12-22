@@ -20,10 +20,11 @@ func newRunner(cmd *cobra.Command, c *config.Config) runner.Runner {
 	if c.Runner.Kind == "foreground" {
 		return &foreground.Runner{Exec: foregroundExec, DebugOut: cmd.ErrOrStderr()}
 	}
-	return &tmux.Runner{
-		Session: c.Runner.Session, Socket: c.Runner.TmuxSocket,
-		Out: cmd.OutOrStdout(), DebugOut: cmd.ErrOrStderr(),
-	}
+	return newTmuxRunner(cmd, c)
+}
+
+func newTmuxRunner(cmd *cobra.Command, c *config.Config) *tmux.Runner {
+	return &tmux.Runner{Socket: c.Runner.TmuxSocket, Out: cmd.OutOrStdout(), DebugOut: cmd.ErrOrStderr()}
 }
 
 // startCoordinator focuses the task's coordinator window if it's open, and

@@ -32,11 +32,8 @@ func Register(h harness.Interactive) (remove func()) {
 // Coordinator prepares the coordinator harness that the task's task.toml names
 // and returns the session to open. With submit false the command is typed but not run.
 func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submit bool) (runner.SessionSpec, error) {
-	f, err := task.Load(in.TaskDir)
+	l, spec, err := session(ctx, l, in)
 	if err != nil {
-		return runner.SessionSpec{}, err
-	}
-	if l, err = task.Config(ctx, l, in.TaskDir, f); err != nil {
 		return runner.SessionSpec{}, err
 	}
 	name := l.Config.Roles.Coordinator.Harness
@@ -47,16 +44,34 @@ func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submi
 	if err := h.Prepare(ctx, l, in); err != nil {
 		return runner.SessionSpec{}, err
 	}
-	argv, err := h.Command(l, in)
-	if err != nil {
+	if spec.AgentCommand, err = h.Command(l, in); err != nil {
 		return runner.SessionSpec{}, err
 	}
-	return runner.SessionSpec{
+	spec.Submit = submit
+	return spec, nil
+}
+
+// Idle returns the same session as Coordinator, but with no command in it. It
+// doesn't prepare the harness.
+func Idle(ctx context.Context, l *config.Loaded, in harness.Launch) (runner.SessionSpec, error) {
+	_, spec, err := session(ctx, l, in)
+	return spec, err
+}
+
+// session returns the task's config and its session, without a command.
+func session(ctx context.Context, l *config.Loaded, in harness.Launch) (*config.Loaded, runner.SessionSpec, error) {
+	f, err := task.Load(in.TaskDir)
+	if err != nil {
+		return nil, runner.SessionSpec{}, err
+	}
+	if l, err = task.Config(ctx, l, in.TaskDir, f); err != nil {
+		return nil, runner.SessionSpec{}, err
+	}
+	return l, runner.SessionSpec{
 		Task: in.Task, TaskDir: in.TaskDir,
-		Env:          map[string]string{"MH_TASK": in.Task, "MH_TASK_DIR": in.TaskDir},
-		AgentEnv:     map[string]string{"MH_ROLE": "coordinator"},
-		AgentCommand: argv,
-		Submit:       submit,
+		Session:  l.Config.Runner.TaskSession(f.Project),
+		Env:      map[string]string{"MH_TASK": in.Task, "MH_TASK_DIR": in.TaskDir},
+		AgentEnv: map[string]string{"MH_ROLE": "coordinator"},
 	}, nil
 }
 

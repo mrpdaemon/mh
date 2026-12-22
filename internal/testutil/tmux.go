@@ -43,7 +43,7 @@ func Tmux(t testing.TB) string {
 	_, _ = rand.Read(b)
 	socket := "mh-test-" + hex.EncodeToString(b)
 	t.Cleanup(func() {
-		killServer(socket)
+		KillTmux(socket)
 		_ = os.RemoveAll(dir)
 	})
 	return socket
@@ -54,9 +54,43 @@ func HaveTmux() bool {
 	return os.Getenv("MH_TEST_TMUX") != "0" && exec.Command("tmux", "-L", "mh-test-probe", "-V").Run() == nil
 }
 
-// killServer kills the server and waits for its processes, so none outlive
-// the test or write into its temp dirs during cleanup.
-func killServer(socket string) {
+// InsideTmux creates session, attaches a client to it, and points TMUX and
+// TMUX_PANE at it, so that mh believes it runs there. The client itself runs in
+// a session called client.
+func InsideTmux(t testing.TB, socket, session string) {
+	t.Helper()
+	tmux := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("tmux", append([]string{"-L", socket}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	pane := tmux("new-session", "-d", "-s", session, "-P", "-F", "#{pane_id}")
+	tmux("new-session", "-d", "-s", "client", "env -u TMUX -u TMUX_PANE tmux -L "+socket+" attach -t "+session)
+	for deadline := time.Now().Add(10 * time.Second); TmuxClientSession(t, socket) != session; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no client attached to " + session)
+		}
+	}
+	t.Setenv("TMUX", "inside")
+	t.Setenv("TMUX_PANE", pane)
+}
+
+// TmuxClientSession returns the session shown by the client InsideTmux attached.
+func TmuxClientSession(t testing.TB, socket string) string {
+	t.Helper()
+	out, err := exec.Command("tmux", "-L", socket, "list-clients", "-F", "#{client_session}").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// KillTmux kills the server and waits for its processes, so none outlive the
+// test or write into its temp dirs during cleanup.
+func KillTmux(socket string) {
 	var pids []int
 	for _, args := range [][]string{{"list-panes", "-a", "-F", "#{pane_pid}"}, {"display-message", "-p", "#{pid}"}} {
 		out, _ := exec.Command("tmux", append([]string{"-L", socket}, args...)...).Output()

@@ -76,7 +76,10 @@ func TestGuards(t *testing.T) {
 	Env(t)
 	for _, argv := range [][]string{
 		{"tmux", "ls"}, {"tmux", "-L", "other", "ls"}, {"tmux", "-L", "mh-test-x", "-S", "/tmp/elsewhere", "ls"},
-		{"tmux", "-L", "mh-test-x"}, {"claude", "--version"}, {"agy", "--version"},
+		{"tmux", "-L", "mh-test-x"}, {"tmux", "-L", "mh-test-x", "-u"}, {"tmux", "-u", "ls"}, {"tmux", "-L", "other", "-u", "ls"},
+		{"tmux", "-L", "mh-test-x", "-u", "-L", "other", "ls"}, {"tmux", "-L", "mh-test-x", "-u", "-S", "/tmp/elsewhere", "ls"},
+		{"tmux", "-L", "mh-test-x", "-uS/tmp/elsewhere", "ls"}, {"tmux", "-L", "mh-test-x", "-u", "-u", "-Lother", "ls"},
+		{"claude", "--version"}, {"agy", "--version"},
 	} {
 		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
 		if err == nil || !strings.Contains(string(out), "testutil:") {
@@ -88,8 +91,10 @@ func TestGuards(t *testing.T) {
 func TestGuardPassesTestSocket(t *testing.T) {
 	Env(t)
 	Tmux(t)
-	out, err := exec.Command("tmux", "-L", "mh-test-x", "-V").Output()
-	if err != nil || !strings.HasPrefix(string(out), "tmux ") {
-		t.Errorf("tmux -V through the guard: %v, %q", err, out)
+	for _, args := range [][]string{{"-L", "mh-test-x", "-V"}, {"-L", "mh-test-x", "-u", "-V"}} {
+		out, err := exec.Command("tmux", args...).Output()
+		if err != nil || !strings.HasPrefix(string(out), "tmux ") {
+			t.Errorf("tmux %v through the guard: %v, %q", args, err, out)
+		}
 	}
 }

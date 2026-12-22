@@ -36,7 +36,8 @@ func (v *validator) errorf(key, format string, a ...any) {
 }
 
 func (v *validator) source(key string) string {
-	for _, k := range []string{v.prefix + key, key} {
+	entry, _, _ := strings.Cut(key, "[") // array entries share the array's source
+	for _, k := range []string{v.prefix + key, key, entry} {
 		if src := v.l.Sources[k]; src != "" {
 			return src
 		}
@@ -126,15 +127,67 @@ func (l *Loaded) validate(ctx context.Context) []error {
 		v.errorf("tracker.url_template", "must contain {id}")
 	}
 
-	v.oneOf("runner.kind", c.Runner.Kind, "tmux", "foreground")
-	if c.Runner.Kind == "tmux" && c.Runner.Session == "" {
-		v.errorf("runner.session", "must not be empty")
-	}
-
+	v.runner()
 	v.harnesses()
 	v.roles()
 	v.repos(ctx)
 	return v.errs
+}
+
+func (v *validator) runner() {
+	r := &v.l.Config.Runner
+	v.oneOf("runner.kind", r.Kind, "tmux", "foreground")
+	v.oneOf("runner.layout", r.Layout, LayoutPerProject, LayoutSingle)
+	if r.Kind == "tmux" {
+		if r.Layout == LayoutSingle && r.Session == "" {
+			v.errorf("runner.session", "must not be empty")
+		}
+		if r.Layout == LayoutPerProject && r.HomeSession == "" {
+			v.errorf("runner.home_session", "must not be empty")
+		}
+	}
+	v.sessionName("runner.home_session", r.HomeSession)
+	v.sessionName("runner.session", r.Session)
+
+	type window struct{ session, name string }
+	seen := map[window]string{}
+	for i := range r.Pinned {
+		p := &r.Pinned[i]
+		entry := fmt.Sprintf("runner.pinned[%d]", i)
+		if p.Session == "" {
+			p.Session = r.TaskSession("")
+		} else {
+			v.sessionName(entry+".session", p.Session)
+		}
+		if len(p.Panes) == 0 {
+			p.Panes = []string{"", ""}
+		}
+		if p.Name == "" {
+			v.errorf(entry+".name", "must not be empty")
+		} else if w := (window{p.Session, p.Name}); seen[w] != "" {
+			v.errorf(entry+".name", "%s is also named %q in session %q", seen[w], p.Name, p.Session)
+		} else {
+			seen[w] = entry
+		}
+		if p.Dir == "" {
+			v.errorf(entry+".dir", "must not be empty")
+			continue
+		}
+		p.Dir = v.path(entry+".dir", p.Dir, v.l.Config.Paths.CodeDir)
+		if !filepath.IsAbs(p.Dir) {
+			continue
+		}
+		if _, err := os.Stat(p.Dir); errors.Is(err, fs.ErrNotExist) {
+			v.warnf("%s.dir: %s does not exist", entry, p.Dir)
+		}
+	}
+}
+
+// sessionName rejects the characters tmux uses to separate parts of a target.
+func (v *validator) sessionName(key, name string) {
+	if strings.ContainsAny(name, ":.") {
+		v.errorf(key, "%q must not contain ':' or '.'", name)
+	}
 }
 
 func (v *validator) harnesses() {

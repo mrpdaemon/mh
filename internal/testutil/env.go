@@ -110,9 +110,9 @@ func installGuards(t testing.TB, dir string) {
 	}
 	tmux := "echo 'testutil: tmux needs a private socket from testutil.Tmux' >&2; exit 1\n"
 	if real, err := exec.LookPath("tmux"); err == nil {
-		// Only "-L mh-test-… <command>": any other flag, such as -S, could pick another server.
+		// Only "-L mh-test-… [-u] <command>": any other flag, such as -S, could pick another server.
 		real = "'" + strings.ReplaceAll(real, "'", `'\''`) + "'"
-		tmux = `[ "$1" = -L ] && case "$2" in mh-test-*) case "$3" in -V | [!-]*) exec ` + real + ` "$@" ;; esac ;; esac` + "\n" + tmux
+		tmux = `[ "$1" = -L ] && case "$2" in mh-test-*) cmd=$3; [ "$3" = -u ] && cmd=$4; case "$cmd" in -V | [!-]*) exec ` + real + ` "$@" ;; esac ;; esac` + "\n" + tmux
 	}
 	writeFile(t, filepath.Join(dir, "tmux"), "#!/bin/sh\n"+tmux)
 	for _, name := range []string{"claude", "agy"} {

@@ -301,11 +301,38 @@ The runner (`runner.kind`) decides where the session runs:
 - **tmux** (the default) opens a window named after the task, with the task
   folder as working directory: a shell pane on the left and the coordinator on
   the right. Both panes get `MH_TASK` and `MH_TASK_DIR`, and the coordinator
-  pane also `MH_ROLE=coordinator`. Inside tmux the window goes into the current
-  session; outside, into `runner.session` (created if needed), and mh prints
-  the `tmux attach` command. The window is recorded in `.mh/runner.toml`.
+  pane also `MH_ROLE=coordinator`. With `runner.layout = "per-project"` (the
+  default) the window goes into the session `runner.home_session`; with
+  `"single"`, into `runner.session`. mh creates the session if needed and
+  appends the window. Inside tmux it then switches to the window; outside, it
+  prints the `tmux attach` command. The window is recorded in
+  `.mh/runner.toml`.
 - **foreground** runs the coordinator in the current terminal, in place of
   `mh`.
+
+```sh
+mh up [--resume] [--dry-run]
+```
+
+Opens the tmux windows that are missing, for example after a reboot, and never
+touches existing ones, so it's safe to run again:
+
+1. the windows in `[[runner.pinned]]` (see [Configuration](#configuration)), in
+   config order, each running its `panes` commands. One counts as open if its
+   session has a window with its name, and is skipped if its `dir` isn't an
+   existing folder;
+2. one window per active task, oldest first, unless a session already has a
+   window with the task's name. The coordinator's `/mh:new-task` command is
+   typed but not run, so pressing Enter in its pane resumes the task;
+   `--resume` runs it. A task whose `progress.md` front matter says
+   `phase: done` gets no command, even with `--resume`, and is listed as ready
+   to archive. A task with the same name as a pinned window is skipped: rename
+   the pinned window;
+3. one with two plain shells per `unmanaged` task folder.
+
+It prints what it created, found open, skipped or couldn't open, then, outside
+tmux, the `tmux attach` command. It exits 1 if anything failed. `--dry-run` only
+prints what it would do. It needs the tmux runner.
 
 ```sh
 mh install claude-code [--global]
@@ -327,8 +354,8 @@ start yourself. Run it again after upgrading mh to update that copy.
    file named by `$MH_CONFIG`;
 3. `config.d/*.toml` next to that file, in file-name order. `repos.toml` there
    holds the registered repos;
-4. for a command that uses a task's roles (`task new` and `task run` when they
-   start the coordinator, `agent run`, `role` and `config show --task`), the
+4. for a command that uses a task's roles (`task new`, `task run` and `up` when
+   they start the coordinator, `agent run`, `role` and `config show --task`), the
    roles recorded in its `task.toml`;
 5. `MH_SET="key=value;key=value"`, then `--set key=value` flags.
 
@@ -388,8 +415,16 @@ id_pattern   = "[A-Z][A-Z0-9]+-[0-9]+"
 url_template = ""                    # e.g. "https://linear.app/<ws>/issue/{id}"
 
 [runner]
-kind    = "tmux"                     # tmux | foreground
-session = "mh"
+kind         = "tmux"                # tmux | foreground
+layout       = "per-project"         # per-project | single
+home_session = "home"                # per-project: standalone tasks and pinned windows
+session      = "mh"                  # single: tasks and pinned windows
+
+[[runner.pinned]]                    # a window that isn't a task's; none by default
+name    = "dotfiles"
+dir     = "~/src/dotfiles"           # may use {code_dir}
+session = "home"                     # default: the layout's session for standalone tasks
+panes   = ["", ""]                   # default; side by side, each a command to run or empty
 
 [harnesses.claude-code]
 launch_args = []                     # extra claude arguments; interactive harnesses only

@@ -94,8 +94,19 @@ func (l *Loaded) source(path []string) string {
 }
 
 func tomlValue(v any) string {
-	if s, ok := v.([]string); ok && len(s) == 0 {
-		return "[]"
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Slice {
+		items := make([]string, rv.Len())
+		for i := range items {
+			items[i] = tomlValue(rv.Index(i).Interface())
+		}
+		return "[" + strings.Join(items, ", ") + "]"
+	}
+	if n := tree(reflect.ValueOf(v), nil); n.table {
+		fields := make([]string, len(n.children))
+		for i, c := range n.children {
+			fields[i] = quoteKey(c.path[0]) + " = " + tomlValue(c.value)
+		}
+		return "{" + strings.Join(fields, ", ") + "}"
 	}
 	var b strings.Builder
 	if err := toml.NewEncoder(&b).Encode(map[string]any{"v": v}); err != nil {
@@ -111,8 +122,8 @@ func (l *Loaded) WriteJSON(w io.Writer) error {
 	walk = func(n node) any {
 		if !n.table {
 			sources[KeyPath(n.path...)] = l.source(n.path)
-			if s, ok := n.value.([]string); ok && s == nil {
-				return []string{}
+			if rv := reflect.ValueOf(n.value); rv.Kind() == reflect.Slice && rv.IsNil() {
+				return []any{}
 			}
 			return n.value
 		}

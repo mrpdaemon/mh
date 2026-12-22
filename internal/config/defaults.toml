@@ -43,7 +43,10 @@ url_template = ""
 
 [runner]
 kind = "tmux"
+layout = "per-project"
+home_session = "home"
 session = "mh"
+pinned = []
 
 [harnesses.claude-code]
 launch_args = []

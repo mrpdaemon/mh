@@ -1,0 +1,379 @@
+package up
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/runner/tmux"
+	"github.com/mrpdaemon/mh/internal/testutil"
+)
+
+type fixture struct {
+	*testing.T
+	e     *testutil.Environment
+	sock  string
+	tasks string
+	log   string // the stub claude's
+	r     *tmux.Runner
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	return &fixture{T: t, e: e, sock: sock, tasks: filepath.Join(e.Root, "tasks"), log: testutil.StubClaude(t), r: &tmux.Runner{Socket: sock}}
+}
+
+// write creates path under Root, and its folder.
+func (f *fixture) write(path, content string) {
+	f.Helper()
+	path = filepath.Join(f.e.Root, path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		f.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		f.Fatal(err)
+	}
+}
+
+func (f *fixture) managed(name, day, harness string) {
+	f.Helper()
+	f.write("tasks/"+name+"/.mh/task.toml", fmt.Sprintf("schema = 2\nname = %q\ncreated = 2026-01-%sT00:00:00Z\n[roles.coordinator]\nharness = %q\n", name, day, harness))
+}
+
+func (f *fixture) unmanaged(name string) {
+	f.Helper()
+	f.write("tasks/"+name+"/app/.git", "gitdir: elsewhere\n")
+}
+
+func (f *fixture) load(runner string, sets ...string) *config.Loaded {
+	f.Helper()
+	if err := os.WriteFile(f.e.ConfigFile, []byte("[paths]\ntasks_dir = \""+f.tasks+"\"\n"+runner), 0o644); err != nil {
+		f.Fatal(err)
+	}
+	l, err := config.Load(context.Background(), config.Options{Sets: sets})
+	if err != nil {
+		f.Fatal(err)
+	}
+	return l
+}
+
+// up runs Run and returns each window as "name session outcome", or "name session outcome: reason".
+func (f *fixture) up(l *config.Loaded, o Options) (*Result, []string) {
+	f.Helper()
+	res, err := Run(context.Background(), l, f.r, o)
+	if err != nil {
+		f.Fatal(err)
+	}
+	var got []string
+	for _, w := range res.Windows {
+		s := fmt.Sprintf("%s %s %s", w.Name, w.Session, w.Outcome)
+		if w.Reason != "" {
+			s += ": " + w.Reason
+		}
+		got = append(got, s)
+	}
+	return res, got
+}
+
+func (f *fixture) tmux(args ...string) string {
+	f.Helper()
+	out, err := exec.Command("tmux", append([]string{"-L", f.sock}, args...)...).CombinedOutput()
+	if err != nil {
+		f.Fatalf("tmux %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (f *fixture) wait(what string, cond func() bool) {
+	f.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			f.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+func (f *fixture) read(path string) string {
+	b, _ := os.ReadFile(path)
+	return string(b)
+}
+
+func (f *fixture) equal(what string, got, want []string) {
+	f.Helper()
+	if !slices.Equal(got, want) {
+		f.Errorf("%s:\n%s\nwant:\n%s", what, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestRun(t *testing.T) {
+	for _, layout := range []string{config.LayoutPerProject, config.LayoutSingle} {
+		for _, inside := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s inside=%v", layout, inside), func(t *testing.T) {
+				f := newFixture(t)
+				if inside {
+					testutil.InsideTmux(t, f.sock, "work")
+				}
+				// As when mh up is run from a coordinator.
+				t.Setenv("MH_TASK", "leaked")
+				t.Setenv("MH_ROLE", "leaked")
+				f.managed("a-new", "02", config.HarnessClaudeCode)
+				f.managed("b-old", "01", config.HarnessClaudeCode)
+				f.unmanaged("v2")
+				envOut := filepath.Join(f.e.Root, "env")
+				l := f.load(fmt.Sprintf(`
+[[runner.pinned]]
+name = "notes"
+dir = %q
+panes = ["", "echo \"$PWD ${MH_TASK-unset}\" > %s"]
+[[runner.pinned]]
+name = "mail"
+dir = %q
+session = "misc"
+panes = [""]
+`, f.e.Home, envOut, f.e.Home), "runner.layout="+layout)
+				s := l.Config.Runner.TaskSession("")
+
+				res, got := f.up(l, Options{})
+				f.equal("first run", got, []string{"notes " + s + " created", "mail misc created",
+					"b-old " + s + " created", "a-new " + s + " created", "v2 " + s + " created"})
+				if !res.CommandTyped || res.Attach != s {
+					t.Errorf("CommandTyped %v, Attach %q", res.CommandTyped, res.Attach)
+				}
+				if got, want := f.tmux("list-windows", "-t", "="+s, "-F", "#{window_name} #{window_panes}"), "notes 2\nb-old 2\na-new 2\nv2 2"; got != want {
+					t.Errorf("windows = %q, want %q", got, want)
+				}
+				if inside {
+					if got := testutil.TmuxClientSession(t, f.sock); got != "work" {
+						t.Errorf("the client was switched to %s", got)
+					}
+				}
+				f.wait("the pinned command", func() bool { return strings.HasSuffix(f.read(envOut), "\n") })
+				if got, want := f.read(envOut), f.e.Home+" unset\n"; got != want {
+					t.Errorf("pinned pane has %q, want %q", got, want)
+				}
+				if _, err := os.Stat(filepath.Join(f.tasks, "v2", ".mh")); !os.IsNotExist(err) {
+					t.Errorf("unmanaged folder got .mh: %v", err)
+				}
+				v2Out := filepath.Join(f.e.Root, "v2")
+				f.tmux("send-keys", "-t", "="+s+":v2.0", `echo "$PWD ${MH_TASK-unset} ${MH_TASK_DIR-unset} ${MH_ROLE-unset}" > `+v2Out, "Enter")
+				f.wait("the unmanaged pane", func() bool { return strings.HasSuffix(f.read(v2Out), "\n") })
+				if got, want := f.read(v2Out), filepath.Join(f.tasks, "v2")+" unset unset unset\n"; got != want {
+					t.Errorf("unmanaged pane has %q, want %q", got, want)
+				}
+
+				agent := "=" + s + ":b-old.1"
+				f.wait("the typed command", func() bool { return strings.Contains(f.tmux("capture-pane", "-p", "-J", "-t", agent), "/mh:new-task") })
+				if got := f.read(f.log); got != "" {
+					t.Errorf("claude ran: %s", got)
+				}
+
+				list := func() string {
+					return f.tmux("list-windows", "-a", "-F", "#{session_name} #{window_index} #{window_id} #{window_name} #{window_active} #{window_panes}")
+				}
+				before := list()
+				for _, o := range []Options{{}, {Resume: true}, {DryRun: true}} {
+					res, got := f.up(l, o)
+					f.equal("another run", got, []string{"notes " + s + " open", "mail misc open",
+						"b-old " + s + " open", "a-new " + s + " open", "v2 " + s + " open"})
+					if res.CommandTyped || res.Attach != s {
+						t.Errorf("another run: CommandTyped %v, Attach %q", res.CommandTyped, res.Attach)
+					}
+				}
+				if after := list(); after != before {
+					t.Errorf("windows changed:\n%s\nwere:\n%s", after, before)
+				}
+
+				f.tmux("send-keys", "-t", agent, "Enter")
+				f.wait("claude to run on Enter", func() bool { return strings.HasSuffix(f.read(f.log), "ENV coordinator b-old\n") })
+				if got := f.read(f.log); !strings.Contains(got, "[/mh:new-task]\nPWD "+filepath.Join(f.tasks, "b-old")+"\n") {
+					t.Errorf("claude log = %q", got)
+				}
+			})
+		}
+	}
+}
+
+func TestRunResume(t *testing.T) {
+	f := newFixture(t)
+	f.managed("t1", "01", config.HarnessClaudeCode)
+	_, got := f.up(f.load(""), Options{Resume: true})
+	f.equal("windows", got, []string{"t1 home created"})
+	f.wait("claude", func() bool { return strings.HasSuffix(f.read(f.log), "ENV coordinator t1\n") })
+}
+
+const doneFrontMatter = "---\nphase: done\napproved: 2026-01-01\n---\n"
+
+func TestRunDone(t *testing.T) {
+	const ready = ": phase done, ready to archive"
+	f := newFixture(t)
+	f.managed("finished", "01", config.HarnessClaudeCode)
+	f.write("tasks/finished/progress.md", doneFrontMatter)
+	l := f.load("")
+	res, got := f.up(l, Options{DryRun: true})
+	f.equal("dry run", got, []string{"finished home would create" + ready})
+	if res.CommandTyped {
+		t.Error("dry run: CommandTyped is set")
+	}
+	res, got = f.up(l, Options{Resume: true})
+	f.equal("only a done task", got, []string{"finished home created" + ready})
+	if res.CommandTyped {
+		t.Error("only a done task: CommandTyped is set")
+	}
+	if _, err := os.Stat(filepath.Join(f.e.DataHome, "mh")); !os.IsNotExist(err) {
+		t.Errorf("the harness was prepared: %v", err)
+	}
+
+	// Anything but valid front matter with phase done gets the command.
+	var want []string
+	for i, c := range [][2]string{
+		{"active", "---\nphase: implementing\napproved: 2026-01-01\n---\n"},
+		{"invalid", "---\nphase: done\n---\n"},
+		{"missing", "phase: done\n"},
+	} {
+		f.managed(c[0], fmt.Sprintf("%02d", i+2), config.HarnessClaudeCode)
+		f.write("tasks/"+c[0]+"/progress.md", c[1])
+		want = append(want, c[0]+" home created")
+	}
+	f.managed("unreadable", "05", config.HarnessClaudeCode)
+	f.write("tasks/unreadable/progress.md/file", "")
+	want = append([]string{"finished home open" + ready}, append(want, "unreadable home created")...)
+	res, got = f.up(l, Options{Resume: true})
+	f.equal("with other tasks", got, want)
+	if !res.CommandTyped {
+		t.Error("with other tasks: CommandTyped isn't set")
+	}
+	for _, name := range []string{"active", "invalid", "missing", "unreadable"} {
+		f.wait("claude in "+name, func() bool { return strings.Contains(f.read(f.log), "ENV coordinator "+name+"\n") })
+	}
+
+	// Text already typed in the pane would end up in front of this command.
+	out := filepath.Join(f.e.Root, "out")
+	f.tmux("send-keys", "-t", "=home:finished.1", `echo "$MH_TASK $MH_ROLE" > `+out, "Enter")
+	f.wait("the done task's agent pane", func() bool { return strings.HasSuffix(f.read(out), "\n") })
+	if got := f.read(out); got != "finished coordinator\n" {
+		t.Errorf("agent pane has %q", got)
+	}
+	if got := f.read(f.log); strings.Contains(got, "coordinator finished\n") {
+		t.Errorf("claude ran for the done task: %s", got)
+	}
+}
+
+func TestRunOpenElsewhere(t *testing.T) {
+	f := newFixture(t)
+	f.managed("t1", "01", config.HarnessClaudeCode)
+	f.unmanaged("v2")
+	f.tmux("new-session", "-d", "-s", "other", "-n", "t1")
+	for _, name := range []string{"v2", "notes"} {
+		f.tmux("new-window", "-d", "-t", "=other:", "-n", name)
+	}
+	l := f.load(fmt.Sprintf("[[runner.pinned]]\nname = \"notes\"\ndir = %q\n", f.e.Home))
+	// Unlike a task, a pinned window only counts in its own session.
+	_, got := f.up(l, Options{})
+	f.equal("windows", got, []string{"notes home created", "t1 other open", "v2 other open"})
+}
+
+func TestRunAttach(t *testing.T) {
+	type pin struct{ name, session, dir string }
+	for name, c := range map[string]struct {
+		pins []pin
+		want string
+	}{
+		"home preferred":  {[]pin{{"a", "misc", ""}, {"b", "home", ""}, {"c", "more", ""}}, "home"},
+		"first with one":  {[]pin{{"a", "home", "gone"}, {"b", "misc", ""}, {"c", "more", ""}}, "misc"},
+		"nothing open":    {[]pin{{"a", "home", "gone"}, {"b\\tb", "misc", ""}}, ""},
+		"open beforehand": {[]pin{{"a", "home", "gone"}, {"w", "other", "gone"}}, "other"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.tmux("new-session", "-d", "-s", "other", "-n", "w")
+			conf := ""
+			for _, p := range c.pins {
+				conf += fmt.Sprintf("[[runner.pinned]]\nname = \"%s\"\nsession = %q\ndir = %q\n", p.name, p.session, filepath.Join(f.e.Home, p.dir))
+			}
+			if res, got := f.up(f.load(conf), Options{}); res.Attach != c.want {
+				t.Errorf("Attach = %q, want %q; windows %q", res.Attach, c.want, got)
+			}
+		})
+	}
+}
+
+func TestRunSkipsAndFailures(t *testing.T) {
+	f := newFixture(t)
+	f.managed("bad-roles", "01", "gone")
+	f.managed("same", "02", config.HarnessClaudeCode)
+	f.managed("good", "03", config.HarnessClaudeCode)
+	f.write("tasks/broken/.mh/task.toml", "schema = [")
+	f.write("tasks/empty/.mh/lock", "")
+	f.unmanaged("same-v2")
+	f.write("file", "")
+	file := filepath.Join(f.e.Root, "file")
+	conf := ""
+	for _, p := range [][2]string{{"missing", file + "-gone"}, {"file", file}, {"same", f.e.Home}, {"same-v2", file}, {"a\\tb", f.e.Home}} {
+		conf += fmt.Sprintf("[[runner.pinned]]\nname = \"%s\"\ndir = %q\n", p[0], p[1])
+	}
+	l := f.load(conf)
+
+	const rename = "skipped: a pinned window has the same name; rename it in runner.pinned"
+	check := func(o Options, made, tab string) {
+		t.Helper()
+		_, got := f.up(l, o)
+		want := []string{
+			"missing home skipped: " + file + "-gone does not exist",
+			"file home skipped: " + file + " is not a folder",
+			"same home " + made,
+			"same-v2 home skipped: " + file + " is not a folder",
+			"a\tb home " + tab,
+			"bad-roles home failed: invalid config with the roles in ",
+			"same home " + rename,
+			"good home " + made,
+			"broken  failed: reading ",
+			"empty  failed: " + filepath.Join(f.tasks, "empty") + " has .mh/ but no task.toml",
+			"same-v2 home " + rename,
+		}
+		if len(got) != len(want) {
+			t.Fatalf("windows = %q", got)
+		}
+		for i := range want {
+			if !strings.HasPrefix(got[i], want[i]) {
+				t.Errorf("window %d = %q, want %q…", i, got[i], want[i])
+			}
+		}
+	}
+	check(Options{DryRun: true}, "would create", "would create")
+	if exec.Command("tmux", "-L", f.sock, "has-session").Run() == nil {
+		t.Error("--dry-run started a tmux server")
+	}
+	for _, p := range []string{filepath.Join(f.e.DataHome, "mh"), filepath.Join(f.tasks, "good", ".mh", "runner.toml")} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("--dry-run wrote %s: %v", p, err)
+		}
+	}
+
+	check(Options{}, "created", "failed: ")
+	if got := f.tmux("list-windows", "-a", "-F", "#{window_name}"); got != "same\ngood" {
+		t.Errorf("windows = %q", got)
+	}
+	check(Options{}, "open", "failed: ")
+}
+
+func TestRunErrors(t *testing.T) {
+	f := newFixture(t)
+	f.managed("t1", "01", config.HarnessClaudeCode)
+	if _, err := Run(context.Background(), f.load("", "runner.kind=foreground"), f.r, Options{}); err == nil || !strings.Contains(err.Error(), "foreground") {
+		t.Errorf("foreground: %v", err)
+	}
+	l := f.load("")
+	t.Setenv("PATH", t.TempDir())
+	if res, err := Run(context.Background(), l, f.r, Options{}); err == nil || len(res.Windows) != 0 {
+		t.Errorf("without tmux: %+v, %v", res, err)
+	}
+}

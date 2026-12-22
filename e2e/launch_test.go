@@ -24,7 +24,7 @@ func TestTaskNewLaunch(t *testing.T) {
 	dir := filepath.Join(codeDir, "tasks", "t1")
 
 	r := mh(t, e.Root, nil, "task", "new", "t1", "--repos", "app", "--from", "ABC-1 it's; urgent")
-	if r.code != 0 || !strings.Contains(r.stdout, "coordinator started in tmux session mh, window t1") || r.stderr != "" {
+	if r.code != 0 || !strings.Contains(r.stdout, "coordinator started in tmux session home, window t1") || r.stderr != "" {
 		t.Fatalf("task new: %+v", r)
 	}
 	plugin := filepath.Join(e.DataHome, "mh", "claude-code", "plugin")
@@ -34,7 +34,7 @@ func TestTaskNewLaunch(t *testing.T) {
 	}
 
 	// The shell pane gets the task's variables but not MH_ROLE.
-	panes, err := exec.Command("tmux", "-L", sock, "list-panes", "-t", "=mh:t1", "-F", "#{pane_index}\t#{pane_id}\t#{pane_current_path}").Output()
+	panes, err := exec.Command("tmux", "-L", sock, "list-panes", "-t", "=home:t1", "-F", "#{pane_index}\t#{pane_id}\t#{pane_current_path}").Output()
 	lines := strings.Split(strings.TrimSpace(string(panes)), "\n")
 	if err != nil || len(lines) != 2 {
 		t.Fatalf("panes: %q, %v", panes, err)
@@ -57,7 +57,7 @@ func TestTaskNewLaunch(t *testing.T) {
 	}
 
 	// Archiving closes the recorded window, and only that one.
-	if err := exec.Command("tmux", "-L", sock, "new-window", "-d", "-t", "=mh:", "-n", "other").Run(); err != nil {
+	if err := exec.Command("tmux", "-L", sock, "new-window", "-d", "-t", "=home:", "-n", "other").Run(); err != nil {
 		t.Fatal(err)
 	}
 	r = mh(t, e.Root, nil, "task", "archive", "t1")

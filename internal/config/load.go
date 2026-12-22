@@ -212,14 +212,18 @@ func (l *Loaded) parseFile(source, text string) (layer, error) {
 	if err != nil {
 		return layer{}, fmt.Errorf("%s: %w", source, err)
 	}
-	for _, k := range md.Undecoded() {
-		l.Warnings = append(l.Warnings, fmt.Sprintf("%s: unknown key %s", source, KeyPath(k...)))
-	}
+	l.warnUnknown(source, md)
 	data := map[string]any{}
 	if _, err := toml.Decode(text, &data); err != nil {
 		return layer{}, fmt.Errorf("%s: %w", source, err)
 	}
 	return layer{source: source, data: data}, nil
+}
+
+func (l *Loaded) warnUnknown(source string, md toml.MetaData) {
+	for _, k := range md.Undecoded() {
+		l.Warnings = append(l.Warnings, fmt.Sprintf("%s: unknown key %s", source, KeyPath(k...)))
+	}
 }
 
 // parseSet turns one key=value pair into a layer. String keys take the raw
@@ -247,9 +251,14 @@ func (l *Loaded) parseSet(source, kv string) (layer, error) {
 	case t.Kind() == reflect.Struct || t.Kind() == reflect.Map:
 		return layer{}, fmt.Errorf("%s %s: is a table; set its keys instead", source, name)
 	default:
-		if value, err = parseValue(raw); err != nil || !fits(value, t) {
+		var md toml.MetaData
+		if value, err = parseValue(raw); err == nil {
+			md, err = toml.Decode(name+" = "+raw, &Config{})
+		}
+		if err != nil {
 			return layer{}, fmt.Errorf("%s %s: %q is not a valid %s", source, name, raw, typeName(t))
 		}
+		l.warnUnknown(source, md)
 	}
 	data := map[string]any{}
 	m := data
@@ -332,33 +341,6 @@ func tomlName(f reflect.StructField) string {
 	return name
 }
 
-// fits reports whether a parsed TOML value decodes into t.
-func fits(v any, t reflect.Type) bool {
-	switch t.Kind() {
-	case reflect.Bool:
-		_, ok := v.(bool)
-		return ok
-	case reflect.Int:
-		_, ok := v.(int64)
-		return ok
-	case reflect.Slice:
-		list, ok := v.([]any)
-		if !ok {
-			return false
-		}
-		for _, e := range list {
-			if !fits(e, t.Elem()) {
-				return false
-			}
-		}
-		return true
-	case reflect.String:
-		_, ok := v.(string)
-		return ok
-	}
-	return false
-}
-
 func typeName(t reflect.Type) string {
 	switch t.Kind() {
 	case reflect.Bool:
@@ -367,6 +349,8 @@ func typeName(t reflect.Type) string {
 		return "integer"
 	case reflect.Slice:
 		return "array of " + typeName(t.Elem()) + "s"
+	case reflect.Struct:
+		return "table"
 	}
 	return t.Kind().String()
 }
