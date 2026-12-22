@@ -486,6 +486,20 @@ func TestValidation(t *testing.T) {
 	}
 }
 
+func TestRoleHarnessNeedsHeadlessTable(t *testing.T) {
+	hl := &config.Headless{Argv: []string{"claude", "-p", "{prompt}"}}
+	h := &config.Harness{Headless: hl}
+	c := &config.Config{Harnesses: map[string]*config.Harness{config.HarnessClaudeCode: h}}
+	c.Roles.Reviewer.Harness = config.HarnessClaudeCode
+	if name, got, err := roleHarness(c, "reviewer"); err != nil || name != config.HarnessClaudeCode || got != hl {
+		t.Errorf("with a headless table: %q, %v, %v", name, got, err)
+	}
+	h.Headless = nil
+	if _, _, err := roleHarness(c, "reviewer"); err == nil || !strings.Contains(err.Error(), `harness "claude-code" isn't headless`) {
+		t.Errorf("without a headless table: %v", err)
+	}
+}
+
 func TestFindingsAndSummary(t *testing.T) {
 	for _, tc := range []struct{ in, findings, summary string }{
 		{"## Summary\n- a\n## Findings\nx", "## Summary\n- a\n## Findings\nx\n", "## Summary\n- a\n"},

@@ -1,6 +1,3 @@
-[harnesses.agy]
-kind = "headless"
-
 [harnesses.agy.headless]
 # -p takes the prompt as its value, so it must come last.
 argv = ["agy", "--output-format", "json", "@model", "@effort", "--dangerously-skip-permissions", "@resume", "-p", "{prompt}"]

@@ -1,7 +1,4 @@
 # Test adapter backed by `mh internal fake-agent`.
-[harnesses.fake]
-kind = "headless"
-
 [harnesses.fake.headless]
 argv = ["{mh}", "internal", "fake-agent", "@resume"]
 prompt_via = "stdin"

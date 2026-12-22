@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -373,7 +375,7 @@ func TestValidation(t *testing.T) {
 		{[]string{"models.strongest=gemini-3-pro"}, `roles.builder.model (from default): "gemini-3-pro" (alias models.strongest, from --set) isn't a Claude model`},
 		{[]string{"roles.coordinator.model=reviewer"}, `roles.coordinator.model (from --set): "reviewer" resolves to an empty model`},
 		{[]string{"roles.explorer.model=gpt-9"}, `roles.explorer.model (from --set): "gpt-9" isn't a Claude model`},
-		{[]string{"roles.coordinator.harness=agy"}, `can't run the coordinator`},
+		{[]string{"roles.coordinator.harness=agy"}, `"agy" can't run the coordinator; interactive harnesses: claude-code`},
 		{[]string{"roles.reviewer.harness=claude-code"}, `isn't headless`},
 		{[]string{"roles.reviewer.harness=nope"}, `no harness named "nope"`},
 		{[]string{"roles.reviewer.timeout=soon"}, "roles.reviewer.timeout"},
@@ -395,10 +397,14 @@ func TestValidation(t *testing.T) {
 		{[]string{"repos.r.delivery=email", "repos.r.path=/nonexistent/r"}, "repos.r.delivery"},
 		{[]string{"repos.r.branch_template={project}/{task}", "repos.r.path=/nonexistent/r"}, "repos.r.branch_template"},
 		{[]string{"repos.-bad.path=/nonexistent/r"}, "invalid repo name"},
-		{[]string{"harnesses.claude-code.kind=headless"}, "claude-code is built in"},
+		{[]string{"harnesses.claude-code.kind=headless"}, "harnesses.claude-code.headless.argv (from default): must not be empty"},
 		{[]string{"harnesses.x.kind=other"}, `harnesses.x.kind (from --set): "other" must be "headless"`},
 		{[]string{"harnesses.x.kind=headless"}, "harnesses.x.headless.argv"},
-		{[]string{"harnesses.agy.launch_args=[\"x\"]"}, "only applies to claude-code"},
+		{[]string{"harnesses.x.launch_args=[]"}, "harnesses.x (from default): needs a headless table (harnesses.x.headless)"},
+		{[]string{"harnesses.x.headless.prompt_via=arg"}, "harnesses.x.headless.argv"},
+		{[]string{"harnesses.claude-code.headless.prompt_via=arg"}, "harnesses.claude-code.headless.argv (from default): must not be empty"},
+		{[]string{"roles.builder.model="}, `roles.builder.model (from --set): "" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…`},
+		{[]string{"harnesses.agy.launch_args=[\"x\"]"}, "harnesses.agy.launch_args (from --set): only applies to interactive harnesses (claude-code)"},
 		{[]string{"harnesses.agy.headless.prompt_via=pipe"}, "prompt_via"},
 		{[]string{"harnesses.fake.headless.prompt_via=file"}, "needs {prompt_file} in argv"},
 		{[]string{`harnesses.agy.headless.argv=["agy", "@nope", "{prompt}"]`}, "group @nope is not defined"},
@@ -421,6 +427,73 @@ func TestValidation(t *testing.T) {
 	l, err := config.Load(ctx, config.Options{Sets: []string{"tracker.kind=x", "runner.kind=y"}})
 	if l == nil || err == nil || !strings.Contains(err.Error(), "tracker.kind") || !strings.Contains(err.Error(), "runner.kind") {
 		t.Errorf("l = %v, err = %v", l != nil, err)
+	}
+}
+
+func TestHeadlessCapability(t *testing.T) {
+	const adapter = `[harnesses.%s.headless]
+argv = ["agent", "-p", "{prompt}"]
+prompt_via = "arg"
+[harnesses.%[1]s.headless.output]
+format = "text"
+`
+	for _, c := range []struct{ name, kind string }{
+		{"claude-code", ""}, {"claude-code", "headless"}, {"custom", ""}, {"custom", "headless"},
+	} {
+		text := fmt.Sprintf(adapter, c.name)
+		if c.kind != "" {
+			text = fmt.Sprintf("[harnesses.%s]\nkind = %q\n", c.name, c.kind) + text
+		}
+		setup(t, map[string]string{"config.toml": text})
+		l := mustLoad(t, "roles.reviewer.harness="+c.name)
+		if !l.Config.Harnesses[c.name].IsHeadless() {
+			t.Errorf("%s with kind %q isn't headless", c.name, c.kind)
+		}
+	}
+	setup(t, nil)
+	if l := mustLoad(t); l.Config.Harnesses["claude-code"].IsHeadless() || l.Config.Harnesses["nope"].IsHeadless() {
+		t.Error("a harness without a headless table is headless")
+	}
+}
+
+func TestInteractiveCapability(t *testing.T) {
+	setup(t, nil)
+	remove := config.RegisterInteractive("stub", func(model string) (string, error) {
+		if model == "" {
+			return "", errors.New("is empty")
+		}
+		return model, nil
+	})
+	t.Cleanup(remove)
+	if got := config.InteractiveHarnesses(); !slices.Equal(got, []string{"claude-code", "stub"}) {
+		t.Errorf("interactive harnesses = %v", got)
+	}
+
+	const coordinator = "roles.coordinator.harness=stub"
+	mustLoad(t, coordinator)
+	l := mustLoad(t, coordinator, `harnesses.stub.launch_args=["--x"]`, "roles.builder.model=gemini-3-pro")
+	if l.Models != (config.SubagentModels{Builder: "gemini-3-pro", Explorer: "opus"}) {
+		t.Errorf("models = %+v", l.Models)
+	}
+	loadErr(t, `roles.builder.model (from --set): "" is empty`, coordinator, "roles.builder.model=")
+	loadErr(t, `"gemini-3-pro" isn't a Claude model`, "roles.builder.model=gemini-3-pro")
+	loadErr(t, "only applies to interactive harnesses (claude-code, stub)", `harnesses.agy.launch_args=["x"]`)
+	loadErr(t, `"stub" isn't headless`, `harnesses.stub.launch_args=["--x"]`, "roles.reviewer.harness=stub")
+
+	remove()
+	if config.IsInteractive("stub") || !config.IsInteractive("claude-code") {
+		t.Errorf("after removal: %v", config.InteractiveHarnesses())
+	}
+}
+
+func TestNonInteractiveCoordinatorSkipsModels(t *testing.T) {
+	setup(t, nil)
+	l, err := config.Load(ctx, config.Options{Sets: []string{"roles.coordinator.harness=agy", "roles.builder.model=gemini-3-pro"}})
+	if err == nil || strings.Contains(err.Error(), "roles.builder.model") {
+		t.Errorf("error = %v, want only the coordinator's", err)
+	}
+	if l.Models != (config.SubagentModels{}) {
+		t.Errorf("models = %+v", l.Models)
 	}
 }
 

@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// stubClaude logs each call's arguments (each in brackets), working directory and MH_ROLE/MH_TASK
+// stubAgent logs each call's arguments (each in brackets), working directory and MH_ROLE/MH_TASK
 // to $STUB_LOG, and answers the `claude plugin` queries mh makes.
-const stubClaude = `#!/bin/sh
+const stubAgent = `#!/bin/sh
 { printf 'ARGS'; printf ' [%s]' "$@"; printf '\nPWD %s\nENV %s %s\n' "$PWD" "$MH_ROLE" "$MH_TASK"; } >> "$STUB_LOG"
 case "$*" in
 "plugin marketplace list --json") echo "${STUB_MARKETPLACES:-[]}" ;;
@@ -18,17 +18,23 @@ esac
 exit 0
 `
 
-// StubClaude puts a fake claude first on PATH, so no test runs the real one,
-// and returns the log file it writes to.
-func StubClaude(t testing.TB) string {
+// StubAgent puts a fake agent CLI called name first on PATH, and returns the
+// log file it writes to. A test can have only one: they'd share $STUB_LOG.
+func StubAgent(t testing.TB, name string) string {
 	t.Helper()
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "claude"), stubClaude)
-	if err := os.Chmod(filepath.Join(dir, "claude"), 0o755); err != nil {
+	writeFile(t, filepath.Join(dir, name), stubAgent)
+	if err := os.Chmod(filepath.Join(dir, name), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	log := filepath.Join(t.TempDir(), "claude.log")
+	log := filepath.Join(t.TempDir(), name+".log")
 	t.Setenv("STUB_LOG", log)
 	return log
+}
+
+// StubClaude is StubAgent for claude, so no test runs the real one.
+func StubClaude(t testing.TB) string {
+	t.Helper()
+	return StubAgent(t, "claude")
 }

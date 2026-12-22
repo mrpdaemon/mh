@@ -1,0 +1,77 @@
+// Package launch builds a task's coordinator session in whichever interactive
+// harness its config names (harnesses design §3.3).
+package launch
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/harness"
+	"github.com/mrpdaemon/mh/internal/harness/claudecode"
+	"github.com/mrpdaemon/mh/internal/runner"
+)
+
+// harnesses holds the implementations by name; config lists the same names.
+var harnesses = map[string]harness.Interactive{config.HarnessClaudeCode: claudecode.Harness{}}
+
+// Register adds an implementation and returns a function that removes it. For tests.
+func Register(h harness.Interactive) (remove func()) {
+	name := h.Name()
+	if _, ok := harnesses[name]; ok {
+		panic("launch: harness " + name + " is already registered")
+	}
+	harnesses[name] = h
+	return func() { delete(harnesses, name) }
+}
+
+// Coordinator prepares the task's coordinator harness and returns the session
+// to open. With submit false the command is typed but not run.
+func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submit bool) (runner.SessionSpec, error) {
+	name := l.Config.Roles.Coordinator.Harness
+	h, ok := harnesses[name]
+	if !ok {
+		return runner.SessionSpec{}, fmt.Errorf("mh can't launch a coordinator in harness %q", name)
+	}
+	if err := h.Prepare(ctx, l, in); err != nil {
+		return runner.SessionSpec{}, err
+	}
+	argv, err := h.Command(l, in)
+	if err != nil {
+		return runner.SessionSpec{}, err
+	}
+	return runner.SessionSpec{
+		Task: in.Task, TaskDir: in.TaskDir,
+		Env:          map[string]string{"MH_TASK": in.Task, "MH_TASK_DIR": in.TaskDir},
+		AgentEnv:     map[string]string{"MH_ROLE": "coordinator"},
+		AgentCommand: argv,
+		Submit:       submit,
+	}, nil
+}
+
+// PathWarning says why the coordinator's `mh role` won't run this binary, or returns "".
+func PathWarning() string {
+	onPath, err := exec.LookPath("mh")
+	if err != nil {
+		return "mh is not on PATH, so the coordinator can't load its prompt"
+	}
+	self, err := os.Executable()
+	if err != nil || sameFile(onPath, self) {
+		return ""
+	}
+	return fmt.Sprintf("the coordinator will run %s, not this mh (%s)", onPath, self)
+}
+
+func sameFile(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	sa, errA := os.Stat(ra)
+	sb, errB := os.Stat(rb)
+	return errA == nil && errB == nil && os.SameFile(sa, sb)
+}

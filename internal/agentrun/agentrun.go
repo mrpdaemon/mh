@@ -278,7 +278,7 @@ func roleHarness(c *config.Config, role string) (string, *config.Headless, error
 	}
 	name := roleConfig(c, role).Harness
 	h := c.Harnesses[name]
-	if h == nil || h.Kind != config.KindHeadless || h.Headless == nil {
+	if !h.IsHeadless() {
 		return "", nil, fmt.Errorf("the %s's harness %q isn't headless, so mh agent run can't run it (roles.%s.harness)", role, name, role)
 	}
 	return name, h.Headless, nil

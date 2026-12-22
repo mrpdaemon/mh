@@ -37,14 +37,13 @@ type Loaded struct {
 	Warnings   []string
 	ConfigFile string // config.toml, or $MH_CONFIG; may not exist
 	ReposFile  string // config.d/repos.toml next to ConfigFile
-	// Models holds the subagent models as Claude Code family names (design §5.2).
+	// Models holds the subagent models as the coordinator's harness names them.
 	Models SubagentModels
 
 	repoSources map[string][]string // repo name -> sources that define it
 }
 
-// SubagentModels are the builder and explorer models as the coordinator's
-// harness names them.
+// SubagentModels are the builder and explorer models.
 type SubagentModels struct{ Builder, Explorer string }
 
 // ResolveModel returns the model an alias names, or m itself if it isn't an alias.

@@ -83,8 +83,9 @@ type Runner struct {
 	TmuxSocket string `toml:"tmux_socket"`
 }
 
-// Harness is either the built-in claude-code harness, which only takes
-// launch_args, or a declarative headless adapter (design §13.1).
+// Harness configures an agent CLI. LaunchArgs is for interactive harnesses (see
+// IsInteractive); a Headless table lets mh agent run drive it (design §13.1).
+// Kind is optional, and only KindHeadless is valid.
 type Harness struct {
 	Kind       string    `toml:"kind"`
 	LaunchArgs []string  `toml:"launch_args"`

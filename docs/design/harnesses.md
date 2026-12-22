@@ -447,3 +447,6 @@ Approved with this design:
 ## 16. Deviations and clarifications
 
 Filled in during implementation, one entry per change, naming the item and the section, as in M1 §21. Probe and trial results go here too.
+
+- **Item K (decided by the user):** the PATH warning is harness-neutral, since it applies to every interactive harness, so it no longer names `/mh:new-task`. It reads "mh is not on PATH, so the coordinator can't load its prompt" or "the coordinator will run <path>, not this mh (<self>)" (§3.3).
+- **Item K:** the registry, the launch helper (`launch.Coordinator`) and the PATH warning live in `internal/launch`; `Launch` and `Interactive` are in `internal/harness`. The registry can't be in `harness`, because `claudecode` imports `harness` for `Launch`, which would be an import cycle. It isn't in `cli`, because `mh up` is its own package, `internal/up`, and can't import `cli`. `Submit` is the helper's `submit` parameter, not a field of `Launch` (§3.3).

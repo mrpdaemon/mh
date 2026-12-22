@@ -1,0 +1,65 @@
+package config
+
+import (
+	"errors"
+	"slices"
+	"strings"
+)
+
+// ModelRule turns a resolved builder or explorer model into the name the
+// harness's subagents take. The error completes the sentence `"<model>" …`.
+type ModelRule func(model string) (string, error)
+
+// interactive holds the harnesses mh can launch a coordinator in.
+var interactive = map[string]ModelRule{HarnessClaudeCode: claudeSubagentModel}
+
+// IsInteractive reports whether mh can run the coordinator in the harness.
+func IsInteractive(name string) bool {
+	_, ok := interactive[name]
+	return ok
+}
+
+// InteractiveHarnesses returns the interactive harnesses' names, sorted.
+func InteractiveHarnesses() []string { return sortedKeys(interactive) }
+
+// RegisterInteractive adds an interactive harness and returns a function that
+// removes it. For tests.
+func RegisterInteractive(name string, rule ModelRule) (remove func()) {
+	if IsInteractive(name) {
+		panic("config: interactive harness " + name + " is already registered")
+	}
+	interactive[name] = rule
+	return func() { delete(interactive, name) }
+}
+
+// IsHeadless reports whether the harness has a headless table. Nil-safe.
+func (h *Harness) IsHeadless() bool { return h != nil && h.Headless != nil }
+
+// Claude model families, the only model names Claude Code subagents accept.
+var claudeFamilies = []string{"opus", "sonnet", "haiku", "fable"}
+
+// ClaudeFamily reduces a family name or a claude-<family>-… model ID to its
+// family. It reports false for anything else.
+func ClaudeFamily(model string) (string, bool) {
+	if slices.Contains(claudeFamilies, model) {
+		return model, true
+	}
+	rest, ok := strings.CutPrefix(model, "claude-")
+	if !ok {
+		return "", false
+	}
+	family, version, ok := strings.Cut(rest, "-")
+	if !ok || version == "" || !slices.Contains(claudeFamilies, family) {
+		return "", false
+	}
+	return family, true
+}
+
+func claudeSubagentModel(model string) (string, error) {
+	family, ok := ClaudeFamily(model)
+	if !ok {
+		return "", errors.New("isn't a Claude model; Claude Code subagents take " +
+			strings.Join(claudeFamilies, ", ") + ", or an ID like claude-<family>-…")
+	}
+	return family, nil
+}

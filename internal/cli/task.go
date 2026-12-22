@@ -152,7 +152,7 @@ func newTaskNewCmd(version string) *cobra.Command {
 				name = f.FullName
 			}
 			// The task exists either way, so a launch failure is only a warning (§10.1).
-			if err := startCoordinator(cmd, version, c, name, res.Dir, from); err != nil {
+			if err := startCoordinator(cmd, version, l, name, res.Dir, from); err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\nmh: start it later with: mh task run %s\n", err, args[0])
 			}
 			return nil
@@ -272,7 +272,7 @@ func newTaskRunCmd(version string) *cobra.Command {
 			if !e.Managed() {
 				return fmt.Errorf("%s isn't managed by mh (no .mh/task.toml)", e.Dir)
 			}
-			return startCoordinator(cmd, version, c, e.FullName(), e.Dir, "")
+			return startCoordinator(cmd, version, l, e.FullName(), e.Dir, "")
 		},
 	}
 	return cmd

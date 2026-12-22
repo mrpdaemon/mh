@@ -16,26 +16,6 @@ import (
 	"github.com/mrpdaemon/mh/internal/xdg"
 )
 
-// Claude model families, the only model names Claude Code subagents accept.
-var claudeFamilies = []string{"opus", "sonnet", "haiku", "fable"}
-
-// ClaudeFamily reduces a family name or a claude-<family>-… model ID to its
-// family. It reports false for anything else.
-func ClaudeFamily(model string) (string, bool) {
-	if slices.Contains(claudeFamilies, model) {
-		return model, true
-	}
-	rest, ok := strings.CutPrefix(model, "claude-")
-	if !ok {
-		return "", false
-	}
-	family, version, ok := strings.Cut(rest, "-")
-	if !ok || version == "" || !slices.Contains(claudeFamilies, family) {
-		return "", false
-	}
-	return family, true
-}
-
 var (
 	repoName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	templateVar = regexp.MustCompile(`\{([^{}]*)\}`)
@@ -158,18 +138,18 @@ func (v *validator) harnesses() {
 	for _, name := range sortedKeys(v.l.Config.Harnesses) {
 		h := v.l.Config.Harnesses[name]
 		key := func(k ...string) string { return KeyPath(append([]string{"harnesses", name}, k...)...) }
-		if name == HarnessClaudeCode {
-			if h.Kind != "" || h.Headless != nil {
-				v.errorf(key(), "claude-code is built in; only launch_args can be set")
-			}
-			continue
-		}
-		if h.Kind != KindHeadless {
+		if h.Kind != "" && h.Kind != KindHeadless {
 			v.errorf(key("kind"), "%q must be %q", h.Kind, KindHeadless)
 			continue
 		}
-		if len(h.LaunchArgs) > 0 {
-			v.errorf(key("launch_args"), "only applies to claude-code")
+		if len(h.LaunchArgs) > 0 && !IsInteractive(name) {
+			v.errorf(key("launch_args"), "only applies to interactive harnesses (%s)", strings.Join(InteractiveHarnesses(), ", "))
+		}
+		if h.Kind == "" && !h.IsHeadless() {
+			if !IsInteractive(name) {
+				v.errorf(key(), "needs a headless table (%s)", key("headless"))
+			}
+			continue
 		}
 		hl := h.Headless
 		if hl == nil || len(hl.Argv) == 0 {
@@ -204,39 +184,42 @@ func (v *validator) harnesses() {
 
 func (v *validator) roles() {
 	c := v.l.Config
-	if h := c.Roles.Coordinator.Harness; h != HarnessClaudeCode {
-		v.errorf("roles.coordinator.harness", "%q can't run the coordinator; only %s is interactive", h, HarnessClaudeCode)
+	rule, ok := interactive[c.Roles.Coordinator.Harness]
+	if !ok {
+		v.errorf("roles.coordinator.harness", "%q can't run the coordinator; interactive harnesses: %s",
+			c.Roles.Coordinator.Harness, strings.Join(InteractiveHarnesses(), ", "))
 	}
 	if m := c.Roles.Coordinator.Model; c.ResolveModel(m) == "" {
 		v.errorf("roles.coordinator.model", "%q resolves to an empty model", m)
 	}
 	if h := c.Roles.Reviewer.Harness; c.Harnesses[h] == nil {
 		v.errorf("roles.reviewer.harness", "no harness named %q", h)
-	} else if c.Harnesses[h].Kind != KindHeadless {
+	} else if !c.Harnesses[h].IsHeadless() {
 		v.errorf("roles.reviewer.harness", "%q isn't headless; the reviewer runs through mh agent run", h)
 	}
 	if d, err := time.ParseDuration(c.Roles.Reviewer.Timeout); err != nil || d <= 0 {
 		v.errorf("roles.reviewer.timeout", "%q is not a positive duration such as 30m", c.Roles.Reviewer.Timeout)
 	}
 
-	// Builders and explorers run as Claude Code subagents, which only take family names.
-	family := func(role, model string) string {
+	if !ok {
+		return
+	}
+	subagentModel := func(role, model string) string {
 		resolved := c.ResolveModel(model)
-		f, ok := ClaudeFamily(resolved)
-		if !ok {
+		name, err := rule(resolved)
+		if err != nil {
 			shown := fmt.Sprintf("%q", resolved)
 			if resolved != model {
 				alias := KeyPath("models", model)
 				shown = fmt.Sprintf("%q (alias %s, from %s)", resolved, alias, v.source(alias))
 			}
-			v.errorf("roles."+role+".model", "%s isn't a Claude model; %ss run as Claude Code subagents, so use %s, or an ID like claude-<family>-…",
-				shown, role, strings.Join(claudeFamilies, ", "))
+			v.errorf("roles."+role+".model", "%s %v", shown, err)
 		}
-		return f
+		return name
 	}
 	v.l.Models = SubagentModels{
-		Builder:  family("builder", c.Roles.Builder.Model),
-		Explorer: family("explorer", c.Roles.Explorer.Model),
+		Builder:  subagentModel("builder", c.Roles.Builder.Model),
+		Explorer: subagentModel("explorer", c.Roles.Explorer.Model),
 	}
 }
 
