@@ -11,12 +11,10 @@ Ground it in the code: read the worktrees, and use explorer subagents for wider 
 
 ### `progress.md`
 
-Short and factual, rewritten in place, never appended to like a log. Update it before every spawn and after every hand-back, so a crash loses at most one step's in-flight state. Sections:
-- **Phase:** outline, design, awaiting approval, implementing, delivering, or done.
+Short and factual. The front matter goes on top (see "State in `progress.md`"), then these prose sections:
 - **Sources.**
-- **Design approval:** the date and the user's words, or "not yet".
-- **Steps:** one line each, with status (todo, implementing, in review, fixing, done), worktree, branch, latest commit, and notes files.
+- **Design approval:** the user's words.
+- **Step details:** for each started step, its branch, latest commit, notes files, and any dismissed findings with the reason.
 - **In flight:** each running builder, explorer or review, with its brief and findings file.
 - **Delivery:** per repo, PR links and state, or the landed commit.
 - **Open decisions:** numbered, so the user can answer by number.
-- **Next action:** every step that's ready.

@@ -33,8 +33,9 @@ Don't run `make install`: it writes outside the repo.
 
 ## Dependencies
 
-Only `github.com/spf13/cobra` and `github.com/BurntSushi/toml`, plus the
-standard library. Adding anything else needs the maintainer's approval.
+Only `github.com/spf13/cobra`, `github.com/BurntSushi/toml` and
+`go.yaml.in/yaml/v3`, plus the standard library. Adding anything else needs the
+maintainer's approval.
 
 ## Test conventions
 

@@ -2,8 +2,8 @@ package events
 
 import "encoding/json"
 
-// Data for the types mh writes so far. Field names are part of the public
-// interface (docs/events.md): renaming one needs a new Version.
+// Data for the types mh writes or builds so far. Field names are part of the
+// public interface (docs/events.md): renaming one needs a new Version.
 
 // TaskCreatedData is task.created's data: the task's issues when it was created.
 type TaskCreatedData struct {
@@ -85,6 +85,33 @@ type RunFailedData struct {
 type ArchivedData struct {
 	OriginalPath string `json:"original_path"`
 	Dest         string `json:"dest"`
+}
+
+// PhaseChangedData is phase.changed's data. From is "" when there was no
+// front matter before.
+type PhaseChangedData struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// ApprovalRecordedData is approval.recorded's data. Date is YYYY-MM-DD.
+type ApprovalRecordedData struct {
+	Date string `json:"date"`
+}
+
+// StepChangedData is step.changed's data. From is "" for an added step, and To
+// for a removed one.
+type StepChangedData struct {
+	ID       int    `json:"id"`
+	Worktree string `json:"worktree"`
+	From     string `json:"from"`
+	To       string `json:"to"`
+}
+
+// WaitingSetData is waiting.set's data.
+type WaitingSetData struct {
+	Kind    string `json:"kind"`
+	Summary string `json:"summary"`
 }
 
 func nonNil(s []string) []string {

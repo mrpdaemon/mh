@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/prompts"
 )
 
@@ -133,8 +134,9 @@ func TestSectionOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"roles/coordinator/10-locate.md", "roles/coordinator/20-resume.md", "roles/coordinator/30-sources.md",
-		"roles/coordinator/40-task-doc.md", "roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
+		"roles/coordinator/10-locate.md", "roles/coordinator/15-state.md", "roles/coordinator/20-resume.md",
+		"roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md", "roles/coordinator/50-design.md",
+		"roles/coordinator/60-approval.md",
 		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-review-loop.md",
 		"playbooks/coordinated/30-parallelism.md", "playbooks/coordinated/40-deliver.md",
 		"harness/claude-code/coordinator.md", "facts/coordinator.md.tmpl",
@@ -209,8 +211,9 @@ func TestFileSet(t *testing.T) {
 		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-review-loop.md",
 		"playbooks/coordinated/30-parallelism.md", "playbooks/coordinated/40-deliver.md",
 		"roles/builder/10-role.md", "roles/builder/20-brief-rules.md", "roles/builder/30-handoff.md",
-		"roles/coordinator/10-locate.md", "roles/coordinator/20-resume.md", "roles/coordinator/30-sources.md",
-		"roles/coordinator/40-task-doc.md", "roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
+		"roles/coordinator/10-locate.md", "roles/coordinator/15-state.md", "roles/coordinator/20-resume.md",
+		"roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md", "roles/coordinator/50-design.md",
+		"roles/coordinator/60-approval.md",
 		"roles/explorer/10-role.md", "roles/explorer/20-report.md",
 		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
 		"shared/file-protocol.md", "shared/gates.md", "shared/principles.md",
@@ -245,6 +248,23 @@ func TestNoToolNamesOutsideHarness(t *testing.T) {
 		if m := toolNames.FindString(string(b)); m != "" {
 			t.Errorf("%s names harness tool %q; move it to harness/", n, m)
 		}
+	}
+}
+
+// The front matter example has to stay valid as the parser changes (design M1 §7.5).
+func TestFrontMatterExample(t *testing.T) {
+	out := render(t, sampleData(RoleCoordinator, true, "none"))
+	_, rest, found := strings.Cut(out, "```yaml\n")
+	example, _, closed := strings.Cut(rest, "```\n")
+	if !found || !closed {
+		t.Fatal("no yaml example in the coordinator prompt")
+	}
+	r := frontmatter.Parse([]byte(example))
+	if r.State != frontmatter.OK {
+		t.Fatalf("example is %s: %v", r.State, r.Errors)
+	}
+	if w := r.Warnings([]string{"api", "api-step-2"}); len(w) > 0 {
+		t.Errorf("example has warnings: %v", w)
 	}
 }
 

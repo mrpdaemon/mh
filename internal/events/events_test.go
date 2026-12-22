@@ -119,6 +119,10 @@ func TestNewData(t *testing.T) {
 		{RunFinishedData{Out: "o", DurationS: 3}, `{"out":"o","session":"","duration_s":3}`},
 		{RunFinishedData{Findings: &Findings{1, 2, 3}, Usage: json.RawMessage(`{"input_tokens":5}`)},
 			`{"out":"","session":"","duration_s":0,"findings":{"high":1,"medium":2,"low":3},"usage":{"input_tokens":5}}`},
+		{PhaseChangedData{To: "design"}, `{"from":"","to":"design"}`},
+		{ApprovalRecordedData{Date: "2026-01-15"}, `{"date":"2026-01-15"}`},
+		{StepChangedData{ID: 2, Worktree: "mh", From: "todo"}, `{"id":2,"worktree":"mh","from":"todo","to":""}`},
+		{WaitingSetData{Kind: "decision", Summary: "a & b"}, `{"kind":"decision","summary":"a & b"}`},
 	} {
 		ev, err := New("t", TaskCreated, tc.data)
 		if err != nil || string(ev.Data) != tc.want {

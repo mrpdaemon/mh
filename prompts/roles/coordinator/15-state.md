@@ -1,0 +1,26 @@
+## State in `progress.md`
+
+`progress.md` starts with YAML front matter: the few facts mh itself reads. The rest of the file is prose.
+
+```yaml
+---
+phase: implementing
+approved: 2026-01-15
+steps:
+  - {id: 1, title: token parser, worktree: api, status: done}
+  - {id: 2, title: login endpoint, worktree: api-step-2, status: in-review, needs: [1]}
+  - {id: 3, worktree: api, status: todo, needs: [1, 2]}
+waiting: {kind: decision, summary: "retry policy (open decision 2)"}
+next: "start step 3 when step 2's review is clean"
+---
+```
+
+- **`phase`** (required): `outline`, `design`, `awaiting-approval`, `implementing`, `delivering`, `rollout` (landed, with rollout work left) or `done`.
+- **`approved`:** the date the user approved the design. Leave it out until then; it's required from `implementing` on. If the design needs approval again, remove it and set the phase back until the user approves.
+- **`steps`:** `design.md`'s steps. Each has a unique `id`, a `status` (`todo`, `implementing`, `in-review`, `fixing` or `done`), the `worktree` folder it runs in, an optional `title` (60 characters) and `needs`, the IDs of its build dependencies.
+- **`waiting`:** set it whenever you stop for the user, and remove it once they answer. `kind` is `approval`, `decision` or `question`; `summary` (200 characters) says what you need.
+- **`next`:** the next action, naming every step that's ready (300 characters).
+
+mh reads it strictly: any other key, an unknown value or text over its limit is an error. Quote text that contains punctuation. Anything else belongs in the prose, and no fact goes in both.
+
+Only you write `progress.md`. Rewrite it in place, never append to it like a log. Update it before every spawn and after every hand-back, so a crash loses at most one step's in-flight state.
