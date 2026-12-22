@@ -1,6 +1,6 @@
 // Package claudecode is the built-in Claude Code harness (design §12): the
-// coordinator's launch command and the generated plugin that provides
-// /mh:new-task.
+// coordinator's launch command, the generated plugin that provides
+// /mh:new-task, and the transcript reader.
 package claudecode
 
 import (

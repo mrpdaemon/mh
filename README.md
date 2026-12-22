@@ -116,6 +116,7 @@ mh task list [--json]
 mh task show [<task>] [--json]
 mh task resolve [hint] [--json]
 mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
+mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
 mh task archive [--force] <task>
 mh task delete [--force] <task>
 ```
@@ -177,6 +178,22 @@ and `-`, starting with a letter or digit.
   events after that seq, and `--type` (repeatable) keeps only those types.
   `--json` prints JSON Lines, each event exactly as stored. It's refused for a
   task without `.mh/`.
+- `task transcript` prints a condensed record of the task's last coordinator
+  session: what you typed, what the agent wrote, the subagents it started and
+  the messages it sent them, and its `mh agent run` commands with their exit
+  status. Only Claude Code transcripts are read, from the task's folder under
+  `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects`.
+  - The session is the newest interactive one, leaving out the session the
+    command runs in and headless ones such as reviews. `--session <id>` picks
+    any session; an unknown ID lists the ones there are.
+  - Only the end of the record is printed, at most `--max-bytes` (default
+    20000), not counting the header.
+  - `--json` prints one object: `task`, `session`, `transcript` (the file's
+    path), `started`, `ended`, `notice`, `omitted` (how many earlier entries were
+    left out) and `entries`. Each entry has `time` (if known), `kind` (`prompt`,
+    `assistant`, `dispatch`, `message`, `agent-run` or `marker`) and `text`, plus
+    `to` for a message, `description` for a dispatch, and `status` for an agent
+    run.
 - `task archive` and `task delete` tear a task down: they remove its worktrees
   (recorded ones and any other linked worktree in the folder) and their
   branches, then archive moves the folder to `{tasks_dir}/.archived-tasks/<name>`
