@@ -45,8 +45,9 @@ test:
 test-race:
 	$(call gorun,CGO_ENABLED=1 go test -race $(PKG) -run $(call sq,$(RUN)) $(TESTFLAGS))
 
+# The tests build mh in a subprocess, so Go's test cache misses changes to its code.
 e2e:
-	$(call gorun,MH_E2E=1 go test ./e2e/... -run $(call sq,$(RUN)) $(TESTFLAGS))
+	$(call gorun,MH_E2E=1 go test -count=1 ./e2e/... -run $(call sq,$(RUN)) $(TESTFLAGS))
 
 lint:
 	$(call gorun,golangci-lint run ./...)
