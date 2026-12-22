@@ -15,6 +15,7 @@ type Config struct {
 	Branch    Branch              `toml:"branch"`
 	Repos     map[string]*Repo    `toml:"repos"`
 	Roles     Roles               `toml:"roles"`
+	Profiles  map[string]*Profile `toml:"profiles"`
 	Tracker   Tracker             `toml:"tracker"`
 	Runner    Runner              `toml:"runner"`
 	Harnesses map[string]*Harness `toml:"harnesses"`
@@ -67,6 +68,11 @@ type Role struct {
 // SubagentRole runs as a subagent of the coordinator's harness.
 type SubagentRole struct {
 	Model string `toml:"model"`
+}
+
+// Profile is a named set of role overrides a task can be created with.
+type Profile struct {
+	Roles RoleOverrides `toml:"roles"`
 }
 
 type Tracker struct {

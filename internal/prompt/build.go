@@ -21,9 +21,11 @@ type Request struct {
 	Cwd           string
 }
 
-// Build finds the task and returns the template data, plus warnings for the
-// user. Problems with TaskDir or Task are errors; with EnvTask or the working
-// directory, warnings, and the prompt renders without a task.
+// Build finds the task and returns the template data, with the task's roles
+// applied, plus warnings for the user. Problems with TaskDir or Task, and a
+// task.toml that's broken or doesn't fit the config, are errors; other problems
+// with EnvTask or the working directory are warnings, and the prompt renders
+// without a task.
 func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, error) {
 	c := l.Config
 	in := Input{Role: r.Role, Version: r.Version, Step: r.Step}
@@ -75,6 +77,12 @@ func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, e
 		warnings = append(warnings, problem)
 		if res.Status == task.Found {
 			res = &task.Resolution{Status: task.None, Matches: []*task.Match{}}
+		}
+	}
+	if res.Status == task.Found {
+		e := res.Matches[0].Entry
+		if l, err = task.Config(ctx, l, e.Dir, e.File); err != nil {
+			return nil, nil, err
 		}
 	}
 	in.Resolution = res

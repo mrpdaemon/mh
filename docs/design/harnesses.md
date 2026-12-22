@@ -65,10 +65,12 @@ A harness may be both. Item L gives `claude-code` a headless table, so each tool
 - `roles.coordinator.harness` must be interactive, and `roles.reviewer.harness` must be headless.
 - **The coordinator's harness checks the subagent models.** Each interactive harness has a rule that turns a resolved builder or explorer model into the name its subagents take, or rejects it:
   - `claude-code`: a family name, or a `claude-<family>-…` ID reduced to its family (M0 §5.2, unchanged);
-  - `agy`: any non-empty value, passed through as written. Item N may tighten this after probe A3.
+  - `agy`: any value, passed through as written; an empty one leaves `model` out of the agent file. Item N implements this, and may tighten it after probe A3.
 
   `Loaded.Models` comes from that rule. `.Models` in the prompts (M0 §11.3) already means "as the coordinator's harness names it".
-- The capability table and the model rules live in `config`, so validation never imports the harness packages.
+- **An empty coordinator model means the harness's own default,** for every harness: validation accepts it, and the launch leaves out `--model`. Builder and explorer models stay up to the rule above, so `claude-code` still rejects an empty one.
+- **Each interactive harness declares a default model,** for roles moved to it without one (§6.2): `opus` for `claude-code`, whose subagents need a named model, and empty for `agy`.
+- The capability table, with the model rules and default models, lives in `config`, so validation never imports the harness packages.
 
 ### 3.3 The interactive interface
 ```go
@@ -188,7 +190,9 @@ model = "<model>"
 harness = "claude-code"
 model   = "opus"
 ```
-- **The coordinator's harness is always recorded** (spec §6.8), because `task run` depends on it, and later so do resuming and transcripts. Every other key appears only if a profile or `--role` set it.
+- **The coordinator's harness is always recorded** (spec §6.8), because `task run` depends on it, and later so do resuming and transcripts. It's the effective one at creation, including one from `MH_SET` or `--set`.
+- **A recorded reviewer model comes with its harness.** If a profile or `--role` sets `reviewer.model`, `reviewer.harness` is recorded too: the one they give, else the effective one at creation, including one from `MH_SET` or `--set`. §6.2's model rule then covers a later change to the config's reviewer harness. The exception is a model that only the profile gives, without a harness, when `MH_SET` or `--set` changes the reviewer's harness from the config files' one: the model was chosen for the config files' harness, so neither is recorded. A file with a model and no harness is still valid.
+- **Every other key appears only if a profile or `--role` set it.**
 - **Values are recorded as given.** An alias stays an alias, so a change to `[models]` still reaches the task. A later edit to the profile doesn't.
 - **Schema 1 tasks** (made by M0 and M1) read as a `claude-code` coordinator with no overrides. The first write to one, such as an `add-worktree`, upgrades it to schema 2 and records `claude-code`.
 - **An older mh refuses schema 2** (M0 §9.1). That's the point: otherwise it would silently ignore the overrides.
@@ -197,6 +201,11 @@ model   = "opus"
 - **Two-pass load** (spec §8): a command finds its task with the normal config, then loads again with the task's `[roles]` as a layer.
   - The layer sits after `config.d` and before `MH_SET` and `--set` (spec §6.1), so a one-off `--set` still wins.
   - Its source in `mh config show` is `task <full name>`.
+- **A model never carries over to another harness.** This applies when role overrides (a profile, `--role` or a task's `[roles]`) give a role a different harness from the layer below. Models they don't set are then reset:
+  - for the coordinator, its own model and the builder's and explorer's become the new harness's default (§3.2);
+  - for the reviewer, the model becomes empty, which means the harness's own.
+
+  Effort carries over, since the harnesses use the same level names. The source of a reset model is `default for <harness>`. The rule runs at load, against the current config files, so a task recorded as `claude-code` keeps working after the config's coordinator moves to agy. It doesn't apply to `config.toml`, `config.d`, `MH_SET` or `--set`, which merge key by key.
 - **The layer may only set** `roles.<role>.harness`, `.model` and `.effort` for the coordinator and reviewer, and `.model` for builders and explorers. Any other key in a task's `[roles]` is an error that names the file.
 - **Commands that load it:**
   - `mh agent run`, whose task comes from `--out`;
@@ -222,8 +231,8 @@ model = "<agy subagent model>"
 harness = "claude-code"
 model   = "opus"
 ```
-- A profile holds only the keys §6.2 allows.
-- **Each profile is validated at load,** merged over the base config, so a broken profile shows up before any task uses it. Errors name `profiles.<name>.…`.
+- A profile holds only the keys §6.2 allows. Because models reset with the harness (§6.2), one can be as small as `[profiles.agy.roles.coordinator]` with `harness = "agy"`.
+- **Each profile is validated at load,** merged over the config files, so a broken profile shows up before any task uses it. Profiles that `MH_SET` or `--set` add or change are checked too, but the other keys set there are left out, so an unrelated `--set` can't break a profile. Errors name `profiles.<name>.…` and where the key came from.
 - **There's no default profile.** Tasks without one follow the config, as today.
 
 ### 6.4 Commands
@@ -235,9 +244,9 @@ model   = "opus"
     - each subagent model passes the coordinator harness's rule.
 
     A failure exits 1 with nothing changed.
-  - **A re-run of `task new`** on an existing task refuses a different `--profile` or `--role`, since roles are fixed at creation. The same values, or none, are fine.
+  - **A re-run of `task new`** on an existing task refuses a different `--profile` or `--role`, since roles are fixed at creation. The same values, or none, are fine. Only the flags given are compared, with what `task.toml` records.
   - When the task's reviewer runs in the same harness as its coordinator, `task new` prints a note that its reviews aren't independent.
-- **`mh task show`** prints the recorded roles and profile. `--json` adds `roles` and `profile` keys and keeps every M0 key.
+- **`mh task show`** prints the recorded roles and profile. `--json` adds `roles` and `profile` keys and keeps every M0 key, and so does `mh task list --json`. Each is left out if nothing is recorded, as for unmanaged tasks.
 - **`mh task run`** launches the recorded coordinator harness.
 - **README:** profiles, `--profile`, `--role` and `config show --task`.
 
@@ -363,7 +372,7 @@ effort  = "…"
 | Command | Change |
 |---|---|
 | `mh task new … [--profile <name>] [--role <role>.<key>=<value>]…` | new flags (§6.4) |
-| `mh task show [--json]` | recorded roles and profile (§6.4) |
+| `mh task show [--json]`, `mh task list --json` | recorded roles and profile (§6.4) |
 | `mh task run` | launches the recorded coordinator harness (§6.4) |
 | `mh config show --task <task>` | includes the task layer (§6.2) |
 | `mh agent run`, `mh role` | use the task's roles (§6.2) |
@@ -503,3 +512,8 @@ Filled in during implementation, one entry per change, naming the item and the s
 - **Item L, open suggestions for any harness:** the trial raised two points that aren't specific to agy. Neither is decided.
   - **A bare approval of a design with an open question.** agy asked its question and asked for approval in one message. The user answered only "Approved, go ahead.", and agy took its own recommendation as the answer. The prompts say not to guess the user's decisions, but not what such an approval means. The approval section could say either that it accepts the recommendation or that the question stays open.
   - **`mh role` when `$MH_TASK` matches no task.** `mh role coordinator` exits 0 and prints the no-task prompt, while `mh role builder --task` with an unknown task fails. Failing in the first case too would expose a hidden config, whatever the prompt says.
+- **Item M (decided by the user, 2026-12-21):** a model never carries over to another harness. When role overrides change a role's harness without giving a model, the models chosen for the old harness are replaced by the new harness's default, which is part of its capability entry. Before, switching only the harness would have run `agy --model opus` (§3.2, §6.2).
+- **Item M (decided by the user, 2026-12-21):** an empty coordinator model is valid and means the harness's own default. agy's model rule accepts an empty builder or explorer model too, and then leaves `model` out of the agent file; item N implements that (§3.2).
+- **Item M:** profiles, including ones that `MH_SET` or `--set` add or change, are validated over the config files only, without the other `MH_SET` and `--set` keys. They aren't validated at all while the config files' own roles are invalid, since that would repeat the same errors for each profile (§6.3).
+- **Item M:** the harness that `task new` records counts as a role override even when it came from `MH_SET` or `--set`. So `task new --set roles.coordinator.harness=X` launches with X's default models from the start, as a later `task run` does, and not with the models the config or a profile chose for another harness. The reviewer's harness from `MH_SET` or `--set` likewise drops a reviewer model that only the profile gives, unless the profile gives the reviewer's harness too. That harness isn't recorded then either. A model from `--role` is always kept, and recorded with that harness (§6.1, §6.2).
+- **Item M (decided by the user, 2026-12-21):** when a new task's overrides set `reviewer.model`, `task new` also records `reviewer.harness`, even if nothing set it. Before, a later change to the config's reviewer harness would have run the recorded model in the new harness (§6.1).

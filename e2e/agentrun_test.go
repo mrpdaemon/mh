@@ -2,10 +2,12 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +39,39 @@ func TestAgentRun(t *testing.T) {
 	r = mh(t, taskDir, nil, "agent", "run", "reviewer", "--brief", "notes/b.md", "--out", "notes/r.md", "--resume")
 	if r.code != 0 || !strings.Contains(r.stdout, "session: fake-session\n") {
 		t.Errorf("resume: %+v", r)
+	}
+}
+
+// TestTaskProfile creates a task with a profile and reviews it with the profile's reviewer.
+func TestTaskProfile(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	app := testutil.Clone(t, testutil.Origin(t))
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
+		"[profiles.p.roles.reviewer]\nharness = \"fake\"\n")
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run", "--profile", "p", "--role", "reviewer.model=m1")
+	taskDir := filepath.Join(tasks, "t1")
+	writeFile(t, filepath.Join(taskDir, "notes", "b.md"), "Review it.\n")
+	mustMH(t, taskDir, "agent", "run", "reviewer", "--brief", "notes/b.md", "--out", "notes/r.md")
+	evs := readEvents(t, taskDir)
+	if got := eventTypes(evs); !slices.Equal(got, []string{"task.created", "worktree.added", "run.started", "run.finished"}) {
+		t.Fatalf("events %v", got)
+	}
+	if data := string(evs[2].Data); !strings.Contains(data, `"harness":"fake"`) || !strings.Contains(data, `"model":"m1"`) {
+		t.Errorf("run.started %s", data)
+	}
+
+	var in struct {
+		Profile string
+		Roles   map[string]map[string]string
+	}
+	out := mustMH(t, taskDir, "task", "show", "--json").stdout
+	if err := json.Unmarshal([]byte(out), &in); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[string]string{"coordinator": {"harness": "claude-code"}, "reviewer": {"harness": "fake", "model": "m1"}}
+	if in.Profile != "p" || !reflect.DeepEqual(in.Roles, want) {
+		t.Errorf("show --json: %s", out)
 	}
 }
 

@@ -10,8 +10,18 @@ import (
 // harness's subagents take. The error completes the sentence `"<model>" …`.
 type ModelRule func(model string) (string, error)
 
-// interactive holds the harnesses mh can launch a coordinator in.
-var interactive = map[string]ModelRule{HarnessClaudeCode: claudeSubagentModel}
+// InteractiveHarness is the capability entry of a harness mh can launch a
+// coordinator in.
+type InteractiveHarness struct {
+	Rule ModelRule
+	// DefaultModel is for roles moved to this harness without a model. Empty
+	// means the harness's own default.
+	DefaultModel string
+}
+
+var interactive = map[string]InteractiveHarness{
+	HarnessClaudeCode: {Rule: claudeSubagentModel, DefaultModel: "opus"},
+}
 
 // IsInteractive reports whether mh can run the coordinator in the harness.
 func IsInteractive(name string) bool {
@@ -24,11 +34,11 @@ func InteractiveHarnesses() []string { return sortedKeys(interactive) }
 
 // RegisterInteractive adds an interactive harness and returns a function that
 // removes it. For tests.
-func RegisterInteractive(name string, rule ModelRule) (remove func()) {
+func RegisterInteractive(name string, h InteractiveHarness) (remove func()) {
 	if IsInteractive(name) {
 		panic("config: interactive harness " + name + " is already registered")
 	}
-	interactive[name] = rule
+	interactive[name] = h
 	return func() { delete(interactive, name) }
 }
 

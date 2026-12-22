@@ -3,6 +3,7 @@
 package task
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,10 +13,12 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/mrpdaemon/mh/internal/config"
 )
 
 // SchemaVersion is the task.toml schema this mh writes.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // Names of mh's files inside a task folder.
 const (
@@ -24,17 +27,20 @@ const (
 	ArchivedDir = ".archived-tasks"
 )
 
-// File is the content of .mh/task.toml (design §9.1).
+// File is the content of .mh/task.toml (design §9.1; harnesses design §6.1).
 type File struct {
-	Schema    int        `toml:"schema"`
-	Name      string     `toml:"name"`
-	FullName  string     `toml:"full_name"`
-	Project   string     `toml:"project"`
-	Created   time.Time  `toml:"created"`
-	Playbook  string     `toml:"playbook"`
-	Issues    []string   `toml:"issues"`
-	Source    string     `toml:"source"`
-	Worktrees []Worktree `toml:"worktrees"`
+	Schema   int       `toml:"schema"`
+	Profile  string    `toml:"profile"`
+	Name     string    `toml:"name"`
+	FullName string    `toml:"full_name"`
+	Project  string    `toml:"project"`
+	Created  time.Time `toml:"created"`
+	Playbook string    `toml:"playbook"`
+	Issues   []string  `toml:"issues"`
+	Source   string    `toml:"source"`
+	// Roles always has the coordinator's harness.
+	Roles     config.RoleOverrides `toml:"roles"`
+	Worktrees []Worktree           `toml:"worktrees"`
 }
 
 // Worktree is one recorded worktree of a task.
@@ -58,20 +64,46 @@ func IsManaged(taskDir string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-// Load reads taskDir's task.toml. It refuses schemas newer than this mh knows.
+// Load reads taskDir's task.toml. It refuses schemas newer than this mh knows,
+// and reads schema 1, from before harnesses were recorded, as claude-code.
 func Load(taskDir string) (*File, error) {
 	path := FilePath(taskDir)
 	var f File
 	if _, err := toml.DecodeFile(path, &f); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
-	if f.Schema > SchemaVersion {
-		return nil, fmt.Errorf("%s has schema %d; this mh only knows schema %d, so upgrade mh", path, f.Schema, SchemaVersion)
+	switch {
+	case f.Schema > SchemaVersion:
+		return nil, fmt.Errorf("%s has schema %d; this mh only knows schemas up to %d, so upgrade mh", path, f.Schema, SchemaVersion)
+	case f.Schema < 2:
+		f.Profile, f.Roles = "", config.RoleOverrides{"coordinator": {"harness": config.HarnessClaudeCode}}
+	default:
+		if err := f.Roles.Check(); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if f.Roles["coordinator"]["harness"] == "" {
+			return nil, fmt.Errorf("%s: roles.coordinator.harness must be set", path)
+		}
 	}
 	if f.FullName == "" {
 		f.FullName = f.Name
 	}
 	return &f, nil
+}
+
+// Config returns l with the roles f records as a layer (harnesses design §6.2),
+// where f is taskDir's task.toml. Like config.Load, it returns the config along
+// with validation errors.
+func Config(ctx context.Context, l *config.Loaded, taskDir string, f *File) (*config.Loaded, error) {
+	name := f.FullName
+	if name == "" {
+		name = filepath.Base(taskDir)
+	}
+	t, err := l.WithTask(ctx, name, f.Roles)
+	if err != nil {
+		err = fmt.Errorf("invalid config with the roles in %s:\n%w", FilePath(taskDir), err)
+	}
+	return t, err
 }
 
 // Containing returns the task folder that contains dir: the direct child of

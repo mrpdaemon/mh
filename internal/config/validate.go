@@ -26,17 +26,20 @@ var (
 )
 
 type validator struct {
-	l    *Loaded
-	errs []error
+	l      *Loaded
+	prefix string // "profiles.<name>." when checking a profile's roles
+	errs   []error
 }
 
 func (v *validator) errorf(key, format string, a ...any) {
-	v.errs = append(v.errs, fmt.Errorf("%s (from %s): %s", key, v.source(key), fmt.Sprintf(format, a...)))
+	v.errs = append(v.errs, fmt.Errorf("%s%s (from %s): %s", v.prefix, key, v.source(key), fmt.Sprintf(format, a...)))
 }
 
 func (v *validator) source(key string) string {
-	if src := v.l.Sources[key]; src != "" {
-		return src
+	for _, k := range []string{v.prefix + key, key} {
+		if src := v.l.Sources[k]; src != "" {
+			return src
+		}
 	}
 	return SourceDefault
 }
@@ -184,13 +187,10 @@ func (v *validator) harnesses() {
 
 func (v *validator) roles() {
 	c := v.l.Config
-	rule, ok := interactive[c.Roles.Coordinator.Harness]
+	h, ok := interactive[c.Roles.Coordinator.Harness]
 	if !ok {
 		v.errorf("roles.coordinator.harness", "%q can't run the coordinator; interactive harnesses: %s",
 			c.Roles.Coordinator.Harness, strings.Join(InteractiveHarnesses(), ", "))
-	}
-	if m := c.Roles.Coordinator.Model; c.ResolveModel(m) == "" {
-		v.errorf("roles.coordinator.model", "%q resolves to an empty model", m)
 	}
 	if h := c.Roles.Reviewer.Harness; c.Harnesses[h] == nil {
 		v.errorf("roles.reviewer.harness", "no harness named %q", h)
@@ -206,7 +206,7 @@ func (v *validator) roles() {
 	}
 	subagentModel := func(role, model string) string {
 		resolved := c.ResolveModel(model)
-		name, err := rule(resolved)
+		name, err := h.Rule(resolved)
 		if err != nil {
 			shown := fmt.Sprintf("%q", resolved)
 			if resolved != model {

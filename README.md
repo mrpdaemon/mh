@@ -63,8 +63,11 @@ files under `{tasks_dir}/.archived-tasks/`.
 
 ```sh
 mh version
-mh config show [--json]     # effective config, with where each value came from
+mh config show [--task <name|ID>] [--json]   # effective config, with where each value came from
 ```
+
+`config show --task` prints the config as that task sees it, with the roles its
+`task.toml` records (see [Configuration](#configuration)).
 
 Every command accepts `--set key=value` (repeatable) to override a config key
 for that run. `MH_DEBUG=1` echoes every git, tmux and agent command mh runs to
@@ -104,6 +107,7 @@ mh repo init
 
 ```sh
 mh task new <name> [--repos a,b] [--issue ID]... [--base <ref>] [--from <source>] [--no-run]
+                   [--profile <name>] [--role <role>.<key>=<value>]...
 mh task run [<task>]
 mh task add-repo <task> <repo>
 mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
@@ -138,6 +142,8 @@ and `-`, starting with a letter or digit.
     `--from` is recorded as the task's source the first time. If the whole
     `--from` is one issue ID, or a `tracker.url_template` URL (optionally
     followed by a title slug, query or fragment), that ID is recorded as well.
+  - `--profile` and `--role` choose the task's harnesses, models and effort (see
+    [Profiles and per-task roles](#profiles-and-per-task-roles)).
   - Unless `--no-run` is given, it then starts the coordinator (see
     [Running the coordinator](#running-the-coordinator)) with the initial prompt
     `/mh:new-task <source>`, where the source is `--from`. If any repo failed,
@@ -160,7 +166,9 @@ and `-`, starting with a letter or digit.
 - `task list` shows every active task, including v2-style folders without
   `.mh/` (as `unmanaged`), with each worktree's branch, uncommitted changes, and
   commits ahead and behind `origin/<default>` (from local refs; nothing is
-  fetched). `task show` prints one task in full.
+  fetched). `task show` prints one task in full, with its profile and the roles
+  `task.toml` records, as `<role>.<key>=<value>`. With `--json`, both commands
+  have them as `profile` and `roles`, each left out if nothing is recorded.
 - `task resolve` finds a task by name, issue ID, or the current directory, and
   prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
   directory point at different tasks). It exits 0 only for `found`.
@@ -254,8 +262,9 @@ last run for the same `--out`, sending the brief as a follow-up round.
 ### Running the coordinator
 
 The coordinator runs in the harness named by `roles.coordinator.harness`, which
-must be an interactive one. `claude-code` is the only interactive harness so
-far. It's launched as
+must be an interactive one. `task new` records it in `task.toml` when it creates
+the task, so a later config change doesn't move the task to another harness.
+`claude-code` is the only interactive harness so far. It's launched as
 
 ```sh
 claude --plugin-dir ~/.local/share/mh/claude-code/plugin --model <model> --effort <effort> \
@@ -301,7 +310,10 @@ start yourself. Run it again after upgrading mh to update that copy.
    file named by `$MH_CONFIG`;
 3. `config.d/*.toml` next to that file, in file-name order. `repos.toml` there
    holds the registered repos;
-4. `MH_SET="key=value;key=value"`, then `--set key=value` flags.
+4. for a command that uses a task's roles (`task new` and `task run` when they
+   start the coordinator, `agent run`, `role` and `config show --task`), the
+   roles recorded in its `task.toml`;
+5. `MH_SET="key=value;key=value"`, then `--set key=value` flags.
 
 Tables merge key by key; strings, numbers and arrays replace. Unknown keys
 print a warning. For `MH_SET` and `--set`, string keys take the text as is and
@@ -338,7 +350,7 @@ branch_template = ""                 # overrides branch.standalone_template
 
 [roles.coordinator]                  # defaults shown
 harness = "claude-code"              # an interactive harness; only claude-code so far
-model   = "strongest"
+model   = "strongest"                # empty: the harness's own default
 effort  = "high"
 
 [roles.builder]                      # checked by the coordinator's harness
@@ -370,6 +382,51 @@ Builders and explorers run as subagents of the coordinator's harness, so that
 harness decides which models they can use. With `claude-code` they must be
 Claude models: `opus`, `sonnet`, `haiku`, `fable`, or an ID like
 `claude-<family>-…`, which is reduced to its family.
+
+### Profiles and per-task roles
+
+A task can have its own harnesses, models and effort, whatever the config says.
+A profile is a named set of such role overrides:
+
+```toml
+[profiles.quick.roles.coordinator]
+model  = "sonnet"
+effort = "medium"
+
+[profiles.quick.roles.reviewer]
+harness = "myagent"                  # a headless harness, as below
+```
+
+A profile may set `harness`, `model` and `effort` for the coordinator and
+reviewer, and `model` for the builder and explorer. Models it doesn't set aren't
+kept when it changes a harness; they become the new harness's default. Every
+profile is checked against the config files whenever mh loads its config, and
+an invalid one is an error.
+
+Choose them when you create the task, with a profile, single overrides, or both:
+
+```sh
+mh task new fix-login --repos myapp --profile quick --role reviewer.model=<model>
+```
+
+- `--role` takes the same keys as a profile and applies on top of it. If a key is
+  given twice, the last one wins. An empty value, as in
+  `--role coordinator.model=`, means the harness's own default; not every key
+  can be empty.
+- mh checks the resulting roles before it creates anything.
+- `task.toml` records the profile's name and the overrides, with aliases as
+  written, so editing the profile later doesn't change the task. It always
+  records the coordinator's harness, and records the reviewer's whenever it
+  records the reviewer's model, since a model only suits its own harness.
+  Everything else follows the config.
+- Roles are fixed at creation. Running `task new` again for the task accepts the
+  recorded values, or no flags at all, and refuses any others without changing
+  anything.
+- If the coordinator and the reviewer run in the same harness, `task new` prints
+  a note that the task's reviews aren't independent.
+
+`mh task show` prints what's recorded, and `mh config show --task` the config
+that results from it.
 
 ### Headless harnesses
 

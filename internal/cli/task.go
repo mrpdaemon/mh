@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,14 +75,28 @@ func findTask(cmd *cobra.Command, c *config.Config, hint string) (*task.Entry, e
 	return task.Find(cmd.Context(), c, hint, cwd)
 }
 
+// findManagedTask is findTask for commands that need a readable task.toml.
+func findManagedTask(cmd *cobra.Command, c *config.Config, hint string) (*task.Entry, error) {
+	e, err := findTask(cmd, c, hint)
+	switch {
+	case err != nil:
+		return nil, err
+	case e.Err != nil:
+		return nil, e.Err
+	case !e.Managed():
+		return nil, fmt.Errorf("%s isn't managed by mh (no .mh/task.toml)", e.Dir)
+	}
+	return e, nil
+}
+
 // splitList splits comma- or space-separated input.
 func splitList(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
 }
 
 func newTaskNewCmd(version string) *cobra.Command {
-	var repos, issues []string
-	var base, from string
+	var repos, issues, roleFlags []string
+	var base, from, profile string
 	var noRun bool
 	cmd := &cobra.Command{
 		Use:   "new <name>",
@@ -93,6 +108,17 @@ func newTaskNewCmd(version string) *cobra.Command {
 			}
 			if cmd.Flags().Changed("base") && base == "" {
 				return Usagef("--base needs a ref")
+			}
+			if cmd.Flags().Changed("profile") && profile == "" {
+				return Usagef("--profile needs a profile name")
+			}
+			roles := config.RoleOverrides{}
+			for _, s := range roleFlags {
+				role, key, value, err := config.ParseRole(s)
+				if err != nil {
+					return Usagef("--role %q: %v", s, err)
+				}
+				roles.Set(role, key, value)
 			}
 			l, err := loadConfig(cmd)
 			if err != nil {
@@ -116,8 +142,8 @@ func newTaskNewCmd(version string) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("%w (nothing was changed)", err)
 			}
-			res, err := task.New(cmd.Context(), c, task.NewOptions{
-				Name: args[0], Repos: names, Issues: ids, Base: base, From: from,
+			res, err := task.New(cmd.Context(), l, task.NewOptions{
+				Name: args[0], Repos: names, Issues: ids, Base: base, From: from, Profile: profile, Roles: roles,
 				Stdio: task.Stdio{In: cmd.InOrStdin(), Out: cmd.OutOrStdout()},
 			})
 			if err != nil {
@@ -134,6 +160,9 @@ func newTaskNewCmd(version string) *cobra.Command {
 			}
 			for _, w := range res.Warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
+			}
+			if h := res.SharedHarness; h != "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: the coordinator and the reviewer both run in %s, so this task's reviews aren't independent\n", h)
 			}
 			for _, r := range res.Repos {
 				printRepoResult(cmd, r)
@@ -163,9 +192,20 @@ func newTaskNewCmd(version string) *cobra.Command {
 	f.StringArrayVar(&issues, "issue", nil, "issue ID the task addresses (repeatable)")
 	f.StringVar(&base, "base", "", "ref to branch from in every repo (default: origin/<default branch>)")
 	f.StringVar(&from, "from", "", "where the work comes from: an issue ID or URL, or free text")
+	f.StringVar(&profile, "profile", "", "profile with the task's role overrides (fixed at creation)")
+	f.StringArrayVar(&roleFlags, "role", nil, "role override as <role>.<key>=<value>, on top of --profile (repeatable; fixed at creation)")
 	f.BoolVar(&noRun, "no-run", false, "don't launch the coordinator")
 	_ = cmd.RegisterFlagCompletionFunc("repos", completeRepoList)
+	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
 	return cmd
+}
+
+func completeProfiles(cmd *cobra.Command, _ []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
+	l, _ := loadConfig(cmd)
+	if l == nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	return slices.Sorted(maps.Keys(l.Config.Profiles)), cobra.ShellCompDirectiveNoFileComp
 }
 
 // completeRepoList completes the last name of a comma-separated --repos value.
@@ -257,20 +297,9 @@ func newTaskRunCmd(version string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			c := l.Config
-			var hint string
-			if len(args) == 1 {
-				hint = args[0]
-			}
-			e, err := findTask(cmd, c, hint)
+			e, err := findManagedTask(cmd, l.Config, firstArg(args))
 			if err != nil {
 				return err
-			}
-			if e.Err != nil {
-				return e.Err
-			}
-			if !e.Managed() {
-				return fmt.Errorf("%s isn't managed by mh (no .mh/task.toml)", e.Dir)
 			}
 			return startCoordinator(cmd, version, l, e.FullName(), e.Dir, "")
 		},
@@ -413,6 +442,16 @@ func printTask(out io.Writer, in *task.Info) {
 	}
 	if in.Playbook != "" {
 		fmt.Fprintf(tw, "playbook:\t%s\n", in.Playbook)
+	}
+	if in.Profile != "" {
+		fmt.Fprintf(tw, "profile:\t%s\n", in.Profile)
+	}
+	label := "roles:"
+	for _, role := range slices.Sorted(maps.Keys(in.Roles)) {
+		for _, key := range slices.Sorted(maps.Keys(in.Roles[role])) {
+			fmt.Fprintf(tw, "%s\t%s.%s=%s\n", label, role, key, in.Roles[role][key])
+			label = ""
+		}
 	}
 	if len(in.Issues) > 0 {
 		fmt.Fprintf(tw, "issues:\t%s\n", strings.Join(in.Issues, ", "))

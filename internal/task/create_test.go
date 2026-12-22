@@ -21,7 +21,8 @@ type fixture struct {
 	tasks     string
 	app, lib  string // main checkouts
 	appOrigin string
-	c         *config.Config
+	l         *config.Loaded
+	c         *config.Config // l.Config
 }
 
 // newFixture registers repos app and lib, with extra config appended.
@@ -45,7 +46,7 @@ func (f *fixture) reload() {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.c = l.Config
+	f.l, f.c = l, l.Config
 }
 
 func (f *fixture) new(o NewOptions) *NewResult {
@@ -53,7 +54,7 @@ func (f *fixture) new(o NewOptions) *NewResult {
 	if o.Stdio.Out == nil {
 		o.Stdio.Out = &bytes.Buffer{}
 	}
-	res, err := New(context.Background(), f.c, o)
+	res, err := New(context.Background(), f.l, o)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -128,7 +129,7 @@ func TestNew(t *testing.T) {
 		t.Errorf("free text: %+v", tf)
 	}
 
-	if _, err := New(context.Background(), f.c, NewOptions{Name: "nope", Repos: []string{"app", "zzz"}}); err == nil ||
+	if _, err := New(context.Background(), f.l, NewOptions{Name: "nope", Repos: []string{"app", "zzz"}}); err == nil ||
 		!strings.Contains(err.Error(), `no repo named "zzz"`) {
 		t.Errorf("unknown repo: %v", err)
 	}
@@ -460,12 +461,12 @@ func TestSymlinkedTasksDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, ctx := l.Config, context.Background()
-	res, err := New(ctx, c, NewOptions{Name: "t1", Repos: []string{"app"}, Stdio: Stdio{Out: &bytes.Buffer{}}})
+	res, err := New(ctx, l, NewOptions{Name: "t1", Repos: []string{"app"}, Stdio: Stdio{Out: &bytes.Buffer{}}})
 	if err != nil || res.Failed() || res.Dir != filepath.Join(real, "t1") {
 		t.Fatalf("New: %+v, %v", res, err)
 	}
 	// Re-running must recognize its own records through the symlink.
-	res, _ = New(ctx, c, NewOptions{Name: "t1", Repos: []string{"app"}})
+	res, _ = New(ctx, l, NewOptions{Name: "t1", Repos: []string{"app"}})
 	if r := res.Repos[0]; r.Outcome != Skipped || r.Reason != alreadySetUp {
 		t.Errorf("re-run: %+v", r)
 	}

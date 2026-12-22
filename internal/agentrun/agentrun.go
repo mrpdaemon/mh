@@ -104,7 +104,7 @@ type run struct {
 // returns an error when the run couldn't start: bad arguments, config or
 // state. A run that started returns an Outcome, failed or not.
 func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
-	r, err := validate(l.Config, req)
+	r, err := validate(ctx, l, req)
 	if err != nil {
 		return nil, err
 	}
@@ -207,21 +207,8 @@ func (r *run) saveSession(session string) error {
 	return nil
 }
 
-func validate(c *config.Config, req Request) (*run, error) {
+func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) {
 	r := &run{req: req}
-	var err error
-	if r.harnessName, r.adapter, err = roleHarness(c, req.Role); err != nil {
-		return nil, err
-	}
-	role := c.Roles.Reviewer
-	r.model, r.effort = c.ResolveModel(role.Model), role.Effort
-	// Load validates the reviewer's timeout as positive; an empty one would mean none.
-	if role.Timeout != "" {
-		if r.timeout, err = time.ParseDuration(role.Timeout); err != nil {
-			return nil, fmt.Errorf("roles.%s.timeout: %w", req.Role, err)
-		}
-	}
-
 	r.out = abs(req.Cwd, req.Out)
 	notes := filepath.Dir(r.out)
 	r.taskDir = filepath.Dir(notes)
@@ -236,8 +223,26 @@ func validate(c *config.Config, req Request) (*run, error) {
 		return nil, fmt.Errorf("--out %s exists and isn't a regular file", req.Out)
 	}
 	r.paths = StatePaths(r.taskDir, r.out)
-	if f, err := task.Load(r.taskDir); err == nil {
-		r.taskName = f.FullName
+	f, err := task.Load(r.taskDir)
+	if err != nil {
+		return nil, err
+	}
+	r.taskName = f.FullName
+	if l, err = task.Config(ctx, l, r.taskDir, f); err != nil {
+		return nil, err
+	}
+
+	c := l.Config
+	if r.harnessName, r.adapter, err = roleHarness(c, req.Role); err != nil {
+		return nil, err
+	}
+	role := c.Roles.Reviewer
+	r.model, r.effort = c.ResolveModel(role.Model), role.Effort
+	// Load validates the reviewer's timeout as positive; an empty one would mean none.
+	if role.Timeout != "" {
+		if r.timeout, err = time.ParseDuration(role.Timeout); err != nil {
+			return nil, fmt.Errorf("roles.%s.timeout: %w", req.Role, err)
+		}
 	}
 
 	r.brief = abs(req.Cwd, req.Brief)

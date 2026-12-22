@@ -22,8 +22,10 @@ const Playbook = "coordinated"
 // now is the timestamp task.toml records: UTC, whole seconds.
 func now() time.Time { return time.Now().UTC().Truncate(time.Second) }
 
-// Save writes f to taskDir's task.toml atomically. Callers hold the lock.
+// Save writes f to taskDir's task.toml atomically, in the current schema.
+// Callers hold the lock.
 func Save(taskDir string, f *File) error {
+	f.Schema = SchemaVersion
 	var buf bytes.Buffer
 	enc := toml.NewEncoder(&buf)
 	enc.Indent = ""
@@ -59,14 +61,14 @@ func Update(taskDir string, fn func(*File) error) error {
 }
 
 // loadOrCreate is Update for task new: a missing task.toml starts as a new
-// standalone task named name.
+// standalone task named name, whose Roles fn must set.
 func loadOrCreate(taskDir, name string, fn func(f *File, created bool) error) error {
 	return withLock(taskDir, func() error {
 		f, err := Load(taskDir)
 		created := errors.Is(err, fs.ErrNotExist)
 		switch {
 		case created:
-			f = &File{Schema: SchemaVersion, Name: name, FullName: name, Created: now(), Playbook: Playbook, Issues: []string{}}
+			f = &File{Name: name, FullName: name, Created: now(), Playbook: Playbook, Issues: []string{}}
 		case err != nil:
 			return err
 		}

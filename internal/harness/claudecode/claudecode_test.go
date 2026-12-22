@@ -34,6 +34,11 @@ func TestLaunchCommand(t *testing.T) {
 	if want := []string{"claude", "--plugin-dir", "/p", "--model", "claude-opus-5-5", "/mh:new-task"}; !slices.Equal(got, want) {
 		t.Errorf("LaunchCommand without effort = %q", got)
 	}
+	c.Models["strongest"] = ""
+	got = LaunchCommand(c, "/p", "")
+	if want := []string{"claude", "--plugin-dir", "/p", "/mh:new-task"}; !slices.Equal(got, want) {
+		t.Errorf("LaunchCommand without a model = %q", got)
+	}
 }
 
 func TestEnsurePlugin(t *testing.T) {

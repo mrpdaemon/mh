@@ -20,7 +20,11 @@ type NewOptions struct {
 	Issues []string
 	Base   string
 	From   string
-	Stdio  Stdio
+	// Profile and Roles (the --role values) apply to a new task. For an
+	// existing one they must match what it records.
+	Profile string
+	Roles   config.RoleOverrides
+	Stdio   Stdio
 }
 
 // NewResult is the outcome of task new.
@@ -30,6 +34,9 @@ type NewResult struct {
 	Added    []string // issue IDs added to task.toml
 	Repos    []*RepoResult
 	Warnings []string
+	// SharedHarness is set for a new task whose coordinator and reviewer run
+	// in the same harness.
+	SharedHarness string
 }
 
 // Failed reports whether any repo failed.
@@ -39,13 +46,22 @@ func (r *NewResult) Failed() bool {
 
 // New creates the task, or adds to it when re-run, then sets up a worktree
 // per repo. Errors are returned only when nothing per-repo could start.
-func New(ctx context.Context, c *config.Config, o NewOptions) (*NewResult, error) {
+func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error) {
+	c := l.Config
 	for _, r := range o.Repos {
 		if c.Repos[r] == nil {
 			return nil, fmt.Errorf("no repo named %q (nothing was changed)", r)
 		}
 	}
 	dir := filepath.Join(c.Paths.TasksDir, o.Name)
+	var roles config.RoleOverrides
+	var merged *config.Loaded
+	if !IsManaged(dir) {
+		var err error
+		if roles, merged, err = newRoles(ctx, l, o); err != nil {
+			return nil, err
+		}
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -61,6 +77,17 @@ func New(ctx context.Context, c *config.Config, o NewOptions) (*NewResult, error
 	var saved File
 	err = loadOrCreate(dir, o.Name, func(f *File, created bool) error {
 		res.Created = created
+		if created {
+			if roles == nil { // task.toml was there a moment ago
+				return fmt.Errorf("%s was removed during the run; try again", FilePath(dir))
+			}
+			f.Profile, f.Roles = o.Profile, roles
+			if h := merged.Config.Roles.Coordinator.Harness; h == merged.Config.Roles.Reviewer.Harness {
+				res.SharedHarness = h
+			}
+		} else if err := checkRoles(dir, f, o); err != nil {
+			return err
+		}
 		res.Added = addIssues(f, issues)
 		if f.Source == "" {
 			f.Source = o.From

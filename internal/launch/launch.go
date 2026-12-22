@@ -13,6 +13,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
 	"github.com/mrpdaemon/mh/internal/runner"
+	"github.com/mrpdaemon/mh/internal/task"
 )
 
 // harnesses holds the implementations by name; config lists the same names.
@@ -28,9 +29,16 @@ func Register(h harness.Interactive) (remove func()) {
 	return func() { delete(harnesses, name) }
 }
 
-// Coordinator prepares the task's coordinator harness and returns the session
-// to open. With submit false the command is typed but not run.
+// Coordinator prepares the coordinator harness that the task's task.toml names
+// and returns the session to open. With submit false the command is typed but not run.
 func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submit bool) (runner.SessionSpec, error) {
+	f, err := task.Load(in.TaskDir)
+	if err != nil {
+		return runner.SessionSpec{}, err
+	}
+	if l, err = task.Config(ctx, l, in.TaskDir, f); err != nil {
+		return runner.SessionSpec{}, err
+	}
 	name := l.Config.Roles.Coordinator.Harness
 	h, ok := harnesses[name]
 	if !ok {

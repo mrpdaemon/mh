@@ -3,9 +3,11 @@ package cli
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -40,6 +42,61 @@ func TestConfigShow(t *testing.T) {
 	}
 	if code != ExitOK || json.Unmarshal([]byte(out), &j) != nil || j.Sources["runner.kind"] != "MH_SET" {
 		t.Errorf("exit %d, json %s", code, out)
+	}
+}
+
+func TestConfigShowTask(t *testing.T) {
+	_, tasks := taskSetup(t)
+	taskFile := task.FilePath(filepath.Join(tasks, "t1"))
+	const head = "schema = 2\nname = \"t1\"\nissues = [\"ABC-1\"]\n[roles.coordinator]\nharness = \"claude-code\"\n[roles.reviewer]\n"
+	writeTestFile(t, taskFile, head+"harness = \"fake\"\n")
+
+	for _, hint := range []string{"t1", "ABC-1"} {
+		code, out, errOut := run(t, "config", "show", "--task", hint, "--set", "roles.reviewer.effort=low")
+		if code != ExitOK || !strings.Contains(out, "harness = \"fake\"  # task t1\n") ||
+			!strings.Contains(out, "model = \"\"  # default for fake\n") || !strings.Contains(out, "effort = \"low\"  # --set\n") {
+			t.Errorf("--task %s: exit %d, stderr %q\n%s", hint, code, errOut, out)
+		}
+	}
+	code, out, _ := run(t, "config", "show", "--task", "t1", "--json")
+	var j struct{ Sources map[string]string }
+	if code != ExitOK || json.Unmarshal([]byte(out), &j) != nil || j.Sources["roles.reviewer.harness"] != "task t1" {
+		t.Errorf("--json: exit %d, %s", code, out)
+	}
+	if _, out, _ := run(t, "config", "show"); strings.Contains(out, "# task") {
+		t.Errorf("without --task:\n%s", out)
+	}
+
+	// Only the base config's validation covers profiles.
+	code, out, errOut := run(t, "config", "show", "--task", "t1", "--set", "profiles.p.roles.reviewer.harness=gone")
+	if code != ExitFailure || !strings.Contains(out, "# task t1\n") || !strings.Contains(errOut, "profiles.p.roles.reviewer.harness") {
+		t.Errorf("broken profile: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+
+	writeTestFile(t, taskFile, head+"harness = \"gone\"\n")
+	code, out, errOut = run(t, "config", "show", "--task", "t1")
+	if code != ExitFailure || !strings.Contains(out, "harness = \"gone\"  # task t1\n") || !strings.Contains(errOut, taskFile) {
+		t.Errorf("invalid roles: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	code, out, errOut = run(t, "config", "show", "--task", "t1", "--set", "tracker.kind=jira")
+	if code != ExitFailure || !strings.Contains(out, "harness = \"gone\"  # task t1\n") || strings.Count(errOut, "tracker.kind") != 1 ||
+		!strings.Contains(errOut, taskFile) || !strings.Contains(errOut, `no harness named "gone"`) {
+		t.Errorf("invalid config: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	writeTestFile(t, taskFile, head+"timeout = \"1m\"\n")
+	code, out, errOut = run(t, "config", "show", "--task", "t1")
+	if code != ExitFailure || out != "" || !strings.Contains(errOut, taskFile+": roles.reviewer.timeout: can't be overridden") {
+		t.Errorf("bad key: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+
+	writeTestFile(t, filepath.Join(tasks, "v2", "app", ".git"), "gitdir: /nonexistent\n")
+	for hint, want := range map[string]string{"v2": "isn't managed by mh", "nope": `no task matches "nope"`} {
+		if code, out, errOut := run(t, "config", "show", "--task", hint); code != ExitFailure || out != "" || !strings.Contains(errOut, want) {
+			t.Errorf("--task %s: exit %d, stdout %q, stderr %q", hint, code, out, errOut)
+		}
+	}
+	if code, _, _ := run(t, "config", "show", "--task", ""); code != ExitUsage {
+		t.Errorf("empty --task: exit %d", code)
 	}
 }
 

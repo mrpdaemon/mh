@@ -153,7 +153,10 @@ func (stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, error
 
 func registerStub(t *testing.T, h stubHarness) {
 	t.Helper()
-	t.Cleanup(config.RegisterInteractive(h.Name(), func(m string) (string, error) { return m, nil }))
+	t.Cleanup(config.RegisterInteractive(h.Name(), config.InteractiveHarness{
+		Rule:         func(m string) (string, error) { return m, nil },
+		DefaultModel: "stub-model",
+	}))
 	t.Cleanup(launch.Register(h))
 }
 
@@ -173,14 +176,15 @@ func TestStubHarnessTmux(t *testing.T) {
 	registerStub(t, stubHarness{})
 	sock := testutil.Tmux(t)
 	log := testutil.StubAgent(t, "stub")
-	set := []string{"--set", "runner.tmux_socket=" + sock, "--set", "roles.coordinator.harness=stub"}
+	set := []string{"--set", "runner.tmux_socket=" + sock}
 	dir := filepath.Join(tasks, "t1")
 
-	code, out, errOut := run(t, append([]string{"task", "new", "t1", "--repos", "app", "--from", "ABC-1 it's; urgent"}, set...)...)
+	code, out, errOut := run(t, append([]string{"task", "new", "t1", "--repos", "app", "--from", "ABC-1 it's; urgent",
+		"--set", "roles.coordinator.harness=stub"}, set...)...)
 	if code != ExitOK || !strings.Contains(out, "coordinator started in tmux session mh, window t1") {
 		t.Fatalf("task new: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
-	first := "ARGS [--model] [opus] [start ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
+	first := "ARGS [--model] [stub-model] [start ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
 	if got := waitCalls(t, log, 1); got != first {
 		t.Errorf("launch log = %q\nwant %q", got, first)
 	}
@@ -192,11 +196,12 @@ func TestStubHarnessTmux(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "stub.txt")); err != nil {
 		t.Fatal(err)
 	}
+	// The harness was recorded at creation, so task run needs no --set for it.
 	code, out, errOut = run(t, append([]string{"task", "run", "t1"}, set...)...)
 	if code != ExitOK || !strings.Contains(out, "coordinator started") {
 		t.Errorf("task run: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
-	want := first + "ARGS [--model] [opus] [start ]\nPWD " + dir + "\nENV coordinator t1\n"
+	want := first + "ARGS [--model] [stub-model] [start ]\nPWD " + dir + "\nENV coordinator t1\n"
 	if got := waitCalls(t, log, 2); got != want {
 		t.Errorf("relaunch log = %q\nwant %q", got, want)
 	}
@@ -221,14 +226,14 @@ func TestStubHarnessForeground(t *testing.T) {
 	}
 	t.Cleanup(func() { foregroundExec = nil })
 	code, out, errOut := run(t, "task", "new", "t1", "--repos", "app", "--from", "ABC-1",
-		"--set", "runner.kind=foreground", "--set", "roles.coordinator.harness=stub")
+		"--set", "runner.kind=foreground", "--role", "coordinator.harness=stub")
 	if code != ExitOK {
 		t.Fatalf("task new: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	if !strings.Contains(errOut, "mh: warning: the coordinator will run "+filepath.Join(bin, "mh")+", not this mh (") {
 		t.Errorf("no PATH warning in stderr %q", errOut)
 	}
-	if want := []string{"stub", "--model", "opus", "start ABC-1"}; dir != filepath.Join(tasks, "t1") || !slices.Equal(argv, want) {
+	if want := []string{"stub", "--model", "stub-model", "start ABC-1"}; dir != filepath.Join(tasks, "t1") || !slices.Equal(argv, want) {
 		t.Errorf("exec in %q: %q, want %q", dir, argv, want)
 	}
 	for _, v := range []string{"MH_ROLE=coordinator", "MH_TASK=t1", "MH_TASK_DIR=" + dir} {

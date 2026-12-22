@@ -374,7 +374,6 @@ func TestValidation(t *testing.T) {
 		want string
 	}{
 		{[]string{"models.strongest=gemini-3-pro"}, `roles.builder.model (from default): "gemini-3-pro" (alias models.strongest, from --set) isn't a Claude model`},
-		{[]string{"roles.coordinator.model=reviewer"}, `roles.coordinator.model (from --set): "reviewer" resolves to an empty model`},
 		{[]string{"roles.explorer.model=gpt-9"}, `roles.explorer.model (from --set): "gpt-9" isn't a Claude model`},
 		{[]string{"roles.coordinator.harness=agy"}, `"agy" can't run the coordinator; interactive harnesses: claude-code`},
 		{[]string{"roles.reviewer.harness=nope"}, `no harness named "nope"`},
@@ -464,12 +463,12 @@ format = "text"
 
 func TestInteractiveCapability(t *testing.T) {
 	setup(t, nil)
-	remove := config.RegisterInteractive("stub", func(model string) (string, error) {
+	remove := config.RegisterInteractive("stub", config.InteractiveHarness{Rule: func(model string) (string, error) {
 		if model == "" {
 			return "", errors.New("is empty")
 		}
 		return model, nil
-	})
+	}})
 	t.Cleanup(remove)
 	if got := config.InteractiveHarnesses(); !slices.Equal(got, []string{"claude-code", "stub"}) {
 		t.Errorf("interactive harnesses = %v", got)

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -176,5 +178,92 @@ func TestTaskWorktreesAndList(t *testing.T) {
 	code, out, _ = run(t, "__complete", "task", "add-repo", "t1", "")
 	if code != ExitOK || !strings.Contains(out, "app\nlib\n") {
 		t.Errorf("repo completion: %q", out)
+	}
+}
+
+func TestTaskNewRoles(t *testing.T) {
+	e, tasks := taskSetup(t)
+	registerStub(t, stubHarness{})
+	b, err := os.ReadFile(e.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, e.ConfigFile, string(b)+"[profiles.quick.roles.reviewer]\nharness = \"fake\"\n[profiles.slow.roles.coordinator]\neffort = \"max\"\n")
+	newTask := func(args ...string) (int, string, string) {
+		return run(t, append([]string{"task", "new", "t1", "--repos", "app", "--no-run"}, args...)...)
+	}
+
+	for _, args := range [][]string{
+		{"--profile", ""},
+		{"--role", "reviewer.model"},
+		{"--role", "model=opus"},
+		{"--role", "builder.harness=stub"},
+		{"--role", "boss.model=opus"},
+	} {
+		if code, _, errOut := newTask(args...); code != ExitUsage || !strings.Contains(errOut, args[0]) {
+			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
+		}
+	}
+	for _, args := range [][]string{{"--profile", "nope"}, {"--role", "reviewer.harness=gone"}} {
+		if code, _, errOut := newTask(args...); code != ExitFailure || !strings.Contains(errOut, "nothing was changed") {
+			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(tasks, "t1")); !os.IsNotExist(err) {
+		t.Error("a refused task new created the folder")
+	}
+	if code, out, _ := run(t, "__complete", "task", "new", "t1", "--profile", ""); code != ExitOK || !strings.HasPrefix(out, "quick\nslow\n") {
+		t.Errorf("--profile completion: %q", out)
+	}
+
+	flags := []string{"--profile", "quick", "--role", "reviewer.model=m1", "--role", "coordinator.harness=stub",
+		"--role", "reviewer.model=m2", "--role", "coordinator.model="}
+	for _, state := range []string{"(created)", "(existing task)"} {
+		if code, out, errOut := newTask(flags...); code != ExitOK || !strings.Contains(out, state) || errOut != "" {
+			t.Fatalf("%s: exit %d, stdout %q, stderr %q", state, code, out, errOut)
+		}
+	}
+	if code, _, errOut := newTask("--profile", "slow"); code != ExitFailure || !strings.Contains(errOut, `the recorded profile is "quick"`) {
+		t.Errorf("another profile: exit %d, stderr %q", code, errOut)
+	}
+
+	want := "profile:  quick\nroles:    coordinator.harness=stub\n          coordinator.model=\n" +
+		"          reviewer.harness=fake\n          reviewer.model=m2\n"
+	if code, out, _ := run(t, "task", "show", "t1"); code != ExitOK || !strings.Contains(out, want) {
+		t.Errorf("show: exit %d\n%s", code, out)
+	}
+	var in struct {
+		Profile string
+		Roles   map[string]map[string]string
+	}
+	code, out, _ := run(t, "task", "show", "t1", "--json")
+	if code != ExitOK || json.Unmarshal([]byte(out), &in) != nil || in.Profile != "quick" ||
+		!reflect.DeepEqual(in.Roles, map[string]map[string]string{
+			"coordinator": {"harness": "stub", "model": ""},
+			"reviewer":    {"harness": "fake", "model": "m2"},
+		}) {
+		t.Errorf("show --json: exit %d\n%s", code, out)
+	}
+
+	writeTestFile(t, filepath.Join(tasks, "v2", "app", ".git"), "gitdir: /nonexistent\n")
+	if _, out, _ := run(t, "task", "show", "v2", "--json"); strings.Contains(out, `"roles"`) || strings.Contains(out, `"profile"`) {
+		t.Errorf("unmanaged show --json:\n%s", out)
+	}
+	if _, out, _ := run(t, "task", "show", "v2"); strings.Contains(out, "roles:") || strings.Contains(out, "profile:") {
+		t.Errorf("unmanaged show:\n%s", out)
+	}
+}
+
+func TestTaskNewSharedHarnessNote(t *testing.T) {
+	taskSetup(t)
+	t.Cleanup(config.RegisterInteractive("fake", config.InteractiveHarness{
+		Rule: func(m string) (string, error) { return m, nil },
+	}))
+	args := []string{"task", "new", "t1", "--repos", "app", "--no-run", "--role", "coordinator.harness=fake", "--role", "reviewer.harness=fake"}
+	const note = "mh: note: the coordinator and the reviewer both run in fake, so this task's reviews aren't independent\n"
+	for _, want := range []string{note, ""} {
+		if code, _, errOut := run(t, args...); code != ExitOK || errOut != want {
+			t.Errorf("exit %d, stderr %q, want %q", code, errOut, want)
+		}
 	}
 }

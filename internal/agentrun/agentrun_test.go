@@ -57,7 +57,7 @@ func newFixture(t *testing.T, extraConfig string) *fixture {
 	write(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+f.app+"\"\n"+
 		"[roles.reviewer]\nharness = \"fake\"\ntimeout = \"30s\"\n"+extraConfig)
 	f.load()
-	res, err := task.New(context.Background(), f.l.Config, task.NewOptions{Name: "t1", Repos: []string{"app"}})
+	res, err := task.New(context.Background(), f.l, task.NewOptions{Name: "t1", Repos: []string{"app"}})
 	if err != nil || res.Failed() {
 		t.Fatalf("task new: %v %+v", err, res)
 	}
@@ -74,6 +74,14 @@ func (f *fixture) load() {
 		f.t.Fatal(err)
 	}
 	f.l = l
+}
+
+// set reloads the config with MH_SET. Changes made to f.l.Config directly are
+// lost when Run applies the task's roles.
+func (f *fixture) set(kv string) {
+	f.t.Helper()
+	f.t.Setenv("MH_SET", kv)
+	f.load()
 }
 
 func (f *fixture) out() string { return filepath.Join(f.taskDir, "notes", "review.md") }
@@ -293,7 +301,7 @@ func TestMissingSummary(t *testing.T) {
 
 func TestTimeoutKillsChild(t *testing.T) {
 	f := newFixture(t, "")
-	f.l.Config.Roles.Reviewer.Timeout = "1s"
+	f.set("roles.reviewer.timeout=1s")
 	pidFile := filepath.Join(f.root, "child.pid")
 	start := time.Now()
 	o := f.mustRun(`{"delay":"60s","child_pid_file":"`+pidFile+`"}`, false)
@@ -380,7 +388,7 @@ max_arg_bytes = 100
 [harnesses.small.headless.output]
 format = "text"
 `)
-	f.l.Config.Roles.Reviewer.Harness = "small"
+	f.set("roles.reviewer.harness=small")
 	o := f.mustRun(`{}`, false)
 	if !strings.Contains(o.Failure, "max_arg_bytes") {
 		t.Fatalf("failure %q", o.Failure)
@@ -406,7 +414,7 @@ format = "text"
 func TestStartFailureKeepsSession(t *testing.T) {
 	f := newFixture(t, "")
 	f.mustRun(`{"session_id":"s-1"}`, false)
-	f.l.Config.Harnesses["fake"].Headless.Argv = []string{"/nonexistent/harness"}
+	f.set(`harnesses.fake.headless.argv=["/nonexistent/harness"]`)
 	if o := f.mustRun(`{}`, false); !strings.Contains(o.Failure, "starting /nonexistent/harness") {
 		t.Fatalf("failure %q", o.Failure)
 	}
@@ -484,6 +492,46 @@ func TestValidation(t *testing.T) {
 	_, err := Run(context.Background(), f.l, Request{Role: "reviewer", Brief: "notes/brief.md", Out: "notes/dir", Cwd: f.taskDir})
 	if err == nil || !strings.Contains(err.Error(), "isn't a regular file") {
 		t.Errorf("--out folder: %v", err)
+	}
+}
+
+// The task's reviewer beats the config's.
+func TestTaskRoles(t *testing.T) {
+	f := newFixture(t, `[harnesses.second.headless]
+argv = ["{mh}", "internal", "fake-agent"]
+prompt_via = "stdin"
+[harnesses.second.headless.output]
+format = "text"
+`)
+	setRole := func(key, value string) {
+		t.Helper()
+		if err := task.Update(f.taskDir, func(tf *task.File) error {
+			tf.Roles.Set("reviewer", key, value)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRole("harness", "second")
+	setRole("model", "m1")
+	setRole("effort", "low")
+	if o := f.mustRun(`{}`, false); o.Failure != "" {
+		t.Fatalf("outcome %+v", o)
+	}
+	if r := readRecord(t, f.paths().Record); r.Harness != "second" || r.Model != "m1" || r.Effort != "low" {
+		t.Errorf("record %+v", r)
+	}
+
+	setRole("harness", "gone")
+	for _, resume := range []bool{false, true} {
+		if _, err := f.run(`{}`, resume); err == nil || !strings.Contains(err.Error(), task.FilePath(f.taskDir)) ||
+			!strings.Contains(err.Error(), `no harness named "gone"`) {
+			t.Errorf("resume %v, roles that don't fit the config: %v", resume, err)
+		}
+	}
+	write(t, task.FilePath(f.taskDir), "schema = 2\n")
+	if _, err := f.run(`{}`, true); err == nil || !strings.Contains(err.Error(), task.FilePath(f.taskDir)) {
+		t.Errorf("broken task.toml: %v", err)
 	}
 }
 

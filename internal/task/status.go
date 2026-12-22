@@ -16,15 +16,18 @@ import (
 
 // Info is a task with live git state, for `mh task list` and `show`.
 type Info struct {
-	Name      string         `json:"name"`
-	Dir       string         `json:"dir"`
-	Managed   bool           `json:"managed"`
-	Error     string         `json:"error,omitempty"` // a broken task.toml
-	Created   *time.Time     `json:"created,omitempty"`
-	Playbook  string         `json:"playbook,omitempty"`
-	Issues    []string       `json:"issues"`
-	Source    string         `json:"source,omitempty"`
-	Worktrees []WorktreeInfo `json:"worktrees"`
+	Name     string     `json:"name"`
+	Dir      string     `json:"dir"`
+	Managed  bool       `json:"managed"`
+	Error    string     `json:"error,omitempty"` // a broken task.toml
+	Created  *time.Time `json:"created,omitempty"`
+	Playbook string     `json:"playbook,omitempty"`
+	Profile  string     `json:"profile,omitempty"`
+	// Roles are the recorded overrides, left out for unmanaged and broken tasks.
+	Roles     config.RoleOverrides `json:"roles,omitempty"`
+	Issues    []string             `json:"issues"`
+	Source    string               `json:"source,omitempty"`
+	Worktrees []WorktreeInfo       `json:"worktrees"`
 }
 
 // WorktreeInfo is one worktree of a task: recorded in task.toml, found on
@@ -68,7 +71,7 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 		in.Error = e.Err.Error()
 	}
 	if f := e.File; f != nil {
-		in.Playbook, in.Source = f.Playbook, f.Source
+		in.Playbook, in.Profile, in.Roles, in.Source = f.Playbook, f.Profile, f.Roles, f.Source
 		in.Issues = append(in.Issues, f.Issues...)
 		if !f.Created.IsZero() {
 			in.Created = &f.Created

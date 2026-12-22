@@ -80,6 +80,30 @@ func TestBuild(t *testing.T) {
 		t.Errorf("unmatched MH_TASK: %v, %v", err, warnings)
 	}
 
+	// The task's roles shape the prompt, whichever way the task is found.
+	t.Cleanup(config.RegisterInteractive("other", config.InteractiveHarness{
+		Rule: func(m string) (string, error) { return "other/" + m, nil },
+	}))
+	roles := filepath.Join(tasks, "roles")
+	writeFile(t, task.FilePath(roles), "schema = 2\nname = \"roles\"\n[roles.coordinator]\nharness = \"other\"\n"+
+		"[roles.builder]\nmodel = \"b1\"\n[roles.reviewer]\nharness = \"fake\"\nmodel = \"r1\"\n")
+	for _, r := range []Request{{TaskDir: roles}, {Task: "roles"}, {EnvTask: "roles"}, {Cwd: roles}} {
+		r.Role = RoleBuilder
+		d, warnings, err := Build(context.Background(), l, r)
+		if err != nil || len(warnings) > 0 {
+			t.Fatalf("%+v: %v, %v", r, err, warnings)
+		}
+		if d.Harness != "other" || d.Models != (Models{"other/b1", "other/"}) || d.Reviewer != (Reviewer{"fake", "r1", ReviewerCommand}) {
+			t.Errorf("%+v: harness %q, models %+v, reviewer %+v", r, d.Harness, d.Models, d.Reviewer)
+		}
+	}
+	writeFile(t, task.FilePath(roles), "schema = 2\nname = \"roles\"\n[roles.coordinator]\nharness = \"gone\"\n")
+	for _, r := range []Request{{Role: RoleBuilder, Task: "roles"}, {Role: RoleBuilder, Cwd: roles}} {
+		if _, _, err := Build(context.Background(), l, r); err == nil || !strings.Contains(err.Error(), task.FilePath(roles)) {
+			t.Errorf("%+v with roles that don't fit the config: %v", r, err)
+		}
+	}
+
 	// A known folder works outside tasks_dir, and wins over the hints.
 	out, _, err = build(Request{Role: RoleReviewer, TaskDir: elsewhere, Task: "fix-foo"})
 	if err != nil || !strings.Contains(out, "**Task:** `t2` in `"+elsewhere+"`") {

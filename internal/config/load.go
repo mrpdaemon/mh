@@ -41,6 +41,8 @@ type Loaded struct {
 	Models SubagentModels
 
 	repoSources map[string][]string // repo name -> sources that define it
+	// The parsed layers, for merging again with a task layer in between.
+	files, sets []layer
 }
 
 // SubagentModels are the builder and explorer models.
@@ -63,16 +65,30 @@ type layer struct {
 // from the environment. When parsing succeeds but validation fails, it returns
 // the Loaded config together with the joined validation errors.
 func Load(ctx context.Context, opts Options) (*Loaded, error) {
-	l := &Loaded{Sources: map[string]string{}, repoSources: map[string][]string{}}
-	if err := l.locate(); err != nil {
+	parsed := &Loaded{}
+	if err := parsed.locate(); err != nil {
 		return nil, err
 	}
-	layers, err := l.readLayers(opts)
+	if err := parsed.readLayers(opts); err != nil {
+		return nil, err
+	}
+	l, err := parsed.combine(parsed.files, parsed.sets)
 	if err != nil {
 		return nil, err
 	}
+	l.Warnings = parsed.Warnings
+	errs := l.validate(ctx)
+	return l, errors.Join(append(errs, l.validateProfiles()...)...)
+}
+
+// combine merges the layers, in order, into a new unvalidated Loaded.
+func (l *Loaded) combine(layers ...[]layer) (*Loaded, error) {
+	l = &Loaded{
+		Sources: map[string]string{}, ConfigFile: l.ConfigFile, ReposFile: l.ReposFile,
+		repoSources: map[string][]string{}, files: l.files, sets: l.sets,
+	}
 	merged := map[string]any{}
-	for _, ly := range layers {
+	for _, ly := range slices.Concat(layers...) {
 		l.merge(merged, ly.data, nil, ly.source)
 		if repos, ok := ly.data["repos"].(map[string]any); ok {
 			for name := range repos {
@@ -92,7 +108,7 @@ func Load(ctx context.Context, opts Options) (*Loaded, error) {
 	if _, err := toml.Decode(buf.String(), l.Config); err != nil {
 		return nil, fmt.Errorf("merged config: %w", err)
 	}
-	return l, errors.Join(l.validate(ctx)...)
+	return l, nil
 }
 
 func (l *Loaded) locate() error {
@@ -122,37 +138,38 @@ func (l *Loaded) locate() error {
 // configDir is the folder holding config.toml, config.d/ and, by default, hooks/.
 func (l *Loaded) configDir() string { return filepath.Dir(l.ConfigFile) }
 
-func (l *Loaded) readLayers(opts Options) ([]layer, error) {
-	var layers []layer
+// readLayers parses the defaults and config files into l.files, and MH_SET and
+// --set into l.sets.
+func (l *Loaded) readLayers(opts Options) error {
 	add := func(source, text string) error {
 		ly, err := l.parseFile(source, text)
 		if err != nil {
 			return err
 		}
-		layers = append(layers, ly)
+		l.files = append(l.files, ly)
 		return nil
 	}
 	if err := add(SourceDefault, defaultsTOML); err != nil {
-		return nil, err
+		return err
 	}
 	names, err := fs.Glob(adapters.FS, "*.toml")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, n := range names {
 		b, err := fs.ReadFile(adapters.FS, n)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := add(SourceDefault, string(b)); err != nil {
-			return nil, fmt.Errorf("built-in adapter %s: %w", n, err)
+			return fmt.Errorf("built-in adapter %s: %w", n, err)
 		}
 	}
 
 	files := []string{l.ConfigFile}
 	more, err := filepath.Glob(filepath.Join(l.configDir(), "config.d", "*.toml"))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	slices.Sort(more)
 	for _, f := range append(files, more...) {
@@ -161,10 +178,10 @@ func (l *Loaded) readLayers(opts Options) ([]layer, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := add(f, string(b)); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
@@ -181,12 +198,12 @@ func (l *Loaded) readLayers(opts Options) ([]layer, error) {
 		for _, kv := range set.pairs {
 			ly, err := l.parseSet(set.source, kv)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			layers = append(layers, ly)
+			l.sets = append(l.sets, ly)
 		}
 	}
-	return layers, nil
+	return nil
 }
 
 // parseFile decodes one TOML file, warning about keys the schema doesn't know.

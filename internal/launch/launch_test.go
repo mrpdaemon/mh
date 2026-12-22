@@ -14,12 +14,14 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/runner"
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
 type stubHarness struct {
 	prepareErr, commandErr error
 	calls                  []string
+	model                  string // the coordinator model Command saw
 }
 
 func (*stubHarness) Name() string { return "stub" }
@@ -29,27 +31,46 @@ func (h *stubHarness) Prepare(context.Context, *config.Loaded, harness.Launch) e
 	return h.prepareErr
 }
 
-func (h *stubHarness) Command(_ *config.Loaded, in harness.Launch) ([]string, error) {
+func (h *stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, error) {
+	h.model = l.Config.Roles.Coordinator.Model
 	h.calls = append(h.calls, "command")
 	return []string{"stub", in.Source, in.Version}, h.commandErr
 }
 
-func loaded(coordinator string) *config.Loaded {
-	return &config.Loaded{Config: &config.Config{Roles: config.Roles{Coordinator: config.Role{Harness: coordinator}}}}
+func writeTask(t *testing.T, dir, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, task.MetaDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(task.FilePath(dir), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestCoordinator(t *testing.T) {
+	testutil.Env(t)
 	h := &stubHarness{}
 	remove := Register(h)
 	t.Cleanup(remove)
+	t.Cleanup(config.RegisterInteractive("stub", config.InteractiveHarness{
+		Rule:         func(m string) (string, error) { return m, nil },
+		DefaultModel: "stub-model",
+	}))
 	ctx := context.Background()
-	in := harness.Launch{Task: "ABC-1-x", TaskDir: "/tasks/x", Source: "ABC-1", Version: "1.2.3"}
+	l, err := config.Load(ctx, config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The harness comes from task.toml; the config's is claude-code.
+	dir := t.TempDir()
+	writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\n")
+	in := harness.Launch{Task: "ABC-1-x", TaskDir: dir, Source: "ABC-1", Version: "1.2.3"}
 	for _, submit := range []bool{true, false} {
 		h.calls = nil
-		got, err := Coordinator(ctx, loaded("stub"), in, submit)
+		got, err := Coordinator(ctx, l, in, submit)
 		want := runner.SessionSpec{
-			Task: "ABC-1-x", TaskDir: "/tasks/x",
-			Env:          map[string]string{"MH_TASK": "ABC-1-x", "MH_TASK_DIR": "/tasks/x"},
+			Task: "ABC-1-x", TaskDir: dir,
+			Env:          map[string]string{"MH_TASK": "ABC-1-x", "MH_TASK_DIR": dir},
 			AgentEnv:     map[string]string{"MH_ROLE": "coordinator"},
 			AgentCommand: []string{"stub", "ABC-1", "1.2.3"},
 			Submit:       submit,
@@ -60,20 +81,33 @@ func TestCoordinator(t *testing.T) {
 		if !slices.Equal(h.calls, []string{"prepare", "command"}) {
 			t.Errorf("submit %v: calls = %v", submit, h.calls)
 		}
+		if h.model != "stub-model" {
+			t.Errorf("submit %v: model %q", submit, h.model)
+		}
 	}
 
 	h.commandErr = errors.New("no command")
-	if _, err := Coordinator(ctx, loaded("stub"), in, true); !errors.Is(err, h.commandErr) {
+	if _, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.commandErr) {
 		t.Errorf("failing Command: %v", err)
 	}
 	h.prepareErr, h.calls = errors.New("not prepared"), nil
-	if _, err := Coordinator(ctx, loaded("stub"), in, true); !errors.Is(err, h.prepareErr) || !slices.Equal(h.calls, []string{"prepare"}) {
+	if _, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.prepareErr) || !slices.Equal(h.calls, []string{"prepare"}) {
 		t.Errorf("failing Prepare: %v, calls %v", err, h.calls)
 	}
 
 	remove()
-	if _, err := Coordinator(ctx, loaded("stub"), in, true); err == nil || !strings.Contains(err.Error(), `"stub"`) {
+	if _, err := Coordinator(ctx, l, in, true); err == nil || !strings.Contains(err.Error(), `"stub"`) {
 		t.Errorf("unknown harness: %v", err)
+	}
+
+	for _, content := range []string{
+		"schema = 2\nname = \"x\"\n",
+		"schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"gone\"\n",
+	} {
+		writeTask(t, dir, content)
+		if _, err := Coordinator(ctx, l, in, true); err == nil || !strings.Contains(err.Error(), task.FilePath(dir)) {
+			t.Errorf("%q: %v", content, err)
+		}
 	}
 }
 
