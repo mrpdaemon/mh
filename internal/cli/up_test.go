@@ -63,10 +63,11 @@ func TestUp(t *testing.T) {
 	}
 
 	testutil.Unsetenv(t, "TMUX")
+	// The NUL makes opening d e fail before tmux runs, whatever its version.
 	code, out, errOut = up("--set", "paths.tasks_dir="+tasks+"-none", "--set",
-		`runner.pinned=[{name="a\tb\nc", dir="`+e.Home+`-gone"}, {name="d\te", dir="`+e.Home+`"}]`)
+		`runner.pinned=[{name="a\tb\nc", dir="`+e.Home+`-gone"}, {name="d\u0000e", dir="`+e.Home+`"}]`)
 	if code != ExitFailure || !strings.HasPrefix(out, "WINDOW  SESSION  STATUS\na b c   home     skipped: "+e.Home+"-gone does not exist\nd e     home     FAILED: ") ||
-		!strings.HasSuffix(out, "\ncreated 0, already open 0, skipped 1, failed 1\n") || strings.Contains(out, "\t") || strings.Count(out, "\n") != 4 ||
+		!strings.HasSuffix(out, "\ncreated 0, already open 0, skipped 1, failed 1\n") || strings.ContainsAny(out, "\t\x00") || strings.Count(out, "\n") != 4 ||
 		!strings.HasSuffix(errOut, "\nmh: failed: d e\n") {
 		t.Errorf("control characters, nothing open: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}

@@ -16,6 +16,10 @@ import (
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
+// unopenable is a window name, escaped for TOML, that can't be opened: no argument
+// can contain NUL, so it fails before tmux runs, whatever its version.
+const unopenable = `a\u0000b`
+
 type fixture struct {
 	*testing.T
 	e     *testutil.Environment
@@ -289,7 +293,7 @@ func TestRunAttach(t *testing.T) {
 	}{
 		"home preferred":  {[]pin{{"a", "misc", ""}, {"b", "home", ""}, {"c", "more", ""}}, "home"},
 		"first with one":  {[]pin{{"a", "home", "gone"}, {"b", "misc", ""}, {"c", "more", ""}}, "misc"},
-		"nothing open":    {[]pin{{"a", "home", "gone"}, {"b\\tb", "misc", ""}}, ""},
+		"nothing open":    {[]pin{{"a", "home", "gone"}, {unopenable, "misc", ""}}, ""},
 		"open beforehand": {[]pin{{"a", "home", "gone"}, {"w", "other", "gone"}}, "other"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -317,13 +321,13 @@ func TestRunSkipsAndFailures(t *testing.T) {
 	f.write("file", "")
 	file := filepath.Join(f.e.Root, "file")
 	conf := ""
-	for _, p := range [][2]string{{"missing", file + "-gone"}, {"file", file}, {"same", f.e.Home}, {"same-v2", file}, {"a\\tb", f.e.Home}} {
+	for _, p := range [][2]string{{"missing", file + "-gone"}, {"file", file}, {"same", f.e.Home}, {"same-v2", file}, {unopenable, f.e.Home}} {
 		conf += fmt.Sprintf("[[runner.pinned]]\nname = \"%s\"\ndir = %q\n", p[0], p[1])
 	}
 	l := f.load(conf)
 
 	const rename = "skipped: a pinned window has the same name; rename it in runner.pinned"
-	check := func(o Options, made, tab string) {
+	check := func(o Options, made, unopened string) {
 		t.Helper()
 		_, got := f.up(l, o)
 		want := []string{
@@ -331,7 +335,7 @@ func TestRunSkipsAndFailures(t *testing.T) {
 			"file home skipped: " + file + " is not a folder",
 			"same home " + made,
 			"same-v2 home skipped: " + file + " is not a folder",
-			"a\tb home " + tab,
+			"a\x00b home " + unopened,
 			"bad-roles home failed: invalid config with the roles in ",
 			"same home " + rename,
 			"good home " + made,
