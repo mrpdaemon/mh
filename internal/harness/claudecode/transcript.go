@@ -26,8 +26,11 @@ type Session struct {
 	Modified time.Time
 }
 
-// FindSession picks a session in dir: id if given, else the newest interactive one that isn't caller.
-func FindSession(dir, id, caller string) (*Session, error) {
+// TranscriptPath is the file of session id in dir.
+func TranscriptPath(dir, id string) string { return filepath.Join(dir, id+transcriptExt) }
+
+// FindSession picks a session in dir: id if given, else the newest interactive one that isn't in skip.
+func FindSession(dir, id string, skip ...string) (*Session, error) {
 	all, err := listSessions(dir)
 	if err != nil {
 		return nil, err
@@ -48,19 +51,27 @@ func FindSession(dir, id, caller string) (*Session, error) {
 		}
 		return nil, errors.New(b.String())
 	}
-	for _, s := range all {
-		if s.ID == caller {
-			continue
-		}
+	all = slices.DeleteFunc(all, func(s *Session) bool { return slices.Contains(skip, s.ID) })
+	s, err := FirstInteractive(all)
+	if err == nil && s == nil {
+		err = fmt.Errorf("no earlier interactive session in %s (only Claude Code transcripts are read)", dir)
+	}
+	return s, err
+}
+
+// FirstInteractive returns the first session whose transcript exists and holds
+// an interactive conversation, or nil.
+func FirstInteractive(sessions []*Session) (*Session, error) {
+	for _, s := range sessions {
 		ok, err := interactive(s.Path)
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
 		if ok {
 			return s, nil
 		}
 	}
-	return nil, fmt.Errorf("no earlier interactive session in %s (only Claude Code transcripts are read)", dir)
+	return nil, nil
 }
 
 // listSessions returns dir's sessions, newest first. A missing dir has none.
@@ -88,22 +99,25 @@ func listSessions(dir string) ([]*Session, error) {
 	return all, nil
 }
 
-// interactive reports whether the transcript has a user record, and the first one isn't from `claude -p` or the SDK.
+// interactive reports whether Claude has replied in the transcript, and its first user record isn't from
+// `claude -p` or the SDK. A user record alone isn't enough: /clear writes itself into the new session's transcript.
 func interactive(path string) (bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return false, err
 	}
 	defer f.Close()
-	found, headless := false, false
+	prompted, replied, headless := false, false, false
 	_, err = eachRecord(f, func(r *record) bool {
-		if r.Type != "user" {
-			return true
+		switch {
+		case r.Type == "user" && !prompted:
+			prompted, headless = true, strings.HasPrefix(r.Entrypoint, "sdk-")
+		case r.Type == "assistant" && !r.IsSidechain:
+			replied = true
 		}
-		found, headless = true, strings.HasPrefix(r.Entrypoint, "sdk-")
-		return false
+		return !headless && (!prompted || !replied)
 	})
-	return found && !headless, err
+	return prompted && replied && !headless, err
 }
 
 type origin struct {

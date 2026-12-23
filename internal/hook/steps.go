@@ -2,12 +2,14 @@ package hook
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/session"
 )
 
@@ -32,15 +34,20 @@ func startSession(r *run) error {
 	return nil
 }
 
-// start creates or refreshes rec, and logs session.started. The source is ""
-// when mh missed the real start.
+// start creates or refreshes rec, claims the coordinator role if it can, and
+// logs session.started. The source is "" when mh missed the real start.
 func (r *run) start(rec *session.Record, source string) error {
+	role, holder, err := r.role(rec, source)
+	if err != nil {
+		return err
+	}
+	hadRole := running(rec) && rec.Role == role
 	if rec.Started.IsZero() {
 		rec.Started = r.now()
 	}
 	rec.Ended, rec.EndReason = time.Time{}, ""
-	role, proc := r.in.Getenv("MH_ROLE"), r.harness()
-	rec.Harness, rec.Role, rec.MHLaunched = config.HarnessClaudeCode, role, role != ""
+	proc := r.harness()
+	rec.Harness, rec.Role, rec.MHLaunched = config.HarnessClaudeCode, role, r.in.Getenv("MH_ROLE") != ""
 	rec.Source, rec.Transcript, rec.Cwd = source, r.payload.Transcript, r.payload.Cwd
 	rec.PID, rec.PIDStart, rec.TmuxPane = proc.PID, proc.Start, r.in.Getenv("TMUX_PANE")
 	// An automatic compaction happens in the middle of a turn.
@@ -50,8 +57,63 @@ func (r *run) start(rec *session.Record, source string) error {
 	ev, err := events.New("", events.SessionStarted, events.SessionStartedData{
 		Harness: rec.Harness, Role: rec.Role, Source: source, Transcript: rec.Transcript, PID: rec.PID, Pane: rec.TmuxPane,
 	})
+	if err != nil {
+		return err
+	}
 	r.started = &ev
-	return err
+	if role == session.RoleCoordinator && !hadRole {
+		ev, err := events.New("", events.SessionClaimed, events.SessionClaimedData{Role: role})
+		if err != nil {
+			return err
+		}
+		// Ahead of what the call's other steps logged, so right after session.started.
+		r.events = slices.Concat([]events.Event{ev}, r.events)
+	}
+	if role == session.RoleExtra && (r.in.Event == "session-start" || r.in.Event == "prompt-submit") {
+		r.addContext(session.Notice(r.taskName(), holder))
+	}
+	return nil
+}
+
+// role decides the role of a session that starts, with the lock held. For an
+// extra session, holder is the live coordinator, or nil if it has ended since.
+func (r *run) role(rec *session.Record, source string) (role string, holder *session.Record, err error) {
+	holder, previous, err := r.otherSessions()
+	if err != nil {
+		return "", nil, err
+	}
+	switch {
+	case running(rec) && rec.Role == session.RoleCoordinator:
+		return session.RoleCoordinator, nil, nil
+	case holder != nil, running(rec) && rec.Role == session.RoleExtra && source == sourceCompact:
+		return session.RoleExtra, holder, nil
+	case r.in.Getenv("MH_ROLE") == session.RoleCoordinator, rec.Role == session.RoleCoordinator,
+		previous != nil && previous.Role == session.RoleCoordinator:
+		return session.RoleCoordinator, nil, nil
+	}
+	return "", nil, nil
+}
+
+// otherSessions finds the live coordinator in another process, and the session
+// this one's process ran before, such as the one that /clear ended. That one
+// never counts as the holder, even if mh missed its end.
+func (r *run) otherSessions() (holder, previous *session.Record, err error) {
+	recs, err := session.All(r.taskDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	proc := r.harness()
+	var others []*session.Record
+	for _, o := range recs {
+		switch {
+		case o.ID == r.payload.SessionID:
+		case proc.PID == 0 || o.PID != proc.PID || !procx.SameStart(o.PIDStart, proc.Start):
+			others = append(others, o)
+		case previous == nil || o.ActivitySince.After(previous.ActivitySince):
+			previous = o
+		}
+	}
+	return session.Holder(others, r.payload.SessionID), previous, nil
 }
 
 func endSession(r *run) error {

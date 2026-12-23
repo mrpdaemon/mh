@@ -261,6 +261,7 @@ const (
 	badFM   = "---\nphase: building\nsteps:\n  - {id: 1, status: ready}\n---\n# Progress\n"
 
 	turnEnded = "turn.ended {}"
+	claimed   = `session.claimed {"role":"coordinator"}`
 	asked     = `permission.requested {"message":"Claude needs your permission"}`
 )
 

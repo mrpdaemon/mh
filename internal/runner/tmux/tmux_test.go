@@ -3,10 +3,12 @@ package tmux
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -89,7 +91,7 @@ func TestOpenFindFocusClose(t *testing.T) {
 		t.Errorf("shell pane got %q, want %q", got, want)
 	}
 	state, err := os.ReadFile(filepath.Join(dir1, StateFile))
-	if err != nil || !strings.Contains(string(state), `window = "`+h1.Window+`"`) || !strings.Contains(string(state), `session = "home"`) {
+	if want := fmt.Sprintf("session = \"home\"\nwindow = %q\nagent_pane = %q\n", h1.Window, panes[1]); err != nil || string(state) != want {
 		t.Errorf("runner.toml = %q, %v", state, err)
 	}
 
@@ -449,6 +451,10 @@ func TestFindLinkedWindow(t *testing.T) {
 	// "a-other" sorts before "home" in list-windows -a, so a naive Find would pick it.
 	pane := tmuxOut(t, sock, "new-session", "-d", "-s", "a-other", "-P", "-F", "#{pane_id}")
 	tmuxOut(t, sock, "link-window", "-s", h.Window, "-t", "=a-other:")
+	agent := panesOf(t, sock, h)[1]
+	if got, ok, err := r.FindPane(ctx, agent); err != nil || !ok || got.Window != h.Window {
+		t.Errorf("FindPane outside tmux = %+v, %v, %v", got, ok, err)
+	}
 	if got, ok, err := r.Find(ctx, "t1", dir); err != nil || !ok || got != h {
 		t.Errorf("Find outside tmux = %+v, %v, %v; want the recorded session", got, ok, err)
 	}
@@ -456,5 +462,291 @@ func TestFindLinkedWindow(t *testing.T) {
 	t.Setenv("TMUX_PANE", pane)
 	if got, ok, err := r.Find(ctx, "t1", dir); err != nil || !ok || got.Session != "a-other" || got.Window != h.Window {
 		t.Errorf("Find inside a-other = %+v, %v, %v; want the current session", got, ok, err)
+	}
+	if got, ok, err := r.FindPane(ctx, agent); err != nil || !ok || got.Session != "a-other" || got.Window != h.Window {
+		t.Errorf("FindPane inside a-other = %+v, %v, %v; want the current session", got, ok, err)
+	}
+}
+
+func TestFindPane(t *testing.T) {
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	ctx := context.Background()
+	r := &Runner{Socket: sock}
+	if _, ok, err := r.FindPane(ctx, "%0"); err != nil || ok {
+		t.Errorf("without a server: %v, %v", ok, err)
+	}
+	var want []runner.Handle
+	for _, name := range []string{"t1", "t2"} {
+		h, err := r.Open(ctx, spec(name, taskDir(t, e.Root, name), filepath.Join(e.Root, name+".out")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, h)
+	}
+	for _, h := range want {
+		for _, pane := range panesOf(t, sock, h) {
+			if got, ok, err := r.FindPane(ctx, pane); err != nil || !ok || got != h {
+				t.Errorf("FindPane(%s) = %+v, %v, %v; want %+v", pane, got, ok, err, h)
+			}
+		}
+	}
+	for _, pane := range []string{"%99", "%"} {
+		if _, ok, err := r.FindPane(ctx, pane); err != nil || ok {
+			t.Errorf("FindPane(%q) = %v, %v", pane, ok, err)
+		}
+	}
+	failTmux(t, "list-panes")
+	if _, _, err := r.FindPane(ctx, "%99"); err == nil {
+		t.Error("FindPane hid a tmux failure")
+	}
+	if _, ok, err := r.FindPane(ctx, ""); err != nil || ok {
+		t.Errorf("without a pane: %v, %v; want no tmux call", ok, err)
+	}
+}
+
+func panesOf(t *testing.T, sock string, h runner.Handle) []string {
+	t.Helper()
+	return strings.Fields(tmuxOut(t, sock, "list-panes", "-t", h.Window, "-F", "#{pane_id}"))
+}
+
+func waitPane(t *testing.T, sock, pane, format, want string) {
+	t.Helper()
+	got := ""
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if got = tmuxOut(t, sock, "display-message", "-p", "-t", pane, format); got == want {
+			return
+		}
+	}
+	t.Fatalf("%s of %s = %q, want %q", format, pane, got, want)
+}
+
+// relaunchable opens a task window with an idle agent pane, and returns a spec
+// whose command appends a line with the pane's MH_ROLE and folder to out.
+func relaunchable(t *testing.T, r *Runner, root string) (h runner.Handle, s runner.SessionSpec, agent, out string) {
+	t.Helper()
+	dir := taskDir(t, root, "it's t1")
+	s = spec("t1", dir, "")
+	s.AgentCommand = nil
+	h, err := r.Open(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent = panesOf(t, r.Socket, h)[1]
+	waitPane(t, r.Socket, agent, "#{pane_current_command}", "sh")
+	out = filepath.Join(root, "relaunch.out")
+	s.AgentCommand = []string{"sh", "-c", `echo "$MH_ROLE|$PWD" >> "$1"`, "sh", out}
+	return h, s, agent, out
+}
+
+func relaunch(t *testing.T, r *Runner, h runner.Handle, s runner.SessionSpec, want runner.Relaunched) {
+	t.Helper()
+	if got, err := r.Relaunch(context.Background(), h, s.TaskDir, built(s)); err != nil || got != want {
+		t.Fatalf("Relaunch = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+func built(s runner.SessionSpec) func() (runner.SessionSpec, error) {
+	return func() (runner.SessionSpec, error) { return s, nil }
+}
+
+func TestRelaunchReusesPane(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, sock, pane, elsewhere string){
+		"idle": func(*testing.T, string, string, string) {},
+		"in another folder": func(t *testing.T, sock, pane, elsewhere string) {
+			tmuxOut(t, sock, "send-keys", "-t", pane, "cd "+elsewhere, "Enter")
+			waitPane(t, sock, pane, "#{pane_current_path}", elsewhere)
+		},
+		"in copy mode": func(t *testing.T, sock, pane, _ string) {
+			tmuxOut(t, sock, "copy-mode", "-t", pane)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := testutil.Env(t)
+			r := &Runner{Socket: testutil.Tmux(t)}
+			h, s, agent, out := relaunchable(t, r, e.Root)
+			prepare(t, r.Socket, agent, e.Home)
+			relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReused})
+			if got, want := waitFile(t, out), "coordinator|"+s.TaskDir+"\n"; got != want {
+				t.Errorf("ran %q, want %q", got, want)
+			}
+			if got := panesOf(t, r.Socket, h); len(got) != 2 {
+				t.Errorf("panes = %v", got)
+			}
+		})
+	}
+}
+
+func TestRelaunchClearsTypedCommand(t *testing.T) {
+	e := testutil.Env(t)
+	r := &Runner{Socket: testutil.Tmux(t)}
+	out := filepath.Join(e.Root, "out")
+	s := spec("t1", taskDir(t, e.Root, "t1"), "")
+	s.AgentCommand = []string{"sh", "-c", `echo ran >> "$1"`, "sh", out}
+	s.Submit = false
+	h, err := r.Open(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := panesOf(t, r.Socket, h)[1]
+	waitPane(t, r.Socket, agent, "#{pane_current_command}", "sh")
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(tmuxOut(t, r.Socket, "capture-pane", "-p", "-J", "-t", agent), "echo ran"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("command never typed")
+		}
+	}
+
+	s.Submit = true
+	relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReused})
+	waitFile(t, out)
+	// Anything left of the first command would run before this one.
+	done := filepath.Join(e.Root, "done")
+	tmuxOut(t, r.Socket, "send-keys", "-t", agent, "echo done > "+done, "Enter")
+	waitFile(t, done)
+	if got := waitFile(t, out); got != "ran\n" {
+		t.Errorf("the command printed %q, want one line", got)
+	}
+}
+
+func TestRelaunchReplacesPane(t *testing.T) {
+	for _, dead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dead=%v", dead), func(t *testing.T) {
+			e := testutil.Env(t)
+			r := &Runner{Socket: testutil.Tmux(t)}
+			h, s, agent, out := relaunchable(t, r, e.Root)
+			if dead {
+				tmuxOut(t, r.Socket, "set-option", "-w", "-t", h.Window, "remain-on-exit", "on")
+				tmuxOut(t, r.Socket, "send-keys", "-t", agent, "exit", "Enter")
+				waitPane(t, r.Socket, agent, "#{pane_dead}", "1")
+			} else {
+				tmuxOut(t, r.Socket, "kill-pane", "-t", agent)
+			}
+			relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReplaced})
+			if got, want := waitFile(t, out), "coordinator|"+s.TaskDir+"\n"; got != want {
+				t.Errorf("ran %q, want %q", got, want)
+			}
+			st, err := readState(s.TaskDir)
+			if err != nil || st.Session != h.Session || st.Window != h.Window || st.AgentPane == agent || !slices.Contains(panesOf(t, r.Socket, h), st.AgentPane) {
+				t.Errorf("runner.toml = %+v, %v; want a new pane of %+v", st, err, h)
+			}
+		})
+	}
+}
+
+func TestRelaunchReplaceCleansUp(t *testing.T) {
+	e := testutil.Env(t)
+	r := &Runner{Socket: testutil.Tmux(t)}
+	h, s, agent, _ := relaunchable(t, r, e.Root)
+	tmuxOut(t, r.Socket, "kill-pane", "-t", agent)
+	before := panesOf(t, r.Socket, h)
+	failTmux(t, "send-keys")
+	if got, err := r.Relaunch(context.Background(), h, s.TaskDir, built(s)); err == nil || got != (runner.Relaunched{}) {
+		t.Errorf("Relaunch = %+v, %v", got, err)
+	}
+	if got := panesOf(t, r.Socket, h); len(before) != 1 || len(got) != 1 {
+		t.Errorf("panes = %v, want %v", got, before)
+	}
+}
+
+// TestRelaunchLeavesPaneAlone covers the outcomes that must not type anything.
+func TestRelaunchLeavesPaneAlone(t *testing.T) {
+	record := func(t *testing.T, s runner.SessionSpec, st string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(s.TaskDir, StateFile), []byte(st), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unknown := runner.Relaunched{Outcome: runner.PaneUnknown}
+	for name, c := range map[string]struct {
+		prepare func(t *testing.T, r *Runner, h runner.Handle, s runner.SessionSpec, agent string)
+		want    runner.Relaunched
+	}{
+		"own pane": {func(t *testing.T, r *Runner, _ runner.Handle, _ runner.SessionSpec, agent string) {
+			// mh itself is in the foreground then, not a shell.
+			tmuxOut(t, r.Socket, "send-keys", "-t", agent, "sleep 1000", "Enter")
+			waitPane(t, r.Socket, agent, "#{pane_current_command}", "sleep")
+			t.Setenv("TMUX", "inside")
+			t.Setenv("TMUX_PANE", agent)
+		}, runner.Relaunched{Outcome: runner.PaneOwn}},
+		"busy": {func(t *testing.T, r *Runner, _ runner.Handle, _ runner.SessionSpec, agent string) {
+			tmuxOut(t, r.Socket, "send-keys", "-t", agent, "sleep 1000", "Enter")
+			waitPane(t, r.Socket, agent, "#{pane_current_command}", "sleep")
+		}, runner.Relaunched{Outcome: runner.PaneBusy, Command: "sleep"}},
+		"opened by an older mh": {func(t *testing.T, _ *Runner, h runner.Handle, s runner.SessionSpec, _ string) {
+			record(t, s, fmt.Sprintf("session = \"home\"\nwindow = %q\n", h.Window))
+		}, unknown},
+		"another window recorded": {func(t *testing.T, _ *Runner, _ runner.Handle, s runner.SessionSpec, agent string) {
+			record(t, s, fmt.Sprintf("session = \"home\"\nwindow = \"@99\"\nagent_pane = %q\n", agent))
+		}, unknown},
+		"no runner.toml": {func(t *testing.T, _ *Runner, _ runner.Handle, s runner.SessionSpec, _ string) {
+			if err := os.Remove(filepath.Join(s.TaskDir, StateFile)); err != nil {
+				t.Fatal(err)
+			}
+		}, unknown},
+		"pane moved away": {func(t *testing.T, r *Runner, _ runner.Handle, _ runner.SessionSpec, agent string) {
+			tmuxOut(t, r.Socket, "break-pane", "-d", "-s", agent)
+		}, unknown},
+		"pane moved away and dead": {func(t *testing.T, r *Runner, _ runner.Handle, _ runner.SessionSpec, agent string) {
+			tmuxOut(t, r.Socket, "break-pane", "-d", "-s", agent)
+			tmuxOut(t, r.Socket, "set-option", "-w", "-t", agent, "remain-on-exit", "on")
+			tmuxOut(t, r.Socket, "send-keys", "-t", agent, "exit", "Enter")
+			waitPane(t, r.Socket, agent, "#{pane_dead}", "1")
+		}, unknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := testutil.Env(t)
+			var debug bytes.Buffer
+			r := &Runner{Socket: testutil.Tmux(t), DebugOut: &debug}
+			h, s, agent, _ := relaunchable(t, r, e.Root)
+			c.prepare(t, r, h, s, agent)
+			t.Setenv("MH_DEBUG", "1")
+			debug.Reset()
+			got, err := r.Relaunch(context.Background(), h, s.TaskDir, func() (runner.SessionSpec, error) {
+				t.Error("the spec was built")
+				return s, nil
+			})
+			if err != nil || got != c.want {
+				t.Errorf("Relaunch = %+v, %v; want %+v", got, err, c.want)
+			}
+			for _, sub := range []string{"send-keys", "split-window", "new-window"} {
+				if strings.Contains(debug.String(), sub) {
+					t.Errorf("commands:\n%s", debug.String())
+				}
+			}
+		})
+	}
+}
+
+// TestRelaunchBuildFails checks that tmux is left as it was when there's no command to run.
+func TestRelaunchBuildFails(t *testing.T) {
+	broken := errors.New("broken config")
+	for name, build := range map[string]func() (runner.SessionSpec, error){
+		"error":      func() (runner.SessionSpec, error) { return runner.SessionSpec{}, broken },
+		"no command": built(runner.SessionSpec{}),
+	} {
+		for _, closed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s closed=%v", name, closed), func(t *testing.T) {
+				e := testutil.Env(t)
+				var debug bytes.Buffer
+				r := &Runner{Socket: testutil.Tmux(t), DebugOut: &debug}
+				h, s, agent, _ := relaunchable(t, r, e.Root)
+				if closed {
+					tmuxOut(t, r.Socket, "kill-pane", "-t", agent)
+				} else {
+					tmuxOut(t, r.Socket, "copy-mode", "-t", agent)
+				}
+				t.Setenv("MH_DEBUG", "1")
+				debug.Reset()
+				got, err := r.Relaunch(context.Background(), h, s.TaskDir, build)
+				if err == nil || got != (runner.Relaunched{}) || name == "error" && !errors.Is(err, broken) {
+					t.Errorf("Relaunch = %+v, %v", got, err)
+				}
+				for _, sub := range []string{"send-keys", "split-window"} {
+					if strings.Contains(debug.String(), sub) {
+						t.Errorf("commands:\n%s", debug.String())
+					}
+				}
+			})
+		}
 	}
 }

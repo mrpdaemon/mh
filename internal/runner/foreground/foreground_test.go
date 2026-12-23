@@ -38,6 +38,14 @@ func TestOpen(t *testing.T) {
 	if _, ok, _ := r.Find(context.Background(), "t1", "/tasks/t1"); ok {
 		t.Error("Find found something")
 	}
+	if _, ok, _ := r.FindPane(context.Background(), "%1"); ok {
+		t.Error("FindPane found something")
+	}
+	argv = nil
+	build := func() (runner.SessionSpec, error) { return runner.SessionSpec{AgentCommand: []string{"sh"}}, nil }
+	if _, err := r.Relaunch(context.Background(), runner.Handle{}, "/tasks/t1", build); err == nil || argv != nil {
+		t.Errorf("Relaunch = %v, ran %v", err, argv)
+	}
 	if _, err := r.Open(context.Background(), runner.SessionSpec{AgentCommand: []string{"mh-no-such-binary"}}); err == nil {
 		t.Error("Open with a missing binary succeeded")
 	}

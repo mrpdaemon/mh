@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -48,6 +49,59 @@ func TestTaskNewLaunch(t *testing.T) {
 	out, err := exec.Command("tmux", "-L", sock, "list-windows", "-a", "-F", "#{window_name}").Output()
 	if err != nil || strings.TrimSpace(string(out)) != "other" {
 		t.Errorf("windows after archive: %q, %v; want only other", out, err)
+	}
+}
+
+// TestTaskRunInOwnPane runs `mh task run` in the agent pane itself: the
+// coordinator replaces mh there, but only at a terminal.
+func TestTaskRunInOwnPane(t *testing.T) {
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubClaude(t)
+	t.Setenv("PATH", filepath.Dir(mhBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	app := testutil.Clone(t, testutil.Origin(t))
+	tasks := filepath.Join(e.Root, "tasks")
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
+		"[runner]\ntmux_socket = \""+sock+"\"\n")
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app")
+	first := waitFile(t, log, "ENV coordinator t1\n")
+	agent := "=home:t1.1"
+	typeLine := func(line string) {
+		t.Helper()
+		if out, err := exec.Command("tmux", "-L", sock, "send-keys", "-t", agent, line, "Enter").CombinedOutput(); err != nil {
+			t.Fatalf("send-keys: %v: %s", err, out)
+		}
+	}
+
+	out := filepath.Join(e.Root, "run.out")
+	why := "coordinator window already open in tmux session home; nothing was started: mh itself runs in the coordinator's pane, without a terminal\n"
+	typeLine("mh task run t1 > " + out + " 2>&1; echo END >> " + out)
+	if got := waitFile(t, out, "END\n"); got != why+"END\n" {
+		t.Errorf("without a terminal on stdout: %q", got)
+	}
+	typeLine("mh task run t1 < /dev/null; echo END2 >> " + out)
+	waitFile(t, out, "END2\n")
+	if got := waitFile(t, log, ""); got != first {
+		t.Errorf("claude ran without a terminal: %q", got)
+	}
+
+	typeLine("cd / && clear")
+	typeLine("mh task run t1; echo END3 >> " + out)
+	waitFile(t, out, "END3\n")
+	if got := waitFile(t, log, ""); got != first+first {
+		t.Errorf("claude log = %q\nwant %q twice", got, first)
+	}
+	writeFile(t, filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(filepath.Join(tasks, "t1")), "s-1.jsonl"),
+		`{"type":"user","entrypoint":"cli","message":{"content":"hi"}}`+"\n"+`{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}`+"\n")
+	typeLine("mh task run --continue t1; echo END4 >> " + out)
+	waitFile(t, out, "END4\n")
+	if got, want := waitFile(t, log, ""), first+first+strings.Replace(first, "[/mh:new-task]", "[--resume] [s-1]", 1); got != want {
+		t.Errorf("claude log with --continue = %q\nwant %q", got, want)
+	}
+	// Nothing was typed for it: the command would show in the pane.
+	screen, err := exec.Command("tmux", "-L", sock, "capture-pane", "-p", "-J", "-t", agent).Output()
+	if err != nil || strings.Contains(string(screen), "--plugin-dir") {
+		t.Errorf("pane shows %q, %v", screen, err)
 	}
 }
 

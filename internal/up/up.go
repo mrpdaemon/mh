@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
+	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -53,6 +55,8 @@ type Window struct {
 
 type Result struct {
 	Windows []Window
+	// Warnings are problems that kept no window from opening.
+	Warnings []string
 	// CommandTyped is set when a window with a coordinator command was created.
 	CommandTyped bool
 	// Attach is the session to attach to: the one for standalone tasks if a
@@ -61,9 +65,10 @@ type Result struct {
 }
 
 type upper struct {
-	l *config.Loaded
-	r *tmux.Runner
-	o Options
+	l        *config.Loaded
+	r        *tmux.Runner
+	o        Options
+	warnings []string
 }
 
 // Run opens every missing window. It never touches an existing one, and one
@@ -80,7 +85,7 @@ func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Res
 	}
 	slices.SortStableFunc(entries, compareTasks)
 
-	u := &upper{l, r, o}
+	u := &upper{l: l, r: r, o: o}
 	res := &Result{}
 	add := func(w Window, err error) error {
 		if err != nil {
@@ -99,6 +104,7 @@ func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Res
 	}
 	for _, e := range entries {
 		w, err := u.task(ctx, e)
+		res.Warnings = u.warnings
 		if err := add(w, err); err != nil {
 			return res, err
 		}
@@ -184,6 +190,13 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 			Session: w.Session, Name: w.Name, Dir: e.Dir, Panes: []tmux.Pane{{}, {}},
 		})), nil
 	}
+	recs, err := u.sessions(e.Dir, w.Name)
+	if err != nil {
+		return w.with(Failed, err.Error()), nil
+	}
+	if c := session.Coordinator(recs); c != nil {
+		return w.with(Skipped, "its coordinator is running ("+c.Process()+")"), nil
+	}
 	if u.o.DryRun {
 		// launch.Coordinator would write the harness's files, so only check the config.
 		if _, err := task.Config(ctx, u.l, e.Dir, e.File); err != nil {
@@ -202,6 +215,20 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 		return w.with(Failed, err.Error()), nil
 	}
 	return w.created(u.r.Open(ctx, spec)), nil
+}
+
+// sessions reads a task's sessions. Except in a dry run, it ends the dead ones,
+// and failing to do so is only a warning.
+func (u *upper) sessions(taskDir, name string) ([]*session.Record, error) {
+	if u.o.DryRun {
+		return session.Live(taskDir)
+	}
+	recs, err := session.List(taskDir, name)
+	if err != nil && recs != nil {
+		u.warnings = append(u.warnings, fmt.Sprintf("checking the sessions of %s: %v", name, err))
+		err = nil
+	}
+	return recs, err
 }
 
 // phaseDone says whether the task's front matter is valid and in phase done.

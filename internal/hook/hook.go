@@ -225,10 +225,10 @@ func (r *run) commit() {
 	r.fail(session.Update(r.taskDir, r.payload.SessionID, func(rec *session.Record, _ bool) (bool, error) {
 		before := *rec
 		for _, c := range r.changes {
-			saved, started, logged, saves := *rec, r.started, len(r.events), len(r.saves)
+			saved, started, logged, saves, added := *rec, r.started, r.events, r.saves, r.context
 			if err := safely(func() error { return c(rec) }); err != nil {
 				r.fail(err)
-				*rec, r.started, r.events, r.saves = saved, started, r.events[:logged], r.saves[:saves]
+				*rec, r.started, r.events, r.saves, r.context = saved, started, logged, saves, added
 			}
 		}
 		if err := r.appendEvents(); err != nil {
@@ -289,12 +289,18 @@ func (r *run) print() error {
 	return err
 }
 
-// coordinator reports whether this is the coordinator's session.
+// coordinator reports whether this is the coordinator's session. One without a
+// record is if it could claim the role.
 func (r *run) coordinator() bool {
 	if r.record != nil {
 		return r.record.Role == session.RoleCoordinator
 	}
-	return r.in.Getenv("MH_ROLE") == session.RoleCoordinator
+	if r.in.Getenv("MH_ROLE") != session.RoleCoordinator {
+		return false
+	}
+	holder, _, err := r.otherSessions()
+	r.fail(err)
+	return holder == nil
 }
 
 // taskName is the task's full name, for events.

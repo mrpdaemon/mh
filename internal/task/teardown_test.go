@@ -10,16 +10,24 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/session/sessiontest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
 func (f *fixture) teardown(name string, force, archive bool) *TeardownResult {
 	f.t.Helper()
+	return f.teardownWith(name, TeardownOptions{Force: force}, archive)
+}
+
+func (f *fixture) teardownWith(name string, o TeardownOptions, archive bool) *TeardownResult {
+	f.t.Helper()
 	tear := Delete
 	if archive {
 		tear = Archive
 	}
-	res, err := tear(context.Background(), f.c, f.entry(name), force)
+	res, err := tear(context.Background(), f.c, f.entry(name), o)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -248,11 +256,11 @@ func TestArchiveUnmanagedAndBroken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err = Archive(context.Background(), f.c, e, false)
+	res, err = Archive(context.Background(), f.c, e, TeardownOptions{})
 	if err != nil || !res.Refused || !hasLine(res.Problems, "task.toml: ") {
 		t.Fatalf("broken: %v, problems %q", err, res.Problems)
 	}
-	if res, err = Archive(context.Background(), f.c, e, true); err != nil || len(res.Errors) > 0 || res.ArchivedTo == "" {
+	if res, err = Archive(context.Background(), f.c, e, TeardownOptions{Force: true}); err != nil || len(res.Errors) > 0 || res.ArchivedTo == "" {
 		t.Fatalf("broken --force: %v, %+v", err, res)
 	}
 	if f.branchExists(f.app, "t1") {
@@ -379,5 +387,105 @@ func TestTeardownForceLocked(t *testing.T) {
 	}
 	if list := testutil.Git(t, f.app, "worktree", "list"); strings.Contains(list, "t1") {
 		t.Errorf("worktree still listed: %s", list)
+	}
+}
+
+func alive(pid int) bool {
+	_, err := procx.Get(pid)
+	return err == nil
+}
+
+func TestTeardownLiveSession(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "t1", Repos: []string{"app"}})
+	dir := filepath.Join(f.tasks, "t1")
+	dirty := filepath.Join(dir, "app", "dirty.txt")
+	writeFile(t, dirty, "dirty\n")
+	pid := sessiontest.Start(t, sessiontest.Sleep)
+	sessiontest.Put(t, dir, "s", session.RoleCoordinator, pid)
+
+	// With Stop, the dirty file refuses it before anything is stopped.
+	for _, o := range []TeardownOptions{{}, {Force: true}, {Stop: true}} {
+		for _, archive := range []bool{true, false} {
+			res := f.teardownWith("t1", o, archive)
+			if !res.Refused || len(res.Sessions) != 1 || len(res.Problems) != 1 || res.StopResult != nil {
+				t.Errorf("%+v, archive %v: %+v", o, archive, res)
+			}
+		}
+	}
+	if !alive(pid) || !exists(dirty) || !f.branchExists(f.app, "t1") {
+		t.Fatal("a refused teardown changed something")
+	}
+
+	if err := os.Remove(dirty); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.teardown("t1", false, true); !res.Refused || len(res.Sessions) != 1 || len(res.Problems) != 0 {
+		t.Errorf("without other problems: %+v", res)
+	}
+	res := f.teardownWith("t1", TeardownOptions{Stop: true}, true)
+	if res.Refused || res.StopErr != nil || len(res.StopResult.Stopped) != 1 || len(res.Errors) > 0 || res.ArchivedTo == "" {
+		t.Fatalf("with Stop: %+v", res)
+	}
+	if alive(pid) || exists(dir) {
+		t.Error("the session or the folder is still there")
+	}
+	if r, err := session.Load(res.ArchivedTo, "s"); err != nil || r.EndReason != session.ReasonStopped {
+		t.Errorf("the archived record: %+v, %v", r, err)
+	}
+}
+
+func TestTeardownStopForce(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "t1", Repos: []string{"app"}})
+	dir := filepath.Join(f.tasks, "t1")
+	writeFile(t, filepath.Join(dir, "app", "dirty.txt"), "dirty\n")
+	pid := sessiontest.Start(t, sessiontest.Sleep)
+	sessiontest.Put(t, dir, "s", "", pid)
+
+	res := f.teardownWith("t1", TeardownOptions{Force: true, Stop: true}, false)
+	if res.Refused || len(res.Problems) != 1 || len(res.Errors) > 0 || alive(pid) || exists(dir) {
+		t.Errorf("%+v", res)
+	}
+}
+
+// The agent commits when it's told to stop, after the first check passed.
+func TestTeardownStopChecksAgain(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "t1", Repos: []string{"app"}})
+	dir := filepath.Join(f.tasks, "t1")
+	wt := filepath.Join(dir, "app")
+	sessiontest.Put(t, dir, "s", session.RoleCoordinator, sessiontest.Start(t, `cd "$1" || exit
+trap 'echo work > work.txt; git add work.txt; git commit --quiet -m Work; exit' TERM
+echo ready
+while :; do sleep 0.05; done`, wt))
+
+	res := f.teardownWith("t1", TeardownOptions{Stop: true}, false)
+	if !res.Refused || len(res.Problems) != 1 || !hasLine(res.Problems, "app: branch t1 has commits") {
+		t.Fatalf("problems %q, refused %v", res.Problems, res.Refused)
+	}
+	if len(res.StopResult.Stopped) != 1 || len(res.Sessions) != 0 {
+		t.Errorf("%+v", res)
+	}
+	if !exists(filepath.Join(wt, "work.txt")) || !f.branchExists(f.app, "t1") {
+		t.Error("the work is gone")
+	}
+}
+
+func TestTeardownStopFails(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "t1", Repos: []string{"app"}})
+	dir := filepath.Join(f.tasks, "t1")
+	sessiontest.Put(t, dir, "unknown", "", 0)
+	// Force is about lost work: it must not end a session mh can't identify.
+	res := f.teardownWith("t1", TeardownOptions{Force: true, Stop: true}, false)
+	if !res.Refused || len(res.StopResult.Unverified) != 1 || !exists(filepath.Join(dir, "app", ".git")) {
+		t.Errorf("unknown process: %+v", res)
+	}
+
+	sessiontest.Put(t, dir, "own", "", os.Getpid())
+	res, err := Delete(context.Background(), f.c, f.entry("t1"), TeardownOptions{Stop: true})
+	if err == nil || !strings.Contains(err.Error(), "runs inside session own") || !exists(filepath.Join(dir, "app", ".git")) {
+		t.Errorf("from inside a session: %v, %+v", err, res)
 	}
 }

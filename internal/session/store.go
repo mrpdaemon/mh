@@ -77,6 +77,69 @@ func Update(taskDir, id string, fn func(r *Record, exists bool) (save bool, err 
 	})
 }
 
+// All returns the task's sessions, ended ones too, newest first. Unlike List,
+// it neither locks nor writes. Unreadable records are left out.
+func All(taskDir string) ([]*Record, error) {
+	entries, err := os.ReadDir(folder(taskDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var recs []*Record
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ext)
+		if !ok || checkID(id) != nil {
+			continue
+		}
+		if r, err := read(taskDir, id); err == nil {
+			recs = append(recs, r)
+		}
+	}
+	slices.SortFunc(recs, func(a, b *Record) int {
+		return cmp.Or(b.Started.Compare(a.Started), cmp.Compare(a.ID, b.ID))
+	})
+	return recs, nil
+}
+
+// Live is All without the sessions that no longer run.
+func Live(taskDir string) ([]*Record, error) {
+	recs, err := All(taskDir)
+	return slices.DeleteFunc(recs, func(r *Record) bool { return !r.Live() }), err
+}
+
+// Claim makes session id the task's coordinator, unless another one is live:
+// then id becomes an extra session, and Claim returns the other. task is the
+// full name, for the event. A holder counts even when there's also an error.
+func Claim(taskDir, task, id string) (holder *Record, err error) {
+	if err := checkID(id); err != nil {
+		return nil, err
+	}
+	err = withLock(taskDir, func() error {
+		r, err := read(taskDir, id)
+		if err != nil {
+			return err
+		}
+		recs, err := All(taskDir)
+		if err != nil {
+			return err
+		}
+		role := RoleCoordinator
+		if holder = Holder(recs, id); holder != nil {
+			role = RoleExtra
+		}
+		if r.Role == role {
+			return nil
+		}
+		r.Role = role
+		if err := write(taskDir, r); err != nil || holder != nil {
+			return err
+		}
+		return logEvent(taskDir, task, id, time.Now(), events.SessionClaimed, events.SessionClaimedData{Role: role})
+	})
+	return holder, err
+}
+
 // List returns the task's sessions, newest first, after ending the dead ones.
 // task is the full name, for the events. If that sweep fails, List returns the
 // error along with the records, which are still good to use.
@@ -87,7 +150,7 @@ func List(taskDir, task string) ([]*Record, error) { return sweep(taskDir, task,
 // when the harness process is unknown.
 func EndStale(taskDir, task, id string, p procx.Proc) error {
 	_, err := sweep(taskDir, task, func(r *Record) bool {
-		replaced := p.PID != 0 && r.PID == p.PID && r.ID != id && r.Ended.IsZero() && procx.SameStart(r.PIDStart, p.Start)
+		replaced := p.PID != 0 && r.ID != id && r.Ended.IsZero() && r.runs(p)
 		return replaced || dead(r)
 	})
 	return err
@@ -98,41 +161,46 @@ func dead(r *Record) bool { return r.Ended.IsZero() && !r.Live() }
 // sweep ends every stale record as gone, logging session.ended for each. It
 // takes the lock only when there's one to end.
 func sweep(taskDir, task string, stale func(*Record) bool) ([]*Record, error) {
-	recs, err := readAll(taskDir)
+	recs, err := All(taskDir)
 	if err != nil || !slices.ContainsFunc(recs, stale) {
 		return recs, err
 	}
 	err = withLock(taskDir, func() error {
-		locked, err := readAll(taskDir)
+		locked, err := All(taskDir)
 		if err != nil {
 			return err
 		}
 		recs = locked
-		var evs []events.Event
 		var errs []error
-		for i, r := range recs {
-			if !stale(r) {
-				continue
+		for _, r := range recs {
+			if stale(r) {
+				errs = append(errs, end(taskDir, task, r, ReasonGone))
 			}
-			// Saved before it's logged, so a failing write can't log it every time.
-			now, ended := time.Now(), *r
-			ended.End(ReasonGone, now)
-			if err := write(taskDir, &ended); err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			recs[i] = &ended
-			ev, err := events.New(task, events.SessionEnded, events.SessionEndedData{Reason: ReasonGone})
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			ev.Session, ev.TS = r.ID, events.Time{Time: now}
-			evs = append(evs, ev)
 		}
-		return errors.Join(append(errs, events.Append(taskDir, evs...))...)
+		return errors.Join(errs...)
 	})
 	return recs, err
+}
+
+// end ends r and logs it, with the lock held. It's saved before it's logged, so
+// a failing write can't log it every time, and r changes only once it's saved.
+func end(taskDir, task string, r *Record, reason string) error {
+	now, ended := time.Now(), *r
+	ended.End(reason, now)
+	if err := write(taskDir, &ended); err != nil {
+		return err
+	}
+	*r = ended
+	return logEvent(taskDir, task, r.ID, now, events.SessionEnded, events.SessionEndedData{Reason: reason})
+}
+
+func logEvent(taskDir, task, id string, now time.Time, typ string, data any) error {
+	ev, err := events.New(task, typ, data)
+	if err != nil {
+		return err
+	}
+	ev.Session, ev.TS = id, events.Time{Time: now}
+	return events.Append(taskDir, ev)
 }
 
 // withLock creates sessions/ when needed, but never .mh/: a folder that has one
@@ -167,28 +235,4 @@ func write(taskDir string, r *Record) error {
 		return err
 	}
 	return fsx.WriteFileNoSync(filepath.Join(folder(taskDir), r.ID+ext), buf.Bytes(), 0o644)
-}
-
-// readAll returns the readable records, newest first.
-func readAll(taskDir string) ([]*Record, error) {
-	entries, err := os.ReadDir(folder(taskDir))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	var recs []*Record
-	for _, e := range entries {
-		id, ok := strings.CutSuffix(e.Name(), ext)
-		if !ok || checkID(id) != nil {
-			continue
-		}
-		if r, err := read(taskDir, id); err == nil {
-			recs = append(recs, r)
-		}
-	}
-	slices.SortFunc(recs, func(a, b *Record) int {
-		return cmp.Or(b.Started.Compare(a.Started), cmp.Compare(a.ID, b.ID))
-	})
-	return recs, nil
 }

@@ -3,7 +3,9 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -18,8 +20,10 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
 	"github.com/mrpdaemon/mh/internal/repo"
+	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -30,7 +34,7 @@ func newTaskCmd(version string) *cobra.Command {
 	}
 	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskShowCmd(), newTaskResolveCmd(),
 		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd(),
-		newTaskTranscriptCmd())
+		newTaskTranscriptCmd(), newTaskStopCmd())
 	return cmd
 }
 
@@ -184,8 +188,12 @@ func newTaskNewCmd(version string) *cobra.Command {
 				name = f.FullName
 			}
 			// The task exists either way, so a launch failure is only a warning (§10.1).
-			if err := startCoordinator(cmd, version, l, name, res.Dir, from); err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\nmh: start it later with: mh task run %s\n", err, args[0])
+			if err := startCoordinator(cmd, l, harness.Launch{Task: name, TaskDir: res.Dir, Source: from, Version: version}); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err)
+				var elsewhere *elsewhereError
+				if !errors.As(err, &elsewhere) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "mh: start it later with: mh task run %s\n", args[0])
+				}
 			}
 			return nil
 		},
@@ -290,6 +298,7 @@ func failures(results []*task.RepoResult) error {
 }
 
 func newTaskRunCmd(version string) *cobra.Command {
+	var cont bool
 	cmd := &cobra.Command{
 		Use:               "run [<task>]",
 		Short:             "Focus the task's coordinator window, or start the coordinator",
@@ -304,9 +313,10 @@ func newTaskRunCmd(version string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return startCoordinator(cmd, version, l, e.FullName(), e.Dir, "")
+			return startCoordinator(cmd, l, harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: version, Continue: cont})
 		},
 	}
+	cmd.Flags().BoolVar(&cont, "continue", false, "if the coordinator isn't running, reopen its last conversation instead of starting a new one")
 	return cmd
 }
 
@@ -801,7 +811,7 @@ type transcriptJSON struct {
 }
 
 func newTaskTranscriptCmd() *cobra.Command {
-	var session string
+	var id string
 	var maxBytes int
 	var asJSON bool
 	cmd := &cobra.Command{
@@ -809,15 +819,16 @@ func newTaskTranscriptCmd() *cobra.Command {
 		Short: "Print a condensed record of a task's earlier coordinator session",
 		Long: "Print a condensed record of a task's earlier coordinator session, oldest entry first: what the\n" +
 			"user typed, what the agent wrote, and the subagents and mh agent runs it started.\n\n" +
-			"The session is the newest interactive one Claude Code ran in the task folder, other than the\n" +
-			"calling one. --session picks any session by ID. Only Claude Code transcripts are read.",
+			"The session is the last active coordinator that mh has a record of, else the newest interactive\n" +
+			"one Claude Code ran in the task folder, and never the calling one. --session picks any session\n" +
+			"by ID. Only Claude Code transcripts are read.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if maxBytes < 1 {
 				return Usagef("--max-bytes must be 1 or more")
 			}
-			if cmd.Flags().Changed("session") && (session == "" || strings.ContainsAny(session, `/\`)) {
+			if cmd.Flags().Changed("session") && (id == "" || strings.ContainsAny(id, `/\`)) {
 				return Usagef("--session needs a session ID")
 			}
 			l, err := loadConfig(cmd)
@@ -828,11 +839,7 @@ func newTaskTranscriptCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			projects, err := task.ClaudeProjectsDir()
-			if err != nil {
-				return err
-			}
-			s, err := claudecode.FindSession(filepath.Join(projects, task.ClaudeSlug(e.Dir)), session, os.Getenv("CLAUDE_CODE_SESSION_ID"))
+			s, err := findTranscript(cmd, e.Dir, id)
 			if err != nil {
 				return err
 			}
@@ -879,8 +886,34 @@ func newTaskTranscriptCmd() *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&session, "session", "", "print this session, whatever kind it is")
+	f.StringVar(&id, "session", "", "print this session, whatever kind it is")
 	f.IntVar(&maxBytes, "max-bytes", 20000, "print at most this much of the end of the record, not counting the header")
 	f.BoolVar(&asJSON, "json", false, "print JSON")
 	return cmd
+}
+
+// findTranscript picks session id if given, else the last coordinator in the
+// registry with a conversation, else the newest interactive session.
+func findTranscript(cmd *cobra.Command, taskDir, id string) (*claudecode.Session, error) {
+	projects, err := task.ClaudeProjectsDir()
+	if err != nil {
+		return nil, err
+	}
+	dir, caller := filepath.Join(projects, task.ClaudeSlug(taskDir)), os.Getenv("CLAUDE_CODE_SESSION_ID")
+	if id != "" {
+		return claudecode.FindSession(dir, id)
+	}
+	recs, err := session.All(taskDir)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: reading the task's sessions: %v\n", err)
+	}
+	var earlier []*claudecode.Session
+	for _, r := range session.Previous(recs, caller) {
+		path := cmp.Or(r.Transcript, claudecode.TranscriptPath(dir, r.ID))
+		earlier = append(earlier, &claudecode.Session{ID: r.ID, Path: path})
+	}
+	if s, err := claudecode.FirstInteractive(earlier); s != nil || err != nil {
+		return s, err
+	}
+	return claudecode.FindSession(dir, "", caller)
 }

@@ -57,6 +57,12 @@ type SessionStartedData struct {
 	Pane       string `json:"pane"`
 }
 
+// SessionClaimedData is session.claimed's data. The event's Session is the one
+// that claimed the role.
+type SessionClaimedData struct {
+	Role string `json:"role"`
+}
+
 // SessionEndedData is session.ended's data. The event's Session is the one that
 // ended, whoever noticed.
 type SessionEndedData struct {

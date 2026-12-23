@@ -55,6 +55,14 @@ func (r *Runner) Find(context.Context, string, string) (runner.Handle, bool, err
 	return runner.Handle{}, false, nil
 }
 
+func (r *Runner) FindPane(context.Context, string) (runner.Handle, bool, error) {
+	return runner.Handle{}, false, nil
+}
+
+func (r *Runner) Relaunch(context.Context, runner.Handle, string, func() (runner.SessionSpec, error)) (runner.Relaunched, error) {
+	return runner.Relaunched{}, errors.New("the foreground runner has no windows to relaunch in")
+}
+
 func (r *Runner) Focus(context.Context, runner.Handle) error { return nil }
 
 func (r *Runner) Close(context.Context, runner.Handle) error { return nil }

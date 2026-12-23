@@ -109,7 +109,7 @@ mh repo init
 ```sh
 mh task new <name> [--repos a,b] [--issue ID]... [--base <ref>] [--from <source>] [--no-run]
                    [--profile <name>] [--role <role>.<key>=<value>]...
-mh task run [<task>]
+mh task run [--continue] [<task>]
 mh task add-repo <task> <repo>
 mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
 mh task add-issue [<task>] <ID>... [--json]
@@ -118,8 +118,9 @@ mh task show [<task>] [--json]
 mh task resolve [hint] [--json]
 mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
 mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
-mh task archive [--force] <task>
-mh task delete [--force] <task>
+mh task stop [--force] <task>
+mh task archive [--force] [--stop] <task>
+mh task delete [--force] [--stop] <task>
 ```
 
 A task is the folder `{tasks_dir}/<name>`, holding one git worktree per repo and
@@ -150,12 +151,28 @@ and `-`, starting with a letter or digit.
     [Running the coordinator](#running-the-coordinator)) with the initial prompt
     `/mh:new-task <source>` (`/mh-new-task <source>` in agy), where the source is
     `--from`. If any repo failed, it doesn't, and tells you to run `mh task run`
-    once it's fixed. If the task's coordinator window is already open, it's
-    focused instead. A runner that fails to start is a warning, since the task
-    itself is ready. Control characters in the source become spaces.
-- `task run` focuses the task's coordinator window if it's open, and otherwise
-  starts the coordinator with `/mh:new-task` (`/mh-new-task` in agy), which picks
-  up from the task's files. It needs a task with `.mh/task.toml`.
+    once it's fixed. If the task has a running coordinator or an open window, it
+    does what `task run` does. A coordinator that can't be started or reached is
+    a warning, since the task itself is ready. Control characters in the source
+    become spaces.
+- `task run` goes to the task's coordinator, or starts it with `/mh:new-task`
+  (`/mh-new-task` in agy), which picks up from the task's files. It needs a task
+  with `.mh/task.toml`.
+  - **A coordinator is running:** it focuses the tmux window it runs in. If mh
+    can't see one, it prints the process ID and exits 1. mh knows about running
+    coordinators from its [hooks](#claude-code-hooks), so not about agy's.
+  - **None is known, but the task's window is open:** it starts the coordinator
+    in that window's coordinator pane if a shell is waiting there, or in a new
+    pane if that one was closed. If something else runs in the pane, or an older
+    mh opened the window, it only focuses the window and says so. Run in that
+    pane yourself, `mh task run` turns into the coordinator.
+  - **No window:** it opens one.
+  - With `--continue`, a coordinator that it starts reopens the task's last
+    conversation instead of starting a new one. That's the last active
+    coordinator session that the hooks recorded and in which Claude has replied,
+    or else the newest such session in the task folder that no longer runs,
+    never a review. If there's none, it exits 1. `--continue` doesn't work for
+    agy yet.
 - `task add-repo` does the same for one more repo of an existing task.
 - `task add-worktree` adds the parallel worktree `<repo>-<x>` on branch
   `<task branch>-<x>`, starting from the task's branch for that repo (else
@@ -184,9 +201,11 @@ and `-`, starting with a letter or digit.
   the messages it sent them, and its `mh agent run` commands with their exit
   status. Only Claude Code transcripts are read, from the task's folder under
   `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects`.
-  - The session is the newest interactive one, leaving out the session the
-    command runs in and headless ones such as reviews. `--session <id>` picks
-    any session; an unknown ID lists the ones there are.
+  - The session is the last active coordinator that the
+    [hooks](#claude-code-hooks) recorded and in which Claude has replied, or
+    else the newest such session. The session the command runs in and headless
+    ones, such as reviews, are left out. `--session <id>` picks any session in
+    that folder; an unknown ID lists the ones there are.
   - Only the end of the record is printed, at most `--max-bytes` (default
     20000), not counting the header.
   - `--json` prints one object: `task`, `session`, `transcript` (the file's
@@ -195,6 +214,16 @@ and `-`, starting with a letter or digit.
     `assistant`, `dispatch`, `message`, `agent-run` or `marker`) and `text`, plus
     `to` for a message, `description` for a dispatch, and `status` for an agent
     run.
+- `task stop` ends every running session of the task, and prints a line for
+  each. The agent gets SIGTERM, and SIGKILL if it still runs 10 seconds later.
+  Windows and files are left alone, so the agent's pane drops back to its shell.
+  - mh knows only the sessions its [hooks](#claude-code-hooks) recorded, so it
+    never stops a coordinator in agy.
+  - A session whose process mh can't identify is left alone, and the command
+    exits 1. Once you've checked that it no longer runs, `--force` marks it as
+    ended, without a signal.
+  - It's refused from inside one of the task's sessions, which it would stop
+    before it's done.
 - `task archive` and `task delete` tear a task down: they remove its worktrees
   (recorded ones and any other linked worktree in the folder) and their
   branches, then archive moves the folder to `{tasks_dir}/.archived-tasks/<name>`
@@ -209,6 +238,11 @@ and `-`, starting with a letter or digit.
     same rules, and an unreadable `task.toml`, are problems too. With any
     problem they print it, change nothing and exit 1; `--force` goes ahead
     anyway.
+  - A session that still runs is a problem too, and `--force` doesn't skip it.
+    With `--stop`, once the other checks have passed or `--force` skips them, it's
+    ended as `task stop` does. Then the checks run again, since the agent may
+    have edited or committed meanwhile. If they find a problem, or a session
+    couldn't be stopped, nothing is removed.
   - The default branch, and a branch checked out in another worktree, are kept.
   - If removing anything fails, the task folder is kept and the command exits 1.
   - Archive records the original path, the time, and the Claude Code transcript
@@ -241,6 +275,10 @@ no task, several tasks, or a folder mh doesn't manage is an error. So is a
 `$MH_TASK` that matches no task, which can mean that a sandbox hides mh's config.
 Other problems with `$MH_TASK` or the current directory print a warning, and the
 prompt prints without a task. `--step` is for builder and explorer briefs.
+
+In a Claude Code session with [mh's hooks](#claude-code-hooks),
+`mh role coordinator` also makes the session the task's coordinator. If another
+one is live, it prints only a notice that says so.
 
 ### Headless agents
 
@@ -293,7 +331,8 @@ claude --plugin-dir ~/.local/share/mh/claude-code/plugin --model <model> --effor
 with the model and effort from `roles.coordinator`, and extra arguments from
 `harnesses.claude-code.launch_args`. The plugin is generated by mh, and
 regenerated whenever it's out of date. Its `/mh:new-task` command runs
-`mh role coordinator` and passes the source along.
+`mh role coordinator` and passes the source along. `mh task run --continue` puts
+`--resume <session>` in place of that command.
 
 agy is launched as
 
@@ -316,8 +355,8 @@ The runner (`runner.kind`) decides where the session runs:
   default) the window goes into the session `runner.home_session`; with
   `"single"`, into `runner.session`. mh creates the session if needed and
   appends the window. Inside tmux it then switches to the window; outside, it
-  prints the `tmux attach` command. The window is recorded in
-  `.mh/runner.toml`.
+  prints the `tmux attach` command. The window and the coordinator's pane are
+  recorded in `.mh/runner.toml`.
 - **foreground** runs the coordinator in the current terminal, in place of
   `mh`.
 
@@ -337,8 +376,8 @@ touches existing ones, so it's safe to run again:
    (`/mh-new-task` in agy) is typed but not run, so pressing Enter in its pane
    resumes the task; `--resume` runs it. A task whose `progress.md` front matter
    says `phase: done` gets no command, even with `--resume`, and is listed as
-   ready to archive. A task with the same name as a pinned window is skipped:
-   rename the pinned window;
+   ready to archive. A task whose coordinator is running is skipped. So is a
+   task with the same name as a pinned window: rename the pinned window;
 3. one with two plain shells per `unmanaged` task folder.
 
 It prints what it created, found open, skipped or couldn't open, then, outside
@@ -365,9 +404,13 @@ permission prompts, and after tool calls. In a task's folder, they:
   records yet;
 - add session starts and ends, turn ends, permission prompts, and front matter
   changes to the [event log](docs/events.md);
-- check the front matter of `progress.md` when a coordinator that mh launched
-  ends its turn. If it's invalid, the turn continues once, with the errors, so
-  that the coordinator can fix them. A file without front matter is fine.
+- keep a task to one coordinator. A session becomes the coordinator when mh
+  launched it or when it runs `/mh:new-task`, unless another coordinator is live,
+  and stays it after `/clear` and `/compact`. While there's a live coordinator,
+  any other session is told not to coordinate the task or edit its files;
+- check the front matter of `progress.md` when the coordinator ends its turn. If
+  it's invalid, the turn continues once, with the errors, so that the coordinator
+  can fix them. A file without front matter is fine.
 
 They never approve or deny anything, and write only to the task's `.mh/`. They do
 nothing outside active tasks made with `mh task new`, or in the reviews that
@@ -378,9 +421,9 @@ A hook that fails doesn't stop the session. It writes the error to
 hooks seem to do nothing.
 
 Claude Code loads hooks only when it starts. To give a running coordinator the
-hooks, or new ones after upgrading mh, exit it, close its window and run
-`mh task run`; `/clear` isn't enough. The hooks were built for Claude Code
-2.1.357.
+hooks, or new ones after upgrading mh, exit it and run `mh task run`, which
+starts it again in its window; `/clear` isn't enough. The hooks were built for
+Claude Code 2.1.357.
 
 ## Configuration
 

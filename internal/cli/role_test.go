@@ -1,10 +1,16 @@
 package cli
 
 import (
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -80,5 +86,174 @@ func TestRole(t *testing.T) {
 	code, _, errOut = run(t, "role", "reviewer", "--task", "ABC-1")
 	if code != ExitFailure || !strings.Contains(errOut, "matches several tasks: one, two") {
 		t.Errorf("ambiguous --task: exit %d, stderr %q", code, errOut)
+	}
+}
+
+func TestRoleClaims(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	dir := filepath.Join(tasks, "one")
+	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
+	writeTestFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\nfull_name = \"demo-one\"\n")
+	t.Chdir(dir)
+	// The process above the test binary stands in for the harness.
+	p, err := procx.Harness(os.Getpid())
+	if err != nil {
+		t.Skipf("no process to stand in for the harness: %v", err)
+	}
+	save := func(id, role string, p procx.Proc, ended time.Time) {
+		t.Helper()
+		err := session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) {
+			*r = session.Record{Role: role, Started: time.Now(), PID: p.PID, PIDStart: p.Start, Ended: ended}
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const prompt = "<!-- mh role coordinator"
+	role := func(wantOut, wantRole string, args ...string) {
+		t.Helper()
+		code, out, errOut := run(t, append([]string{"role"}, args...)...)
+		if code != ExitOK || !strings.HasPrefix(out, wantOut) || errOut != "" {
+			t.Errorf("exit %d, stderr %q\n%.200s", code, errOut, out)
+		}
+		if lost := strings.HasPrefix(wantOut, "Another"); lost &&
+			(strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, "`/mh:new-task` claims the role for this session.\n")) {
+			t.Errorf("not just mh role's notice: %.500s", out)
+		}
+		if r, err := session.Load(dir, "me"); err != nil || r.Role != wantRole {
+			t.Errorf("record %+v, %v; want role %q", r, err, wantRole)
+		}
+	}
+
+	// A session that has ended isn't this one, whatever its process.
+	save("me", "", p, time.Now())
+	role(prompt, "", "coordinator")
+
+	save("me", "", p, time.Time{})
+	role("<!-- mh role builder", "", "builder")
+	role(prompt, "coordinator", "coordinator")
+	role(prompt, "coordinator", "coordinator") // again, without a second claim
+
+	self, err := procx.Get(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	save("me", "", p, time.Time{})
+	save("holder", "coordinator", self, time.Time{})
+	role("Another coordinator is live for the mh task `demo-one`", "extra", "coordinator")
+	role("<!-- mh role explorer", "extra", "explorer")
+
+	save("holder", "coordinator", self, time.Now())
+	role(prompt, "coordinator", "coordinator")
+
+	l, err := events.Read(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, ev := range l.Events {
+		got = append(got, ev.Type+" "+ev.Task+" "+ev.Session)
+	}
+	if want := []string{"session.claimed demo-one me", "session.claimed demo-one me"}; !slices.Equal(got, want) {
+		t.Errorf("events %q, want %q", got, want)
+	}
+}
+
+// mh missed the end of an earlier session of the same process.
+func TestRoleAfterMissedEnd(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tt := range []struct {
+		name      string
+		started   time.Time // the current session's; the replaced one started an hour ago
+		brokenLog bool
+	}{
+		{"new session", now, false},
+		{"resumed older session", now.Add(-2 * time.Hour), false},
+		{"failing event log", now, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := testutil.Env(t)
+			tasks := filepath.Join(e.Root, "tasks")
+			dir := filepath.Join(tasks, "one")
+			writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
+			writeTestFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\n")
+			t.Chdir(dir)
+			p, err := procx.Harness(os.Getpid())
+			if err != nil {
+				t.Skipf("no process to stand in for the harness: %v", err)
+			}
+			for id, r := range map[string]session.Record{
+				"me":       {Started: tt.started, ActivitySince: now},
+				"replaced": {Started: now.Add(-time.Hour), ActivitySince: now.Add(-time.Minute), Role: session.RoleCoordinator},
+			} {
+				r.PID, r.PIDStart = p.PID, p.Start
+				err := session.Update(dir, id, func(rec *session.Record, _ bool) (bool, error) { *rec = r; return true, nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.brokenLog {
+				if err := os.Mkdir(filepath.Join(dir, ".mh", events.FileName), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			code, out, errOut := run(t, "role", "coordinator")
+			if code != ExitOK || !strings.HasPrefix(out, "<!-- mh role coordinator") || strings.Contains(errOut, "mh: warning: ") != tt.brokenLog {
+				t.Errorf("exit %d, stderr %q\n%.300s", code, errOut, out)
+			}
+			if r, err := session.Load(dir, "me"); err != nil || r.Role != session.RoleCoordinator || !r.Ended.IsZero() {
+				t.Errorf("current session: %+v, %v", r, err)
+			}
+			if r, err := session.Load(dir, "replaced"); err != nil || r.EndReason != session.ReasonGone {
+				t.Errorf("replaced session: %+v, %v", r, err)
+			}
+		})
+	}
+}
+
+func TestRoleRegistryErrors(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	dir := filepath.Join(tasks, "one")
+	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
+	writeTestFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\n")
+	t.Chdir(dir)
+	p, err := procx.Harness(os.Getpid())
+	if err != nil {
+		t.Skipf("no process to stand in for the harness: %v", err)
+	}
+	self, err := procx.Get(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := filepath.Join(dir, ".mh", "sessions")
+	t.Cleanup(func() { _ = os.Chmod(sessions, 0o755) })
+	for _, tt := range []struct{ holder, want string }{
+		{"", "<!-- mh role coordinator"},
+		{"coordinator", "Another coordinator is live"},
+	} {
+		_ = os.Chmod(sessions, 0o755)
+		for id, r := range map[string]session.Record{
+			"me":     {Started: time.Now(), PID: p.PID, PIDStart: p.Start},
+			"holder": {Started: time.Now(), PID: self.PID, PIDStart: self.Start, Role: tt.holder},
+		} {
+			err := session.Update(dir, id, func(rec *session.Record, _ bool) (bool, error) { *rec = r; return true, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chmod(sessions, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut := run(t, "role", "coordinator")
+		if code != ExitOK || !strings.HasPrefix(out, tt.want) || !strings.Contains(errOut, "mh: warning: claiming the coordinator role: ") {
+			t.Errorf("holder %q: exit %d, stderr %q\n%.200s", tt.holder, code, errOut, out)
+		}
 	}
 }

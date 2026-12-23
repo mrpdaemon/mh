@@ -18,10 +18,11 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/mrpdaemon/mh/internal/fsx"
+	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/runner"
 )
 
-// StateFile is where Open records the session and window, relative to the task folder.
+// StateFile is where Open records the session, window and agent pane, relative to the task folder.
 const StateFile = ".mh/runner.toml"
 
 type Runner struct {
@@ -36,6 +37,8 @@ type Runner struct {
 type state struct {
 	Session string `toml:"session"`
 	Window  string `toml:"window"`
+	// AgentPane is empty when an older mh opened the window.
+	AgentPane string `toml:"agent_pane"`
 }
 
 func (r *Runner) Name() string { return "tmux" }
@@ -62,37 +65,139 @@ type Pane struct {
 }
 
 func (r *Runner) Open(ctx context.Context, s runner.SessionSpec) (runner.Handle, error) {
+	w := WindowSpec{Session: s.Session, Name: s.Task, Dir: s.TaskDir, Panes: []Pane{
+		{Env: s.Env},
+		agentPane(s),
+	}}
+	return r.openWindow(ctx, w, func(h runner.Handle, panes []string) error {
+		return writeState(s.TaskDir, state{Session: h.Session, Window: h.Window, AgentPane: panes[1]})
+	})
+}
+
+func agentPane(s runner.SessionSpec) Pane {
 	env := maps.Clone(s.Env)
 	if env == nil {
 		env = map[string]string{}
 	}
 	maps.Copy(env, s.AgentEnv)
-	w := WindowSpec{Session: s.Session, Name: s.Task, Dir: s.TaskDir, Panes: []Pane{
-		{Env: s.Env},
-		{Env: env, Keys: runner.Quote(s.AgentCommand), Submit: s.Submit},
-	}}
-	return r.openWindow(ctx, w, func(h runner.Handle) error { return r.writeState(s.TaskDir, h) })
+	return Pane{Env: env, Keys: runner.Quote(s.AgentCommand), Submit: s.Submit}
+}
+
+func (r *Runner) Relaunch(ctx context.Context, h runner.Handle, taskDir string, build func() (runner.SessionSpec, error)) (runner.Relaunched, error) {
+	unknown := runner.Relaunched{Outcome: runner.PaneUnknown}
+	st, _ := readState(taskDir)
+	// The recorded pane belongs to the recorded window. h is another one when
+	// it was found by name, for example after tmux restarted and reused the IDs.
+	if st.AgentPane == "" || st.Window != h.Window {
+		return unknown, nil
+	}
+	panes, err := r.panes(ctx)
+	if err != nil {
+		return runner.Relaunched{}, err
+	}
+	i := slices.IndexFunc(panes, func(p pane) bool { return p.id == st.AgentPane })
+	if i < 0 {
+		return r.replaceAgentPane(ctx, h, taskDir, build, st)
+	}
+	p := panes[i]
+	switch {
+	case p.window != h.Window: // moved, so what's in it may not be the task's
+		return unknown, nil
+	case p.dead:
+		return r.replaceAgentPane(ctx, h, taskDir, build, st)
+	case Inside() && os.Getenv("TMUX_PANE") == p.id:
+		return runner.Relaunched{Outcome: runner.PaneOwn}, nil
+	case !procx.IsShell(p.command):
+		return runner.Relaunched{Outcome: runner.PaneBusy, Command: p.command}, nil
+	}
+
+	agent, err := buildAgent(build)
+	if err != nil {
+		return runner.Relaunched{}, err
+	}
+	if p.inMode { // copy mode would take the keys
+		if _, err := r.run(ctx, "send-keys", "-t", p.id, "-X", "cancel"); err != nil {
+			return runner.Relaunched{}, err
+		}
+	}
+	// `mh up` may have left a command typed there.
+	if _, err := r.run(ctx, "send-keys", "-t", p.id, "C-u"); err != nil {
+		return runner.Relaunched{}, err
+	}
+	if !sameFolder(p.path, taskDir) {
+		agent.Keys = runner.Quote([]string{"cd", taskDir}) + " && " + agent.Keys
+	}
+	if err := r.typeKeys(ctx, p.id, agent); err != nil {
+		return runner.Relaunched{}, err
+	}
+	return runner.Relaunched{Outcome: runner.PaneReused}, nil
+}
+
+func buildAgent(build func() (runner.SessionSpec, error)) (Pane, error) {
+	s, err := build()
+	if err == nil && len(s.AgentCommand) == 0 {
+		err = errors.New("no agent command")
+	}
+	if err != nil {
+		return Pane{}, err
+	}
+	return agentPane(s), nil
+}
+
+// replaceAgentPane splits a new agent pane into h and records it. On failure it
+// removes the pane.
+func (r *Runner) replaceAgentPane(ctx context.Context, h runner.Handle, taskDir string, build func() (runner.SessionSpec, error), st state) (_ runner.Relaunched, err error) {
+	if err := checkFolder(taskDir); err != nil {
+		return runner.Relaunched{}, err
+	}
+	agent, err := buildAgent(build)
+	if err != nil {
+		return runner.Relaunched{}, err
+	}
+	id, err := r.splitPane(ctx, h.Window, taskDir, agent.Env)
+	if err != nil {
+		return runner.Relaunched{}, err
+	}
+	defer func() {
+		if err != nil {
+			_, _ = r.run(context.WithoutCancel(ctx), "kill-pane", "-t", id)
+		}
+	}()
+	st.AgentPane = id
+	if err := writeState(taskDir, st); err != nil {
+		return runner.Relaunched{}, err
+	}
+	if err := r.typeKeys(ctx, id, agent); err != nil {
+		return runner.Relaunched{}, err
+	}
+	return runner.Relaunched{Outcome: runner.PaneReplaced}, nil
+}
+
+func sameFolder(a, b string) bool {
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
 }
 
 // OpenWindow appends a window to w.Session, creating the session if missing. It
 // doesn't select the window. On failure it removes whatever it created.
 func (r *Runner) OpenWindow(ctx context.Context, w WindowSpec) (runner.Handle, error) {
-	return r.openWindow(ctx, w, func(runner.Handle) error { return nil })
+	return r.openWindow(ctx, w, func(runner.Handle, []string) error { return nil })
 }
 
-// openWindow calls built once all panes exist, before typing into them.
-func (r *Runner) openWindow(ctx context.Context, w WindowSpec, built func(runner.Handle) error) (_ runner.Handle, err error) {
+// openWindow calls built with the pane IDs once all panes exist, before typing into them.
+func (r *Runner) openWindow(ctx context.Context, w WindowSpec, built func(h runner.Handle, panes []string) error) (_ runner.Handle, err error) {
 	if w.Session == "" || strings.ContainsAny(w.Session, ":.") {
 		return runner.Handle{}, fmt.Errorf("invalid tmux session name %q", w.Session)
 	}
 	if len(w.Panes) == 0 {
 		return runner.Handle{}, fmt.Errorf("window %s has no panes", w.Name)
 	}
-	// tmux silently opens the window elsewhere when the folder is missing.
-	if fi, err := os.Stat(w.Dir); err != nil {
+	if err := checkFolder(w.Dir); err != nil {
 		return runner.Handle{}, err
-	} else if !fi.IsDir() {
-		return runner.Handle{}, fmt.Errorf("%s is not a folder", w.Dir)
 	}
 
 	// Creating the session with a placeholder window keeps the real window's
@@ -113,8 +218,7 @@ func (r *Runner) openWindow(ctx context.Context, w WindowSpec, built func(runner
 		}
 	}()
 
-	dir := literal(w.Dir)
-	args := []string{"new-window", "-d", "-a", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", exactSession(w.Session) + ":{end}", "-n", literal(w.Name), "-c", dir}
+	args := []string{"new-window", "-d", "-a", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", exactSession(w.Session) + ":{end}", "-n", literal(w.Name), "-c", literal(w.Dir)}
 	out, err := r.run(ctx, append(args, runner.EnvArgs(w.Panes[0].Env)...)...)
 	if err != nil {
 		return runner.Handle{}, err
@@ -130,8 +234,7 @@ func (r *Runner) openWindow(ctx context.Context, w WindowSpec, built func(runner
 
 	panes := []string{pane}
 	for _, p := range w.Panes[1:] {
-		args := []string{"split-window", "-h", "-d", "-P", "-F", "#{pane_id}", "-t", pane, "-c", dir}
-		if pane, err = r.run(ctx, append(args, runner.EnvArgs(p.Env)...)...); err != nil {
+		if pane, err = r.splitPane(ctx, pane, w.Dir, p.Env); err != nil {
 			return runner.Handle{}, err
 		}
 		panes = append(panes, pane)
@@ -143,7 +246,7 @@ func (r *Runner) openWindow(ctx context.Context, w WindowSpec, built func(runner
 		}
 	}
 	h := runner.Handle{Session: w.Session, Window: window}
-	if err := built(h); err != nil {
+	if err := built(h, panes); err != nil {
 		return runner.Handle{}, err
 	}
 	for i, p := range w.Panes {
@@ -152,6 +255,22 @@ func (r *Runner) openWindow(ctx context.Context, w WindowSpec, built func(runner
 		}
 	}
 	return h, nil
+}
+
+// checkFolder is needed because tmux silently starts panes elsewhere when the
+// folder is missing.
+func checkFolder(dir string) error {
+	fi, err := os.Stat(dir)
+	if err == nil && !fi.IsDir() {
+		err = fmt.Errorf("%s is not a folder", dir)
+	}
+	return err
+}
+
+// splitPane adds a pane to the right of target and returns its ID.
+func (r *Runner) splitPane(ctx context.Context, target, dir string, env map[string]string) (string, error) {
+	args := []string{"split-window", "-h", "-d", "-P", "-F", "#{pane_id}", "-t", target, "-c", literal(dir)}
+	return r.run(ctx, append(args, runner.EnvArgs(env)...)...)
 }
 
 func (r *Runner) typeKeys(ctx context.Context, pane string, p Pane) error {
@@ -211,6 +330,30 @@ func (r *Runner) windows(ctx context.Context) ([]win, error) {
 	return wins, nil
 }
 
+type pane struct {
+	session, window, id string
+	dead, inMode        bool
+	command, path       string
+}
+
+// panes lists every session's panes, or none when no server is running.
+func (r *Runner) panes(ctx context.Context) ([]pane, error) {
+	out, err := r.run(ctx, "list-panes", "-a", "-F", "#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_dead}\t#{pane_in_mode}\t#{pane_current_command}\t#{pane_current_path}")
+	if err != nil {
+		if noServer(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var panes []pane
+	for line := range strings.SplitSeq(out, "\n") {
+		if f := strings.SplitN(line, "\t", 7); len(f) == 7 {
+			panes = append(panes, pane{f[0], f[1], f[2], f[3] == "1", f[4] != "0", f[5], f[6]})
+		}
+	}
+	return panes, nil
+}
+
 // FindIn looks up a window by name in one session.
 func (r *Runner) FindIn(ctx context.Context, session, name string) (runner.Handle, bool, error) {
 	wins, err := r.windows(ctx)
@@ -230,33 +373,15 @@ func (r *Runner) Find(ctx context.Context, task, taskDir string) (runner.Handle,
 		return runner.Handle{}, false, err
 	}
 	st, _ := readState(taskDir)
-	// A window linked into several sessions is listed once per session: prefer
-	// the current session, so Focus doesn't switch away, then the recorded one.
-	var prefer []string
-	if Inside() {
-		if cur, err := r.currentSession(ctx); err == nil {
-			prefer = append(prefer, cur)
-		}
-	}
-	prefer = append(prefer, st.Session)
+	prefer := append(r.currentSessions(ctx), st.Session)
 	pick := func(match func(win) bool) (runner.Handle, bool) {
-		var found []win
+		var found []runner.Handle
 		for _, w := range wins {
 			if match(w) {
-				found = append(found, w)
+				found = append(found, runner.Handle{Session: w.session, Window: w.id})
 			}
 		}
-		if len(found) == 0 {
-			return runner.Handle{}, false
-		}
-		best := found[0]
-		for _, p := range prefer {
-			if i := slices.IndexFunc(found, func(w win) bool { return w.id == best.id && w.session == p }); i >= 0 {
-				best = found[i]
-				break
-			}
-		}
-		return runner.Handle{Session: best.session, Window: best.id}, true
+		return preferred(found, prefer)
 	}
 	// The recorded ID wins, unless tmux restarted and reused it for another window.
 	if st.Window != "" {
@@ -266,6 +391,49 @@ func (r *Runner) Find(ctx context.Context, task, taskDir string) (runner.Handle,
 	}
 	h, ok := pick(func(w win) bool { return w.name == task })
 	return h, ok, nil
+}
+
+func (r *Runner) FindPane(ctx context.Context, id string) (runner.Handle, bool, error) {
+	if id == "" {
+		return runner.Handle{}, false, nil
+	}
+	panes, err := r.panes(ctx)
+	if err != nil {
+		return runner.Handle{}, false, err
+	}
+	var found []runner.Handle
+	for _, p := range panes {
+		if p.id == id {
+			found = append(found, runner.Handle{Session: p.session, Window: p.window})
+		}
+	}
+	h, ok := preferred(found, r.currentSessions(ctx))
+	return h, ok, nil
+}
+
+// currentSessions is the session mh runs in, or none outside tmux.
+func (r *Runner) currentSessions(ctx context.Context) []string {
+	if Inside() {
+		if cur, err := r.currentSession(ctx); err == nil {
+			return []string{cur}
+		}
+	}
+	return nil
+}
+
+// preferred returns the first window found. One linked into several sessions is
+// found once per session, and the first of sessions that has it wins: callers put
+// the current session first, so that Focus doesn't switch away.
+func preferred(found []runner.Handle, sessions []string) (runner.Handle, bool) {
+	if len(found) == 0 {
+		return runner.Handle{}, false
+	}
+	for _, s := range sessions {
+		if h := (runner.Handle{Session: s, Window: found[0].Window}); slices.Contains(found, h) {
+			return h, true
+		}
+	}
+	return found[0], true
 }
 
 func (r *Runner) Focus(ctx context.Context, h runner.Handle) error {
@@ -300,9 +468,9 @@ func (r *Runner) Close(ctx context.Context, h runner.Handle) error {
 	return err
 }
 
-func (r *Runner) writeState(taskDir string, h runner.Handle) error {
+func writeState(taskDir string, st state) error {
 	var buf bytes.Buffer
-	if err := toml.NewEncoder(&buf).Encode(state{Session: h.Session, Window: h.Window}); err != nil {
+	if err := toml.NewEncoder(&buf).Encode(st); err != nil {
 		return err
 	}
 	return fsx.WriteFileAtomic(filepath.Join(taskDir, StateFile), buf.Bytes(), 0o644)

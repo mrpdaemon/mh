@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/session/sessiontest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -69,5 +72,118 @@ func TestTaskArchiveDelete(t *testing.T) {
 	}
 	if got := windows(); got != "keep\nt2" {
 		t.Errorf("windows = %q, want keep and t2", got)
+	}
+}
+
+func TestTeardownSessions(t *testing.T) {
+	_, tasks := taskSetup(t)
+	t.Setenv("MH_SET", "runner.kind=foreground")
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
+		t.Fatal(errOut)
+	}
+	dir := filepath.Join(tasks, "t1")
+	refused := func(want string, args ...string) {
+		t.Helper()
+		code, _, errOut := run(t, append([]string{"task", "archive", "t1"}, args...)...)
+		if code != ExitFailure || errOut != want {
+			t.Errorf("%v: exit %d, stderr:\n%swant:\n%s", args, code, errOut, want)
+		}
+	}
+
+	pid := sessiontest.Start(t, sessiontest.Sleep)
+	sessiontest.Put(t, dir, "s", "coordinator", pid)
+	running := fmt.Sprintf("mh: session s (coordinator, process %d) is still running", pid)
+	live := running + "; use --stop to end it\n"
+	refused(live + "mh: nothing was changed; re-run with --stop to archive\n")
+	refused(live+"mh: nothing was changed; --force doesn't end sessions, so re-run with --stop --force to archive\n", "--force")
+
+	dirty := filepath.Join(dir, "app", "dirty.txt")
+	writeTestFile(t, dirty, "dirty\n")
+	problems := "mh: problems:\n  app: uncommitted changes\n"
+	refused(problems + live + "mh: nothing was changed; fix the problems and re-run with --stop, or with --stop --force to archive anyway\n")
+	refused("mh: problems (skipped by --force):\n  app: uncommitted changes\n"+live+
+		"mh: nothing was changed; --force doesn't end sessions, so re-run with --stop --force to archive\n", "--force")
+	refused(problems+running+"\nmh: nothing was changed; fix the problems and re-run with --stop, or with --stop --force to archive anyway\n", "--stop")
+	if err := os.Remove(dirty); err != nil {
+		t.Fatal(err)
+	}
+
+	sessiontest.Put(t, dir, "x", "", 0)
+	code, out, errOut := run(t, "task", "archive", "--stop", "t1")
+	if want := fmt.Sprintf("stopped session s (coordinator, process %d)\n", pid); code != ExitFailure || !strings.HasSuffix(out, want) {
+		t.Errorf("exit %d, stdout:\n%swant the end:\n%s", code, out, want)
+	}
+	if want := "mh: session x (unknown process) wasn't stopped: mh can't tell which process it is\n" +
+		"mh: if it no longer runs, mark it as ended with: mh task stop --force t1\n" +
+		"mh: sessions were stopped, but nothing was removed, since a session couldn't be stopped\n"; errOut != want {
+		t.Errorf("stderr:\n%swant:\n%s", errOut, want)
+	}
+
+	if code, _, errOut := run(t, "task", "stop", "--force", "t1"); code != ExitOK {
+		t.Fatal(errOut)
+	}
+	pid = sessiontest.Start(t, `cd "$1" || exit; trap 'echo x > dirty.txt; exit' TERM; echo ready; while :; do sleep 0.05; done`, filepath.Join(dir, "app"))
+	sessiontest.Put(t, dir, "s2", "coordinator", pid)
+	refused(problems+"mh: sessions were stopped, but nothing was removed; fix the problems, or re-run with --force to archive anyway\n", "--stop")
+	refused(problems+"mh: nothing was changed; fix the problems, or re-run with --force to archive anyway\n", "--stop")
+
+	pid = sessiontest.Start(t, sessiontest.Sleep)
+	sessiontest.Put(t, dir, "s3", "extra", pid)
+	code, out, errOut = run(t, "task", "delete", "--stop", "--force", "t1")
+	if code != ExitOK || !strings.Contains(out, fmt.Sprintf("stopped session s3 (extra, process %d)\n", pid)) || !strings.Contains(out, "deleted "+dir+"\n") {
+		t.Errorf("delete --stop --force: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
+func TestTeardownSessionStartsMeanwhile(t *testing.T) {
+	for _, tt := range []struct {
+		name, advice string
+		dirty        bool // the first session leaves an uncommitted file
+		args         []string
+	}{
+		{"stop", "re-run with --stop to archive", false, []string{"--stop"}},
+		{"stop with problems", "fix the problems and re-run with --stop, or with --stop --force to archive anyway", true, []string{"--stop"}},
+		{"stop and force", "re-run with --stop --force to archive", false, []string{"--stop", "--force"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e, tasks := taskSetup(t)
+			t.Setenv("MH_SET", "runner.kind=foreground")
+			if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
+				t.Fatal(errOut)
+			}
+			dir := filepath.Join(tasks, "t1")
+			next := sessiontest.Start(t, sessiontest.Sleep)
+			sessiontest.Put(t, dir, "next", "coordinator", next)
+			// The first session puts the other one's record back when it's stopped.
+			record, aside := filepath.Join(dir, ".mh", "sessions", "next.toml"), filepath.Join(e.Root, "next.toml")
+			if err := os.Rename(record, aside); err != nil {
+				t.Fatal(err)
+			}
+			dirty, problems := "/dev/null", ""
+			if tt.dirty {
+				dirty, problems = filepath.Join(dir, "app", "dirty.txt"), "mh: problems:\n  app: uncommitted changes\n"
+			}
+			first := sessiontest.Start(t, `trap 'echo x > "$3"; mv "$1" "$2"; exit' TERM; echo ready; while :; do sleep 0.05; done`, aside, record, dirty)
+			sessiontest.Put(t, dir, "first", "coordinator", first)
+
+			code, out, errOut := run(t, append([]string{"task", "archive", "t1"}, tt.args...)...)
+			want := problems + fmt.Sprintf("mh: session next (coordinator, process %d) started meanwhile\n", next) +
+				"mh: sessions were stopped, but nothing was removed; " + tt.advice + "\n"
+			if code != ExitFailure || errOut != want {
+				t.Errorf("exit %d, stderr:\n%swant:\n%s", code, errOut, want)
+			}
+			if !strings.Contains(out, fmt.Sprintf("stopped session first (coordinator, process %d)\n", first)) {
+				t.Errorf("stdout %q", out)
+			}
+			if _, err := procx.Get(next); err != nil {
+				t.Errorf("the new session was stopped: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "app", ".git")); err != nil {
+				t.Error(err)
+			}
+			if got := testutil.Git(t, filepath.Join(dir, "app"), "branch", "--show-current"); got != "t1" {
+				t.Errorf("branch %q", got)
+			}
+		})
 	}
 }

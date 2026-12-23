@@ -1,16 +1,15 @@
 package cli
 
 import (
-	"io"
 	"os"
 	"syscall"
 	"unsafe"
 )
 
-// isTerminal reports whether r is a terminal. A character-device check alone
+// isTerminal reports whether stream is a terminal. A character-device check alone
 // would count /dev/null, so this asks for the terminal attributes.
-func isTerminal(r io.Reader) bool {
-	f, ok := r.(*os.File)
+func isTerminal(stream any) bool {
+	f, ok := stream.(*os.File)
 	if !ok {
 		return false
 	}

@@ -65,3 +65,7 @@ func (Harness) Command(l *config.Loaded, in harness.Launch) ([]string, error) {
 	}
 	return append(argv, "-i", harness.InitialPrompt(NewTaskCommand, in.Source)), nil
 }
+
+func (Harness) ContinueCommand(_ *config.Loaded, in harness.Launch, _, _ []string) ([]string, error) {
+	return nil, fmt.Errorf("mh can't continue agy conversations yet; mh task run %s starts a new one from the task's files", in.Task)
+}

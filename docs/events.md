@@ -25,7 +25,7 @@ The log is UTF-8 JSON Lines: one JSON object per line, each ending in `\n`.
 | `ts` | When the event happened, in UTC with milliseconds: `YYYY-MM-DDThh:mm:ss.sssZ`. |
 | `type` | The event type: one of the types below. |
 | `task` | The task's full name. |
-| `session` | The harness session that caused the event, or for `session.ended` the one that ended. Present only on events from hooks, and on `session.ended`. |
+| `session` | The harness session that caused the event, or for `session.ended` the one that ended. Present only on events from hooks, and on `session.claimed` and `session.ended`. |
 | `data` | The type's fields, always a JSON object: `{}` for types without fields. |
 
 ## Compatibility
@@ -71,7 +71,8 @@ release; they're listed so readers can rely on their names and fields.
 | `run.failed` | `out`, `reason`, `session` | `mh agent run`, when the run fails |
 | `archived` | `original_path`, `dest` | `mh task archive`, appended in the moved folder |
 | `session.started` | `harness`, `role`, `source`, `transcript`, `pid`, `pane` | a hook, when a session starts, resumes or is compacted |
-| `session.ended` | `reason` | a hook, when a session ends; or mh, finding it gone |
+| `session.claimed` | `role` | a hook or `mh role coordinator`, when a session becomes the task's coordinator |
+| `session.ended` | `reason` | a hook, when a session ends; or mh, when it finds it gone or stops it |
 | `turn.ended` | — | a hook, when an agent's turn ends normally |
 | `permission.requested` | `message` | a hook, when the harness says it's waiting for permission |
 | `frontmatter.invalid` | `errors` (at most 10) | a hook, when the coordinator ends a turn with invalid front matter |
@@ -111,17 +112,27 @@ an agy coordinator log none of the events below. Subagents' turns and tool calls
 aren't logged, but their permission prompts are.
 
 - **`session.started`:** one session can log it several times.
-  - `role` is `coordinator` if mh launched the session, else `""`.
+  - `role` is the session's role once it has claimed what it can: `coordinator`;
+    `extra` when another coordinator is live; or `""`.
   - `source` is Claude Code's: `startup`, `resume`, `clear` or `compact`. It's
     `""` when mh missed the real start, or had wrongly taken the session for
     gone, and noticed at a later hook.
   - `transcript` is the path of the session's transcript. `pid` is the harness
     process, or 0 if mh couldn't tell, and `pane` its tmux pane, or `""`.
+- **`session.claimed`:** `role` is `coordinator`. It's logged when a session gets
+  the role, and not again while it keeps it. A session gets it when it starts, if
+  mh launched it, if it continues an ended coordinator session, or if it follows
+  one in the same process, as after `/clear`; or later, when it runs
+  `/mh:new-task`. None of these work while another coordinator is live.
 - **`session.ended`:** `reason` is Claude Code's, such as `prompt_input_exit`,
-  `clear`, `resume` or `other`, or mh's `gone`: the process no longer runs, or
-  has moved on to another session. A `gone` event carries the ended session's
-  own ID, though another session or command noticed, and its `ts` is when that
-  happened, not when the process died.
+  `clear`, `resume` or `other`, or one of mh's own. Those events carry the ended
+  session's ID, though another session or command logged them.
+  - `gone`: the process no longer runs, or has moved on to another session. `ts`
+    is when mh noticed, not when the process died.
+  - `stopped`: `mh task stop`, or `--stop` of `mh task archive` or `delete`,
+    ended the session. If the harness reports the end first, its reason stands.
+    `mh task stop --force` also logs it for a session whose process mh can't
+    identify, which may still run.
 - **`turn.ended`:** left out when the turn is interrupted, fails with an API
   error, or goes on because the front matter is invalid.
 - **`permission.requested`:** `message` is Claude Code's text, cut to 1 KB. It
@@ -143,11 +154,7 @@ aren't logged, but their permission prompts are.
 
 | Type | `data` | Written by |
 |---|---|---|
-| `session.claimed` | `role` | a session claiming the coordinator role |
 | `docs.edited` | `files` | the user editing task documents between turns |
-
-`session.ended` will also have the `reason` `stopped`, for sessions that
-`mh task stop` ends.
 
 ### Reserved
 

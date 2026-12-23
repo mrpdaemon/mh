@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -8,7 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/prompt"
+	"github.com/mrpdaemon/mh/internal/session"
 )
 
 func newRoleCmd(version string) *cobra.Command {
@@ -54,6 +57,16 @@ func newRoleCmd(version string) *cobra.Command {
 			for _, w := range warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}
+			if role == prompt.RoleCoordinator && d.Task != nil {
+				holder, err := claimRole(d.Task)
+				if err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: claiming the coordinator role: %v\n", err)
+				}
+				if holder != nil {
+					_, err := fmt.Fprintln(cmd.OutOrStdout(), session.RoleNotice(d.Task.FullName, holder))
+					return err
+				}
+			}
 			return prompt.Render(cmd.OutOrStdout(), d)
 		},
 	}
@@ -61,4 +74,26 @@ func newRoleCmd(version string) *cobra.Command {
 	cmd.Flags().IntVar(&step, "step", 0, "design step number, for builder and explorer briefs")
 	_ = cmd.RegisterFlagCompletionFunc("task", completeTaskNames)
 	return cmd
+}
+
+// claimRole claims the task for the session mh runs in, and returns the live
+// coordinator if there's another one. Outside a recorded session, such as in
+// your own shell or in agy, it does nothing.
+func claimRole(t *prompt.Task) (holder *session.Record, err error) {
+	p, err := procx.Harness(os.Getpid())
+	if err != nil {
+		return nil, nil //nolint:nilerr // without a harness process, there's no session to find
+	}
+	recs, err := session.All(t.Dir)
+	if err != nil {
+		return nil, err
+	}
+	rec := session.ByProcess(recs, p)
+	if rec == nil {
+		return nil, nil
+	}
+	// Otherwise an earlier session of this process, whose end mh missed, could hold the role.
+	staleErr := session.EndStale(t.Dir, t.FullName, rec.ID, p)
+	holder, err = session.Claim(t.Dir, t.FullName, rec.ID)
+	return holder, errors.Join(staleErr, err)
 }

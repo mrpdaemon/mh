@@ -58,7 +58,7 @@ func TestHook(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\n---\n")
 	quiet(payload(`"hook_event_name":"Stop","stop_hook_active":true`), "hook", "stop")
 	quiet(payload(`"hook_event_name":"SessionEnd","reason":"other"`), "hook", "session-end")
-	wantTypes := []string{"session.started", "frontmatter.invalid", "phase.changed", "turn.ended", "session.ended"}
+	wantTypes := []string{"session.started", "session.claimed", "frontmatter.invalid", "phase.changed", "turn.ended", "session.ended"}
 	if got := eventTypes(readEvents(t, dir)); !slices.Equal(got, wantTypes) {
 		t.Errorf("events %q, want %q", got, wantTypes)
 	}

@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
+	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -203,6 +205,71 @@ panes = [""]
 				}
 			})
 		}
+	}
+}
+
+// TestRunLiveCoordinator checks that a task whose coordinator runs elsewhere
+// gets no window until the coordinator has ended.
+func TestRunLiveCoordinator(t *testing.T) {
+	f := newFixture(t)
+	for i, name := range []string{"extra", "live", "unknown"} {
+		f.managed(name, fmt.Sprintf("%02d", i+1), config.HarnessClaudeCode)
+	}
+	pid, stop := testutil.Sleeper(t)
+	p, err := procx.Get(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, rec := range map[string]session.Record{
+		"extra":   {Role: session.RoleExtra, PID: pid, PIDStart: p.Start},
+		"live":    {Role: session.RoleCoordinator, PID: pid, PIDStart: p.Start},
+		"unknown": {Role: session.RoleCoordinator},
+	} {
+		err := session.Update(filepath.Join(f.tasks, name), "s1", func(r *session.Record, _ bool) (bool, error) {
+			*r = rec
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := f.load("")
+	reason := fmt.Sprintf("its coordinator is running (process %d)", pid)
+	unknown := "unknown home skipped: its coordinator is running (unknown process)"
+	_, got := f.up(l, Options{DryRun: true})
+	f.equal("dry run", got, []string{"extra home would create", "live home skipped: " + reason, unknown})
+	_, got = f.up(l, Options{Resume: true})
+	f.equal("while it runs", got, []string{"extra home created", "live home skipped: " + reason, unknown})
+
+	stop()
+	_, got = f.up(l, Options{DryRun: true})
+	f.equal("dry run once it's gone", got, []string{"extra home open", "live home would create", unknown})
+	if r, err := session.Load(filepath.Join(f.tasks, "live"), "s1"); err != nil || !r.Ended.IsZero() {
+		t.Errorf("--dry-run ended the session: %+v, %v", r, err)
+	}
+	_, got = f.up(l, Options{})
+	f.equal("once it's gone", got, []string{"extra home open", "live home created", unknown})
+	if r, err := session.Load(filepath.Join(f.tasks, "live"), "s1"); err != nil || r.EndReason != session.ReasonGone {
+		t.Errorf("the dead session wasn't ended: %+v, %v", r, err)
+	}
+}
+
+// TestRunSweepErrors checks that failing to end a dead session is a warning,
+// but failing to read the sessions keeps the window from opening.
+func TestRunSweepErrors(t *testing.T) {
+	f := newFixture(t)
+	f.managed("swept", "01", config.HarnessClaudeCode)
+	f.managed("unreadable", "02", config.HarnessClaudeCode)
+	// The test's own PID, started at another time: a dead session.
+	f.write("tasks/swept/.mh/sessions/s1.toml", fmt.Sprintf("role = \"coordinator\"\nstarted = 2026-01-01T00:00:00Z\npid = %d\npid_start = 2020-01-01T00:00:00Z\n", os.Getpid()))
+	f.write("tasks/swept/.mh/sessions/lock/file", "")
+	f.write("tasks/unreadable/.mh/sessions", "")
+	res, got := f.up(f.load(""), Options{})
+	if len(got) != 2 || got[0] != "swept home created" || !strings.HasPrefix(got[1], "unreadable home failed: ") {
+		t.Errorf("windows = %q", got)
+	}
+	if len(res.Warnings) != 1 || !strings.HasPrefix(res.Warnings[0], "checking the sessions of swept: ") {
+		t.Errorf("warnings = %q", res.Warnings)
 	}
 }
 

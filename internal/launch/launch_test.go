@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/runner"
+	registry "github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -35,6 +37,11 @@ func (h *stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, er
 	h.model = l.Config.Roles.Coordinator.Model
 	h.calls = append(h.calls, "command")
 	return []string{"stub", in.Source, in.Version}, h.commandErr
+}
+
+func (h *stubHarness) ContinueCommand(_ *config.Loaded, in harness.Launch, sessions, live []string) ([]string, error) {
+	h.calls = append(h.calls, "continue")
+	return []string{"stub", in.Task, strings.Join(sessions, " "), strings.Join(live, " ")}, h.commandErr
 }
 
 func writeTask(t *testing.T, dir, content string) {
@@ -78,7 +85,7 @@ func TestCoordinator(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("submit %v: %+v, %v\nwant %+v", submit, got, err, want)
 		}
-		if !slices.Equal(h.calls, []string{"prepare", "command"}) {
+		if !slices.Equal(h.calls, []string{"command", "prepare"}) {
 			t.Errorf("submit %v: calls = %v", submit, h.calls)
 		}
 		if h.model != "stub-model" {
@@ -108,12 +115,44 @@ func TestCoordinator(t *testing.T) {
 		}
 	}
 
+	now := time.Now()
+	putSession := func(id, role string, active time.Time, ended bool) {
+		t.Helper()
+		err := registry.Update(dir, id, func(r *registry.Record, _ bool) (bool, error) {
+			r.Role, r.ActivitySince, r.Started = role, active, now.Add(-2*time.Hour)
+			if ended {
+				r.End("exit", active)
+			}
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	putSession("s-1", registry.RoleCoordinator, now.Add(-time.Hour), true)
+	putSession("s-2", registry.RoleCoordinator, now, true)
+	putSession("s-3", registry.RoleExtra, now, true)
+	putSession("s-4", "", now, false)
+	putSession("s-5", registry.RoleCoordinator, now.Add(time.Minute), false)
+	h.calls = nil
+	cont := in
+	cont.Continue = true
+	got, err := Coordinator(ctx, l, cont, true)
+	if want := []string{"stub", "ABC-1-x", "s-2 s-1", "s-4 s-5"}; err != nil || !slices.Equal(got.AgentCommand, want) || !got.Submit ||
+		!slices.Equal(h.calls, []string{"continue", "prepare"}) {
+		t.Errorf("Continue: %+v, %v, calls %v; want command %q", got, err, h.calls, want)
+	}
+
 	h.commandErr = errors.New("no command")
+	h.calls = nil
+	if _, err := Coordinator(ctx, l, cont, true); !errors.Is(err, h.commandErr) || !slices.Equal(h.calls, []string{"continue"}) {
+		t.Errorf("failing ContinueCommand: %v, calls %v", err, h.calls)
+	}
 	if _, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.commandErr) {
 		t.Errorf("failing Command: %v", err)
 	}
-	h.prepareErr, h.calls = errors.New("not prepared"), nil
-	if _, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.prepareErr) || !slices.Equal(h.calls, []string{"prepare"}) {
+	h.commandErr, h.prepareErr, h.calls = nil, errors.New("not prepared"), nil
+	if _, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.prepareErr) || !slices.Equal(h.calls, []string{"command", "prepare"}) {
 		t.Errorf("failing Prepare: %v, calls %v", err, h.calls)
 	}
 

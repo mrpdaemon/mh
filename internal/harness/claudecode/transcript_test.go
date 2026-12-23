@@ -55,6 +55,17 @@ func assistant(blocks ...any) obj {
 	return obj{"type": "assistant", "message": obj{"role": "assistant", "content": blocks}}
 }
 
+func reply() obj { return assistant(text("ok")...) }
+
+// cleared is what Claude Code writes to the new session's transcript on /clear.
+func cleared() []obj {
+	return []obj{
+		with(user("<local-command-caveat>made up</local-command-caveat>"), "isMeta", true),
+		user("<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"),
+		{"type": "system", "subtype": "local_command", "content": "<local-command-stdout></local-command-stdout>"},
+	}
+}
+
 func toolUse(id, name string, input obj) obj {
 	return assistant(obj{"type": "tool_use", "id": id, "name": name, "input": input})
 }
@@ -99,16 +110,39 @@ func writeSession(t *testing.T, dir, id string, age time.Duration, records ...ob
 	}
 }
 
+func TestInteractive(t *testing.T) {
+	dir := t.TempDir()
+	headless := func() obj { return with(user("review"), "entrypoint", "sdk-cli") }
+	for name, tc := range map[string]struct {
+		records []obj
+		want    bool
+	}{
+		"replied":                {[]obj{typed("hi"), reply()}, true},
+		"no reply":               {[]obj{typed("hi")}, false},
+		"only a sidechain reply": {[]obj{typed("hi"), with(reply(), "isSidechain", true)}, false},
+		"cleared":                {cleared(), false},
+		"cleared, then replied":  {append(cleared(), typed("hi"), reply()), true},
+		"headless":               {[]obj{headless(), reply(), typed("hi"), reply()}, false},
+		"reply before headless":  {[]obj{reply(), headless()}, false},
+		"later headless prompt":  {[]obj{typed("hi"), headless(), reply()}, true},
+	} {
+		writeSession(t, dir, "s", 0, tc.records...)
+		if got, err := interactive(TranscriptPath(dir, "s")); err != nil || got != tc.want {
+			t.Errorf("%s: %v, %v; want %v", name, got, err, tc.want)
+		}
+	}
+}
+
 func TestFindSession(t *testing.T) {
 	dir := t.TempDir()
 	mode := obj{"type": "mode", "mode": "default"}
-	writeSession(t, dir, "s-caller", 0, mode, typed("live"))
-	writeSession(t, dir, "s-headless", time.Minute, mode, with(user("review"), "entrypoint", "sdk-cli"), user("later"))
+	writeSession(t, dir, "s-caller", 0, mode, typed("live"), reply())
+	writeSession(t, dir, "s-headless", time.Minute, mode, with(user("review"), "entrypoint", "sdk-cli"), reply(), user("later"))
 	writeSession(t, dir, "s-empty", 2*time.Minute, mode)
-	writeSession(t, dir, "s-new", 3*time.Minute, mode, typed("hi"), with(user("x"), "entrypoint", "sdk-cli"))
+	writeSession(t, dir, "s-new", 3*time.Minute, mode, typed("hi"), reply(), with(user("x"), "entrypoint", "sdk-cli"))
 	noEntrypoint := typed("old")
 	delete(noEntrypoint, "entrypoint")
-	writeSession(t, dir, "s-old", 4*time.Minute, noEntrypoint)
+	writeSession(t, dir, "s-old", 4*time.Minute, noEntrypoint, reply())
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}

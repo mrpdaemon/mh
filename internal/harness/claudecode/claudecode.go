@@ -181,6 +181,10 @@ func readTree(dir string) (map[string][]byte, error) {
 
 // LaunchCommand is the coordinator's argv (§12.1).
 func LaunchCommand(c *config.Config, pluginDir, source string) []string {
+	return append(baseCommand(c, pluginDir), harness.InitialPrompt(NewTaskCommand, source))
+}
+
+func baseCommand(c *config.Config, pluginDir string) []string {
 	argv := []string{"claude", "--plugin-dir", pluginDir}
 	role := c.Roles.Coordinator
 	if m := c.ResolveModel(role.Model); m != "" {
@@ -192,7 +196,7 @@ func LaunchCommand(c *config.Config, pluginDir, source string) []string {
 	if h := c.Harnesses[config.HarnessClaudeCode]; h != nil {
 		argv = append(argv, h.LaunchArgs...)
 	}
-	return append(argv, harness.InitialPrompt(NewTaskCommand, source))
+	return argv
 }
 
 // Install regenerates the plugin and validates it with `claude plugin

@@ -20,8 +20,8 @@ func newUpCmd(version string) *cobra.Command {
 		Short: "Open the missing tmux windows: pinned ones and one per active task",
 		Long: `Open the tmux windows that are missing, for example after a reboot: the
 windows in runner.pinned, then one per active task, with the coordinator's
-command typed but not run. Tasks in phase done get no command. Existing windows
-are left alone.`,
+command typed but not run. Tasks in phase done get no command, and tasks whose
+coordinator is running are skipped. Existing windows are left alone.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			l, err := loadConfig(cmd)
@@ -47,6 +47,9 @@ are left alone.`,
 // printUp prints the outcomes and returns an error naming the failed windows, or nil.
 func printUp(cmd *cobra.Command, res *up.Result, r *tmux.Runner, dryRun bool, tasksDir string) error {
 	out := cmd.OutOrStdout()
+	for _, w := range res.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
+	}
 	if len(res.Windows) == 0 {
 		fmt.Fprintf(out, "nothing to open: no pinned windows, and no tasks in %s\n", tasksDir)
 		return nil

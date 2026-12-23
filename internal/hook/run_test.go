@@ -415,7 +415,7 @@ func TestConcurrentCalls(t *testing.T) {
 		got[ev.Type]++
 	}
 	want := map[string]int{
-		events.SessionStarted: 1, events.PermissionRequested: each, events.TurnEnded: each,
+		events.SessionStarted: 1, events.SessionClaimed: 1, events.PermissionRequested: each, events.TurnEnded: each,
 		events.PhaseChanged: 1, events.ApprovalRecorded: 1, events.StepChanged: 1,
 	}
 	for _, typ := range slices.Concat(eventTypes(got), eventTypes(want)) {

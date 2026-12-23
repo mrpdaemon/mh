@@ -56,14 +56,14 @@ func harness(pid int, get func(int) (Proc, error)) (Proc, error) {
 		if p, err = get(p.PPID); err != nil {
 			return Proc{}, err
 		}
-		if !isShell(p.Name) {
+		if !IsShell(p.Name) {
 			return p, nil
 		}
 	}
 	return Proc{}, fmt.Errorf("process %d has no harness within %d ancestors", pid, maxSteps)
 }
 
-func isShell(name string) bool {
+func IsShell(name string) bool {
 	name = strings.TrimPrefix(filepath.Base(name), "-") // login shells
 	return slices.Contains([]string{"sh", "bash", "dash", "zsh", "fish"}, name)
 }

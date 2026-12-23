@@ -8,12 +8,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/harness/agy"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
 	"github.com/mrpdaemon/mh/internal/runner"
+	registry "github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -45,14 +47,40 @@ func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submi
 	if !ok {
 		return runner.SessionSpec{}, fmt.Errorf("mh can't launch a coordinator in harness %q", name)
 	}
-	if err := h.Prepare(ctx, l, in); err != nil {
+	// Before Prepare, so that nothing is written when there's nothing to continue.
+	if in.Continue {
+		spec.AgentCommand, err = continueCommand(h, l, in)
+	} else {
+		spec.AgentCommand, err = h.Command(l, in)
+	}
+	if err != nil {
 		return runner.SessionSpec{}, err
 	}
-	if spec.AgentCommand, err = h.Command(l, in); err != nil {
+	if err := h.Prepare(ctx, l, in); err != nil {
 		return runner.SessionSpec{}, err
 	}
 	spec.Submit = submit
 	return spec, nil
+}
+
+func continueCommand(h harness.Interactive, l *config.Loaded, in harness.Launch) ([]string, error) {
+	recs, err := registry.All(in.TaskDir)
+	if err != nil {
+		return nil, fmt.Errorf("reading the task's sessions: %w", err)
+	}
+	var earlier, live []string
+	for _, r := range recs {
+		if r.Live() {
+			live = append(live, r.ID)
+		}
+	}
+	// A coordinator may have started since the caller found none.
+	for _, r := range registry.Previous(recs, "") {
+		if !slices.Contains(live, r.ID) {
+			earlier = append(earlier, r.ID)
+		}
+	}
+	return h.ContinueCommand(l, in, earlier, live)
 }
 
 // Idle returns the same session as Coordinator, but with no command in it. It

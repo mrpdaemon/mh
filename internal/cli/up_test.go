@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -77,5 +78,29 @@ func TestUp(t *testing.T) {
 	}
 	if code, _, _ := up("extra"); code != ExitUsage {
 		t.Errorf("extra argument: exit %d", code)
+	}
+}
+
+func TestUpSweepWarning(t *testing.T) {
+	_, tasks := taskSetup(t)
+	sock := testutil.Tmux(t)
+	testutil.StubClaude(t)
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
+		t.Fatalf("task new: %s", errOut)
+	}
+	pid, stop := testutil.Sleeper(t)
+	dir := filepath.Join(tasks, "t1")
+	recordCoordinator(t, dir, pid, "")
+	stop()
+	lock := filepath.Join(dir, ".mh", "sessions", "lock")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := run(t, "up", "--set", "runner.tmux_socket="+sock)
+	if code != ExitOK || !strings.Contains(out, "created 1,") || !strings.Contains(errOut, "mh: warning: checking the sessions of t1: ") {
+		t.Errorf("up: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }

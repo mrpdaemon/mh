@@ -19,6 +19,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/repo"
+	"github.com/mrpdaemon/mh/internal/session"
 )
 
 // ArchiveFileName is written to .mh/ of an archived task.
@@ -33,6 +34,12 @@ type ArchiveFile struct {
 	ClaudeTranscripts []string `toml:"claude_transcripts"`
 }
 
+// TeardownOptions are the settings of Archive and Delete.
+type TeardownOptions struct {
+	Force bool // go ahead despite problems; live sessions still stop the teardown
+	Stop  bool // end the live sessions first
+}
+
 // TeardownResult is the outcome of Archive or Delete.
 type TeardownResult struct {
 	Name string
@@ -42,7 +49,14 @@ type TeardownResult struct {
 	Warnings []string
 	// Notes are branches kept on purpose.
 	Notes []string
-	// Refused means problems stopped the teardown and nothing was changed.
+	// Sessions are live, and stop the teardown even with force. With the Stop
+	// option they started after the others were stopped, if StopResult is set.
+	Sessions []*session.Record
+	// StopResult is what stopping the sessions did, or nil if that wasn't tried.
+	// StopErr can be set even when it succeeded.
+	StopResult *session.StopResult
+	StopErr    error
+	// Refused means that nothing was changed, except for any stopped sessions.
 	Refused   bool
 	Worktrees []TornWorktree
 	// Errors during the teardown; the task folder is then kept.
@@ -60,13 +74,13 @@ type TornWorktree struct {
 
 // Archive tears the task's worktrees down and moves its folder to
 // .archived-tasks (design §9.6).
-func Archive(ctx context.Context, c *config.Config, e *Entry, force bool) (*TeardownResult, error) {
-	return teardown(ctx, c, e, force, true)
+func Archive(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions) (*TeardownResult, error) {
+	return teardown(ctx, c, e, o, true)
 }
 
 // Delete tears the task's worktrees down and removes its folder (design §9.6).
-func Delete(ctx context.Context, c *config.Config, e *Entry, force bool) (*TeardownResult, error) {
-	return teardown(ctx, c, e, force, false)
+func Delete(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions) (*TeardownResult, error) {
+	return teardown(ctx, c, e, o, false)
 }
 
 // tearWorktree is one worktree found by discover.
@@ -80,7 +94,7 @@ type tearWorktree struct {
 	branches  []string // to delete
 }
 
-func teardown(ctx context.Context, c *config.Config, e *Entry, force, archive bool) (*TeardownResult, error) {
+func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, archive bool) (*TeardownResult, error) {
 	res := &TeardownResult{Name: e.FullName(), Dir: e.Dir}
 	run := func() error {
 		stamp := now()
@@ -91,25 +105,31 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, force, archive bo
 				return err
 			}
 		}
-		f, loadErr := e.File, e.Err
-		if e.Managed() {
-			// Re-read under the lock, in case a worktree was added meanwhile.
-			f, loadErr = Load(e.Dir)
-			if errors.Is(loadErr, fs.ErrNotExist) {
-				loadErr = fmt.Errorf("%s has %s/ but no %s", e.Dir, MetaDir, FileName)
+		wts, err := check(ctx, c, e, o, res)
+		if err != nil {
+			return err
+		}
+		if o.Stop && !res.Refused && len(res.Sessions) > 0 {
+			res.StopResult, res.StopErr = session.Stop(ctx, e.Dir, e.FullName(), session.StopOptions{})
+			if res.StopResult == nil {
+				return res.StopErr
+			}
+			if !res.StopResult.Done() {
+				res.Sessions, res.Refused = nil, true
+				return nil
+			}
+			// The agents may have edited or committed since the first check.
+			if wts, err = check(ctx, c, e, o, res); err != nil {
+				return err
 			}
 		}
-		if loadErr != nil {
-			res.Problems = append(res.Problems, fmt.Sprintf("%s: %v (recorded branches are unknown)", FileName, loadErr))
-			f = nil
-		}
-		wts := discover(ctx, c, e.Dir, f, res)
-		preflight(ctx, c, wts, res)
-		if len(res.Problems) > 0 && !force {
+		if len(res.Sessions) > 0 {
 			res.Refused = true
+		}
+		if res.Refused {
 			return nil
 		}
-		tearDown(ctx, wts, force, res)
+		tearDown(ctx, wts, o.Force, res)
 		if len(res.Errors) > 0 {
 			return nil
 		}
@@ -128,6 +148,32 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, force, archive bo
 	// The lock file moves or disappears with the folder; the flock lasts
 	// until the descriptor closes either way.
 	return res, fsx.WithLock(filepath.Join(e.Dir, MetaDir, LockName), run)
+}
+
+// check finds the task's worktrees, problems and live sessions, replacing those
+// of an earlier check in res. It changes nothing except fetching.
+func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, res *TeardownResult) ([]*tearWorktree, error) {
+	res.Problems, res.Warnings, res.Notes = nil, nil, nil
+	f, loadErr := e.File, e.Err
+	if e.Managed() {
+		// Re-read under the lock, in case a worktree was added meanwhile.
+		f, loadErr = Load(e.Dir)
+		if errors.Is(loadErr, fs.ErrNotExist) {
+			loadErr = fmt.Errorf("%s has %s/ but no %s", e.Dir, MetaDir, FileName)
+		}
+	}
+	if loadErr != nil {
+		res.Problems = append(res.Problems, fmt.Sprintf("%s: %v (recorded branches are unknown)", FileName, loadErr))
+		f = nil
+	}
+	wts := discover(ctx, c, e.Dir, f, res)
+	preflight(ctx, c, wts, res)
+	res.Refused = len(res.Problems) > 0 && !o.Force
+	var err error
+	if res.Sessions, err = session.Live(e.Dir); err != nil {
+		return nil, fmt.Errorf("reading the task's sessions: %w", err)
+	}
+	return wts, nil
 }
 
 // discover lists the recorded worktrees plus unrecorded linked worktrees in

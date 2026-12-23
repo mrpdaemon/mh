@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,9 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/launch"
+	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -53,18 +57,44 @@ func TestTaskNewAndRunTmux(t *testing.T) {
 		t.Errorf("plugin not generated: %v", err)
 	}
 
-	// With the window open, task run and a re-run of task new only focus it.
+	// The stub has exited, so task run and a re-run of task new relaunch it in the open window.
 	t.Chdir(filepath.Join(dir, "app"))
-	focused := "coordinator window already open in tmux session home\nattach with: tmux -L " + sock + " attach -t home\n"
-	code, out, errOut = run(t, append([]string{"task", "run"}, set...)...)
-	if code != ExitOK || out != focused {
-		t.Errorf("task run with window: exit %d, stdout %q, stderr %q", code, out, errOut)
+	attach := "attach with: tmux -L " + sock + " attach -t home\n"
+	started := "coordinator started in tmux session home, window t1\n" + attach
+	agent := "=home:t1.1"
+	for i, args := range [][]string{{"task", "run"}, {"task", "new", "t1", "--repos", "app"}} {
+		waitCommand(t, sock, agent, "sh")
+		code, out, errOut = run(t, append(args, set...)...)
+		if code != ExitOK || !strings.HasSuffix(out, started) {
+			t.Errorf("%v with an idle window: exit %d, stdout %q, stderr %q", args, code, out, errOut)
+		}
+		if got := waitCalls(t, log, i+2); !strings.HasSuffix(got, "[/mh:new-task]\nPWD "+dir+"\nENV coordinator t1\n") {
+			t.Errorf("%v relaunch log = %q", args, got)
+		}
 	}
-	code, out, errOut = run(t, append([]string{"task", "new", "t1", "--repos", "app"}, set...)...)
-	if code != ExitOK || !strings.HasSuffix(out, focused) {
-		t.Errorf("task new re-run with window: exit %d, stdout %q, stderr %q", code, out, errOut)
+
+	// With the pane busy, or unknown, they only focus the window.
+	waitCommand(t, sock, agent, "sh")
+	tmuxOutput(t, sock, "send-keys", "-t", agent, "sleep 1000", "Enter")
+	waitCommand(t, sock, agent, "sleep")
+	focused := func(why string) {
+		t.Helper()
+		want := "coordinator window already open in tmux session home; nothing was started: " + why + "\n" + attach
+		for _, args := range [][]string{{"task", "run"}, {"task", "new", "t1", "--repos", "app"}} {
+			code, out, errOut := run(t, append(args, set...)...)
+			if code != ExitOK || !strings.HasSuffix(out, want) {
+				t.Errorf("%v: exit %d, stdout %q, stderr %q; want %q", args, code, out, errOut, want)
+			}
+		}
 	}
-	if got := tmuxOutput(t, sock, "list-windows", "-a", "-F", "#{window_name}"); got != "t1" {
+	focused("sleep is running in the coordinator's pane")
+	if err := os.Remove(filepath.Join(dir, ".mh", "runner.toml")); err != nil {
+		t.Fatal(err)
+	}
+	focused("mh doesn't know which pane is the coordinator's. If none is running there, close the window and run mh task run t1 again")
+	waitCalls(t, log, 3)
+
+	if got := tmuxOutput(t, sock, "list-windows", "-a", "-F", "#{window_name} #{window_panes}"); got != "t1 2" {
 		t.Errorf("windows = %q, want one t1", got)
 	}
 	if err := exec.Command("tmux", "-L", sock, "kill-window", "-t", "=home:t1").Run(); err != nil {
@@ -74,8 +104,8 @@ func TestTaskNewAndRunTmux(t *testing.T) {
 	if code != ExitOK || !strings.Contains(out, "coordinator started") {
 		t.Errorf("task run without window: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
-	if got := waitCalls(t, log, 2); !strings.Contains(got, "[--effort] [high] [/mh:new-task]\n") {
-		t.Errorf("relaunch log = %q", got)
+	if got := waitCalls(t, log, 4); strings.Count(got, "ENV ") != 4 {
+		t.Errorf("launch log = %q", got)
 	}
 
 	if code, _, _ := run(t, append([]string{"task", "run", "nope"}, set...)...); code != ExitFailure {
@@ -83,6 +113,267 @@ func TestTaskNewAndRunTmux(t *testing.T) {
 	}
 	if code, _, _ := run(t, "task", "run", "a", "b"); code != ExitUsage {
 		t.Errorf("task run a b: exit %d", code)
+	}
+}
+
+// waitCommand waits until a pane runs command in the foreground.
+func waitCommand(t *testing.T, sock, pane, command string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); tmuxOutput(t, sock, "display-message", "-p", "-t", pane, "#{pane_current_command}") != command; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("pane %s never ran %s", pane, command)
+		}
+	}
+}
+
+// recordCoordinator registers process pid as the task's live coordinator.
+func recordCoordinator(t *testing.T, dir string, pid int, pane string) {
+	t.Helper()
+	p, err := procx.Get(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = session.Update(dir, "coord", func(r *session.Record, _ bool) (bool, error) {
+		r.Role, r.PID, r.PIDStart, r.TmuxPane = session.RoleCoordinator, pid, p.Start, pane
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTaskRunOpenWindowBroken checks that the coordinator's launch is only
+// prepared to start it: a busy window can still be reached when that fails.
+func TestTaskRunOpenWindowBroken(t *testing.T) {
+	flags := map[string][]string{"nothing to continue": {"--continue"}}
+	for name, breakLaunch := range map[string]func(t *testing.T, e *testutil.Environment, dir string){
+		"nothing to continue": func(*testing.T, *testutil.Environment, string) {},
+		"config": func(t *testing.T, _ *testutil.Environment, dir string) {
+			path := filepath.Join(dir, ".mh", "task.toml")
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			broken := strings.Replace(string(b), `"claude-code"`, `"gone"`, 1)
+			if broken == string(b) {
+				t.Fatalf("no harness in %s", b)
+			}
+			writeTestFile(t, path, broken)
+		},
+		"prepare": func(t *testing.T, e *testutil.Environment, _ string) {
+			// A file where the plugin's folder goes.
+			if err := os.RemoveAll(filepath.Join(e.DataHome, "mh")); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(e.DataHome, "mh"), "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, tasks := taskSetup(t)
+			sock := testutil.Tmux(t)
+			log := testutil.StubClaude(t)
+			set := []string{"--set", "runner.tmux_socket=" + sock}
+			if code, _, errOut := run(t, append([]string{"task", "new", "t1", "--repos", "app"}, set...)...); code != ExitOK {
+				t.Fatalf("task new: %s", errOut)
+			}
+			first := waitCalls(t, log, 1)
+			agent := "=home:t1.1"
+			waitCommand(t, sock, agent, "sh")
+			breakLaunch(t, e, filepath.Join(tasks, "t1"))
+			taskRun := slices.Concat([]string{"task", "run", "t1"}, flags[name], set)
+
+			tmuxOutput(t, sock, "send-keys", "-t", agent, "typed")
+			screen := func() string { return tmuxOutput(t, sock, "capture-pane", "-p", "-t", agent) }
+			for deadline := time.Now().Add(10 * time.Second); !strings.HasSuffix(screen(), "typed"); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the text was never typed")
+				}
+			}
+			if code, out, errOut := run(t, taskRun...); code != ExitFailure || out != "" || strings.Contains(errOut, "runner:") {
+				t.Errorf("at a shell: exit %d, stdout %q, stderr %q", code, out, errOut)
+			}
+			if got := screen(); !strings.HasSuffix(got, "typed") {
+				t.Errorf("the pane was changed: %q", got)
+			}
+
+			tmuxOutput(t, sock, "send-keys", "-t", agent, "C-u")
+			tmuxOutput(t, sock, "send-keys", "-t", agent, "sleep 1000", "Enter")
+			waitCommand(t, sock, agent, "sleep")
+			focused := func(why string) {
+				t.Helper()
+				code, out, errOut := run(t, taskRun...)
+				if code != ExitOK || !strings.Contains(out, "nothing was started: "+why) || errOut != "" {
+					t.Errorf("%s: exit %d, stdout %q, stderr %q", why, code, out, errOut)
+				}
+			}
+			focused("sleep is running")
+			t.Setenv("TMUX", "inside")
+			t.Setenv("TMUX_PANE", tmuxOutput(t, sock, "display-message", "-p", "-t", agent, "#{pane_id}"))
+			focused("mh itself runs")
+			if err := os.Remove(filepath.Join(tasks, "t1", ".mh", "runner.toml")); err != nil {
+				t.Fatal(err)
+			}
+			focused("mh doesn't know")
+			if got := waitCalls(t, log, 1); got != first {
+				t.Errorf("claude log = %q", got)
+			}
+		})
+	}
+}
+
+// TestTaskRunLiveCoordinator checks that a live coordinator keeps task new and
+// task run from starting another, wherever it runs.
+func TestTaskRunLiveCoordinator(t *testing.T) {
+	_, tasks := taskSetup(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubClaude(t)
+	set := []string{"--set", "runner.tmux_socket=" + sock}
+	dir := filepath.Join(tasks, "t1")
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
+		t.Fatalf("task new: %s", errOut)
+	}
+	pid, stop := testutil.Sleeper(t)
+	proc := fmt.Sprintf("process %d", pid)
+	taskRun := append([]string{"task", "run", "t1"}, set...)
+	taskContinue := append([]string{"task", "run", "--continue", "t1"}, set...)
+	taskNew := append([]string{"task", "new", "t1", "--repos", "app"}, set...)
+
+	pane := tmuxOutput(t, sock, "new-session", "-d", "-s", "other", "-n", "mine", "-P", "-F", "#{pane_id}")
+	tmuxOutput(t, sock, "new-window", "-t", "=other:", "-n", "front")
+	recordCoordinator(t, dir, pid, pane)
+	want := "coordinator already running in tmux session other (" + proc + ")\nattach with: tmux -L " + sock + " attach -t other\n"
+	for _, args := range [][]string{taskRun, taskContinue, taskNew} {
+		if code, out, errOut := run(t, args...); code != ExitOK || !strings.HasSuffix(out, want) || errOut != "" {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, errOut)
+		}
+		if got := tmuxOutput(t, sock, "display-message", "-p", "-t", "=other:", "#{window_name}"); got != "mine" {
+			t.Errorf("%v: window %s is selected", args, got)
+		}
+		tmuxOutput(t, sock, "select-window", "-t", "=other:front")
+	}
+
+	elsewhere := "the coordinator of t1 is already running outside tmux windows mh can see (" + proc + "); mh task stop t1 ends it\n"
+	for _, pane := range []string{"", "%99"} {
+		recordCoordinator(t, dir, pid, pane)
+		for _, args := range [][]string{taskRun, taskContinue} {
+			if code, out, errOut := run(t, args...); code != ExitFailure || out != "" || errOut != "mh: "+elsewhere {
+				t.Errorf("%v, pane %q: exit %d, stdout %q, stderr %q", args, pane, code, out, errOut)
+			}
+		}
+		if code, _, errOut := run(t, taskNew...); code != ExitOK || errOut != "mh: warning: "+elsewhere {
+			t.Errorf("task new, pane %q: exit %d, stderr %q", pane, code, errOut)
+		}
+	}
+	if got := tmuxOutput(t, sock, "list-windows", "-a", "-F", "#{window_name}"); got != "mine\nfront" {
+		t.Errorf("windows = %q", got)
+	}
+	if b, err := os.ReadFile(log); !os.IsNotExist(err) {
+		t.Errorf("claude ran: %s", b)
+	}
+
+	stop()
+	if code, out, errOut := run(t, taskRun...); code != ExitOK || !strings.Contains(out, "coordinator started in tmux session home, window t1") {
+		t.Errorf("task run once it's gone: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	waitCalls(t, log, 1)
+}
+
+// TestTaskRunContinue reopens a conversation in a new window, in the open one
+// and in the foreground.
+func TestTaskRunContinue(t *testing.T) {
+	e, tasks := taskSetup(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubClaude(t)
+	dir := filepath.Join(tasks, "t1")
+	plugin := filepath.Join(e.DataHome, "mh", "claude-code", "plugin")
+	taskRun := []string{"task", "run", "--continue", "t1", "--set", "runner.tmux_socket=" + sock}
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
+		t.Fatalf("task new: %s", errOut)
+	}
+
+	if code, out, errOut := run(t, taskRun...); code != ExitFailure || out != "" || !strings.HasPrefix(errOut, "mh: nothing to continue: ") {
+		t.Errorf("without a conversation: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if err := exec.Command("tmux", "-L", sock, "has-session").Run(); err == nil {
+		t.Error("a window was opened without a conversation")
+	}
+
+	const conversation = `{"type":"user","entrypoint":"cli","message":{"content":"hi"}}` + "\n" + `{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}` + "\n"
+	projects := filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(dir))
+	writeTestFile(t, filepath.Join(projects, "coord.jsonl"), conversation)
+	writeTestFile(t, filepath.Join(projects, "other.jsonl"), conversation)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(projects, "coord.jsonl"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	pid, stop := testutil.Sleeper(t)
+	recordCoordinator(t, dir, pid, "")
+	stop()
+
+	args := "[--plugin-dir] [" + plugin + "] [--model] [opus] [--effort] [high] [--resume] [coord]"
+	want := "ARGS " + args + "\nPWD " + dir + "\nENV coordinator t1\n"
+	for i, where := range []string{"new window", "open window"} {
+		code, out, errOut := run(t, taskRun...)
+		if code != ExitOK || !strings.Contains(out, "coordinator started in tmux session home, window t1") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", where, code, out, errOut)
+		}
+		if got := waitCalls(t, log, i+1); got != strings.Repeat(want, i+1) {
+			t.Errorf("%s: launch log = %q\nwant %d times %q", where, got, i+1, want)
+		}
+		waitCommand(t, sock, "=home:t1.1", "sh")
+	}
+	if got := tmuxOutput(t, sock, "list-windows", "-a", "-F", "#{window_name}"); got != "t1" {
+		t.Errorf("windows = %q", got)
+	}
+
+	var argv, env []string
+	foregroundExec = func(_, _ string, a, e []string) error {
+		argv, env = a, e
+		return nil
+	}
+	t.Cleanup(func() { foregroundExec = nil })
+	code, _, errOut := run(t, "task", "run", "--continue", "t1", "--set", "runner.kind=foreground")
+	if got := "[" + strings.Join(argv[1:], "] [") + "]"; code != ExitOK || got != args || !slices.Contains(env, "MH_ROLE=coordinator") {
+		t.Errorf("foreground: exit %d, args %q, stderr %q", code, got, errOut)
+	}
+}
+
+// TestTaskRunContinueFails checks that a --continue that can't work writes nothing.
+func TestTaskRunContinueFails(t *testing.T) {
+	for harnessName, want := range map[string]string{
+		"claude-code": "mh: nothing to continue: ",
+		"agy":         "mh: mh can't continue agy conversations yet",
+	} {
+		t.Run(harnessName, func(t *testing.T) {
+			e, _ := taskSetup(t)
+			foregroundExec = func(string, string, []string, []string) error {
+				t.Error("the coordinator was launched")
+				return nil
+			}
+			t.Cleanup(func() { foregroundExec = nil })
+			if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run", "--role", "coordinator.harness="+harnessName); code != ExitOK {
+				t.Fatalf("task new: %s", errOut)
+			}
+			files := func() (paths []string) {
+				t.Helper()
+				err := filepath.WalkDir(e.Root, func(p string, _ fs.DirEntry, err error) error {
+					paths = append(paths, p)
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return paths
+			}
+			before := files()
+			code, out, errOut := run(t, "task", "run", "--continue", "t1", "--set", "runner.kind=foreground")
+			if code != ExitFailure || out != "" || !strings.HasPrefix(errOut, want) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want %q", code, out, errOut, want)
+			}
+			if after := files(); !slices.Equal(after, before) {
+				t.Errorf("files changed:\n%q\nwant %q", after, before)
+			}
+		})
 	}
 }
 
@@ -195,6 +486,10 @@ func (h stubHarness) Prepare(_ context.Context, _ *config.Loaded, in harness.Lau
 
 func (stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, error) {
 	return []string{"stub", "--model", l.Config.ResolveModel(l.Config.Roles.Coordinator.Model), "start " + in.Source}, nil
+}
+
+func (stubHarness) ContinueCommand(_ *config.Loaded, _ harness.Launch, sessions, _ []string) ([]string, error) {
+	return append([]string{"stub", "continue"}, sessions...), nil
 }
 
 func registerStub(t *testing.T, h stubHarness) {

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	registry "github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -20,8 +21,11 @@ func TestTaskTranscript(t *testing.T) {
 	writeTestFile(t, filepath.Join(tasks, "old", "app", ".git"), "gitdir: elsewhere\n")
 
 	const (
-		userLine = `{"type":"user","entrypoint":"cli","timestamp":"2026-12-20T18:00:01.000Z","origin":{"kind":"human"},"message":{"content":"fix <b> & c"}}` + "\n"
-		textLine = `{"type":"assistant","timestamp":"2026-12-20T18:00:05.000Z","message":{"content":[{"type":"text","text":"Fixed."}]}}` + "\n"
+		userLine     = `{"type":"user","entrypoint":"cli","timestamp":"2026-12-20T18:00:01.000Z","origin":{"kind":"human"},"message":{"content":"fix <b> & c"}}` + "\n"
+		textLine     = `{"type":"assistant","timestamp":"2026-12-20T18:00:05.000Z","message":{"content":[{"type":"text","text":"Fixed."}]}}` + "\n"
+		clearedLines = `{"type":"user","entrypoint":"cli","isMeta":true,"message":{"content":"<local-command-caveat>made up</local-command-caveat>"}}` + "\n" +
+			`{"type":"user","entrypoint":"cli","message":{"content":"<command-name>/clear</command-name>"}}` + "\n" +
+			`{"type":"system","subtype":"local_command","content":""}` + "\n"
 	)
 	session := func(projects, taskDir, id string, age time.Duration, content string) string {
 		t.Helper()
@@ -105,7 +109,7 @@ func TestTaskTranscript(t *testing.T) {
 		if code, _, errOut := run(t, "task", "transcript", name); code != ExitFailure || !strings.Contains(errOut, "no earlier interactive session in ") {
 			t.Errorf("%s without sessions: exit %d, %q", name, code, errOut)
 		}
-		session(projects, filepath.Join(tasks, name), "s-3", 0, userLine)
+		session(projects, filepath.Join(tasks, name), "s-3", 0, userLine+textLine)
 		if code, out, errOut := run(t, "task", "transcript", name); code != ExitOK || !strings.HasPrefix(out, "session s-3, ") {
 			t.Errorf("%s: exit %d, %q, %q", name, code, out, errOut)
 		}
@@ -116,9 +120,43 @@ func TestTaskTranscript(t *testing.T) {
 		t.Errorf("from the task folder: exit %d, %q", code, out)
 	}
 
+	// The last active coordinator in the registry comes before newer sessions.
+	coordinator := func(id, transcript string, active time.Time) {
+		t.Helper()
+		err := registry.Update(dir, id, func(r *registry.Record, _ bool) (bool, error) {
+			r.Role, r.Transcript, r.ActivitySince = registry.RoleCoordinator, transcript, active
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	picks := func(want string, args ...string) {
+		t.Helper()
+		if code, out, errOut := run(t, append([]string{"task", "transcript"}, args...)...); code != ExitOK || !strings.HasPrefix(out, "session "+want+", ") {
+			t.Errorf("%q: exit %d, %q, %q; want session %s", args, code, out, errOut, want)
+		}
+	}
+	now := time.Now()
+	coordinator("s-live", "", now)
+	coordinator("s-gone", "", now.Add(-time.Minute))
+	session(projects, dir, "s-cleared", time.Minute, clearedLines)
+	coordinator("s-cleared", "", now.Add(-2*time.Minute))
+	picks("s-1")
+	elsewhere := session(projects, filepath.Join(dir, "app"), "s-sub", 3*time.Hour, userLine+textLine)
+	session(projects, dir, "s-coord", 4*time.Hour, userLine+textLine)
+	coordinator("s-coord", "", now.Add(-3*time.Hour))
+	picks("s-coord")
+	coordinator("s-sub", elsewhere, now.Add(-2*time.Hour))
+	picks("s-sub")
+	picks("s-1", "--session", "s-1")
+	if err := os.RemoveAll(filepath.Join(dir, ".mh", "sessions")); err != nil {
+		t.Fatal(err)
+	}
+
 	moved := filepath.Join(e.Root, "claude")
 	t.Setenv("CLAUDE_CONFIG_DIR", moved)
-	path = session(filepath.Join(moved, "projects"), dir, "s-4", 0, `{"type":"user"}`+"\nnot json\n")
+	path = session(filepath.Join(moved, "projects"), dir, "s-4", 0, `{"type":"user"}`+"\n"+`{"type":"assistant"}`+"\nnot json\n")
 	code, out, errOut = run(t, "task", "transcript")
 	if warning := "mh: warning: skipped 1 malformed line(s) in " + path + "\n"; code != ExitOK || out != "session s-4\n"+notice+"\nno entries\n" || errOut != warning {
 		t.Errorf("CLAUDE_CONFIG_DIR: exit %d, %q, %q", code, out, errOut)

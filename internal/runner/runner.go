@@ -15,6 +15,12 @@ type Runner interface {
 	Open(ctx context.Context, s SessionSpec) (Handle, error)
 	// Find looks up the window of the task with full name task, whose folder is taskDir.
 	Find(ctx context.Context, task, taskDir string) (Handle, bool, error)
+	// FindPane looks up the window that holds a pane.
+	FindPane(ctx context.Context, pane string) (Handle, bool, error)
+	// Relaunch types the launch command into the agent pane of an open window,
+	// when that pane is free. The caller has checked that no coordinator is live.
+	// Only then does it call build, and before it changes anything.
+	Relaunch(ctx context.Context, h Handle, taskDir string, build func() (SessionSpec, error)) (Relaunched, error)
 	// Focus selects or attaches to the window, or prints how to attach.
 	Focus(ctx context.Context, h Handle) error
 	Close(ctx context.Context, h Handle) error
@@ -37,6 +43,28 @@ type Handle struct {
 	Session string
 	Window  string // tmux window ID, e.g. "@3"
 }
+
+// Relaunched is what Relaunch did, or why it did nothing.
+type Relaunched struct {
+	Outcome RelaunchOutcome
+	// Command is the program running in the agent pane, for PaneBusy.
+	Command string
+}
+
+type RelaunchOutcome string
+
+const (
+	// PaneReused: the command was typed into the agent pane.
+	PaneReused RelaunchOutcome = "reused"
+	// PaneReplaced: the agent pane was closed, so the command was typed into a new one.
+	PaneReplaced RelaunchOutcome = "replaced"
+	// PaneOwn: mh itself runs in the agent pane, so the caller should exec the command there.
+	PaneOwn RelaunchOutcome = "own pane"
+	// PaneBusy: something other than a shell runs in the agent pane.
+	PaneBusy RelaunchOutcome = "busy"
+	// PaneUnknown: mh doesn't know which of the window's panes is the agent's.
+	PaneUnknown RelaunchOutcome = "unknown"
+)
 
 // Quote renders argv as a POSIX shell command line. Elements made only of safe
 // characters stay bare; everything else is single-quoted. "=" counts as unsafe

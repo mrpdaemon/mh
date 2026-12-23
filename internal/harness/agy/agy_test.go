@@ -160,3 +160,10 @@ func TestPrepareFails(t *testing.T) {
 		t.Errorf("Prepare with a file at .agents: %v", err)
 	}
 }
+
+func TestContinueCommand(t *testing.T) {
+	argv, err := Harness{}.ContinueCommand(&config.Loaded{}, harness.Launch{Task: "t1"}, nil, nil)
+	if argv != nil || err == nil || !strings.Contains(err.Error(), "can't continue agy conversations yet; mh task run t1 ") {
+		t.Errorf("%q, %v", argv, err)
+	}
+}

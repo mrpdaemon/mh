@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -86,6 +89,44 @@ func TestUp(t *testing.T) {
 	tmux("send-keys", "-t", agent, "Enter")
 	if got := waitFile(t, log, "ENV coordinator first\n"); !strings.Contains(got, "[/mh:new-task]\n") {
 		t.Errorf("claude log = %q", got)
+	}
+
+	// task run replaces the command that up left typed, so it runs once.
+	mustMH(t, e.Root, "task", "run", "second")
+	waitFile(t, log, "ENV coordinator second\n")
+	tmux("send-keys", "-t", "=home:second.1", "echo done >> "+log, "Enter")
+	if got := waitFile(t, log, "done\n"); strings.Count(got, "ENV coordinator second\n") != 1 {
+		t.Errorf("claude log = %q", got)
+	}
+
+	// A coordinator that survived the reboot drill, outside tmux, keeps its task's window from opening.
+	testutil.KillTmux(sock)
+	pid, stop := testutil.Sleeper(t)
+	p, err := procx.Get(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = session.Update(filepath.Join(tasks, "first"), "s1", func(r *session.Record, _ bool) (bool, error) {
+		r.Role, r.PID, r.PIDStart = session.RoleCoordinator, pid, p.Start
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := mh(t, e.Root, nil, "up")
+	if want := fmt.Sprintf("\nfirst   home     skipped: its coordinator is running (process %d)\n", pid); !strings.Contains(r.stdout, want) ||
+		!strings.Contains(r.stdout, "created 3, already open 0, skipped 1, failed 1\n") {
+		t.Errorf("up with a live coordinator: %+v", r)
+	}
+	stop()
+	r = mh(t, e.Root, nil, "up")
+	if !strings.Contains(r.stdout, "\nfirst   home     created\n") {
+		t.Errorf("up once the coordinator is gone: %+v", r)
+	}
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(tmux("capture-pane", "-p", "-J", "-t", agent), "/mh:new-task"); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the command wasn't typed once the coordinator was gone")
+		}
 	}
 
 	testutil.KillTmux(sock)

@@ -20,7 +20,7 @@ import (
 func TestSessionStart(t *testing.T) {
 	f := setup(t)
 	f.quiet("session-start", f.payload("SessionStart-startup"))
-	f.wantEvents(f.started("coordinator", "startup"))
+	f.wantEvents(f.started("coordinator", "startup"), claimed)
 	p, err := procx.Get(f.h.pid)
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func TestSessionStart(t *testing.T) {
 	f.quiet("session-start", f.payload("SessionStart-resume"))
 	r := f.record()
 	if !r.Live() || r.EndReason != "" || r.PID != f.h.pid || r.TmuxPane != "%13" || r.Source != "resume" ||
-		r.Role != "" || r.MHLaunched || !r.Started.Equal(t0) || r.RemindedPhase != "design" {
+		r.Role != "coordinator" || r.MHLaunched || !r.Started.Equal(t0) || r.RemindedPhase != "design" {
 		t.Errorf("resumed: %+v", r)
 	}
 	f.wantActivity(session.Idle, f.now)
@@ -87,7 +87,7 @@ func TestSessionStartEndsStale(t *testing.T) {
 	for _, ev := range l.Events {
 		got = append(got, ev.Type+" "+ev.Session)
 	}
-	want := []string{"session.ended " + recordedID, "session.ended dead", "session.started " + next}
+	want := []string{"session.ended " + recordedID, "session.ended dead", "session.started " + next, "session.claimed " + next}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) || l.Events[2].Type != events.SessionStarted {
@@ -110,7 +110,7 @@ func TestSessionStartWithoutHarness(t *testing.T) {
 	f.h.stop()
 	f.quiet("session-start", f.payload("SessionStart-startup"))
 	f.h.pid = 0
-	f.wantEvents(f.started("coordinator", "startup"))
+	f.wantEvents(f.started("coordinator", "startup"), claimed)
 	if r := f.record(); r.PID != 0 || !r.Live() {
 		t.Errorf("%+v", r)
 	}
@@ -133,7 +133,7 @@ func TestSessionEnd(t *testing.T) {
 func TestPromptSubmit(t *testing.T) {
 	f := setup(t)
 	f.quiet("prompt-submit", f.payload("UserPromptSubmit"))
-	f.wantEvents(f.started("coordinator", ""))
+	f.wantEvents(f.started("coordinator", ""), claimed)
 	f.wantActivity(session.Working, t0)
 
 	f.now = t0.Add(time.Minute)
@@ -146,7 +146,7 @@ func TestPromptSubmit(t *testing.T) {
 	f.set(func(r *session.Record) { r.End(session.ReasonGone, t0) })
 	f.h = startHarness(t)
 	f.quiet("prompt-submit", f.payload("UserPromptSubmit"))
-	f.wantEvents(f.started("coordinator", ""))
+	f.wantEvents(f.started("coordinator", ""), claimed)
 	if r := f.record(); !r.Live() || r.EndReason != "" || r.PID != f.h.pid || r.Activity != session.Working {
 		t.Errorf("revived: %+v", r)
 	}
@@ -155,7 +155,7 @@ func TestPromptSubmit(t *testing.T) {
 func TestNotification(t *testing.T) {
 	f := setup(t)
 	f.quiet("notification", f.payload("Notification-permission-prompt"))
-	f.wantEvents(f.started("coordinator", ""), asked)
+	f.wantEvents(f.started("coordinator", ""), claimed, asked)
 	f.wantActivity(session.Permission, t0)
 
 	f.setActivity(session.Idle)
@@ -223,7 +223,7 @@ func TestStop(t *testing.T) {
 	f := setup(t)
 	stop := f.payload("Stop")
 	f.quiet("stop", stop) // no progress.md
-	f.wantEvents(f.started("coordinator", ""), turnEnded)
+	f.wantEvents(f.started("coordinator", ""), claimed, turnEnded)
 	f.wantActivity(session.Idle, t0)
 
 	f.now = t0.Add(time.Minute)
@@ -264,7 +264,7 @@ func TestStopStartsSessionFirst(t *testing.T) {
 			if out := f.run("stop", f.payload("Stop")); (out != "") != tt.blocks {
 				t.Errorf("printed %q", out)
 			}
-			f.wantEvents(append([]string{f.started("coordinator", "")}, tt.want...)...)
+			f.wantEvents(append([]string{f.started("coordinator", ""), claimed}, tt.want...)...)
 		})
 	}
 }
@@ -340,10 +340,10 @@ func TestBlockWithManyErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	var d events.FrontmatterInvalidData
-	if len(l.Events) != 2 {
+	if len(l.Events) != 3 {
 		t.Fatalf("%+v", l.Events)
 	}
-	if err := json.Unmarshal(l.Events[1].Data, &d); err != nil || len(d.Errors) != 10 || !strings.Contains(d.Errors[9], "bad10") {
+	if err := json.Unmarshal(l.Events[2].Data, &d); err != nil || len(d.Errors) != 10 || !strings.Contains(d.Errors[9], "bad10") {
 		t.Errorf("%+v, %v", d, err)
 	}
 }
