@@ -1,0 +1,6 @@
+## agy notes
+
+- **Read-only.** Use read-only tools, and only commands that change nothing.
+- **Sandbox.** Run every `mh` and git command with `BypassSandbox: true`: the sandbox hides mh's config and the repos' main checkouts.
+- **Long output.** When a command's output is cut, read the saved file before relying on it.
+- **Report.** End by sending your report to the coordinator with `send_message`.

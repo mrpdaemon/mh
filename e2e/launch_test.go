@@ -1,9 +1,11 @@
 package e2e
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,7 +35,95 @@ func TestTaskNewLaunch(t *testing.T) {
 		t.Errorf("claude log = %q\nwant %q", got, want)
 	}
 
-	// The shell pane gets the task's variables but not MH_ROLE.
+	checkShellPane(t, e, sock, dir)
+
+	// Archiving closes the recorded window, and only that one.
+	if err := exec.Command("tmux", "-L", sock, "new-window", "-d", "-t", "=home:", "-n", "other").Run(); err != nil {
+		t.Fatal(err)
+	}
+	r = mh(t, e.Root, nil, "task", "archive", "t1")
+	if r.code != 0 || r.stderr != "" {
+		t.Fatalf("archive: %+v", r)
+	}
+	out, err := exec.Command("tmux", "-L", sock, "list-windows", "-a", "-F", "#{window_name}").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "other" {
+		t.Errorf("windows after archive: %q, %v; want only other", out, err)
+	}
+}
+
+// TestTaskNewLaunchAgy opens an agy coordinator from a profile, with a stub agy.
+func TestTaskNewLaunchAgy(t *testing.T) {
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubAgent(t, "agy")
+	t.Setenv("PATH", filepath.Dir(mhBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	codeDir := filepath.Join(e.Root, "code")
+	app := testutil.Clone(t, testutil.Origin(t))
+	writeFile(t, e.ConfigFile, "[paths]\ncode_dir = \""+codeDir+"\"\n[repos.app]\npath = \""+app+"\"\n"+
+		"[runner]\ntmux_socket = \""+sock+"\"\n"+
+		"[harnesses.agy]\nlaunch_args = [\"--mode\", \"auto\"]\n"+
+		"[profiles.agy.roles.coordinator]\nharness = \"agy\"\n"+
+		"[profiles.agy.roles.builder]\nmodel = \"flash\"\n"+
+		"[profiles.agy.roles.reviewer]\nharness = \"claude-code\"\n")
+	dir := filepath.Join(codeDir, "tasks", "t1")
+
+	r := mh(t, e.Root, nil, "task", "new", "t1", "--repos", "app", "--profile", "agy", "--from", "ABC-1 it's; urgent")
+	if r.code != 0 || !strings.Contains(r.stdout, "coordinator started in tmux session home, window t1") || r.stderr != "" {
+		t.Fatalf("task new: %+v", r)
+	}
+	want := "ARGS [--mode] [auto] [-i] [/mh-new-task ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
+	if got := waitFile(t, log, "ENV coordinator t1\n"); got != want {
+		t.Errorf("agy log = %q\nwant %q", got, want)
+	}
+	env, err := os.ReadFile(log + ".env")
+	if err != nil || !strings.Contains(string(env), "MH_TASK_DIR="+dir+"\n") {
+		t.Errorf("agent pane env: %v\n%s", err, env)
+	}
+	checkShellPane(t, e, sock, dir)
+
+	for name, model := range map[string]string{"mh-builder": "flash", "mh-explorer": "inherit"} {
+		b, err := os.ReadFile(filepath.Join(dir, ".agents", "agents", name+".md"))
+		if err != nil || !strings.HasPrefix(string(b), "---\nname: \""+name+"\"\n") ||
+			!strings.Contains(string(b), "\nmodel: \""+model+"\"\n") {
+			t.Errorf("%s = %q, %v", name, b, err)
+		}
+	}
+	// The launch adds only .agents and the runner's record of the window.
+	mustMH(t, e.Root, "task", "new", "t2", "--repos", "app", "--profile", "agy", "--no-run")
+	wantFiles := append(taskFiles(t, filepath.Join(codeDir, "tasks", "t2")),
+		".mh/runner.toml", ".agents/agents/mh-builder.md", ".agents/agents/mh-explorer.md", ".agents/skills/mh-new-task/SKILL.md")
+	slices.Sort(wantFiles)
+	if got := taskFiles(t, dir); !slices.Equal(got, wantFiles) {
+		t.Errorf("task folder has %q\nwant %q", got, wantFiles)
+	}
+	if exists(filepath.Join(e.DataHome, "mh", "claude-code")) {
+		t.Error("the Claude Code plugin was generated")
+	}
+}
+
+// taskFiles lists every file under dir, sorted, by relative path.
+func taskFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		files = append(files, rel)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(files)
+	return files
+}
+
+// checkShellPane checks that window t1's shell pane is in the task folder and
+// gets the task's variables, but not MH_ROLE.
+func checkShellPane(t *testing.T, e *testutil.Environment, sock, dir string) {
+	t.Helper()
 	panes, err := exec.Command("tmux", "-L", sock, "list-panes", "-t", "=home:t1", "-F", "#{pane_index}\t#{pane_id}\t#{pane_current_path}").Output()
 	lines := strings.Split(strings.TrimSpace(string(panes)), "\n")
 	if err != nil || len(lines) != 2 {
@@ -54,18 +144,5 @@ func TestTaskNewLaunch(t *testing.T) {
 	}
 	if shell[2] != dir {
 		t.Errorf("shell pane cwd = %s, want %s", shell[2], dir)
-	}
-
-	// Archiving closes the recorded window, and only that one.
-	if err := exec.Command("tmux", "-L", sock, "new-window", "-d", "-t", "=home:", "-n", "other").Run(); err != nil {
-		t.Fatal(err)
-	}
-	r = mh(t, e.Root, nil, "task", "archive", "t1")
-	if r.code != 0 || r.stderr != "" {
-		t.Fatalf("archive: %+v", r)
-	}
-	out, err := exec.Command("tmux", "-L", sock, "list-windows", "-a", "-F", "#{window_name}").Output()
-	if err != nil || strings.TrimSpace(string(out)) != "other" {
-		t.Errorf("windows after archive: %q, %v; want only other", out, err)
 	}
 }

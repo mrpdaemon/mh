@@ -33,6 +33,8 @@ display_name = "Pat"
 reviewer = "gemini-x"
 [roles.builder]
 model = "claude-sonnet-9"
+[roles.reviewer]
+timeout = "45m"
 [repos.app]
 path = "`+main+`"
 slow_init = true
@@ -67,7 +69,7 @@ base = "origin/main"
 
 	d := NewData(context.Background(), l, Input{Role: RoleBuilder, Version: "v1", Step: 2, Cwd: "/x", Resolution: res})
 	if d.Harness != "claude-code" || d.Models.Builder != "sonnet" || d.Models.Explorer != "opus" ||
-		d.Reviewer != (Reviewer{"agy", "gemini-x", ReviewerCommand}) || d.Identity.DisplayName != "Pat" || d.Step != 2 {
+		d.Reviewer != (Reviewer{"agy", "gemini-x", ReviewerCommand, "45m"}) || d.Identity.DisplayName != "Pat" || d.Step != 2 {
 		t.Errorf("data %+v", d)
 	}
 	if d.Resolution.Status != "found" || d.Resolution.Cwd != "/x" || len(d.Resolution.Matches) != 1 {

@@ -1,0 +1,14 @@
+## agy notes
+
+- **Arguments.** The arguments this session was started with are the text after `/mh-new-task`.
+- **Sandbox.** Run every `mh` and git command with `BypassSandbox: true`: the sandbox hides mh's config and the repos' main checkouts. Leave builds and tests in the sandbox, unless they need the network or a container; those need `BypassSandbox: true` too.
+- **Long output.** When a command's output is cut, read the saved file before relying on it.
+- **Subagents.** Start builders with `invoke_subagent` as `mh-builder` and explorers as `mh-explorer`, always with `Workspace: "inherit"`. Never use `branch` or `share`: they work in a copy, outside the task's worktrees. The subagents' models are set in their definitions, so don't pass another one. Reviews go through `{{.Reviewer.Command}}` only.
+- **Brief openings.**
+  - Start every builder brief with: "First run `mh role builder --task {{with .Task}}{{.FullName}}{{else}}<task>{{end}} --step N` and follow it." For work that isn't a design step (final-review fixes, PR feedback, CI failures), leave out `--step` and name the notes file in the brief, e.g. `notes/final-review-fixes-impl.md`.
+  - Start every explorer brief with: "First run `mh role explorer --task {{with .Task}}{{.FullName}}{{else}}<task>{{end}}` and follow it."
+- **Parallel starts.** Start independent subagents in the same turn, with one `invoke_subagent` call each.
+- **Hand-backs.** A subagent reports with `send_message`, which wakes you. Don't poll.
+- **Reviews.** Start `{{.Reviewer.Command}}` with `run_command`, `BypassSandbox: true`, `WaitMsBeforeAsync: 500` and a `NotificationTimeoutSeconds` longer than the review limit of `{{.Reviewer.Timeout}}`. Then do other work or end your turn; you're woken when it exits. Write the command exactly as shown above, with paths relative to the task folder and nothing chained to it, so that the user's permission rule matches it.
+- **Fixes.** Continue a step's builder with `send_message`, passing the findings file's path. A new step, or later work on a finished one, gets a new subagent.
+- **Context resets.** You can't clear your own context. At a wave boundary, suggest the user runs `/clear` and then `/mh-new-task`, which resumes from `progress.md`. `/compact` keeps only a summary of these instructions, so the user runs `/mh-new-task` after it too.

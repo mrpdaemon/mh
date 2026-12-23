@@ -11,13 +11,17 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness"
+	"github.com/mrpdaemon/mh/internal/harness/agy"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
 	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
 // harnesses holds the implementations by name; config lists the same names.
-var harnesses = map[string]harness.Interactive{config.HarnessClaudeCode: claudecode.Harness{}}
+var harnesses = map[string]harness.Interactive{
+	config.HarnessClaudeCode: claudecode.Harness{},
+	config.HarnessAgy:        agy.Harness{},
+}
 
 // Register adds an implementation and returns a function that removes it. For tests.
 func Register(h harness.Interactive) (remove func()) {

@@ -111,7 +111,7 @@ func TestWithTaskErrors(t *testing.T) {
 		roles overrides
 		want  string
 	}{
-		{overrides{"coordinator": {"harness": "agy"}}, `roles.coordinator.harness (from task t1): "agy" can't run the coordinator`},
+		{overrides{"coordinator": {"harness": "fake"}}, `roles.coordinator.harness (from task t1): "fake" can't run the coordinator`},
 		{overrides{"builder": {"model": "gpt-9"}}, `roles.builder.model (from task t1): "gpt-9" isn't a Claude model`},
 		{overrides{"reviewer": {"harness": "nope"}}, `roles.reviewer.harness (from task t1): no harness named "nope"`},
 	} {
@@ -378,6 +378,29 @@ harness = "fake"
 	}
 }
 
+func TestAgyProfiles(t *testing.T) {
+	setup(t, map[string]string{"config.toml": `
+[profiles.agy.roles.coordinator]
+harness = "agy"
+[profiles.agy.roles.reviewer]
+harness = "claude-code"
+[profiles.models.roles.coordinator]
+harness = "agy"
+model = "gemini-pro"
+[profiles.models.roles.builder]
+model = "flash"
+`})
+	l := mustLoad(t)
+	for name, want := range map[string]config.SubagentModels{"agy": {}, "models": {Builder: "flash"}} {
+		got := withTask(t, l, l.Config.Profiles[name].Roles)
+		if got.Models != want || got.Config.Roles.Coordinator.Effort != "high" {
+			t.Errorf("%s: models %+v, coordinator %+v", name, got.Models, got.Config.Roles.Coordinator)
+		}
+	}
+	loadErr(t, `profiles.agy.roles.explorer.model (from --set): "opus" isn't a model agy subagents take`,
+		"profiles.agy.roles.explorer.model=opus")
+}
+
 func TestProfileSurvivesUnrelatedSet(t *testing.T) {
 	registerOther(t)
 	setup(t, map[string]string{"config.toml": "[profiles.p.roles.coordinator]\nharness = \"claude-code\"\n"})
@@ -442,7 +465,7 @@ model = "gem"
 [profiles.b.roles.builder]
 harness = "agy"
 [profiles."c.d".roles.coordinator]
-harness = "agy"
+harness = "fake"
 [profiles.e.roles.planner]
 `,
 		"config.d/10-b.toml": `
@@ -457,7 +480,7 @@ model = "opus"
 		"profiles.a.roles.builder.model (from " + e.ConfigFile + `): "gemini-pro" (alias models.gem, from ` + e.ConfigFile + ") isn't a Claude model",
 		"profiles.a.roles.reviewer.harness (from " + more + `): no harness named "nope"`,
 		"profiles.b.roles.builder.harness (from " + e.ConfigFile + "): can't be overridden",
-		`profiles."c.d".roles.coordinator.harness (from ` + e.ConfigFile + `): "agy" can't run the coordinator`,
+		`profiles."c.d".roles.coordinator.harness (from ` + e.ConfigFile + `): "fake" can't run the coordinator`,
 		"profiles.e.roles.planner (from " + e.ConfigFile + "): unknown role",
 		"profiles.f.roles.planner (from " + more + "): unknown role",
 	} {

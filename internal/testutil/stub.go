@@ -7,9 +7,11 @@ import (
 )
 
 // stubAgent logs each call's arguments (each in brackets), working directory and MH_ROLE/MH_TASK
-// to $STUB_LOG, and answers the `claude plugin` queries mh makes. For `claude -p` it saves stdin
-// to $STUB_LOG.stdin, prints the file $STUB_RESULT and exits with $STUB_EXIT.
+// to $STUB_LOG and its environment to $STUB_LOG.env, and answers the `claude plugin` queries mh
+// makes. For `claude -p` it saves stdin to $STUB_LOG.stdin, prints the file $STUB_RESULT and exits
+// with $STUB_EXIT.
 const stubAgent = `#!/bin/sh
+env > "$STUB_LOG.env"
 { printf 'ARGS'; printf ' [%s]' "$@"; printf '\nPWD %s\nENV %s %s\n' "$PWD" "$MH_ROLE" "$MH_TASK"; } >> "$STUB_LOG"
 case "$*" in
 "plugin marketplace list --json") echo "${STUB_MARKETPLACES:-[]}" ;;
@@ -21,7 +23,7 @@ exit 0
 `
 
 // StubAgent puts a fake agent CLI called name first on PATH, and returns the
-// log file it writes to. A test can have only one: they'd share $STUB_LOG.
+// log file it writes to. Stubs in one test all write to the last one's log.
 func StubAgent(t testing.TB, name string) string {
 	t.Helper()
 	dir := t.TempDir()

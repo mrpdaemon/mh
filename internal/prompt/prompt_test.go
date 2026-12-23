@@ -17,6 +17,15 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden files in testdata/")
 
+// agySampleData is a task whose coordinator runs in agy, reviewed by Claude Code.
+func agySampleData(role string) *Data {
+	d := sampleData(role, true, "none")
+	d.Harness = "agy"
+	d.Models = Models{}
+	d.Reviewer.Harness, d.Reviewer.Model = "claude-code", "opus"
+	return d
+}
+
 func sampleData(role string, withTask bool, trackerKind string) *Data {
 	d := &Data{
 		Role:     role,
@@ -24,7 +33,7 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 		Identity: Identity{"Pat", "pat", "[agent driven review on behalf of Pat - human review to follow]"},
 		Paths:    Paths{"/code", "/code/tasks"},
 		Models:   Models{"opus", "opus"},
-		Reviewer: Reviewer{"agy", "gemini-x", ReviewerCommand},
+		Reviewer: Reviewer{"agy", "gemini-x", ReviewerCommand, "30m"},
 		Tracker:  Tracker{Kind: trackerKind, IDPattern: "[A-Z][A-Z0-9]+-[0-9]+"},
 		Repos: []Repo{
 			{Name: "api", Label: "API", Path: "/code/api", Kind: "github", DefaultBranch: "main", Delivery: "pr", Scoping: true},
@@ -100,16 +109,23 @@ func variants() []variant {
 }
 
 func TestGolden(t *testing.T) {
+	golden := map[string]*Data{}
 	for _, v := range variants() {
-		t.Run(v.name(), func(t *testing.T) {
-			out := render(t, sampleData(v.role, v.withTask, v.tracker))
+		golden[v.name()] = sampleData(v.role, v.withTask, v.tracker)
+	}
+	for _, role := range []string{RoleCoordinator, RoleBuilder, RoleExplorer} {
+		golden[role+"-task-none-agy"] = agySampleData(role)
+	}
+	for name, d := range golden {
+		t.Run(name, func(t *testing.T) {
+			out := render(t, d)
 			if strings.Contains(out, "<no value>") {
 				t.Error("rendered <no value>")
 			}
 			if strings.Contains(out, "\n\n\n") {
 				t.Error("rendered blank-line runs")
 			}
-			path := filepath.Join("testdata", v.name()+".golden")
+			path := filepath.Join("testdata", name+".golden")
 			if *update {
 				if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
 					t.Fatal(err)
@@ -192,6 +208,24 @@ func TestVariants(t *testing.T) {
 	}
 }
 
+func TestSubagentModelsFact(t *testing.T) {
+	for _, tc := range []struct {
+		models Models
+		want   string
+	}{
+		{Models{"b", "e"}, "`b` for builders, `e` for explorers."},
+		{Models{"", "e"}, "the harness's default for builders, `e` for explorers."},
+		{Models{"b", ""}, "`b` for builders, the harness's default for explorers."},
+		{Models{}, "the harness's default for builders, the harness's default for explorers."},
+	} {
+		d := sampleData(RoleCoordinator, true, "none")
+		d.Models = tc.models
+		if out := render(t, d); !strings.Contains(out, "\n- **Subagent models:** "+tc.want+"\n") {
+			t.Errorf("%+v: the facts lack %q", tc.models, tc.want)
+		}
+	}
+}
+
 func TestTrackerTextDependsOnKind(t *testing.T) {
 	none := render(t, sampleData(RoleCoordinator, true, "none"))
 	linear := render(t, sampleData(RoleCoordinator, true, "linear"))
@@ -207,6 +241,7 @@ func TestTrackerTextDependsOnKind(t *testing.T) {
 func TestFileSet(t *testing.T) {
 	want := []string{
 		"facts/builder.md.tmpl", "facts/coordinator.md.tmpl", "facts/explorer.md.tmpl", "facts/reviewer.md.tmpl",
+		"harness/agy/builder.md", "harness/agy/coordinator.md", "harness/agy/explorer.md",
 		"harness/claude-code/builder.md", "harness/claude-code/coordinator.md", "harness/claude-code/explorer.md",
 		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-review-loop.md",
 		"playbooks/coordinated/30-parallelism.md", "playbooks/coordinated/40-deliver.md",
@@ -228,10 +263,13 @@ func TestFileSet(t *testing.T) {
 }
 
 // Design §11.4: only harness sections may name harness tools.
-var toolNames = regexp.MustCompile(`\b(Agent tool|SendMessage|Bash|AskUserQuestion|TodoWrite|WebFetch|Grep|Glob|Claude Code|run_in_background)\b|(^|[^\w/])/(clear|compact|new-task)\b`)
+var toolNames = regexp.MustCompile(`\b(Agent tool|SendMessage|Bash|AskUserQuestion|TodoWrite|WebFetch|Grep|Glob|Claude Code|run_in_background|` +
+	`agy|BypassSandbox|invoke_subagent|send_message|run_command|read_file|write_file|edit_file|manage_task|` +
+	`WaitMsBeforeAsync|NotificationTimeoutSeconds|mh-(builder|explorer))\b|(^|[^\w/])/(clear|compact|(mh[:-])?new-task)\b`)
 
 func TestNoToolNamesOutsideHarness(t *testing.T) {
-	for _, bad := range []string{"use the Agent tool", "suggest `/clear`", "run /new-task", "call SendMessage."} {
+	for _, bad := range []string{"use the Agent tool", "suggest `/clear`", "run /new-task", "call SendMessage.",
+		"run `/mh-new-task`", "run `/mh:new-task`", "set `BypassSandbox: true`", "with `invoke_subagent`"} {
 		if !toolNames.MatchString(bad) {
 			t.Fatalf("toolNames misses %q", bad)
 		}

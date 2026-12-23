@@ -17,15 +17,15 @@ type Request struct {
 	Step          int
 	TaskDir       string // a known task folder, e.g. from mh agent run's --out
 	Task          string // --task: a name or issue ID that must match one managed task
-	EnvTask       string // $MH_TASK: like Task, but a mismatch only warns
+	EnvTask       string // $MH_TASK: like Task, but only matching no task is an error
 	Cwd           string
 }
 
 // Build finds the task and returns the template data, with the task's roles
-// applied, plus warnings for the user. Problems with TaskDir or Task, and a
-// task.toml that's broken or doesn't fit the config, are errors; other problems
-// with EnvTask or the working directory are warnings, and the prompt renders
-// without a task.
+// applied, plus warnings for the user. Problems with TaskDir or Task, an EnvTask
+// that matches no task, and a task.toml that's broken or doesn't fit the config
+// are errors; other problems with EnvTask or the working directory are warnings,
+// and the prompt renders without a task.
 func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, error) {
 	c := l.Config
 	in := Input{Role: r.Role, Version: r.Version, Step: r.Step}
@@ -61,6 +61,11 @@ func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, e
 	case res.Status != task.Found:
 		if what != "" {
 			problem = fmt.Sprintf("%s matches no task", what)
+			if !strict {
+				// mh sets MH_TASK itself, so a miss suggests that mh can't see its config.
+				strict = true
+				problem += "; if a sandbox hides mh's config, run mh outside the sandbox"
+			}
 		}
 	case res.Matches[0].Entry.Err != nil:
 		// A broken task.toml is never worth a prompt without the task.

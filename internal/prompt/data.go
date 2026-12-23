@@ -51,7 +51,7 @@ type Paths struct{ CodeDir, TasksDir string }
 // Models are the subagent models as the coordinator's harness names them.
 type Models struct{ Builder, Explorer string }
 
-type Reviewer struct{ Harness, Model, Command string }
+type Reviewer struct{ Harness, Model, Command, Timeout string }
 
 type Tracker struct{ Kind, DefaultTeam, IDPattern, URLTemplate string }
 
@@ -101,6 +101,7 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 			Harness: c.Roles.Reviewer.Harness,
 			Model:   c.ResolveModel(c.Roles.Reviewer.Model),
 			Command: ReviewerCommand,
+			Timeout: c.Roles.Reviewer.Timeout,
 		},
 		Tracker:    Tracker{c.Tracker.Kind, c.Tracker.DefaultTeam, c.Tracker.IDPattern, c.Tracker.URLTemplate},
 		Resolution: Resolution{Status: task.None, Cwd: in.Cwd},

@@ -20,7 +20,7 @@ From mh {{.Version}} and the user's mh config. The sections above refer to these
 {{- else}} none registered.
 {{- end}}
 - **Reviews:** `{{.Reviewer.Command}}` runs the `{{.Reviewer.Harness}}` harness{{with .Reviewer.Model}} with model `{{.}}`{{end}}.
-- **Subagent models:** `{{.Models.Builder}}` for builders, `{{.Models.Explorer}}` for explorers.
+- **Subagent models:** {{with .Models.Builder}}`{{.}}`{{else}}the harness's default{{end}} for builders, {{with .Models.Explorer}}`{{.}}`{{else}}the harness's default{{end}} for explorers.
 - **Tracker:** {{if eq .Tracker.Kind "none"}}none.{{else}}`{{.Tracker.Kind}}`{{with .Tracker.DefaultTeam}}, default team `{{.}}`{{end}}; issue IDs match `{{.Tracker.IDPattern}}`{{with .Tracker.URLTemplate}}; issue URLs look like `{{.}}`{{end}}.{{end}}
 {{- with .Identity}}{{if or .DisplayName .GithubOwner .ReviewMarker}}
 - **User:**{{with .DisplayName}} {{.}}.{{end}}{{with .GithubOwner}} GitHub owner `{{.}}`.{{end}}{{with .ReviewMarker}} Review marker, which starts any review comment you post on the user's behalf: `{{.}}`.{{end}}

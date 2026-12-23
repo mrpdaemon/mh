@@ -148,5 +148,6 @@ const (
 // Built-in harness and role names.
 const (
 	HarnessClaudeCode = "claude-code"
+	HarnessAgy        = "agy"
 	KindHeadless      = "headless"
 )

@@ -25,7 +25,7 @@ type fixture struct {
 	e     *testutil.Environment
 	sock  string
 	tasks string
-	log   string // the stub claude's
+	log   string // the stub agents'
 	r     *tmux.Runner
 }
 
@@ -268,6 +268,48 @@ func TestRunDone(t *testing.T) {
 	}
 	if got := f.read(f.log); strings.Contains(got, "coordinator finished\n") {
 		t.Errorf("claude ran for the done task: %s", got)
+	}
+}
+
+// TestRunAgy covers what differs from claude-code: agy's files go into the task folder.
+func TestRunAgy(t *testing.T) {
+	f := newFixture(t)
+	f.log = testutil.StubAgent(t, "agy")
+	f.managed("finished", "01", config.HarnessAgy)
+	f.write("tasks/finished/progress.md", doneFrontMatter)
+	f.managed("t1", "02", config.HarnessAgy)
+	l := f.load(`[harnesses.agy]
+launch_args = ["--settings", '''{"allow": "it's \s+ $HOME"}''']
+`)
+	dir := filepath.Join(f.tasks, "t1")
+	noFiles := func(when, name string) {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(f.tasks, name, ".agents")); !os.IsNotExist(err) {
+			t.Errorf("%s: %s has .agents: %v", when, name, err)
+		}
+	}
+
+	f.up(l, Options{DryRun: true})
+	noFiles("dry run", "t1")
+	noFiles("dry run", "finished")
+
+	_, got := f.up(l, Options{})
+	f.equal("windows", got, []string{"finished home created: " + readyToArchive, "t1 home created"})
+	noFiles("up", "finished")
+	if _, err := os.Stat(filepath.Join(dir, ".agents", "skills", "mh-new-task", "SKILL.md")); err != nil {
+		t.Error(err)
+	}
+
+	agent := "=home:t1.1"
+	f.wait("the typed command", func() bool {
+		return strings.Contains(f.tmux("capture-pane", "-p", "-J", "-t", agent), "-i /mh-new-task")
+	})
+	// agy gets the added argument only if the command hasn't run yet.
+	f.tmux("send-keys", "-t", agent, " added", "Enter")
+	f.wait("agy to run on Enter", func() bool { return strings.HasSuffix(f.read(f.log), "ENV coordinator t1\n") })
+	want := `ARGS [--settings] [{"allow": "it's \s+ $HOME"}] [-i] [/mh-new-task] [added]` + "\nPWD " + dir + "\nENV coordinator t1\n"
+	if got := f.read(f.log); got != want {
+		t.Errorf("agy log = %q\nwant %q", got, want)
 	}
 }
 

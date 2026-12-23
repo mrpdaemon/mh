@@ -56,8 +56,17 @@ func TestRole(t *testing.T) {
 
 	t.Setenv("MH_TASK", "nope")
 	code, out, errOut = run(t, "role", "coordinator")
-	if code != ExitOK || !strings.Contains(errOut, `MH_TASK "nope" matches no task`) || !strings.Contains(out, "mh found no task") {
-		t.Errorf("unknown MH_TASK: exit %d, stderr %q", code, errOut)
+	if code != ExitFailure || !strings.Contains(errOut, `MH_TASK "nope" matches no task; if a sandbox hides mh's config`) || out != "" {
+		t.Errorf("unknown MH_TASK: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	code, out, _ = run(t, "role", "coordinator", "--task", "one")
+	if code != ExitOK || !strings.Contains(out, "This session belongs to task `one`") {
+		t.Errorf("--task with an unknown MH_TASK: exit %d\n%s", code, out)
+	}
+	t.Setenv("MH_TASK", "ABC-1")
+	code, out, errOut = run(t, "role", "coordinator")
+	if code != ExitOK || !strings.Contains(errOut, `warning: MH_TASK "ABC-1" matches several tasks: one, two`) || !strings.Contains(out, "Candidates: `one`, `two`") {
+		t.Errorf("ambiguous MH_TASK: exit %d, stderr %q", code, errOut)
 	}
 	code, _, errOut = run(t, "role", "reviewer", "--task", "nope")
 	if code != ExitFailure || !strings.Contains(errOut, `--task "nope" matches no task`) {

@@ -65,7 +65,7 @@ A harness may be both. Item L gives `claude-code` a headless table, so each tool
 - `roles.coordinator.harness` must be interactive, and `roles.reviewer.harness` must be headless.
 - **The coordinator's harness checks the subagent models.** Each interactive harness has a rule that turns a resolved builder or explorer model into the name its subagents take, or rejects it:
   - `claude-code`: a family name, or a `claude-<family>-…` ID reduced to its family (M0 §5.2, unchanged);
-  - `agy`: any value, passed through as written; an empty one leaves `model` out of the agent file. Item N implements this, and may tighten it after probe A3.
+  - `agy`: `inherit`, `flash_lite`, `flash` or `pro`, passed through as written, or empty, which the agent file spells as `inherit` (§7.5). Anything else is rejected.
 
   `Loaded.Models` comes from that rule. `.Models` in the prompts (M0 §11.3) already means "as the coordinator's harness names it".
 - **An empty coordinator model means the harness's own default,** for every harness: validation accepts it, and the launch leaves out `--model`. Builder and explorer models stay up to the rule above, so `claude-code` still rejects an empty one.
@@ -260,10 +260,15 @@ model   = "opus"
 ## 7. The agy coordinator (item N)
 
 ### 7.1 Launch
-`agy [--model <coordinator model>] [--effort <effort>] [launch_args…] -i '<initial prompt>'`
+`agy [--model <coordinator model> [--effort <effort>]] [launch_args…] -i '<initial prompt>'`
+- **`--effort` goes only with `--model`.** On its own, agy ignores it and only logs an error (A1). So with an empty model, the config's effort has no effect.
 - `-i` starts an interactive session with an initial prompt. agy sends it only once the workspace is trusted (A1).
 - The initial prompt is `/mh-new-task [source]` (§7.3).
-- `harnesses.agy.launch_args` holds the permission mode. The README recommends whatever probe A7 shows lets `mh`, git and the repo's checks run.
+- `harnesses.agy.launch_args` holds the permission mode and rules; mh adds none itself. The README recommends `--mode auto` and a `--settings` value with two `allow` rules, which last for the session and reach its subagents (A7):
+  - **the review command,** `command(regex:mh\s+agent\s+run\s+reviewer\s+--brief\s+notes/[A-Za-z0-9._-]+\s+--out\s+notes/[A-Za-z0-9._-]+(\s+--resume)?)`;
+  - **`mh role`,** `command(regex:mh\s+role\s+(coordinator|builder|explorer)(\s+--task\s+[A-Za-z0-9._-]+)?(\s+--step\s+[0-9]+)?)`.
+
+  The patterns have no plain spaces, so agy matches them against the whole command. With spaces it matches word by word, as a prefix, which lets `--set` through. A command the rules don't match isn't blocked: in Auto mode agy's own review checks it, and may approve it without asking.
 - The runner and panes are as for Claude Code:
   - `MH_TASK` and `MH_TASK_DIR` in both panes;
   - `MH_ROLE=coordinator` in the agent pane.
@@ -276,38 +281,41 @@ agy has no `--plugin-dir`. A global plugin would carry one set of models for eve
   agents/mh-explorer.md         explorer subagent
   skills/mh-new-task/SKILL.md   loads the coordinator prompt
 ```
-- **The agents** carry a `name`, a `description`, and a `model` from `.Models`.
-  - **Their body is M0's stand-in:** the brief starts with an `mh role builder` (or `explorer`) command; run it first and follow its output.
-  - **The explorer is read-only by its prompt,** as with Claude Code. Probe A3 may show that a `tools` list can remove file editing while keeping the shell. If so, the explorer gets one, and the harness notes stop naming a notes file in explorer briefs.
-- **The skill** tells the agent to run `mh role coordinator` and follow its output as its instructions, and that whatever follows the command is the session's arguments.
+- **The agents** carry a `name`, a `description`, a `model` from `.Models` (§7.5) and a `tools` list.
+  - **Their body is M0's stand-in:** the brief starts with an `mh role builder` (or `explorer`) command; run it first, outside agy's sandbox (`BypassSandbox: true`), read the saved file if the output was cut, and follow it.
+  - **The `tools` list is required.** Without one, a custom agent has no shell and no file editing (A3). The builder gets `read_file`, `write_file`, `edit_file`, `run_command`, `manage_task` and `send_message`; the explorer gets `read_file`, `run_command` and `send_message`.
+  - **The explorer is still read-only by its prompt,** as with Claude Code, because its shell can write files. Its harness notes don't mention a notes file, since it has no tool for writing one.
+  - `commandExecutionPolicy` is left out: no value made a difference in Auto mode (A4).
+- **The skill** tells the agent to run `mh role coordinator` outside the sandbox, read the saved output to its end if it was cut, stop if the command fails, and follow the output as its instructions. Whatever follows `/mh-new-task` is the session's arguments.
 - **`Prepare` regenerates the files** when their content differs, atomically, as it does for the Claude Code plugin (M0 §18, step 9). They depend on the task's config, so every launch checks them.
 - **Never written:** `AGENTS.md`, `GEMINI.md`, `.agents/rules/`, or anything else agy reads as ambient instructions. Assembled prompts stay mh's only channel for context (spec §6.6); the agent and skill files only point at `mh role`.
 - **Only agy tasks get them.** They're written only for tasks whose coordinator runs in agy, and they move with the folder when it's archived.
 
 ### 7.3 Loading the coordinator prompt
-- **One tool call.** agy skills don't appear to splice a command's output into their text the way Claude Code's `!` block does. So the coordinator loads its prompt with one tool call, M0 §12.2's fallback.
-- **Fallback.** If skills can't take arguments, or don't load from the task folder (A2), the launch prompt becomes plain text: "Run `mh role coordinator` and follow its output. Arguments: <source>".
-- **After a context reset,** the user runs `/mh-new-task` again (A8).
+- **With tool calls.** agy skills don't appear to splice a command's output into their text the way Claude Code's `!` block does. So the coordinator runs `mh role coordinator` itself, M0 §12.2's fallback. agy cuts the output and saves it to a file, so it takes a second call to read the rest (A2).
+- **Skills load from the task folder and take arguments** (A2), so the plain-text launch prompt planned as a fallback isn't needed.
+- **After a context reset,** by `/clear` or `/compact`, the user runs `/mh-new-task` again (A8).
 
 ### 7.4 Harness notes (`prompts/harness/agy/`)
 `coordinator.md`, `builder.md` and `explorer.md` mirror the Claude Code notes. They're the only place agy's tool names appear (M0 §11.4).
 - **Arguments:** what follows `/mh-new-task`.
+- **Sandbox:** every `mh` and git command runs with `BypassSandbox: true`. Builds and tests stay in the sandbox unless they need the network or a container.
+- **Long output:** read the saved file when a command's output is cut.
 - **Subagents:**
   - start builders as `mh-builder` and explorers as `mh-explorer`, never as another agent or with another model;
   - their models are set in those definitions;
   - reviews go only through `mh agent run`.
 - **Workspace:** subagents work in the task's worktrees, never in a copy of a repository (A4).
 - **Brief openings, parallel starts, and continuing a builder** with its findings file, as in the Claude Code notes.
-- **Reviews:** run `mh agent run` as a background command, keep working, and act on it once its completion wakes you (A6).
+- **Reviews:** run `mh agent run` as a background command, with a notification timeout above `roles.reviewer.timeout`, and act on it once its completion wakes you (A6). The command is written exactly as the playbook shows it, so that the user's rule matches (§7.1).
 - **Context resets:** what the user runs at a wave boundary (A8).
 
 The user reviews the notes before item N lands, as in M0's step 4 and M1 §12.6.
 
 ### 7.5 Models
 - The coordinator's `--model` gets the resolved model as written, in agy's naming.
-- **Builder and explorer models** go into the agent files as written.
-  - Probe A3 finds which values agy accepts: tiers such as `pro` and `flash`, `inherit`, or model IDs.
-  - Validation may then reject values that can't work.
+- **Builder and explorer models** go into the agent files as written: `inherit`, `flash_lite`, `flash` or `pro`. mh rejects anything else, because agy drops an agent whose file names another model, `gemini-…` IDs included, without saying so (A3).
+- **An empty model is written as `inherit`.** Both mean the coordinator's model. But when the file has no model, agy lets the coordinator pick one per call; with one, it doesn't.
 - The Claude Code rule "never give the subagent tool a non-Claude model" stays in the Claude Code notes only.
 
 ### 7.6 Archive
@@ -509,7 +517,7 @@ Filled in during implementation, one entry per change, naming the item and the s
   - **A9:** agy added the task folder to its trusted workspaces and kept its conversations and logs in its own folder. The reviews left Claude Code transcripts, as usual. Open: what a launch through mh leaves.
   - **Not covered at all:** `.agents/` agents and skills (A2, A3); parallel subagents and continuing a finished one (A5); context resets (A8). Nor were review fixes, explorers, landing, larger tasks or other models.
   - **Model names:** `agy -p` accepted `--model gemini-4-neon-high`, with and without `--effort high`, and `--model gemini-4-neon --effort high`. All three ran `gemini-4-neon-high`, so this doesn't show whether `--effort` does anything. The trial passed no model flags, and agy chose Gemini Neon High: every recorded coordinator and builder call ran on `gemini-4-neon-high`, and none on `gemini-4-neon-low`. But 36 of agy's 72 model requests, some of them its own command checks, don't record their model, so what runs on `gemini-4-neon-low` is still unknown.
-- **Item L, open suggestions for any harness:** the trial raised two points that aren't specific to agy. Neither is decided.
+- **Item L, open suggestions for any harness:** the trial raised two points that aren't specific to agy. Item N decided the second (D3 below); the first is open.
   - **A bare approval of a design with an open question.** agy asked its question and asked for approval in one message. The user answered only "Approved, go ahead.", and agy took its own recommendation as the answer. The prompts say not to guess the user's decisions, but not what such an approval means. The approval section could say either that it accepts the recommendation or that the question stays open.
   - **`mh role` when `$MH_TASK` matches no task.** `mh role coordinator` exits 0 and prints the no-task prompt, while `mh role builder --task` with an unknown task fails. Failing in the first case too would expose a hidden config, whatever the prompt says.
 - **Item M (decided by the user, 2026-12-21):** a model never carries over to another harness. When role overrides change a role's harness without giving a model, the models chosen for the old harness are replaced by the new harness's default, which is part of its capability entry. Before, switching only the harness would have run `agy --model opus` (§3.2, §6.2).
@@ -517,3 +525,37 @@ Filled in during implementation, one entry per change, naming the item and the s
 - **Item M:** profiles, including ones that `MH_SET` or `--set` add or change, are validated over the config files only, without the other `MH_SET` and `--set` keys. They aren't validated at all while the config files' own roles are invalid, since that would repeat the same errors for each profile (§6.3).
 - **Item M:** the harness that `task new` records counts as a role override even when it came from `MH_SET` or `--set`. So `task new --set roles.coordinator.harness=X` launches with X's default models from the start, as a later `task run` does, and not with the models the config or a profile chose for another harness. The reviewer's harness from `MH_SET` or `--set` likewise drops a reviewer model that only the profile gives, unless the profile gives the reviewer's harness too. That harness isn't recorded then either. A model from `--role` is always kept, and recorded with that harness (§6.1, §6.2).
 - **Item M (decided by the user, 2026-12-21):** when a new task's overrides set `reviewer.model`, `task new` also records `reviewer.harness`, even if nothing set it. Before, a later change to the config's reviewer harness would have run the recorded model in the new harness (§6.1).
+- **Item N (decided by the user, 2026-12-21),** with the design:
+  - **D1:** agy runs every `mh` and git command outside its sandbox, from the first call. The alternative was sandbox rules that open mh's config and the main checkouts. But git writes to each main checkout's `.git`, so any sandboxed command could then plant a git hook that later runs outside the sandbox (§7.4).
+  - **D2:** the README recommends session rules in `launch_args`, with a regex for the review command, rather than a saved `command(mh)` rule. A `command(mh agent run)` rule would be too broad: it matches by prefix, and `--set` works on every mh command, so it would let a review start any program (§7.1).
+  - **D3:** `mh role` exits 1 when `$MH_TASK` matches no task, for every harness, with a hint that a sandbox may hide mh's config. Before, it warned and printed a prompt for no task, which an agent would follow. This changes M0 §18's step 6 decision. With `$MH_TASK` unset, nothing changes.
+  - **D4:** mh rejects builder and explorer models that agy can't run. This narrows §3.2, which let any value through (§7.5).
+- **Item N (decided by the user, 2026-12-22),** after the probes:
+  - **Agent files get a `tools` list,** and no `commandExecutionPolicy` (§7.2).
+  - **The accepted subagent models** are `inherit`, `flash_lite`, `flash`, `pro` and empty. The first version also took `gemini-…` names (§3.2, §7.5).
+  - **An empty model is written as `inherit`.** This changes item M's decision that it leaves `model` out of the agent file (§7.5).
+  - **`--effort` is passed only with a model** (§7.1).
+  - **The recommended rules** are whole-line regexes, written with `\s+` instead of spaces. The README says that they block nothing. An `ask` rule could force a prompt for `--set`, but it only works for an exact position in the command, so the README doesn't recommend one (§7.1).
+  - **The notes** say that the user runs `/mh-new-task` after `/compact` too, and that containers need `BypassSandbox: true` (§7.4).
+- **Item N:** the template data gets `.Reviewer.Timeout`, from `roles.reviewer.timeout`, for the harness notes. This adds to M0 §11.3's `.Reviewer`. The coordinator's facts say "the harness's default" for an empty subagent model.
+- **Item N:** probes A1–A9 ran on 2026-12-21 and 22 with agy 1.6.2, in four interactive sessions, all in Auto mode, and one real Claude Code review through `mh agent run` (§13). The `.agents/` files were written by hand. Everything below was observed unless it's marked otherwise.
+  - **A1, launch:** every new task folder gets the trust prompt, even below a folder that's already trusted, and the `-i` prompt runs once it's answered. The `MH_*` variables reach the shells of the coordinator and its subagents. `--effort high` without `--model` only logs an error; `--model gemini-4-neon --effort low` ran on `gemini-4-neon-low`.
+  - **A2, `.agents/`:** agents and the skill load from a task folder that isn't a git repo, and an agent file edited during a session is picked up. The agent sees the typed `/mh-new-task` line with its arguments. Following the skill, it ran `mh role coordinator` outside the sandbox first, and then read the cut output's file to the end.
+  - **A3, agent files:** `inherit` or no `model` gives the coordinator's model, and `flash_lite`, `flash` and `pro` work. A file with a `gemini-…` name or `opus` was dropped without an error. The call's own model argument works only when the file has no `model`. Without a `tools` list, the builder had no shell and no file editing. The explorer's list removes the file-writing tools, but its shell still created a file. Both the builder without a list and the explorer, whose list names no MCP tools, still had the user's MCP tools. agy's changelog names an `inheritMcp` field, which wasn't tried.
+  - **A4, workspace:** with `Workspace: "inherit"`, subagents from `.agents/` committed in the task's own worktrees, in several at once. `off`, `auto`, `eager` and `sandbox` as `commandExecutionPolicy` all behaved the same.
+  - **A5, several subagents:** two started in one turn ran in parallel, and each report woke the coordinator. A finished one that got a message still had its context.
+  - **A6, long commands:** an 11-minute background command woke the coordinator when it ended, without polling. When `NotificationTimeoutSeconds` runs out first, agy is told that the command is still running, and its end wakes agy again. 2147483647 was accepted.
+  - **A7, permissions:** `--settings` takes `permissions` for one session, passes them on to subagents, and saves nothing. The review rule let the review through with and without `--resume`. It didn't match `--set`, a redirect, a chained command or a `cd … &&` prefix. Those went to agy's review, which approved every harmless `--set` that reached it and asked about two of the others. The Claude Code review ran without a prompt, had network access and saved its session. `podman run` failed in the sandbox and worked outside it.
+  - **A8, context resets:** after `/clear` and `/mh-new-task`, the coordinator resumed from the task files and waited at the open decision, and the session's rules still applied. `/compact` kept the task's state but only a summary of the coordinator prompt.
+  - **A9, traces:** outside the task folder, a launch adds the folder to agy's trusted workspaces, and leaves the conversation, its logs and cache entries in agy's own folder. agy itself wrote nothing in the task folder. Only agy's and Claude Code's own folders were compared.
+  - **Not tried, here or in the exit run below:** modes other than Auto; a `--set` that replaces the reviewer's command; the `mh role` rule for an explorer; `/mh-new-task` after `/compact`; a real review of 10 minutes or more; Docker; and a source with control characters.
+- **Item N:** the exit run (§1) passed on 2026-12-22 with agy 1.6.3 and Claude Code 2.1.357, using a build of this item and the README's agy profile and `launch_args` as written. It was one small bug fix in a small Python repo, with one builder step. The user approved the design, and the run ended when agy asked for approval to land. It's one run, so it shows that the flow works, not how reliably.
+  - **The flow:** `mh task new --profile agy` started agy, and the source arrived with its single and double quotes intact. The coordinator wrote the three task files and waited. It started the builder only after "approved, go ahead". An `mh-builder` subagent made the commit in the task's worktree and reported with `send_message`. The step review and the final review ran in the background, and each one's end woke the coordinator, without polling.
+  - **The reviews** were real Claude Code runs on Opus, of 10 and 12 seconds, for a change of about 40 lines. Both read the whole repo, ran the tests and tried their own inputs. They had no findings. The final one noticed a wrong statement in `design.md`, which the coordinator corrected.
+  - **The rules worked.** `mh role coordinator`, `mh role builder --task … --step 1` and both reviews ran without agy's safety review. The other 14 commands outside the sandbox were all reviewed and approved. In the probes, without the rules, `mh role` was reviewed too. No command asked the user for permission, and the reviews didn't use `--resume`.
+  - **The harness notes were followed:** every `mh` and git command ran outside the sandbox from the first call, the tests ran inside it, and the coordinator read its cut prompt to the end.
+  - **Where the coordinator strayed,** without effect: it tried `mh status`, which doesn't exist, its builder brief repeated rules that builders already get from mh, and it rebased after the step review before recording the result in `progress.md`.
+  - **A misleading line in agy's log:** with `--model gemini-4-neon --effort high`, it says at startup that `--effort` isn't supported for that model. Moments later the name resolved to `gemini-4-neon-high`, which is also agy's default. The probe on 1.6.2 logged the same line and still ran at the low effort it asked for.
+  - **Traces:** the only change to agy's settings was the task folder in its trusted workspaces.
+  - **A Claude Code task in the same config** shows `agy` as its reviewer in `mh config show --task`.
+  - **Agent files on 1.6.3:** `agy agents` still leaves out the files that name a `gemini-…` model, as on 1.6.2 (A3).

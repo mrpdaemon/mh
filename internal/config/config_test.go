@@ -484,7 +484,7 @@ func TestValidation(t *testing.T) {
 	}{
 		{[]string{"models.strongest=gemini-3-pro"}, `roles.builder.model (from default): "gemini-3-pro" (alias models.strongest, from --set) isn't a Claude model`},
 		{[]string{"roles.explorer.model=gpt-9"}, `roles.explorer.model (from --set): "gpt-9" isn't a Claude model`},
-		{[]string{"roles.coordinator.harness=agy"}, `"agy" can't run the coordinator; interactive harnesses: claude-code`},
+		{[]string{"roles.coordinator.harness=fake"}, `"fake" can't run the coordinator; interactive harnesses: agy, claude-code`},
 		{[]string{"roles.reviewer.harness=nope"}, `no harness named "nope"`},
 		{[]string{"roles.reviewer.timeout=soon"}, "roles.reviewer.timeout"},
 		{[]string{"roles.reviewer.timeout=-1m"}, "roles.reviewer.timeout"},
@@ -523,7 +523,7 @@ func TestValidation(t *testing.T) {
 		{[]string{"harnesses.x.headless.prompt_via=arg"}, "harnesses.x.headless.argv"},
 		{[]string{"harnesses.claude-code.headless.prompt_via=arg"}, `harnesses.claude-code.headless.argv (from default): prompt_via "arg" needs {prompt} in argv`},
 		{[]string{"roles.builder.model="}, `roles.builder.model (from --set): "" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…`},
-		{[]string{"harnesses.agy.launch_args=[\"x\"]"}, "harnesses.agy.launch_args (from --set): only applies to interactive harnesses (claude-code)"},
+		{[]string{"harnesses.fake.launch_args=[\"x\"]"}, "harnesses.fake.launch_args (from --set): only applies to interactive harnesses (agy, claude-code)"},
 		{[]string{"harnesses.agy.headless.prompt_via=pipe"}, "prompt_via"},
 		{[]string{"harnesses.fake.headless.prompt_via=file"}, "needs {prompt_file} in argv"},
 		{[]string{`harnesses.agy.headless.argv=["agy", "@nope", "{prompt}"]`}, "group @nope is not defined"},
@@ -590,7 +590,7 @@ func TestInteractiveCapability(t *testing.T) {
 		return model, nil
 	}})
 	t.Cleanup(remove)
-	if got := config.InteractiveHarnesses(); !slices.Equal(got, []string{"claude-code", "stub"}) {
+	if got := config.InteractiveHarnesses(); !slices.Equal(got, []string{"agy", "claude-code", "stub"}) {
 		t.Errorf("interactive harnesses = %v", got)
 	}
 
@@ -602,7 +602,7 @@ func TestInteractiveCapability(t *testing.T) {
 	}
 	loadErr(t, `roles.builder.model (from --set): "" is empty`, coordinator, "roles.builder.model=")
 	loadErr(t, `"gemini-3-pro" isn't a Claude model`, "roles.builder.model=gemini-3-pro")
-	loadErr(t, "only applies to interactive harnesses (claude-code, stub)", `harnesses.agy.launch_args=["x"]`)
+	loadErr(t, "only applies to interactive harnesses (agy, claude-code, stub)", `harnesses.fake.launch_args=["x"]`)
 	loadErr(t, `"stub" isn't headless`, `harnesses.stub.launch_args=["--x"]`, "roles.reviewer.harness=stub")
 
 	remove()
@@ -611,9 +611,29 @@ func TestInteractiveCapability(t *testing.T) {
 	}
 }
 
+func TestAgyModels(t *testing.T) {
+	setup(t, nil)
+	const coordinator = "roles.coordinator.harness=agy"
+	set := func(builder, explorer string) []string {
+		return []string{coordinator, "roles.builder.model=" + builder, "roles.explorer.model=" + explorer}
+	}
+	for _, m := range []string{"", "inherit", "flash_lite", "flash", "pro"} {
+		l := mustLoad(t, append(set(m, "pro"), `harnesses.agy.launch_args=["--mode", "auto"]`)...)
+		if l.Models != (config.SubagentModels{Builder: m, Explorer: "pro"}) {
+			t.Errorf("%q: models = %+v", m, l.Models)
+		}
+	}
+	for _, m := range []string{"opus", "claude-opus-5-5", "Flash", "gemini", "gemini-4-neon-low"} {
+		want := fmt.Sprintf("(from --set): %q isn't a model agy subagents take; use inherit, flash_lite, flash, pro, or an empty value", m)
+		loadErr(t, "roles.builder.model "+want, set(m, "")...)
+		loadErr(t, "roles.explorer.model "+want, set("", m)...)
+	}
+	loadErr(t, `roles.builder.model (from default): "opus" (alias models.strongest, from default) isn't a model agy subagents take`, coordinator)
+}
+
 func TestNonInteractiveCoordinatorSkipsModels(t *testing.T) {
 	setup(t, nil)
-	l, err := config.Load(ctx, config.Options{Sets: []string{"roles.coordinator.harness=agy", "roles.builder.model=gemini-3-pro"}})
+	l, err := config.Load(ctx, config.Options{Sets: []string{"roles.coordinator.harness=fake", "roles.builder.model=gemini-3-pro"}})
 	if err == nil || strings.Contains(err.Error(), "roles.builder.model") {
 		t.Errorf("error = %v, want only the coordinator's", err)
 	}

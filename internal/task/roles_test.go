@@ -365,7 +365,7 @@ func TestNewRefusesRoles(t *testing.T) {
 	}{
 		{"profile", "nope", nil, `no profile named "nope"; want one of empty, other, quick`},
 		{"key", "", roles{"builder": {"harness": "x"}}, "can't be overridden"},
-		{"coordinator harness", "quick", roles{"coordinator": {"harness": "agy"}}, `"agy" can't run the coordinator`},
+		{"coordinator harness", "quick", roles{"coordinator": {"harness": "fake"}}, `"fake" can't run the coordinator`},
 		{"empty coordinator harness", "", roles{"coordinator": {"harness": ""}}, `"" can't run the coordinator`},
 		{"reviewer harness", "other", roles{"reviewer": {"harness": "gone"}}, `no harness named "gone"`},
 		{"reviewer can't run headless", "", roles{"reviewer": {"harness": "other"}}, `no harness named "other"`},

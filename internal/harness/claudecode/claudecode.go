@@ -17,10 +17,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/fsx"
+	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/xdg"
 )
@@ -161,21 +161,6 @@ func readTree(dir string) (map[string][]byte, error) {
 	return files, err
 }
 
-// Prompt is the coordinator's initial prompt. Control characters in source
-// become spaces, since the runner may type the prompt into a shell.
-func Prompt(source string) string {
-	source = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, source)
-	if source = strings.TrimSpace(source); source != "" {
-		return NewTaskCommand + " " + source
-	}
-	return NewTaskCommand
-}
-
 // LaunchCommand is the coordinator's argv (§12.1).
 func LaunchCommand(c *config.Config, pluginDir, source string) []string {
 	argv := []string{"claude", "--plugin-dir", pluginDir}
@@ -189,7 +174,7 @@ func LaunchCommand(c *config.Config, pluginDir, source string) []string {
 	if h := c.Harnesses[config.HarnessClaudeCode]; h != nil {
 		argv = append(argv, h.LaunchArgs...)
 	}
-	return append(argv, Prompt(source))
+	return append(argv, harness.InitialPrompt(NewTaskCommand, source))
 }
 
 // Install regenerates the plugin and validates it with `claude plugin

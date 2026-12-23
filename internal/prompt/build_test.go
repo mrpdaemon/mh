@@ -74,10 +74,19 @@ func TestBuild(t *testing.T) {
 		t.Errorf("unmanaged --task: %v", err)
 	}
 
-	// An unmatched MH_TASK doesn't claim the working directory was searched.
-	out, warnings, err = build(Request{Role: RoleCoordinator, EnvTask: "nope", Cwd: filepath.Join(managed, "notes")})
+	// A warning about MH_TASK doesn't claim the working directory was searched.
+	out, warnings, err = build(Request{Role: RoleCoordinator, EnvTask: "legacy", Cwd: filepath.Join(managed, "notes")})
 	if err != nil || len(warnings) != 1 || strings.Contains(out, "(working directory") || !strings.Contains(out, "mh found no task for this session.") {
-		t.Errorf("unmatched MH_TASK: %v, %v", err, warnings)
+		t.Errorf("unmanaged MH_TASK: %v, %v", err, warnings)
+	}
+	for _, role := range Roles {
+		_, _, err = build(Request{Role: role, EnvTask: "nope", Cwd: filepath.Join(managed, "notes")})
+		if err == nil || !strings.Contains(err.Error(), `MH_TASK "nope" matches no task; if a sandbox hides mh's config`) {
+			t.Errorf("%s with an unmatched MH_TASK: %v", role, err)
+		}
+	}
+	if _, _, err = build(Request{Role: RoleCoordinator, Task: "nope"}); err == nil || err.Error() != `--task "nope" matches no task` {
+		t.Errorf("unmatched --task: %v", err)
 	}
 
 	// The task's roles shape the prompt, whichever way the task is found.
@@ -93,7 +102,7 @@ func TestBuild(t *testing.T) {
 		if err != nil || len(warnings) > 0 {
 			t.Fatalf("%+v: %v, %v", r, err, warnings)
 		}
-		if d.Harness != "other" || d.Models != (Models{"other/b1", "other/"}) || d.Reviewer != (Reviewer{"fake", "r1", ReviewerCommand}) {
+		if d.Harness != "other" || d.Models != (Models{"other/b1", "other/"}) || d.Reviewer != (Reviewer{"fake", "r1", ReviewerCommand, "30m"}) {
 			t.Errorf("%+v: harness %q, models %+v, reviewer %+v", r, d.Harness, d.Models, d.Reviewer)
 		}
 	}

@@ -21,6 +21,7 @@ type InteractiveHarness struct {
 
 var interactive = map[string]InteractiveHarness{
 	HarnessClaudeCode: {Rule: claudeSubagentModel, DefaultModel: "opus"},
+	HarnessAgy:        {Rule: agySubagentModel},
 }
 
 // IsInteractive reports whether mh can run the coordinator in the harness.
@@ -72,4 +73,16 @@ func claudeSubagentModel(model string) (string, error) {
 			strings.Join(claudeFamilies, ", ") + ", or an ID like claude-<family>-…")
 	}
 	return family, nil
+}
+
+// Models an agy agent file may name. agy silently drops an agent whose file
+// names anything else, gemini-… IDs included.
+var agyModels = []string{"inherit", "flash_lite", "flash", "pro"}
+
+func agySubagentModel(model string) (string, error) {
+	if model == "" || slices.Contains(agyModels, model) {
+		return model, nil
+	}
+	return "", errors.New("isn't a model agy subagents take; use " + strings.Join(agyModels, ", ") +
+		", or an empty value for the coordinator's model")
 }
