@@ -223,9 +223,9 @@ current directory.
 
 Each managed task has an append-only event log, `<task>/.mh/events.jsonl`: mh
 adds a line, numbered by a per-task `seq`, whenever it does something to the
-task. Read it with `mh task events`; agents use `--since <seq>` to see only
-what's new. [docs/events.md](docs/events.md) describes the format and every
-event type.
+task, or a [hook](#claude-code-hooks) sees something happen in a session. Read it
+with `mh task events`; agents use `--since <seq>` to see only what's new.
+[docs/events.md](docs/events.md) describes the format and every event type.
 
 ### Prompts
 
@@ -252,9 +252,10 @@ Runs a role through its headless harness and saves what it found. The role is
 the reviewer, with `roles.reviewer.harness`; the others are refused, since the
 coordinator runs interactively, and builders and explorers run as its
 subagents. `--out` must be in the `notes/` folder of a task made with
-`mh task new`, and the harness runs from that task folder. A fresh run sends the
-role's prompt and then the brief. `--resume` continues the session saved by the
-last run for the same `--out`, sending the brief as a follow-up round.
+`mh task new`, and the harness runs from that task folder, with `MH_ROLE` set to
+the role. A fresh run sends the role's prompt and then the brief. `--resume`
+continues the session saved by the last run for the same `--out`, sending the
+brief as a follow-up round.
 
 - mh records every worktree's HEAD and status before and after the run, and
   warns `HEAD or status changed during the run in: <dirs>` if any changed. It
@@ -351,8 +352,35 @@ mh install claude-code [--global]
 Generates the plugin and checks it with `claude plugin validate`. Sessions mh
 launches load the plugin with `--plugin-dir`, so they need nothing else. With
 `--global`, it also installs the plugin for your user, through a local
-marketplace named `mh`, so `/mh:new-task` works in Claude Code sessions you
-start yourself. Run it again after upgrading mh to update that copy.
+marketplace named `mh`, so `/mh:new-task` and the hooks below work in Claude Code
+sessions you start yourself. Run it again after upgrading mh to update that copy.
+
+### Claude Code hooks
+
+The plugin's hooks run `mh` when a session or a turn starts or ends, at
+permission prompts, and after tool calls. In a task's folder, they:
+
+- record each session in `.mh/sessions/`: its process, its transcript, and
+  whether it's working, idle or waiting for permission. No command shows these
+  records yet;
+- add session starts and ends, turn ends, permission prompts, and front matter
+  changes to the [event log](docs/events.md);
+- check the front matter of `progress.md` when a coordinator that mh launched
+  ends its turn. If it's invalid, the turn continues once, with the errors, so
+  that the coordinator can fix them. A file without front matter is fine.
+
+They never approve or deny anything, and write only to the task's `.mh/`. They do
+nothing outside active tasks made with `mh task new`, or in the reviews that
+`mh agent run` starts. Coordinators in agy have no hooks.
+
+A hook that fails doesn't stop the session. It writes the error to
+`<task>/.mh/hooks.log` (`hooks.log.1` has older ones), so look there if the
+hooks seem to do nothing.
+
+Claude Code loads hooks only when it starts. To give a running coordinator the
+hooks, or new ones after upgrading mh, exit it, close its window and run
+`mh task run`; `/clear` isn't enough. The hooks were built for Claude Code
+2.1.357.
 
 ## Configuration
 
@@ -636,7 +664,7 @@ built-in agy argv won't reach it.
 | Generated Claude Code plugin | `~/.local/share/mh/claude-code/plugin/` |
 | Generated agy files | `<task>/.agents/`, for tasks with an agy coordinator |
 | Tasks | `{tasks_dir}/<name>/`, archived under `{tasks_dir}/.archived-tasks/` |
-| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, init logs, `archive.toml` |
+| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `hooks.log`, init logs, `archive.toml` |
 
 `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` move the first two, on macOS as well.
 

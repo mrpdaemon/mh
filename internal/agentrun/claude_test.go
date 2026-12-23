@@ -63,12 +63,16 @@ const claudeFlags = " [--tools] [Bash,Read,Grep,Glob] [--permission-mode] [dontA
 
 func TestClaudeReview(t *testing.T) {
 	f := newClaudeFixture(t)
+	t.Setenv("MH_ROLE", "coordinator")
 	o, args, stdin := f.review("claude-success.json", false)
 	if o.Failure != "" || len(o.Warnings) != 0 || o.Session != claudeSession {
 		t.Fatalf("outcome %+v", o)
 	}
 	if want := "ARGS [-p] [--output-format] [json] [--model] [opus] [--effort] [high]" + claudeFlags; args != want {
 		t.Errorf("argv:\n got %s\nwant %s", args, want)
+	}
+	if log := read(t, f.log); !strings.Contains(log, "\nENV reviewer ") {
+		t.Errorf("MH_ROLE isn't the run's role:\n%s", log)
 	}
 	if stdin != read(t, f.paths().Prompt) || !strings.HasPrefix(stdin, "<!-- mh role reviewer, mh 1.2.3-test -->") ||
 		!strings.HasSuffix(stdin, "\n\nReview commit abc in app/.\n") {

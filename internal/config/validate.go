@@ -109,9 +109,7 @@ func (l *Loaded) validate(ctx context.Context) []error {
 	v := &validator{l: l}
 	c := l.Config
 
-	c.Paths.CodeDir = v.path("paths.code_dir", c.Paths.CodeDir, "")
-	c.Paths.TasksDir = v.path("paths.tasks_dir", c.Paths.TasksDir, c.Paths.CodeDir)
-	c.Paths.HooksDir = v.path("paths.hooks_dir", c.Paths.HooksDir, c.Paths.CodeDir)
+	v.paths()
 
 	v.vars("branch.standalone_template", c.Branch.StandaloneTemplate, "task", "name")
 	if c.Branch.StandaloneTemplate == "" {
@@ -132,6 +130,14 @@ func (l *Loaded) validate(ctx context.Context) []error {
 	v.roles()
 	v.repos(ctx)
 	return v.errs
+}
+
+// paths expands and checks [paths].
+func (v *validator) paths() {
+	p := &v.l.Config.Paths
+	p.CodeDir = v.path("paths.code_dir", p.CodeDir, "")
+	p.TasksDir = v.path("paths.tasks_dir", p.TasksDir, p.CodeDir)
+	p.HooksDir = v.path("paths.hooks_dir", p.HooksDir, p.CodeDir)
 }
 
 func (v *validator) runner() {

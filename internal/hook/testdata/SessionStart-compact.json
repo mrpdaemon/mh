@@ -1,0 +1,10 @@
+{
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "transcript_path": "/home/user/.claude/projects/-home-user-tasks-fix-foo/11111111-2222-4333-8444-555555555555.jsonl",
+  "cwd": "/home/user/tasks/fix-foo",
+  "scratchpad_dir": "/tmp/claude-1000/-home-user-tasks-fix-foo/11111111-2222-4333-8444-555555555555/scratchpad",
+  "prompt_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  "hook_event_name": "SessionStart",
+  "source": "compact",
+  "model": "claude-haiku-5-5"
+}

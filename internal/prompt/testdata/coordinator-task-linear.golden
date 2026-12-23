@@ -292,6 +292,7 @@ When every repo has landed or every PR has merged, and the worktrees are clean, 
 - **Parallel starts.** Start independent subagents in a single message, with one Agent call each.
 - **Reviews.** Run `mh agent run reviewer` with the Bash tool's `run_in_background`, then keep working. You're notified when it exits, so don't poll; read its output then.
 - **Fixes.** Continue a step's builder with SendMessage, passing the findings file's path. A new step, or later work on a finished one, gets a new Agent call.
+- **Front matter check.** mh checks the front matter of `progress.md` each time you end your turn. If it's invalid, your turn continues once, with the errors: fix them in `progress.md`, then end your turn again.
 - **Context resets.** You can't clear your own context. At a wave boundary, suggest the user runs `/clear` and then `/mh:new-task`, which resumes from `progress.md`. `/compact` is the alternative.
 
 ## Facts

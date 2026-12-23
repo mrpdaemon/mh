@@ -1,6 +1,6 @@
 // Package claudecode is the built-in Claude Code harness (design §12): the
 // coordinator's launch command, the generated plugin that provides
-// /mh:new-task, and the transcript reader.
+// /mh:new-task and mh's hooks, and the transcript reader.
 package claudecode
 
 import (
@@ -45,6 +45,23 @@ disable-model-invocation: true
 $ARGUMENTS
 `
 
+// hooksJSON runs mh without a shell. Claude Code cancels SessionEnd hooks after
+// 1.5 s, whatever their timeout says.
+const hooksJSON = `{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "mh", "args": ["hook", "session-start"], "timeout": 10}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "mh", "args": ["hook", "session-end"], "timeout": 10}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "mh", "args": ["hook", "prompt-submit"], "timeout": 10}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "mh", "args": ["hook", "stop"], "timeout": 30}]}],
+    "StopFailure": [{"hooks": [{"type": "command", "command": "mh", "args": ["hook", "turn-aborted"], "timeout": 10}]}],
+    "Interrupt": [{"hooks": [{"type": "command", "command": "mh", "args": ["hook", "turn-aborted"], "timeout": 10}]}],
+    "Notification": [{"matcher": "permission_prompt", "hooks": [{"type": "command", "command": "mh", "args": ["hook", "notification"], "timeout": 10}]}],
+    "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "mh", "args": ["hook", "post-tool"], "timeout": 10}]}],
+    "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "mh", "args": ["hook", "post-tool"], "timeout": 10}]}]
+  }
+}
+`
+
 const description = "Start or resume the mh coordinator with /mh:new-task"
 
 // Dir is the generated plugin's parent folder, which doubles as the local
@@ -77,6 +94,7 @@ func Files(version string) (map[string][]byte, error) {
 	return map[string][]byte{
 		filepath.Join(".claude-plugin", "plugin.json"): append(manifest, '\n'),
 		filepath.Join("commands", "new-task.md"):       []byte(newTaskMD),
+		filepath.Join("hooks", "hooks.json"):           []byte(hooksJSON),
 	}, nil
 }
 

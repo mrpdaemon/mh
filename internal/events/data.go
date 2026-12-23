@@ -46,6 +46,40 @@ func (d IssuesAddedData) MarshalJSON() ([]byte, error) {
 	return marshal(plain(d))
 }
 
+// SessionStartedData is session.started's data. PID is the harness process, or
+// 0 when it wasn't found; Pane is its tmux pane, if any.
+type SessionStartedData struct {
+	Harness    string `json:"harness"`
+	Role       string `json:"role"`
+	Source     string `json:"source"`
+	Transcript string `json:"transcript"`
+	PID        int    `json:"pid"`
+	Pane       string `json:"pane"`
+}
+
+// SessionEndedData is session.ended's data. The event's Session is the one that
+// ended, whoever noticed.
+type SessionEndedData struct {
+	Reason string `json:"reason"`
+}
+
+// PermissionRequestedData is permission.requested's data.
+type PermissionRequestedData struct {
+	Message string `json:"message"`
+}
+
+// FrontmatterInvalidData is frontmatter.invalid's data: the first 10 errors at
+// most, worded for the agent.
+type FrontmatterInvalidData struct {
+	Errors []string `json:"errors"`
+}
+
+func (d FrontmatterInvalidData) MarshalJSON() ([]byte, error) {
+	type plain FrontmatterInvalidData
+	d.Errors = nonNil(d.Errors)
+	return marshal(plain(d))
+}
+
 // RunStartedData is run.started's data. PID is the mh agent run process's own.
 type RunStartedData struct {
 	Role    string `json:"role"`

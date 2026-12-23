@@ -691,3 +691,60 @@ func TestShow(t *testing.T) {
 		t.Error("unset timeout in JSON")
 	}
 }
+
+// LoadPaths must agree with Load, and run no git.
+func TestLoadPaths(t *testing.T) {
+	for _, tt := range []struct {
+		name, config, set string
+		invalid           bool
+	}{
+		{"defaults", "", "", false},
+		{"code_dir", "[paths]\ncode_dir = \"~/src/\"\n", "", false},
+		{"all", "[paths]\ncode_dir = \"/src\"\ntasks_dir = \"{code_dir}/x/../t\"\nhooks_dir = \"~/h\"\n", "", false},
+		{"MH_SET", "[paths]\ntasks_dir = \"/a\"\n", "paths.tasks_dir=/b", false},
+		{"invalid elsewhere", "[paths]\ntasks_dir = \"/a\"\n[runner]\nkind = \"screen\"\n", "", false},
+		{"relative", "[paths]\ntasks_dir = \"a\"\n", "", true},
+		{"unknown variable", "[paths]\ntasks_dir = \"/{x}\"\n", "", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setup(t, map[string]string{"config.toml": tt.config, "config.d/z.toml": "[paths]\nhooks_dir = \"/hooks\"\n"})
+			t.Setenv("MH_SET", tt.set)
+			got, err := config.LoadPaths()
+			if (err != nil) != tt.invalid {
+				t.Errorf("error %v", err)
+			}
+			if l, _ := config.Load(ctx, config.Options{}); l == nil || got != l.Config.Paths {
+				t.Errorf("got %+v, Load has %+v", got, l)
+			}
+		})
+	}
+
+	e := setup(t, map[string]string{"config.toml": "[repos.x]\npath = \"/\"\n"})
+	bin, marker := filepath.Join(e.Root, "bin"), filepath.Join(e.Root, "git-ran")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := config.LoadPaths(); err != nil {
+		t.Error(err)
+	}
+	if exists(marker) {
+		t.Error("LoadPaths ran git")
+	}
+	if _, _ = config.Load(ctx, config.Options{}); !exists(marker) {
+		t.Error("Load didn't run git, so this test shows nothing")
+	}
+
+	setup(t, map[string]string{"config.toml": "[paths"})
+	if p, err := config.LoadPaths(); err == nil || p != (config.Paths{}) {
+		t.Errorf("%+v, %v", p, err)
+	}
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}

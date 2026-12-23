@@ -1,0 +1,83 @@
+// Package procx identifies processes by PID and start time, and finds the
+// agent harness a hook runs under (design M1 §9.2). It's a leaf: standard
+// library only.
+package procx
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// startTolerance absorbs macOS's whole seconds and Linux's boot time, which
+// can move by a second.
+const startTolerance = 2 * time.Second
+
+// maxSteps bounds Harness's walk.
+const maxSteps = 16
+
+// ErrGone means there's no such process, or only a zombie of it.
+var ErrGone = errors.New("no such process")
+
+// Proc is one running process. Name is the executable's name as the system
+// reports it, which Linux cuts to 15 bytes.
+type Proc struct {
+	PID, PPID int
+	Start     time.Time // UTC
+	Name      string
+}
+
+// Get describes a running process. The error wraps ErrGone when it doesn't
+// exist or is a zombie.
+func Get(pid int) (Proc, error) {
+	if pid <= 0 {
+		return Proc{}, gone(pid)
+	}
+	return get(pid)
+}
+
+func gone(pid int) error { return fmt.Errorf("process %d: %w", pid, ErrGone) }
+
+// Harness returns pid's closest ancestor that isn't a shell.
+func Harness(pid int) (Proc, error) { return harness(pid, Get) }
+
+func harness(pid int, get func(int) (Proc, error)) (Proc, error) {
+	p, err := get(pid)
+	if err != nil {
+		return Proc{}, err
+	}
+	for range maxSteps {
+		if p.PPID <= 1 {
+			return Proc{}, fmt.Errorf("process %d has only shells above it", pid)
+		}
+		if p, err = get(p.PPID); err != nil {
+			return Proc{}, err
+		}
+		if !isShell(p.Name) {
+			return p, nil
+		}
+	}
+	return Proc{}, fmt.Errorf("process %d has no harness within %d ancestors", pid, maxSteps)
+}
+
+func isShell(name string) bool {
+	name = strings.TrimPrefix(filepath.Base(name), "-") // login shells
+	return slices.Contains([]string{"sh", "bash", "dash", "zsh", "fish"}, name)
+}
+
+// Running reports whether pid is still the process that started at start. When
+// the system can't tell, it says yes, so a failed check never ends a session.
+func Running(pid int, start time.Time) bool {
+	p, err := Get(pid)
+	if err != nil {
+		return !errors.Is(err, ErrGone)
+	}
+	return SameStart(p.Start, start)
+}
+
+// SameStart reports whether two readings of a PID's start time can be of the
+// same process.
+func SameStart(a, b time.Time) bool { return a.Sub(b).Abs() <= startTolerance }

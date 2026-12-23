@@ -339,7 +339,7 @@ Unchanged. `archive.toml` already lists the task's Claude Code transcript folder
 
 ## 8. agy in the state layer (item O, after M1)
 
-agy's hooks can live in `.agents/hooks.json`, so only task folders get them. They cover four of M1's six events: `SessionStart`, `UserPromptSubmit`, `Stop` and `PostToolUse`. There's no `SessionEnd` or `Notification`.
+agy's hooks can live in `.agents/hooks.json`, so only task folders get them. Of M1's nine events (M1 §8.1), they cover `SessionStart`, `UserPromptSubmit`, `Stop` and `PostToolUse`. There's no `SessionEnd` or `Notification`. The other three, `StopFailure`, `Interrupt` and `PostToolUseFailure`, were added to M1 later and haven't been checked for agy.
 
 Item O:
 - writes `.agents/hooks.json` calling `mh hook <event>`, and maps agy's payloads onto M1's pipelines (M1 §8);

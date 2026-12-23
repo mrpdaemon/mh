@@ -1,6 +1,7 @@
 package fsx_test
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,10 +9,18 @@ import (
 	"github.com/mrpdaemon/mh/internal/fsx"
 )
 
-func TestWriteFileAtomic(t *testing.T) {
+func TestWriteFile(t *testing.T) {
+	for name, write := range map[string]func(string, []byte, fs.FileMode) error{
+		"atomic": fsx.WriteFileAtomic, "no sync": fsx.WriteFileNoSync,
+	} {
+		t.Run(name, func(t *testing.T) { testWriteFile(t, write) })
+	}
+}
+
+func testWriteFile(t *testing.T, write func(string, []byte, fs.FileMode) error) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "f.toml")
-	if err := fsx.WriteFileAtomic(p, []byte("one"), 0o640); err != nil {
+	if err := write(p, []byte("one"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o640 {
@@ -20,7 +29,7 @@ func TestWriteFileAtomic(t *testing.T) {
 	if err := os.Chmod(p, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := fsx.WriteFileAtomic(p, []byte("two"), 0o644); err != nil {
+	if err := write(p, []byte("two"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(p); string(b) != "two" {

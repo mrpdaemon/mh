@@ -65,6 +65,30 @@ type layer struct {
 // from the environment. When parsing succeeds but validation fails, it returns
 // the Loaded config together with the joined validation errors.
 func Load(ctx context.Context, opts Options) (*Loaded, error) {
+	l, err := parse(opts)
+	if err != nil {
+		return nil, err
+	}
+	errs := l.validate(ctx)
+	return l, errors.Join(append(errs, l.validateProfiles()...)...)
+}
+
+// LoadPaths returns the paths that Load would, without checking the rest of the
+// config, which runs git for each repo. Like Load, it returns them along with
+// their validation errors; a path that isn't valid is left as written.
+func LoadPaths() (Paths, error) {
+	l, err := parse(Options{})
+	if err != nil {
+		return Paths{}, err
+	}
+	v := &validator{l: l}
+	v.paths()
+	return l.Config.Paths, errors.Join(v.errs...)
+}
+
+// parse reads and merges the layers. The result isn't validated, and its paths
+// aren't expanded.
+func parse(opts Options) (*Loaded, error) {
 	parsed := &Loaded{}
 	if err := parsed.locate(); err != nil {
 		return nil, err
@@ -77,8 +101,7 @@ func Load(ctx context.Context, opts Options) (*Loaded, error) {
 		return nil, err
 	}
 	l.Warnings = parsed.Warnings
-	errs := l.validate(ctx)
-	return l, errors.Join(append(errs, l.validateProfiles()...)...)
+	return l, nil
 }
 
 // combine merges the layers, in order, into a new unvalidated Loaded.

@@ -349,9 +349,12 @@ func (r *run) invoke(ctx context.Context) (*headless.Result, error) {
 		return nil, err
 	}
 	defer stderr.Close()
+	// The coordinator's shell passes on its own MH_ROLE, and mh's hooks would
+	// take the harness for a second coordinator.
+	env := append([]string{"MH_ROLE=" + r.req.Role}, r.req.Env...)
 	return headless.Run(ctx, r.adapter, headless.Invocation{
 		Prompt: r.promptText, Model: r.model, Effort: r.effort, Session: r.session,
-		PromptFile: r.paths.Prompt, MH: r.req.MH, Dir: r.taskDir, Env: r.req.Env,
+		PromptFile: r.paths.Prompt, MH: r.req.MH, Dir: r.taskDir, Env: env,
 		Timeout: r.timeout, KillGrace: r.req.KillGrace, Stdout: stdout, Stderr: stderr,
 	})
 }

@@ -1,0 +1,81 @@
+package e2e
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mrpdaemon/mh/internal/testutil"
+)
+
+// hook runs `mh <args>` with a payload on stdin. A hook must always exit 0 and
+// leave stderr empty.
+func hook(t *testing.T, dir string, env []string, stdin string, args ...string) (stdout string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	cmd := exec.Command(mhBin, args...)
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(stdin), &out, &errb
+	if err := cmd.Run(); err != nil {
+		t.Errorf("mh %q: %v", args, err)
+	}
+	if errb.Len() > 0 {
+		t.Errorf("mh %q: stderr %s", args, &errb)
+	}
+	return out.String()
+}
+
+func TestHook(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	dir := filepath.Join(tasks, "t1")
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
+	writeFile(t, filepath.Join(dir, ".mh", "task.toml"), "schema = 2\nname = \"t1\"\n[roles.coordinator]\nharness = \"claude-code\"\n")
+	payload := func(fields string) string {
+		return `{"session_id":"s-1","transcript_path":"/t/s-1.jsonl","cwd":"` + dir + `",` + fields + "}\n"
+	}
+	env := []string{"MH_ROLE=coordinator", "MH_TASK_DIR=" + dir}
+	quiet := func(stdin string, args ...string) {
+		t.Helper()
+		if out := hook(t, dir, env, stdin, args...); out != "" {
+			t.Errorf("mh %q printed %s", args, out)
+		}
+	}
+
+	quiet(payload(`"hook_event_name":"SessionStart","source":"startup"`), "hook", "session-start")
+	quiet(payload(`"hook_event_name":"UserPromptSubmit","prompt":"hi"`), "hook", "prompt-submit")
+	writeFile(t, filepath.Join(dir, "progress.md"), "---\nphase: building\n---\n")
+	stop := payload(`"hook_event_name":"Stop","stop_hook_active":false`)
+	want := `{"decision":"block","reason":"progress.md front matter, line 2: unknown phase \"building\"; use one of outline, design, ` +
+		`awaiting-approval, implementing, delivering, rollout, done\nFix the front matter in progress.md, then end your turn."}` + "\n"
+	if got := hook(t, dir, env, stop, "hook", "stop"); got != want {
+		t.Errorf("printed %s\nwant %s", got, want)
+	}
+	writeFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\n---\n")
+	quiet(payload(`"hook_event_name":"Stop","stop_hook_active":true`), "hook", "stop")
+	quiet(payload(`"hook_event_name":"SessionEnd","reason":"other"`), "hook", "session-end")
+	wantTypes := []string{"session.started", "frontmatter.invalid", "phase.changed", "turn.ended", "session.ended"}
+	if got := eventTypes(readEvents(t, dir)); !slices.Equal(got, wantTypes) {
+		t.Errorf("events %q, want %q", got, wantTypes)
+	}
+	if exists(filepath.Join(dir, ".mh", "hooks.log")) {
+		t.Error("hooks.log was written")
+	}
+
+	// Mistakes, none of which may reach the harness.
+	for _, args := range [][]string{
+		{"hook"}, {"hook", "future"}, {"hook", ""}, {"hook", "future", "extra"}, {"hook", "--bogus"}, {"hook", "future", "--help"},
+		{"hook", "-h"}, {"hook", "future", "--set"}, {"--set", "x", "hook", "future"},
+	} {
+		quiet(stop, args...)
+	}
+	quiet("garbage", "hook", "stop")
+	quiet("", "hook", "stop")
+	env = []string{"MH_TASK_DIR=/nonexistent", "MH_CONFIG=/nonexistent"}
+	quiet(stop, "hook", "stop")
+	quiet(strings.ReplaceAll(stop, dir, e.Root), "hook", "stop")
+}

@@ -1,10 +1,11 @@
 # Task event log
 
 Every managed task has an append-only event log, `<task>/.mh/events.jsonl`. mh
-appends a line whenever it does something to the task, so it can tell what
-happened and when without asking the task's agent. This document is the
-reference for the log's format. The format is versioned, and the rules below
-say what may change without a new version.
+appends a line whenever it does something to the task, and when its Claude Code
+hooks see something happen in a session. So it can tell what happened and when
+without asking the task's agent. This document is the reference for the log's
+format. The format is versioned, and the rules below say what may change without
+a new version.
 
 Agents don't read `.mh/` directly. They read the log with
 `mh task events [<task>] [--since <seq>] [--type <t>]… [--json]`.
@@ -24,7 +25,7 @@ The log is UTF-8 JSON Lines: one JSON object per line, each ending in `\n`.
 | `ts` | When the event happened, in UTC with milliseconds: `YYYY-MM-DDThh:mm:ss.sssZ`. |
 | `type` | The event type: one of the types below. |
 | `task` | The task's full name. |
-| `session` | The harness session that caused the event. Present only when a session did, such as from a hook. |
+| `session` | The harness session that caused the event, or for `session.ended` the one that ended. Present only on events from hooks, and on `session.ended`. |
 | `data` | The type's fields, always a JSON object: `{}` for types without fields. |
 
 ## Compatibility
@@ -69,6 +70,16 @@ release; they're listed so readers can rely on their names and fields.
 | `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `usage` (optional) | `mh agent run`, when the run succeeds |
 | `run.failed` | `out`, `reason`, `session` | `mh agent run`, when the run fails |
 | `archived` | `original_path`, `dest` | `mh task archive`, appended in the moved folder |
+| `session.started` | `harness`, `role`, `source`, `transcript`, `pid`, `pane` | a hook, when a session starts, resumes or is compacted |
+| `session.ended` | `reason` | a hook, when a session ends; or mh, finding it gone |
+| `turn.ended` | — | a hook, when an agent's turn ends normally |
+| `permission.requested` | `message` | a hook, when the harness says it's waiting for permission |
+| `frontmatter.invalid` | `errors` (at most 10) | a hook, when the coordinator ends a turn with invalid front matter |
+| `phase.changed` | `from`, `to` | a hook, when the coordinator ends a turn and the front matter's phase changed |
+| `approval.recorded` | `date` | the same, for a new or different `approved` date |
+| `step.changed` | `id`, `worktree`, `from`, `to` | the same, for each step whose status changed |
+| `waiting.set` | `kind`, `summary` | the same, when `waiting` was added or changed |
+| `waiting.cleared` | — | the same, when `waiting` was removed |
 
 - **`task.created`:** `source` is the task's initial `--from`, verbatim.
   `issues` holds the issue IDs it starts with (an array, possibly empty), and
@@ -95,22 +106,48 @@ release; they're listed so readers can rely on their names and fields.
 - **`archived`:** `original_path` is where the task folder was, and `dest`
   where it is now.
 
+The hooks run only in Claude Code sessions that have mh's plugin, so tasks with
+an agy coordinator log none of the events below. Subagents' turns and tool calls
+aren't logged, but their permission prompts are.
+
+- **`session.started`:** one session can log it several times.
+  - `role` is `coordinator` if mh launched the session, else `""`.
+  - `source` is Claude Code's: `startup`, `resume`, `clear` or `compact`. It's
+    `""` when mh missed the real start, or had wrongly taken the session for
+    gone, and noticed at a later hook.
+  - `transcript` is the path of the session's transcript. `pid` is the harness
+    process, or 0 if mh couldn't tell, and `pane` its tmux pane, or `""`.
+- **`session.ended`:** `reason` is Claude Code's, such as `prompt_input_exit`,
+  `clear`, `resume` or `other`, or mh's `gone`: the process no longer runs, or
+  has moved on to another session. A `gone` event carries the ended session's
+  own ID, though another session or command noticed, and its `ts` is when that
+  happened, not when the process died.
+- **`turn.ended`:** left out when the turn is interrupted, fails with an API
+  error, or goes on because the front matter is invalid.
+- **`permission.requested`:** `message` is Claude Code's text, cut to 1 KB. It
+  names neither the tool nor the agent. Claude Code sends it some seconds after
+  the prompt appears, so a prompt answered at once isn't logged.
+- **`frontmatter.invalid`:** `errors` are the messages the agent gets, each cut
+  to 500 bytes. The first time, the turn goes on so that the agent can fix them.
+  If it doesn't, the event is logged again when the turn does end.
+- **`phase.changed`, `approval.recorded`, `step.changed`, `waiting.set` and
+  `waiting.cleared`** come from comparing the front matter of `progress.md` with
+  the last valid one mh saw at the end of a coordinator's turn. Changes undone
+  within a turn don't show. The first comparison is with empty front matter, so
+  the log starts with the task's current state.
+  - `from` is `""` for the first phase and for an added step, and `to` is `""`
+    for a removed step.
+  - Removing `approved` logs nothing.
+
 ### Not written yet
 
 | Type | `data` | Written by |
 |---|---|---|
-| `session.started` | `harness`, `role`, `source`, `transcript`, `pid`, `pane` | a harness session starting in the task |
 | `session.claimed` | `role` | a session claiming the coordinator role |
-| `session.ended` | `reason`: the harness's, `stopped` or `gone` | a session ending, `mh task stop`, or mh finding it gone |
-| `turn.ended` | — | an agent turn ending |
-| `permission.requested` | `message` | the harness asking the user for permission |
 | `docs.edited` | `files` | the user editing task documents between turns |
-| `frontmatter.invalid` | `errors` (at most 10) | a turn ending with invalid front matter |
-| `phase.changed` | `from`, `to` | the front matter's phase changing |
-| `approval.recorded` | `date` | the front matter recording an approval |
-| `step.changed` | `id`, `worktree`, `from`, `to` (`""` when a step is added or removed) | a step's status changing in the front matter |
-| `waiting.set` | `kind`, `summary` | the front matter saying the task waits on someone, or changing what for |
-| `waiting.cleared` | — | the wait ending |
+
+`session.ended` will also have the `reason` `stopped`, for sessions that
+`mh task stop` ends.
 
 ### Reserved
 
