@@ -44,10 +44,10 @@ type step func(*run) error
 
 // pipelines has the events of `mh hook`, with their steps in M1 §8.3's order.
 var pipelines = map[string]pipeline{
-	"session-start": {steps: []step{endStale, startSession}},
+	"session-start": {steps: []step{endStale, startSession, reloadAfterCompact}},
 	"session-end":   {steps: []step{endSession}},
 	"prompt-submit": {steps: []step{startTurn, surfaceEdits}},
-	"stop":          {steps: []step{checkFrontmatter, snapshotHistory, endTurn}},
+	"stop":          {steps: []step{checkFrontmatter, snapshotHistory, remindPhase, endTurn}},
 	// permission-request must print nothing: output could answer the prompt.
 	"permission-request": {steps: []step{rememberPrompt}, unneeded: notRunning, subagents: true},
 	"notification":       {steps: []step{requestPermission}, subagents: true},
@@ -66,6 +66,8 @@ type Input struct {
 	Getenv func(string) string
 	PID    int // the hook process's own
 	Now    time.Time
+
+	Version string // mh's, for the prompts
 }
 
 // run is one call in progress. Steps read the payload and the record, and ask
@@ -92,6 +94,7 @@ type run struct {
 	name  string          // see taskName
 	proc  *procx.Proc     // see harness
 	coord *bool           // see coordinator
+	phase string          // the coordinator's, once checkFrontmatter found it valid
 }
 
 // change edits the session's current record under the lock; a zero Started

@@ -191,9 +191,7 @@ func TestCompactKeepsRole(t *testing.T) {
 	f.env["MH_ROLE"] = ""
 	f.start("startup", "a")
 	f.claim("a")
-	if out := f.start("compact", "a"); out != "" {
-		t.Errorf("printed %s", out)
-	}
+	f.start("compact", "a")
 	f.wantRole("a", "coordinator")
 
 	// An extra session stays one, even when the coordinator has ended.

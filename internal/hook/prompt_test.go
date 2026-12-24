@@ -190,7 +190,7 @@ func TestSubagentPrompt(t *testing.T) {
 			f := setup(t)
 			f.openPrompt(tt.inTurn)
 			f.now = t0.Add(time.Minute)
-			f.quiet(tt.event, f.payload(tt.payload, tt.replace...))
+			f.run(tt.event, f.payload(tt.payload, tt.replace...))
 			f.wantState(tt.want, tt.wantInTurn)
 			if tt.want == session.Permission {
 				f.wantActivity(session.Permission, t0)
@@ -583,7 +583,7 @@ func TestSubagentsForgotten(t *testing.T) {
 			f := setup(t)
 			f.quiet("stop", f.payload("Stop-background-tasks"))
 			f.wantSubagents(2)
-			f.quiet(tt.event, f.payload(tt.payload))
+			f.run(tt.event, f.payload(tt.payload))
 			f.wantSubagents(tt.want)
 		})
 	}

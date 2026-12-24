@@ -20,7 +20,7 @@ func newInstallCmd(version string) *cobra.Command {
 			return claudecode.Install(cmd.Context(), version, global, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
-	cc.Flags().BoolVar(&global, "global", false, "also install the plugin through a local marketplace, so sessions you start by hand get /mh:new-task")
+	cc.Flags().BoolVar(&global, "global", false, "also install the plugin through a local marketplace, so sessions you start by hand get /mh:new-task and /mh:task-summary")
 	cmd.AddCommand(cc)
 	return cmd
 }

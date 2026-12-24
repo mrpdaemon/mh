@@ -41,6 +41,9 @@ run for the same --out.`,
 			if role == prompt.RoleBuilder || role == prompt.RoleExplorer {
 				return Usagef("the %s runs as a subagent of the coordinator's harness, not through mh agent run", role)
 			}
+			if role == prompt.RoleTaskSummary {
+				return Usagef("%s runs in the session that asks for it, not through mh agent run", role)
+			}
 			if brief == "" {
 				return Usagef("--brief is required")
 			}

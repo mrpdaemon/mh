@@ -1,0 +1,25 @@
+<!-- mh role coordinator, mh test -->
+
+These are your instructions for the `awaiting-approval` phase, on top of the core ones. `mh role coordinator` prints the core with the current phase's, and `mh role coordinator --phase <phase>|all` prints others.
+
+## Write `design.md`
+
+Write a design another agent could implement from without asking you, grounded in the real code: files, functions, schemas, data flows. It covers:
+- the proposed changes, per repo;
+- rollout and migration order;
+- the test strategy;
+- risks.
+
+**Numbered steps.** Each step names its worktree and its dependencies, keeping two kinds apart:
+- a **build dependency** means the step's code builds on another step's code, so it can't start until that step is done;
+- a **ship dependency** means the step can only land or deploy after another one. It orders delivery but doesn't block building.
+
+Size each step as one reviewable change. End with a **parallel plan**: waves of steps grouped by build dependency only, for example "wave 1: 1, 4; wave 2: 2, 3, 5".
+
+Investigate with explorer subagents where the code is wide or unfamiliar: shallow exploration makes a shallow design. Decisions that are the user's to make (behavior, scope, trade-offs, anything outward-facing) go to the user as numbered questions. Don't guess them.
+
+## Get the design approved
+
+Iterate on `design.md` with the user until they **explicitly** approve it. Feedback, questions and "looks good so far" aren't approval. Start no builders before approval; explorers for the design are fine.
+
+Record the approval in `progress.md`: the date in `approved`, and the user's words in the prose. If the design later changes in scope or behavior, it needs approval again. Record smaller changes in `design.md` and mention them in your next summary.

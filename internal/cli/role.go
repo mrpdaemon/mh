@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -15,7 +16,7 @@ import (
 )
 
 func newRoleCmd(version string) *cobra.Command {
-	var taskHint string
+	var taskHint, phase string
 	var step int
 	cmd := &cobra.Command{
 		Use:       "role <role>",
@@ -39,6 +40,14 @@ func newRoleCmd(version string) *cobra.Command {
 					return Usagef("--step must be 1 or more")
 				}
 			}
+			if cmd.Flags().Changed("phase") {
+				if role != prompt.RoleCoordinator {
+					return Usagef("--phase only applies to the coordinator role")
+				}
+				if phases := phaseValues(); !slices.Contains(phases, phase) {
+					return Usagef("unknown phase %q; use one of %s", phase, strings.Join(phases, ", "))
+				}
+			}
 			l, err := loadConfig(cmd)
 			if err != nil {
 				return err
@@ -48,7 +57,7 @@ func newRoleCmd(version string) *cobra.Command {
 				return err
 			}
 			d, warnings, err := prompt.Build(cmd.Context(), l, prompt.Request{
-				Role: role, Version: version, Step: step,
+				Role: role, Version: version, Step: step, Phase: phase,
 				Task: taskHint, EnvTask: os.Getenv("MH_TASK"), Cwd: cwd,
 			})
 			if err != nil {
@@ -57,8 +66,10 @@ func newRoleCmd(version string) *cobra.Command {
 			for _, w := range warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}
+			var self *session.Record
 			if role == prompt.RoleCoordinator && d.Task != nil {
-				holder, err := claimRole(d.Task)
+				var holder *session.Record
+				self, holder, err = claimRole(d.Task)
 				if err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: claiming the coordinator role: %v\n", err)
 				}
@@ -67,33 +78,48 @@ func newRoleCmd(version string) *cobra.Command {
 					return err
 				}
 			}
-			return prompt.Render(cmd.OutOrStdout(), d)
+			if err := prompt.Render(cmd.OutOrStdout(), d); err != nil {
+				return err
+			}
+			if self != nil && self.Role == session.RoleCoordinator {
+				l := &prompt.Loaded{Phase: d.Phase, Session: self.ID, At: time.Now()}
+				if err := prompt.SaveLoaded(d.Task.Dir, l); err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: recording the loaded phase: %v\n", err)
+				}
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&taskHint, "task", "", "task name or issue ID (default: $MH_TASK, else the task containing the current directory)")
 	cmd.Flags().IntVar(&step, "step", 0, "design step number, for builder and explorer briefs")
+	cmd.Flags().StringVar(&phase, "phase", "", "for the coordinator: print only this phase's instructions, or everything with \"all\" (default: the core instructions plus the current phase's)")
 	_ = cmd.RegisterFlagCompletionFunc("task", completeTaskNames)
+	_ = cmd.RegisterFlagCompletionFunc("phase", cobra.FixedCompletions(phaseValues(), cobra.ShellCompDirectiveNoFileComp))
 	return cmd
 }
 
-// claimRole claims the task for the session mh runs in, and returns the live
-// coordinator if there's another one. Outside a recorded session, such as in
-// your own shell or in agy, it does nothing.
-func claimRole(t *prompt.Task) (holder *session.Record, err error) {
+func phaseValues() []string { return append(prompt.Phases(), prompt.PhaseAll) }
+
+// claimRole claims the task for the session mh runs in, and returns that
+// session's record, plus the live coordinator if there's another one. Outside a
+// recorded session, such as in your own shell or in agy, it does nothing.
+func claimRole(t *prompt.Task) (self, holder *session.Record, err error) {
 	p, err := procx.Harness(os.Getpid())
 	if err != nil {
-		return nil, nil //nolint:nilerr // without a harness process, there's no session to find
+		return nil, nil, nil //nolint:nilerr // without a harness process, there's no session to find
 	}
 	recs, err := session.All(t.Dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rec := session.ByProcess(recs, p)
 	if rec == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	// Otherwise an earlier session of this process, whose end mh missed, could hold the role.
 	staleErr := session.EndStale(t.Dir, t.FullName, rec.ID, p)
 	holder, err = session.Claim(t.Dir, t.FullName, rec.ID)
-	return holder, errors.Join(staleErr, err)
+	// Loaded again, since a claim can fail with the role taken.
+	self, loadErr := session.Load(t.Dir, rec.ID)
+	return self, holder, errors.Join(staleErr, err, loadErr)
 }

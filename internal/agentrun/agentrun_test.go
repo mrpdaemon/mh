@@ -478,6 +478,7 @@ func TestValidation(t *testing.T) {
 		{"brief is a folder", "reviewer", "notes", "notes/r.md", "no such file"},
 		{"interactive role", "coordinator", "notes/brief.md", "notes/r.md", "runs interactively"},
 		{"subagent role", "builder", "notes/brief.md", "notes/r.md", "runs as a subagent"},
+		{"prompt-only role", "task-summary", "notes/brief.md", "notes/r.md", "runs in the session that asks for it"},
 	} {
 		_, err := Run(context.Background(), f.l, Request{Role: tc.role, Brief: tc.brief, Out: tc.out, Cwd: f.taskDir})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

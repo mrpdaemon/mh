@@ -24,6 +24,9 @@ var (
 	waitingKinds   = []string{WaitingApproval, WaitingDecision, WaitingQuestion}
 )
 
+// Phases returns the valid phases, in the order a task goes through them.
+func Phases() []string { return slices.Clone(phases) }
+
 func parseBlock(block []byte) *Result {
 	docs, err := decode(block)
 	if err != nil {

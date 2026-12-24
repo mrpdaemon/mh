@@ -74,6 +74,10 @@ Prompt files live in `prompts/` and are embedded in the binary.
   command, not how to do it by hand.
 - **Keep each section short.** The whole coordinator prompt should stay under
   about 600 lines rendered.
+- **Coordinator and playbook sections belong to phases.** The manifest in
+  `internal/prompt/phases.go` maps each one to the core or to its phases. Refer to
+  another section by its name, never by a number, and only if it's in the core or
+  in the same phases; otherwise name the phase that has it.
 - Every file is a `text/template`. Facts come from the template data contract in
   design §11.3; shared sections are pulled in with
   `{{template "shared/<file>.md" .}}`.

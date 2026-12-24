@@ -1,4 +1,4 @@
-## 5. Write `design.md`
+## Write `design.md`
 
 Write a design another agent could implement from without asking you, grounded in the real code: files, functions, schemas, data flows. It covers:
 - the proposed changes, per repo;

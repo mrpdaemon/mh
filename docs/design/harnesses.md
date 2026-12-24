@@ -266,7 +266,7 @@ model   = "opus"
 - The initial prompt is `/mh-new-task [source]` (§7.3).
 - `harnesses.agy.launch_args` holds the permission mode and rules; mh adds none itself. The README recommends `--mode auto` and a `--settings` value with two `allow` rules, which last for the session and reach its subagents (A7):
   - **the review command,** `command(regex:mh\s+agent\s+run\s+reviewer\s+--brief\s+notes/[A-Za-z0-9._-]+\s+--out\s+notes/[A-Za-z0-9._-]+(\s+--resume)?)`;
-  - **`mh role`,** `command(regex:mh\s+role\s+(coordinator|builder|explorer)(\s+--task\s+[A-Za-z0-9._-]+)?(\s+--step\s+[0-9]+)?)`.
+  - **`mh role`,** `command(regex:mh\s+role\s+(coordinator|builder|explorer)(\s+--task\s+[A-Za-z0-9._-]+)?(\s+--step\s+[0-9]+)?(\s+--phase\s+[a-z-]+)?)`. M1's item I added `--phase`, which the coordinator uses at each phase change.
 
   The patterns have no plain spaces, so agy matches them against the whole command. With spaces it matches word by word, as a prefix, which lets `--set` through. A command the rules don't match isn't blocked: in Auto mode agy's own review checks it, and may approve it without asking.
 - The runner and panes are as for Claude Code:

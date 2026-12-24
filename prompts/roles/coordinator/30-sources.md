@@ -1,4 +1,4 @@
-## 3. Read the source
+## Read the source
 
 The source is whatever arguments this session was started with{{with .Task}}{{with .Source}}, plus `{{.}}`, recorded when the task was created{{end}}{{end}}. It can be any mix of:
 - **an issue** ID or URL: read the issue, its comments, linked issues, and its parent or project;

@@ -182,6 +182,7 @@ func (f *fixture) run(event, stdin string) string {
 	var out bytes.Buffer
 	Run(f.t.Context(), Input{
 		Event: event, Stdin: in, Stdout: &out, Getenv: func(k string) string { return f.env[k] }, PID: f.h.hook, Now: f.now,
+		Version: "1.2.3-test",
 	})
 	if in.Len() > 0 {
 		f.t.Errorf("%s left %d bytes of stdin unread", event, in.Len())

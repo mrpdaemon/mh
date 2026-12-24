@@ -864,7 +864,7 @@ func TestPromptSubmitTaskNotification(t *testing.T) {
 		}
 
 		// Mid-turn compact preserves InTurn; abortTurn clears it.
-		f.quiet("session-start", f.payload("SessionStart-compact"))
+		f.run("session-start", f.payload("SessionStart-compact"))
 		if !f.record().InTurn {
 			t.Error("mid-turn compact cleared InTurn")
 		}

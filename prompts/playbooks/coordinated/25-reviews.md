@@ -1,25 +1,23 @@
-## 8. Implement and review each step
+## Running reviews
 
-1. Start a fresh builder for the step.
-2. When it reports done, write `notes/step-N-review-brief.md` with:
-   - the worktree;
+1. **Write the brief,** `notes/<review>-brief.md`, where `<review>` is `step-N-review` or `final-review`. It has:
+   - the worktree or worktrees;
    - the exact diff command or commit range, with paths relative to the task folder;
-   - the `design.md` step to review against;
+   - what to review against, such as the `design.md` step;
    - any constraints.
 
    Give the reviewer the diff, not the builder's conclusions or your own list of risks. The reviewer's instructions and output format come from mh, so leave them out.
-3. From the task folder, run the review in the background and carry on with other work:
+2. **Run the review** from the task folder, in the background, and carry on with other work:
 
-   `{{.Reviewer.Command}} --brief notes/step-N-review-brief.md --out notes/step-N-review.md`
+   `{{.Reviewer.Command}} --brief notes/<review>-brief.md --out notes/<review>.md`
 
    Reviews can take 10 minutes or more. Reviews of independent steps can run in parallel. On success the command prints the findings path, the reviewer session, any warnings, and the findings' `## Summary` only.
-4. **No findings:** the step is done. **Findings:** send the same builder the findings file's path to fix them. If the fixes were more than trivial, write `notes/step-N-rereview-brief.md` naming the fix commits, and re-review:
+3. **Re-review** after fixes with a new brief that names the fix commits, the same `--out`, and `--resume`:
 
-   `{{.Reviewer.Command}} --brief notes/step-N-rereview-brief.md --out notes/step-N-review.md --resume`
+   `{{.Reviewer.Command}} --brief notes/<re-review brief>.md --out notes/<review>.md --resume`
 
    The new findings replace the old ones.
-5. **Design-level findings** you analyze yourself. Escalate to the user anything that changes scope, behavior or rollout, or contradicts the design. Record the rest in `design.md`.
-6. The step is done when it's reviewed and every finding is either fixed or dismissed with a reason recorded in `progress.md`. Mark it done and immediately start every step it unblocked.
+4. **Design-level findings** you analyze yourself. Escalate to the user anything that changes scope, behavior or rollout, or contradicts the design. Record the rest in `design.md`.
 
 **Warnings and failures:**
 - `WARNING: HEAD or status changed during the run in: <dirs>` means a worktree changed while the reviewer ran.

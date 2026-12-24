@@ -1,6 +1,6 @@
 // Package claudecode is the built-in Claude Code harness (design §12): the
 // coordinator's launch command, the generated plugin that provides
-// /mh:new-task and mh's hooks, and the transcript reader.
+// /mh:new-task, /mh:task-summary and mh's hooks, and the transcript reader.
 package claudecode
 
 import (
@@ -45,6 +45,18 @@ disable-model-invocation: true
 $ARGUMENTS
 `
 
+const taskSummaryMD = `---
+description: Summarize an mh task, by default the current one
+argument-hint: "[task]"
+allowed-tools: Bash(mh role:*)
+disable-model-invocation: true
+---
+!` + "`mh role task-summary`" + `
+
+## Arguments
+$ARGUMENTS
+`
+
 // hooksJSON runs mh without a shell. Claude Code cancels SessionEnd hooks after
 // 1.5 s, whatever their timeout says.
 const hooksJSON = `{
@@ -63,7 +75,7 @@ const hooksJSON = `{
 }
 `
 
-const description = "Start or resume the mh coordinator with /mh:new-task"
+const description = "Start or resume the mh coordinator with /mh:new-task, and summarize a task with /mh:task-summary"
 
 // Dir is the generated plugin's parent folder, which doubles as the local
 // marketplace for --global installs.
@@ -95,6 +107,7 @@ func Files(version string) (map[string][]byte, error) {
 	return map[string][]byte{
 		filepath.Join(".claude-plugin", "plugin.json"): append(manifest, '\n'),
 		filepath.Join("commands", "new-task.md"):       []byte(newTaskMD),
+		filepath.Join("commands", "task-summary.md"):   []byte(taskSummaryMD),
 		filepath.Join("hooks", "hooks.json"):           []byte(hooksJSON),
 	}, nil
 }

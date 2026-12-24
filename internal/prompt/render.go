@@ -48,7 +48,8 @@ func templates() (*template.Template, []string, error) {
 
 // Sections returns the template names assembled for d, in order (design
 // §11.2): role sections, playbook sections for the coordinator, the harness
-// add-on if there is one, then the facts.
+// add-on if there is one, then the facts. The coordinator gets only the sections
+// for d's phase, plus the core unless d.PhaseOnly is set (design M1 §12.1).
 func Sections(d *Data) ([]string, error) {
 	_, all, err := templates()
 	if err != nil {
@@ -68,6 +69,9 @@ func Sections(d *Data) ([]string, error) {
 		return nil, fmt.Errorf("no prompt sections for role %q", d.Role)
 	}
 	if d.Role == RoleCoordinator {
+		if !validPhase(d.Phase) {
+			return nil, fmt.Errorf("unknown phase %q", d.Phase)
+		}
 		pb := DefaultPlaybook
 		if d.Task != nil && d.Task.Playbook != "" {
 			pb = d.Task.Playbook
@@ -76,7 +80,10 @@ func Sections(d *Data) ([]string, error) {
 		if len(sections) == 0 {
 			return nil, fmt.Errorf("unknown playbook %q", pb)
 		}
-		out = append(out, sections...)
+		out = slices.DeleteFunc(append(out, sections...), func(f string) bool { return !included(d, f) })
+		if d.PhaseOnly {
+			return out, nil
+		}
 	}
 	if h := "harness/" + d.Harness + "/" + d.Role + ".md"; slices.Contains(all, h) {
 		out = append(out, h)
@@ -97,6 +104,9 @@ func Render(w io.Writer, d *Data) error {
 	names, err := Sections(d)
 	if err != nil {
 		return err
+	}
+	if d.Role == RoleCoordinator {
+		names = slices.Insert(names, 0, "shared/phase.md")
 	}
 	parts := []string{fmt.Sprintf("<!-- mh role %s, mh %s -->", d.Role, d.Version)}
 	for _, n := range names {

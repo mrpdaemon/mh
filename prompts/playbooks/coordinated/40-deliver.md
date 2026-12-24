@@ -1,4 +1,4 @@
-## 10. Deliver
+## Deliver
 
 Each repo is delivered from its main task worktree, according to its delivery mode in the facts. Repos go in ship-dependency order. If one fails, stop the sequence and report it, without rolling back the others. Never force-push a default branch.
 
@@ -6,7 +6,7 @@ Each repo is delivered from its main task worktree, according to its delivery mo
 
 1. **Rebase** the task branch onto a freshly fetched `origin/<default>`, resolving conflicts. Note any conflict resolution that changed behavior.
 2. **Check:** run the repo's full checks (build, lint, tests) and record the result.
-3. **Final review:** write `notes/final-review-brief.md`, covering every `merge` repo's whole diff (`origin/<default>..<task branch>`) against `task.md` and `design.md`. Run it as in step 8:
+3. **Final review:** write `notes/final-review-brief.md`, covering every `merge` repo's whole diff (`origin/<default>..<task branch>`) against `task.md` and `design.md`. Run it as in "Running reviews":
 
    `{{.Reviewer.Command}} --brief notes/final-review-brief.md --out notes/final-review.md`
 
@@ -34,10 +34,6 @@ Each repo is delivered from its main task worktree, according to its delivery mo
 2. **Propose a PR plan:** which branches become PRs, their base branches, titles and descriptions. For stacked PRs in one repo, each PR's base is the branch below it, set by hand. Once the user approves, push the branches, open the PRs as drafts, and record them in `progress.md`.
 3. **Descriptions** are written for humans: what and why, how it was tested, and links to the sources. If the repo is public, keep anything internal out.
 4. **Follow CI and review comments.**
-   - Fixes go to fresh builders, and you push them.
+   - Fixes go to fresh builders, one per worktree at a time, and you push them.
    - When a lower PR in a stack merges, rebase the PRs above it onto the default branch and update their bases.
    - Marking PRs ready for review, and replying to or posting comments, go through the gates.
-
-### When everything is delivered
-
-When every repo has landed or every PR has merged, and the worktrees are clean, tell the user the task is ready to archive with `mh task archive {{with .Task}}{{.FullName}}{{else}}<task>{{end}}`. Never archive or delete the task yourself: that would remove the worktrees under your own session.

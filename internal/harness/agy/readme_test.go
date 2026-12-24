@@ -44,7 +44,7 @@ func TestReadmeExample(t *testing.T) {
 	}
 	want := []string{
 		`command(regex:mh\s+agent\s+run\s+reviewer\s+--brief\s+notes/[A-Za-z0-9._-]+\s+--out\s+notes/[A-Za-z0-9._-]+(\s+--resume)?)`,
-		`command(regex:mh\s+role\s+(coordinator|builder|explorer)(\s+--task\s+[A-Za-z0-9._-]+)?(\s+--step\s+[0-9]+)?)`,
+		`command(regex:mh\s+role\s+(coordinator|builder|explorer)(\s+--task\s+[A-Za-z0-9._-]+)?(\s+--step\s+[0-9]+)?(\s+--phase\s+[a-z-]+)?)`,
 	}
 	if !slices.Equal(settings.Permissions.Allow, want) {
 		t.Fatalf("rules = %q\nwant %q", settings.Permissions.Allow, want)
@@ -61,14 +61,17 @@ func TestReadmeExample(t *testing.T) {
 	for cmd, want := range map[string]bool{
 		review:               true,
 		review + " --resume": true,
-		review + " --set roles.reviewer.timeout=29m": false,
-		review + " && echo x":                        false,
-		"cd /tmp && " + review:                       false,
-		"mh role coordinator":                        true,
-		"mh role builder --task fix-foo --step 2":    true,
-		"mh role explorer --task fix-foo":            true,
-		"mh role coordinator --set x=y":              false,
-		"mh task delete fix-foo":                     false,
+		review + " --set roles.reviewer.timeout=29m":                   false,
+		review + " && echo x":                                          false,
+		"cd /tmp && " + review:                                         false,
+		"mh role coordinator":                                          true,
+		"mh role coordinator --phase implementing":                     true,
+		"mh role coordinator --task fix-foo --phase awaiting-approval": true,
+		"mh role coordinator --phase all --set x=y":                    false,
+		"mh role builder --task fix-foo --step 2":                      true,
+		"mh role explorer --task fix-foo":                              true,
+		"mh role coordinator --set x=y":                                false,
+		"mh task delete fix-foo":                                       false,
 	} {
 		if got := allowed(cmd); got != want {
 			t.Errorf("%q allowed: %v, want %v", cmd, got, want)

@@ -15,7 +15,7 @@ next: "start step 3 when step 2's review is clean"
 ---
 ```
 
-- **`phase`** (required): `outline`, `design`, `awaiting-approval`, `implementing`, `delivering`, `rollout` (landed, with rollout work left) or `done`.
+- **`phase`** (required), normally in this order: `outline` (read the source, write `task.md`), `design` (write `design.md`), `awaiting-approval`, `implementing` (build and review the steps), `delivering` (final checks, then landing or PRs), `rollout` (landed, with rollout work left) and `done`.
 - **`approved`:** the date the user approved the design. Leave it out until then; it's required from `implementing` on. If the design needs approval again, remove it and set the phase back until the user approves.
 - **`steps`:** `design.md`'s steps. Each has a unique `id`, a `status` (`todo`, `implementing`, `in-review`, `fixing` or `done`), the `worktree` folder it runs in, an optional `title` (60 characters) and `needs`, the IDs of its build dependencies.
 - **`waiting`:** set it whenever you stop for the user, and remove it once they answer. `kind` is `approval`, `decision` or `question`; `summary` (200 characters) says what you need.
@@ -23,4 +23,16 @@ next: "start step 3 when step 2's review is clean"
 
 mh reads it strictly: any other key, an unknown value or text over its limit is an error. Quote text that contains punctuation. Anything else belongs in the prose, and no fact goes in both.
 
+The prose is short and factual, in these sections:
+- **Sources.**
+- **Design approval:** the user's words.
+- **Step details:** for each started step, its branch, latest commit, notes files, and any dismissed findings with the reason.
+- **In flight:** each running builder, explorer or review, with its brief and findings file.
+- **Delivery:** per repo, PR links and state, or the landed commit.
+- **Open decisions:** numbered, so the user can answer by number.
+
 Only you write `progress.md`. Rewrite it in place, never append to it like a log. Update it before every spawn and after every hand-back, so a crash loses at most one step's in-flight state.
+
+### Changing phase
+
+mh gives you the instructions for one phase at a time. When the phase changes, update `phase` in the front matter, then run `mh role coordinator --phase <new phase>` before you act on the new phase. Do that too when the phase goes back. `mh role coordinator` prints these core instructions again, with the current phase's.

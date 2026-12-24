@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +18,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/history"
 	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 )
@@ -30,6 +32,8 @@ const (
 	maxMessage   = 1 << 10 // of permission.requested
 	maxDiffLines = 150     // of surfaced user-edit diffs
 
+	promptTimeout = 5 * time.Second // of rendering a phase, well within the Stop hook's 30 s
+
 	// Limits of frontmatter.invalid, which keep it under events.MaxLine.
 	maxErrors   = 10
 	maxErrorLen = 500
@@ -42,6 +46,15 @@ func endStale(r *run) error {
 
 func startSession(r *run) error {
 	r.change(func(rec *session.Record) error { return r.start(rec, r.payload.Source) })
+	return nil
+}
+
+// reloadAfterCompact tells the coordinator that its instructions are now only
+// part of a summary.
+func reloadAfterCompact(r *run) error {
+	if r.payload.Source == sourceCompact && r.coordinator() {
+		r.addContext("Your context was compacted. Run `mh role coordinator` to load your instructions again before you go on.")
+	}
 	return nil
 }
 
@@ -234,6 +247,7 @@ func checkFrontmatter(r *run) error {
 		r.block(events.Truncate(strings.Join(all, "\n"), maxText-len(fix)) + fix)
 		return r.emit(events.FrontmatterInvalid, events.FrontmatterInvalidData{Errors: logged})
 	case frontmatter.OK:
+		r.phase = res.FrontMatter.Phase
 		r.change(func(*session.Record) error { return r.diffFrontmatter(res.FrontMatter) })
 	}
 	return nil
@@ -364,6 +378,62 @@ func removePendingApproval(taskDir string) error {
 		return nil
 	}
 	return err
+}
+
+// remindPhase blocks once when the coordinator changed the phase without
+// loading its instructions. A session that never loaded any is left alone.
+func remindPhase(r *run) error {
+	if r.phase == "" {
+		return nil
+	}
+	loaded, err := prompt.LoadLoaded(r.taskDir)
+	if err != nil || loaded == nil || loaded.Session != r.payload.SessionID {
+		return err
+	}
+	remind := func(phase string) {
+		r.change(func(rec *session.Record) error { rec.RemindedPhase = phase; return nil })
+	}
+	if prompt.Covers(loaded.Phase, r.phase) {
+		remind("") // so that coming back to an earlier phase can remind again
+		return nil
+	}
+	if r.payload.StopHookActive || r.record != nil && r.record.RemindedPhase == r.phase {
+		return nil
+	}
+	remind(r.phase)
+
+	text := fmt.Sprintf("The phase in progress.md is now `%s`, but you haven't loaded its instructions.", r.phase)
+	var instructions string
+	err = safely(func() (err error) { instructions, err = r.instructions(r.phase); return err })
+	if inline := text + " Here they are:\n\n" + instructions; err == nil && len(inline) <= maxText {
+		r.block(inline)
+		r.after = append(r.after, func() error {
+			return prompt.SaveLoaded(r.taskDir, &prompt.Loaded{Phase: r.phase, Session: r.payload.SessionID, At: r.in.Now})
+		})
+		return nil
+	}
+	r.block(text + fmt.Sprintf(" Run `mh role coordinator --phase %s` before you go on.", r.phase))
+	return err
+}
+
+// instructions renders the phase's sections. It loads the whole config, which
+// runs git for each repo, so only a reminder that is due may call it.
+func (r *run) instructions(phase string) (string, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, promptTimeout)
+	defer cancel()
+	l, err := config.Load(ctx, config.Options{})
+	if err != nil {
+		return "", err
+	}
+	d, _, err := prompt.Build(ctx, l, prompt.Request{
+		Role: prompt.RoleCoordinator, Version: r.in.Version, Phase: phase, TaskDir: r.taskDir,
+	})
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	err = prompt.Render(&b, d)
+	return strings.TrimSpace(b.String()), err
 }
 
 // endTurn does nothing about a blocked turn but keep it working, whichever step

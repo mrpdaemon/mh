@@ -1,0 +1,7 @@
+<!-- mh role coordinator, mh test -->
+
+These are your instructions for the `done` phase, on top of the core ones. `mh role coordinator` prints the core with the current phase's, and `mh role coordinator --phase <phase>|all` prints others.
+
+## When everything is delivered
+
+When every repo has landed or every PR has merged, and the worktrees are clean, tell the user the task is ready to archive with `mh task archive fix-foo`. Never archive or delete the task yourself: that would remove the worktrees under your own session.

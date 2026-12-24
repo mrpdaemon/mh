@@ -15,6 +15,7 @@ import (
 type Request struct {
 	Role, Version string
 	Step          int
+	Phase         string // --phase, for the coordinator: print only this phase, or PhaseAll
 	TaskDir       string // a known task folder, e.g. from mh agent run's --out
 	Task          string // --task: a name or issue ID that must match one managed task
 	EnvTask       string // $MH_TASK: like Task, but only matching no task is an error
@@ -91,5 +92,9 @@ func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, e
 		}
 	}
 	in.Resolution = res
-	return NewData(ctx, l, in), warnings, nil
+	d := NewData(ctx, l, in)
+	if r.Role == RoleCoordinator {
+		setPhase(d, r.Phase)
+	}
+	return d, warnings, nil
 }

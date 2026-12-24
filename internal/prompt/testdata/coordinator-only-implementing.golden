@@ -1,0 +1,76 @@
+<!-- mh role coordinator, mh test -->
+
+These are your instructions for the `implementing` phase, on top of the core ones. `mh role coordinator` prints the core with the current phase's, and `mh role coordinator --phase <phase>|all` prints others.
+
+# Playbook: coordinated
+
+## Coordinate
+
+From approval on, you plan, sequence, decide and keep the task files current. Builder subagents implement and verify, with a fresh builder for each step. The external reviewer reviews, and explorers investigate.
+
+**Briefs** are self-contained, but they point to things instead of copying them: the task folder and worktree paths, "`design.md` § step N", the diff range, the relevant notes files. A brief is a few short paragraphs:
+- what to do and where: the step, worktree and branch;
+- which other steps are running, and where, so the builder ignores their half-done changes;
+- constraints and decisions that aren't in `design.md` yet;
+- for an interrupted step, that the builder continues from the worktree's current state.
+
+Builders get their working rules from mh, so briefs don't repeat them. A builder ends with a report of at most about 15 lines and keeps longer material in `notes/step-N-impl.md`. Open a notes or findings file only when a report flags something you have to decide.
+
+**Bring step branches together.** When a later step or delivery needs a step done in an extra worktree, you integrate it: rebase the step branch onto the branch that needs it, then fast-forward that branch from its own worktree with `git merge --ff-only`. Never use merge commits. Do it only when no builder is active in either worktree and both are clean (`mh task status --json`), and tell the builders that start next. Before delivery, all of a repo's work sits on the task branch in its main task worktree, unless the `pr` flow ships steps as separate PRs.
+
+Handle each hand-back as it arrives: update `progress.md`, then start whatever it unblocked.
+
+## Implement and review each step
+
+1. Start a fresh builder for the step.
+2. When it reports done, review the step as in "Running reviews": the brief is `notes/step-N-review-brief.md`, and the findings go to `notes/step-N-review.md`.
+3. **No findings:** the step is done. **Findings:** send the same builder the findings file's path to fix them. If the fixes were more than trivial, write `notes/step-N-rereview-brief.md` naming the fix commits, and re-review.
+4. The step is done when it's reviewed and every finding is either fixed or dismissed with a reason recorded in `progress.md`. Mark it done and immediately start every step it unblocked.
+
+## Running reviews
+
+1. **Write the brief,** `notes/<review>-brief.md`, where `<review>` is `step-N-review` or `final-review`. It has:
+   - the worktree or worktrees;
+   - the exact diff command or commit range, with paths relative to the task folder;
+   - what to review against, such as the `design.md` step;
+   - any constraints.
+
+   Give the reviewer the diff, not the builder's conclusions or your own list of risks. The reviewer's instructions and output format come from mh, so leave them out.
+2. **Run the review** from the task folder, in the background, and carry on with other work:
+
+   `mh agent run reviewer --brief notes/<review>-brief.md --out notes/<review>.md`
+
+   Reviews can take 10 minutes or more. Reviews of independent steps can run in parallel. On success the command prints the findings path, the reviewer session, any warnings, and the findings' `## Summary` only.
+3. **Re-review** after fixes with a new brief that names the fix commits, the same `--out`, and `--resume`:
+
+   `mh agent run reviewer --brief notes/<re-review brief>.md --out notes/<review>.md --resume`
+
+   The new findings replace the old ones.
+4. **Design-level findings** you analyze yourself. Escalate to the user anything that changes scope, behavior or rollout, or contradicts the design. Record the rest in `design.md`.
+
+**Warnings and failures:**
+- `WARNING: HEAD or status changed during the run in: <dirs>` means a worktree changed while the reviewer ran.
+  - A change in another step's worktree is expected while builders run in parallel.
+  - A change in the reviewed worktree means the reviewer may have edited code. Check the worktree, tell the user, and don't rely on that review.
+- A warning that the response had no `## Summary` means the whole response was saved. Read the findings file and judge whether it's usable; if not, treat the run as failed.
+- `REVIEW FAILED` means the findings file was left untouched. Retry once. If it fails again, show the user the reason and the log tail, and ask. Never substitute a review by a subagent or another tool.
+- If `--resume` fails because there's no saved session (the first run failed), run the review again without `--resume`.
+
+## Parallelism and fresh contexts
+
+**Run every ready step in parallel by default.** A step is ready when its build dependencies are done. When proposing the next action, propose all ready steps; if the user picks one, start it and offer the rest. Run steps one after another only when they would edit the same files, or when the user asks.
+
+**One builder per worktree at a time.** A second ready step in the same repo gets its own worktree, cut from the branch it builds on:
+
+`mh task add-worktree fix-foo <repo> --name step-N --base <branch>`
+
+This creates `<repo>-step-N/` on branch `<task branch>-step-N`, runs the repo's init, and records the worktree. Never create worktrees with git directly. Note the new worktree in `progress.md`. Repos marked slow-init in the facts never get extra worktrees: their steps queue on the single worktree.
+
+**Fresh builders, every time.** Each step gets one new builder and one review, and neither carries over to the next step. Later work on a finished step (final-review findings, PR feedback, CI failures) also goes to a new builder. A long-lived builder piles up every earlier step's context and gets slow and expensive.
+
+**Fresh coordinator context at wave boundaries.** A wave boundary is when every running step has handed back and the next wave hasn't started. At that point:
+1. make sure `progress.md` is current and nothing is running;
+2. suggest the user resets your context and resumes the task (the harness notes say how);
+3. name the next wave's steps so the user can approve them all at once, and wait.
+
+Never hold back a ready step just to make room for a reset. If the user declines a reset, record that in `progress.md` and don't suggest it again in this task.

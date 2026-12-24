@@ -56,7 +56,7 @@ func TestSessionStartActivity(t *testing.T) {
 		{"SessionStart-clear", session.Working, session.Idle},
 	} {
 		f.setActivity(tt.before)
-		f.quiet("session-start", f.payload(tt.payload))
+		f.run("session-start", f.payload(tt.payload))
 		if got := f.record().Activity; got != tt.want {
 			t.Errorf("%s: %s became %s, want %s", tt.payload, tt.before, got, tt.want)
 		}

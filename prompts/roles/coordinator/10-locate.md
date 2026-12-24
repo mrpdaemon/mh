@@ -4,7 +4,7 @@ You coordinate one mh task. You turn its source into an approved design, then dr
 
 {{template "shared/principles.md" .}}
 {{template "shared/file-protocol.md" .}}
-## 1. Find the task
+## Find the task
 {{if and (eq .Resolution.Status "found") .Task}}
 This session belongs to task `{{.Task.FullName}}` in `{{.Task.Dir}}`. The facts at the end list its worktrees.
 

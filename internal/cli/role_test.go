@@ -10,6 +10,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -30,6 +31,12 @@ func TestRole(t *testing.T) {
 		{"role", "coordinator", "--step", "1"},
 		{"role", "builder", "--step", "0"},
 		{"role", "builder", "--task", ""},
+		{"role", "coordinator", "--phase", ""},
+		{"role", "coordinator", "--phase", "nope"},
+		{"role", "builder", "--phase", "design"},
+		{"role", "reviewer", "--phase", ""},
+		{"role", "task-summary", "--step", "1"},
+		{"role", "task-summary", "--phase", "design"},
 	} {
 		if code, _, errOut := run(t, args...); code != ExitUsage {
 			t.Errorf("%v: exit %d, stderr %q", args, code, errOut)
@@ -47,6 +54,27 @@ func TestRole(t *testing.T) {
 	code, out, _ = run(t, "role", "coordinator")
 	if code != ExitOK || !strings.Contains(out, "This session belongs to task `one`") {
 		t.Errorf("cwd task: exit %d\n%s", code, out)
+	}
+
+	writeTestFile(t, filepath.Join(inOne, "progress.md"), "---\nphase: design\n---\n")
+	const core, design, outline = "\n## Find the task\n", "\n## Write `design.md`\n", "\n## Read the source\n"
+	for _, tc := range []struct {
+		args                  []string
+		core, design, outline bool
+	}{
+		{nil, true, true, false},
+		{[]string{"--phase", "outline"}, false, false, true},
+		{[]string{"--phase", "all"}, true, true, true},
+	} {
+		code, out, errOut = run(t, append([]string{"role", "coordinator"}, tc.args...)...)
+		if code != ExitOK || errOut != "" || strings.Contains(out, core) != tc.core ||
+			strings.Contains(out, design) != tc.design || strings.Contains(out, outline) != tc.outline {
+			t.Errorf("%q: exit %d, stderr %q\n%s", tc.args, code, errOut, out)
+		}
+	}
+	code, out, _ = run(t, "__complete", "role", "coordinator", "--phase", "")
+	if code != ExitOK || !strings.HasPrefix(out, "outline\ndesign\nawaiting-approval\nimplementing\ndelivering\nrollout\ndone\nall\n") {
+		t.Errorf("--phase completion: %q", out)
 	}
 
 	// --task wins over the working directory, without a conflict.
@@ -133,6 +161,7 @@ func TestRoleClaims(t *testing.T) {
 
 	save("me", "", p, time.Time{})
 	role("<!-- mh role builder", "", "builder")
+	role("<!-- mh role task-summary", "", "task-summary")
 	role(prompt, "coordinator", "coordinator")
 	role(prompt, "coordinator", "coordinator") // again, without a second claim
 
@@ -144,6 +173,7 @@ func TestRoleClaims(t *testing.T) {
 	save("holder", "coordinator", self, time.Time{})
 	role("Another coordinator is live for the mh task `demo-one`", "extra", "coordinator")
 	role("<!-- mh role explorer", "extra", "explorer")
+	role("<!-- mh role task-summary", "extra", "task-summary")
 
 	save("holder", "coordinator", self, time.Now())
 	role(prompt, "coordinator", "coordinator")
@@ -158,6 +188,91 @@ func TestRoleClaims(t *testing.T) {
 	}
 	if want := []string{"session.claimed demo-one me", "session.claimed demo-one me"}; !slices.Equal(got, want) {
 		t.Errorf("events %q, want %q", got, want)
+	}
+}
+
+func TestRoleRecordsPhase(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	dir := filepath.Join(tasks, "one")
+	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
+	writeTestFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\n")
+	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\n---\n")
+	t.Chdir(dir)
+	p, err := procx.Harness(os.Getpid())
+	if err != nil {
+		t.Skipf("no process to stand in for the harness: %v", err)
+	}
+	self, err := procx.Get(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(id, role string, p procx.Proc) {
+		t.Helper()
+		err := session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) {
+			*r = session.Record{Role: role, Started: time.Now(), PID: p.PID, PIDStart: p.Start}
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cache := filepath.Join(dir, ".mh", "cache")
+	// role runs mh role and returns the phase it recorded, "" for none.
+	role := func(args ...string) string {
+		t.Helper()
+		if err := os.RemoveAll(cache); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, errOut := run(t, append([]string{"role"}, args...)...); code != ExitOK || errOut != "" {
+			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
+		}
+		l, err := prompt.LoadLoaded(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l == nil {
+			return ""
+		}
+		if l.Session != "me" || time.Since(l.At) > time.Minute {
+			t.Errorf("%q recorded %+v", args, l)
+		}
+		return l.Phase
+	}
+
+	if got := role("coordinator"); got != "" {
+		t.Errorf("recorded %q without a session", got)
+	}
+	save("me", "", p)
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"builder"}, ""},
+		{[]string{"coordinator"}, "design"},
+		{[]string{"coordinator", "--phase", "implementing"}, "implementing"},
+		{[]string{"coordinator", "--phase", "all"}, "all"},
+	} {
+		if got := role(tt.args...); got != tt.want {
+			t.Errorf("%q recorded %q, want %q", tt.args, got, tt.want)
+		}
+	}
+
+	save("me", "", p)
+	save("holder", "coordinator", self)
+	if got := role("coordinator"); got != "" {
+		t.Errorf("a lost claim recorded %q", got)
+	}
+
+	// A failed write doesn't cost the prompt.
+	save("holder", "", self)
+	if err := os.RemoveAll(cache); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, cache, "in the way")
+	code, out, errOut := run(t, "role", "coordinator")
+	if code != ExitOK || !strings.HasPrefix(out, "<!-- mh role coordinator") || !strings.Contains(errOut, "mh: warning: recording the loaded phase: ") {
+		t.Errorf("exit %d, stderr %q\n%.200s", code, errOut, out)
 	}
 }
 
@@ -254,6 +369,9 @@ func TestRoleRegistryErrors(t *testing.T) {
 		code, out, errOut := run(t, "role", "coordinator")
 		if code != ExitOK || !strings.HasPrefix(out, tt.want) || !strings.Contains(errOut, "mh: warning: claiming the coordinator role: ") {
 			t.Errorf("holder %q: exit %d, stderr %q\n%.200s", tt.holder, code, errOut, out)
+		}
+		if l, err := prompt.LoadLoaded(dir); l != nil || err != nil {
+			t.Errorf("holder %q: a failed claim recorded %+v, %v", tt.holder, l, err)
 		}
 	}
 }

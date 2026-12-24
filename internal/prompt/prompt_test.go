@@ -45,6 +45,9 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 	if role == RoleReviewer {
 		d.Harness = "agy"
 	}
+	if role == RoleCoordinator {
+		d.Phase = PhaseAll
+	}
 	if trackerKind == "linear" {
 		d.Tracker.DefaultTeam = "ABC"
 		d.Tracker.URLTemplate = "https://linear.app/ws/issue/{id}"
@@ -64,6 +67,24 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 		if role == RoleBuilder {
 			d.Step = 2
 		}
+	}
+	return d
+}
+
+func phaseData(phase string, only bool) *Data {
+	d := sampleData(RoleCoordinator, true, "none")
+	d.Phase, d.PhaseOnly = phase, only
+	return d
+}
+
+// largeData is a coordinator's task with many repos and worktrees.
+func largeData(phase string) *Data {
+	d := sampleData(RoleCoordinator, true, "linear")
+	d.Phase = phase
+	for i := range 6 {
+		name := fmt.Sprintf("repo%d", i)
+		d.Repos = append(d.Repos, Repo{Name: name, Label: name, Path: "/code/" + name, Kind: "git", DefaultBranch: "main", Delivery: "merge"})
+		d.Task.Worktrees = append(d.Task.Worktrees, Worktree{Dir: name, Repo: name, Branch: "fix-foo", Base: "origin/main", Delivery: "merge", DefaultBranch: "main"})
 	}
 	return d
 }
@@ -91,12 +112,12 @@ func (v variant) name() string {
 	return fmt.Sprintf("%s-%s-%s", v.role, task, v.tracker)
 }
 
-// Only the coordinator's sections mention the tracker.
+// The other roles' sections don't mention the tracker.
 func variants() []variant {
 	var out []variant
 	for _, role := range Roles {
 		trackers := []string{"none"}
-		if role == RoleCoordinator {
+		if role == RoleCoordinator || role == RoleTaskSummary {
 			trackers = []string{"none", "linear"}
 		}
 		for _, withTask := range []bool{false, true} {
@@ -116,6 +137,13 @@ func TestGolden(t *testing.T) {
 	for _, role := range []string{RoleCoordinator, RoleBuilder, RoleExplorer} {
 		golden[role+"-task-none-agy"] = agySampleData(role)
 	}
+	for _, phase := range Phases() {
+		golden["coordinator-phase-"+phase] = phaseData(phase, false)
+		golden["coordinator-only-"+phase] = phaseData(phase, true)
+	}
+	warned := phaseData(PhaseAll, false)
+	warned.PhaseWarning = "`progress.md` has no front matter"
+	golden["coordinator-phase-unknown"] = warned
 	for name, d := range golden {
 		t.Run(name, func(t *testing.T) {
 			out := render(t, d)
@@ -151,10 +179,11 @@ func TestSectionOrder(t *testing.T) {
 	}
 	want := []string{
 		"roles/coordinator/10-locate.md", "roles/coordinator/15-state.md", "roles/coordinator/20-resume.md",
-		"roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md", "roles/coordinator/50-design.md",
-		"roles/coordinator/60-approval.md",
-		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-review-loop.md",
-		"playbooks/coordinated/30-parallelism.md", "playbooks/coordinated/40-deliver.md",
+		"roles/coordinator/25-gates.md", "roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md",
+		"roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
+		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-steps.md",
+		"playbooks/coordinated/25-reviews.md", "playbooks/coordinated/30-parallelism.md",
+		"playbooks/coordinated/40-deliver.md", "playbooks/coordinated/50-delivered.md",
 		"harness/claude-code/coordinator.md", "facts/coordinator.md.tmpl",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -182,6 +211,12 @@ func TestVariants(t *testing.T) {
 	d.Resolution = Resolution{Status: "ambiguous", Cwd: "/code/tasks", Matches: []string{"a", "b"}}
 	if out := render(t, d); !strings.Contains(out, "Candidates: `a`, `b`.") {
 		t.Error("ambiguous resolution doesn't list candidates")
+	}
+	d.Role = RoleTaskSummary
+	if out := render(t, d); !strings.Contains(out, "it's one of the tasks that match this session: `a`, `b`. Ask") ||
+		!strings.Contains(out, "**Task:** several match this session.") ||
+		strings.Contains(out, "nothing to go by") || strings.Contains(out, "none found") {
+		t.Errorf("task-summary with an ambiguous resolution:\n%s", out)
 	}
 
 	d = sampleData(RoleBuilder, true, "none")
@@ -241,17 +276,20 @@ func TestTrackerTextDependsOnKind(t *testing.T) {
 func TestFileSet(t *testing.T) {
 	want := []string{
 		"facts/builder.md.tmpl", "facts/coordinator.md.tmpl", "facts/explorer.md.tmpl", "facts/reviewer.md.tmpl",
+		"facts/task-summary.md.tmpl",
 		"harness/agy/builder.md", "harness/agy/coordinator.md", "harness/agy/explorer.md",
 		"harness/claude-code/builder.md", "harness/claude-code/coordinator.md", "harness/claude-code/explorer.md",
-		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-review-loop.md",
-		"playbooks/coordinated/30-parallelism.md", "playbooks/coordinated/40-deliver.md",
+		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-steps.md",
+		"playbooks/coordinated/25-reviews.md", "playbooks/coordinated/30-parallelism.md",
+		"playbooks/coordinated/40-deliver.md", "playbooks/coordinated/50-delivered.md",
 		"roles/builder/10-role.md", "roles/builder/20-brief-rules.md", "roles/builder/30-handoff.md",
 		"roles/coordinator/10-locate.md", "roles/coordinator/15-state.md", "roles/coordinator/20-resume.md",
-		"roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md", "roles/coordinator/50-design.md",
-		"roles/coordinator/60-approval.md",
+		"roles/coordinator/25-gates.md", "roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md",
+		"roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
 		"roles/explorer/10-role.md", "roles/explorer/20-report.md",
 		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
-		"shared/file-protocol.md", "shared/gates.md", "shared/principles.md",
+		"roles/task-summary/10-role.md",
+		"shared/file-protocol.md", "shared/gates.md", "shared/phase.md", "shared/principles.md",
 	}
 	_, got, err := templates()
 	if err != nil {
@@ -265,11 +303,11 @@ func TestFileSet(t *testing.T) {
 // Design §11.4: only harness sections may name harness tools.
 var toolNames = regexp.MustCompile(`\b(Agent tool|SendMessage|Bash|AskUserQuestion|TodoWrite|WebFetch|Grep|Glob|Claude Code|run_in_background|` +
 	`agy|BypassSandbox|invoke_subagent|send_message|run_command|read_file|write_file|edit_file|manage_task|` +
-	`WaitMsBeforeAsync|NotificationTimeoutSeconds|mh-(builder|explorer))\b|(^|[^\w/])/(clear|compact|(mh[:-])?new-task)\b`)
+	`WaitMsBeforeAsync|NotificationTimeoutSeconds|mh-(builder|explorer))\b|(^|[^\w/])/(clear|compact|(mh[:-])?(new-task|task-summary))\b`)
 
 func TestNoToolNamesOutsideHarness(t *testing.T) {
 	for _, bad := range []string{"use the Agent tool", "suggest `/clear`", "run /new-task", "call SendMessage.",
-		"run `/mh-new-task`", "run `/mh:new-task`", "set `BypassSandbox: true`", "with `invoke_subagent`"} {
+		"run `/mh-new-task`", "run `/mh:new-task`", "run `/mh:task-summary`", "set `BypassSandbox: true`", "with `invoke_subagent`"} {
 		if !toolNames.MatchString(bad) {
 			t.Fatalf("toolNames misses %q", bad)
 		}
@@ -303,18 +341,5 @@ func TestFrontMatterExample(t *testing.T) {
 	}
 	if w := r.Warnings([]string{"api", "api-step-2"}); len(w) > 0 {
 		t.Errorf("example has warnings: %v", w)
-	}
-}
-
-// Design §11.4 caps the rendered coordinator prompt at about 600 lines.
-func TestCoordinatorLength(t *testing.T) {
-	d := sampleData(RoleCoordinator, true, "linear")
-	for i := range 6 {
-		name := fmt.Sprintf("repo%d", i)
-		d.Repos = append(d.Repos, Repo{Name: name, Label: name, Path: "/code/" + name, Kind: "git", DefaultBranch: "main", Delivery: "merge"})
-		d.Task.Worktrees = append(d.Task.Worktrees, Worktree{Dir: name, Repo: name, Branch: "fix-foo", Base: "origin/main", Delivery: "merge", DefaultBranch: "main"})
-	}
-	if n := strings.Count(render(t, d), "\n"); n > 600 {
-		t.Errorf("coordinator prompt renders to %d lines, want <= 600", n)
 	}
 }

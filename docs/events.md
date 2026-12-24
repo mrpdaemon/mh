@@ -135,7 +135,8 @@ aren't logged, but their permission prompts are.
     `mh task stop --force` also logs it for a session whose process mh can't
     identify, which may still run.
 - **`turn.ended`:** left out when the turn is interrupted, fails with an API
-  error, or goes on because the front matter is invalid.
+  error, or goes on because the front matter is invalid or the coordinator hasn't
+  loaded the current phase's instructions.
 - **`permission.requested`:** `message` is Claude Code's text, cut to 1 KB. It
   names neither the tool nor the agent, so `tool` is the tool of the last
   permission request, and `agent_type` the type of the subagent that made it.

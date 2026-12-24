@@ -1,0 +1,16 @@
+## Facts
+
+From mh {{.Version}} and the user's mh config. The task and worktrees are this session's; for another task, use `mh task status`.
+
+{{with .Task -}}
+- **Task:** `{{.FullName}}` in `{{.Dir}}`.
+{{- with .Issues}} Issues: {{range $i, $id := .}}{{if $i}}, {{end}}`{{$id}}`{{end}}.{{end}}
+- **Worktrees** in the task folder:
+{{- range .Worktrees}}
+  - `{{.Dir}}/`: repo `{{.Repo}}`, branch `{{.Branch}}`, delivery `{{or .Delivery "unknown"}}`
+{{- else}} none.
+{{- end}}
+{{- else -}}
+- **Task:** {{if .Resolution.Matches}}several match this session.{{else}}none found.{{end}}
+{{- end}}
+- **Tracker:** {{if eq .Tracker.Kind "none"}}none.{{else}}`{{.Tracker.Kind}}`; issue IDs match `{{.Tracker.IDPattern}}`{{with .Tracker.URLTemplate}}; issue URLs look like `{{.}}`{{end}}.{{end}}

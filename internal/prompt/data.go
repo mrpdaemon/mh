@@ -17,10 +17,11 @@ const (
 	RoleReviewer    = "reviewer"
 	RoleBuilder     = "builder"
 	RoleExplorer    = "explorer"
+	RoleTaskSummary = "task-summary" // runs in whichever session asks for it
 )
 
 // Roles lists every role, in display order.
-var Roles = []string{RoleCoordinator, RoleReviewer, RoleBuilder, RoleExplorer}
+var Roles = []string{RoleCoordinator, RoleReviewer, RoleBuilder, RoleExplorer, RoleTaskSummary}
 
 // DefaultPlaybook is used when a task doesn't name one.
 const DefaultPlaybook = "coordinated"
@@ -42,6 +43,12 @@ type Data struct {
 	Task       *Task
 	Step       int
 	Harness    string
+
+	// For the coordinator only: a phase or PhaseAll, whether to leave out the
+	// core, and why the phase is unknown, if it is.
+	Phase        string
+	PhaseOnly    bool
+	PhaseWarning string
 }
 
 type Identity struct{ DisplayName, GithubOwner, ReviewMarker string }

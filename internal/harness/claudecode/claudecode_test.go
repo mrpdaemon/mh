@@ -53,10 +53,13 @@ func TestEnsurePlugin(t *testing.T) {
 	if changed, err := EnsurePlugin(dir, "1.2.3"); err != nil || !changed {
 		t.Fatalf("first EnsurePlugin = %v, %v", changed, err)
 	}
-	cmd, err := os.ReadFile(filepath.Join(dir, "commands", "new-task.md"))
-	if err != nil || !strings.Contains(string(cmd), "allowed-tools: Bash(mh role:*)\n") ||
-		!strings.Contains(string(cmd), "\n!`mh role coordinator`\n\n## Arguments\n$ARGUMENTS\n") {
-		t.Errorf("new-task.md = %q, %v", cmd, err)
+	// The arguments must stay out of the shell command.
+	for name, role := range map[string]string{"new-task.md": "coordinator", "task-summary.md": "task-summary"} {
+		cmd, err := os.ReadFile(filepath.Join(dir, "commands", name))
+		if err != nil || !strings.Contains(string(cmd), "allowed-tools: Bash(mh role:*)\ndisable-model-invocation: true\n---\n") ||
+			!strings.HasSuffix(string(cmd), "\n---\n!`mh role "+role+"`\n\n## Arguments\n$ARGUMENTS\n") {
+			t.Errorf("%s = %q, %v", name, cmd, err)
+		}
 	}
 	manifest, err := os.ReadFile(filepath.Join(dir, ".claude-plugin", "plugin.json"))
 	if err != nil || !bytes.Contains(manifest, []byte(`"version": "1.2.3"`)) || !bytes.Contains(manifest, []byte(`"name": "mh"`)) {
