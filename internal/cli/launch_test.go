@@ -63,7 +63,7 @@ func TestTaskNewAndRunTmux(t *testing.T) {
 	started := "coordinator started in tmux session home, window t1\n" + attach
 	agent := "=home:t1.1"
 	for i, args := range [][]string{{"task", "run"}, {"task", "new", "t1", "--repos", "app"}} {
-		waitCommand(t, sock, agent, "sh")
+		waitShell(t, sock, agent)
 		code, out, errOut = run(t, append(args, set...)...)
 		if code != ExitOK || !strings.HasSuffix(out, started) {
 			t.Errorf("%v with an idle window: exit %d, stdout %q, stderr %q", args, code, out, errOut)
@@ -74,7 +74,7 @@ func TestTaskNewAndRunTmux(t *testing.T) {
 	}
 
 	// With the pane busy, or unknown, they only focus the window.
-	waitCommand(t, sock, agent, "sh")
+	waitShell(t, sock, agent)
 	tmuxOutput(t, sock, "send-keys", "-t", agent, "sleep 1000", "Enter")
 	waitCommand(t, sock, agent, "sleep")
 	focused := func(why string) {
@@ -113,6 +113,16 @@ func TestTaskNewAndRunTmux(t *testing.T) {
 	}
 	if code, _, _ := run(t, "task", "run", "a", "b"); code != ExitUsage {
 		t.Errorf("task run a b: exit %d", code)
+	}
+}
+
+// waitShell waits for any shell, since macOS's /bin/sh runs as bash.
+func waitShell(t *testing.T, sock, pane string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !procx.IsShell(tmuxOutput(t, sock, "display-message", "-p", "-t", pane, "#{pane_current_command}")); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("pane %s never returned to a shell", pane)
+		}
 	}
 }
 
@@ -178,7 +188,7 @@ func TestTaskRunOpenWindowBroken(t *testing.T) {
 			}
 			first := waitCalls(t, log, 1)
 			agent := "=home:t1.1"
-			waitCommand(t, sock, agent, "sh")
+			waitShell(t, sock, agent)
 			breakLaunch(t, e, filepath.Join(tasks, "t1"))
 			taskRun := slices.Concat([]string{"task", "run", "t1"}, flags[name], set)
 
@@ -320,7 +330,7 @@ func TestTaskRunContinue(t *testing.T) {
 		if got := waitCalls(t, log, i+1); got != strings.Repeat(want, i+1) {
 			t.Errorf("%s: launch log = %q\nwant %d times %q", where, got, i+1, want)
 		}
-		waitCommand(t, sock, "=home:t1.1", "sh")
+		waitShell(t, sock, "=home:t1.1")
 	}
 	if got := tmuxOutput(t, sock, "list-windows", "-a", "-F", "#{window_name}"); got != "t1" {
 		t.Errorf("windows = %q", got)

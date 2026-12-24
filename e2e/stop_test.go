@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/session/sessiontest"
 	"github.com/mrpdaemon/mh/internal/task"
@@ -75,7 +76,7 @@ func TestCoordinatorLifecycle(t *testing.T) {
 		if r := mustMH(t, e.Root, "task", "stop", "t1"); r.stdout != stopped(id, pid) || r.stderr != "" {
 			t.Errorf("stop: %+v", r)
 		}
-		waitPane(t, sock, "=home:t1.1", "sh")
+		waitShell(t, sock, "=home:t1.1")
 	}
 
 	pid := start("s-1", "[/mh:new-task]")
@@ -103,15 +104,15 @@ func TestCoordinatorLifecycle(t *testing.T) {
 	}
 }
 
-// waitPane waits until a pane runs command in the foreground.
-func waitPane(t *testing.T, sock, pane, command string) {
+// waitShell waits for any shell, since macOS's /bin/sh runs as bash.
+func waitShell(t *testing.T, sock, pane string) {
 	t.Helper()
 	var got string
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		out, _ := exec.Command("tmux", "-L", sock, "display-message", "-p", "-t", pane, "#{pane_current_command}").Output()
-		if got = strings.TrimSpace(string(out)); got == command {
+		if got = strings.TrimSpace(string(out)); procx.IsShell(got) {
 			return
 		}
 	}
-	t.Fatalf("pane %s runs %q, want %s", pane, got, command)
+	t.Fatalf("pane %s runs %q, want a shell", pane, got)
 }

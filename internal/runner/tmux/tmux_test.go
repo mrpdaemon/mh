@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -521,6 +522,18 @@ func waitPane(t *testing.T, sock, pane, format, want string) {
 	t.Fatalf("%s of %s = %q, want %q", format, pane, got, want)
 }
 
+// waitShell waits for any shell, since macOS's /bin/sh runs as bash.
+func waitShell(t *testing.T, sock, pane string) {
+	t.Helper()
+	got := ""
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if got = tmuxOut(t, sock, "display-message", "-p", "-t", pane, "#{pane_current_command}"); procx.IsShell(got) {
+			return
+		}
+	}
+	t.Fatalf("%s runs %q, want a shell", pane, got)
+}
+
 // relaunchable opens a task window with an idle agent pane, and returns a spec
 // whose command appends a line with the pane's MH_ROLE and folder to out.
 func relaunchable(t *testing.T, r *Runner, root string) (h runner.Handle, s runner.SessionSpec, agent, out string) {
@@ -533,7 +546,7 @@ func relaunchable(t *testing.T, r *Runner, root string) (h runner.Handle, s runn
 		t.Fatal(err)
 	}
 	agent = panesOf(t, r.Socket, h)[1]
-	waitPane(t, r.Socket, agent, "#{pane_current_command}", "sh")
+	waitShell(t, r.Socket, agent)
 	out = filepath.Join(root, "relaunch.out")
 	s.AgentCommand = []string{"sh", "-c", `echo "$MH_ROLE|$PWD" >> "$1"`, "sh", out}
 	return h, s, agent, out
@@ -589,7 +602,7 @@ func TestRelaunchClearsTypedCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := panesOf(t, r.Socket, h)[1]
-	waitPane(t, r.Socket, agent, "#{pane_current_command}", "sh")
+	waitShell(t, r.Socket, agent)
 	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(tmuxOut(t, r.Socket, "capture-pane", "-p", "-J", "-t", agent), "echo ran"); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("command never typed")
