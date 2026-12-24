@@ -114,8 +114,8 @@ mh task run [--continue] [<task>]
 mh task add-repo <task> <repo>
 mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
 mh task add-issue [<task>] <ID>... [--json]
-mh task list [--json]
-mh task show [<task>] [--json]
+mh task list [--verbose] [--json]
+mh task status [<task>] [--json]             # also: mh task show
 mh task resolve [hint] [--json]
 mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
 mh task diff [<task>] [task|design|progress|notes|<path>]... [--since turn|approval|<rev>] [--stat]
@@ -184,12 +184,50 @@ and `-`, starting with a letter or digit.
 - `task add-issue` records issue IDs. If the first argument is an issue ID, all
   arguments are IDs; otherwise the first one names the task. Its `--json`
   output has `task`, `added`, `already_recorded` and `warnings`.
-- `task list` shows every active task, including v2-style folders without
-  `.mh/` (as `unmanaged`), with each worktree's branch, uncommitted changes, and
-  commits ahead and behind `origin/<default>` (from local refs; nothing is
-  fetched). `task show` prints one task in full, with its profile and the roles
-  `task.toml` records, as `<role>.<key>=<value>`. With `--json`, both commands
-  have them as `profile` and `roles`, each left out if nothing is recorded.
+- `task list` prints one line per active task: its phase, the steps done, when
+  something last happened, and what it needs.
+
+  ```
+  TASK      PHASE         STEPS  LAST  ATTENTION
+  add-bar   design        -      2m    working, 2m
+  fix-foo   implementing  1/3    3h    needs you, 3h: decision: retry policy (open decision 2)
+  old-one   unstructured  -      -     unstructured
+  port-baz  implementing  0/2    1d    unknown (no hooks)
+  ```
+
+  - The phase is `unmanaged` for v2-style folders without `.mh/`, `unstructured`
+    if `progress.md` has no front matter, and `-` if there's no `progress.md` yet.
+    If the front matter has errors, it's the last valid phase, marked `(stale)`,
+    or else `invalid`.
+  - `--verbose` prints a line per worktree instead: its branch, uncommitted
+    changes, and commits ahead and behind `origin/<default>`.
+  - `--json` prints an array of the objects that `task status --json` prints.
+- `task status` (or `task show`) prints one task in full: what it needs, its phase
+  and steps, its coordinator, the last run for each findings file, and its
+  worktrees. It also has the profile and the roles that `task.toml` records.
+  Git state comes from local refs; nothing is fetched. What a task needs is the
+  first of these that applies:
+  - `ready to archive`: the phase is `done`, and everything is clean and in
+    `origin/<default>`. Without a phase, the task must have had commits;
+  - `unstructured`: as above, or an unmanaged folder;
+  - `needs you`: the coordinator is at a permission prompt; or `progress.md` says
+    that the task waits for your approval, decision or answer, and the
+    coordinator isn't working. If you deny a subagent's prompt, this stays until
+    that subagent's next tool call finishes or the subagent ends, since Claude
+    Code doesn't report the denial;
+  - `working`: the coordinator is;
+  - `waiting on agents`: the coordinator is idle, while a review or one of its
+    subagents runs. If mh doesn't know about the subagents, as after an
+    interrupted turn, a step being implemented, reviewed or fixed counts as one;
+  - `idle`: the coordinator is, with no agent running;
+  - `unknown`: mh can't tell whether a coordinator runs, because its harness has
+    no [hooks](#claude-code-hooks), as in agy, or `task.toml` can't be read;
+  - `stopped`: no coordinator is running.
+
+  `--json` has the same and more: `front_matter`, `coordinator`, `sessions`,
+  `runs`, `attention` (`state`, such as `needs-you`, with `summary` and `since`),
+  `ready_to_archive`, `last_event` and `warnings`. `profile` and `roles` are left
+  out if nothing is recorded.
 - `task resolve` finds a task by name, issue ID, or the current directory, and
   prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
   directory point at different tasks). It exits 0 only for `found`.
@@ -202,7 +240,8 @@ and `-`, starting with a letter or digit.
   `progress.md` and `notes/`) since a snapshot in `.mh/history/`. If the first
   argument isn't a document selector (`task`, `design`, `progress`, `notes`, or
   a literal path relative to the task folder, such as `notes/plan.md`), it names
-  the task; with no documents named, all four are diffed. Paths are literal (not
+  the task; otherwise it's the task containing the current directory, else
+  `$MH_TASK`. With no documents named, all four are diffed. Paths are literal (not
   globs), and a `notes/` path absent from both disk and the base snapshot prints
   nothing and exits 0. `--since` defaults to `turn` (the last snapshot), or
   takes `approval` (the latest recorded design approval; an error if there is
@@ -266,8 +305,8 @@ and `-`, starting with a letter or digit.
     elsewhere.
 
 Where `<task>` is optional, it defaults to the task containing the current
-directory. A given `<task>` may be a name or an issue ID, and wins over the
-current directory.
+directory, else to `$MH_TASK`, which mh sets in the panes it opens. A given
+`<task>` may be a name or an issue ID, and wins over both.
 
 Each managed task has an append-only event log, `<task>/.mh/events.jsonl`: mh
 adds a line, numbered by a per-task `seq`, whenever it does something to the
@@ -414,8 +453,9 @@ The plugin's hooks run `mh` when a session or a turn starts or ends, at
 permission prompts, and after tool calls. In a task's folder, they:
 
 - record each session in `.mh/sessions/`: its process, its transcript, and
-  whether it's working, idle or waiting for permission. No command shows these
-  records yet;
+  whether it's working, idle or waiting for permission. For a permission prompt,
+  that includes the tool and the subagent that asks, but not the command; at the
+  end of a turn, how many subagents still run. `mh task status` shows them;
 - add session starts and ends, turn ends, permission prompts, and front matter
   changes to the [event log](docs/events.md);
 - keep a task to one coordinator. A session becomes the coordinator when mh
@@ -433,12 +473,12 @@ permission prompts, and after tool calls. In a task's folder, they:
 - check `task.md` and `design.md` for user edits when a prompt is submitted to
   the coordinator, surface the unified diff as added context (capped at 150
   lines with a pointer to `mh task diff`), log `docs.edited`, and snapshot those
-  edits. Mid-turn background-task notifications are skipped so the coordinator's
-  own in-progress edits aren't treated as user edits.
+  edits. Mid-turn background-task notifications and messages from agents are
+  skipped so the coordinator's own in-progress edits aren't treated as user edits.
 
-They never approve or deny anything, and write only to the task's `.mh/`. They do
-nothing outside active tasks made with `mh task new`, or in the reviews that
-`mh agent run` starts. Coordinators in agy have no hooks.
+They never approve or deny anything, permission prompts included, and write only
+to the task's `.mh/`. They do nothing outside active tasks made with `mh task
+new`, or in the reviews that `mh agent run` starts. Coordinators in agy have no hooks.
 
 A hook that fails doesn't stop the session. It writes the error to
 `<task>/.mh/hooks.log` (`hooks.log.1` has older ones), so look there if the
@@ -588,7 +628,7 @@ mh task new fix-login --repos myapp --profile quick --role reviewer.model=<model
 - If the coordinator and the reviewer run in the same harness, `task new` prints
   a note that the task's reviews aren't independent.
 
-`mh task show` prints what's recorded, and `mh config show --task` the config
+`mh task status` prints what's recorded, and `mh config show --task` the config
 that results from it.
 
 ### Coordinators in agy

@@ -611,6 +611,14 @@ func TestInteractiveCapability(t *testing.T) {
 	}
 }
 
+func TestReportsSessions(t *testing.T) {
+	for name, want := range map[string]bool{"claude-code": true, "agy": false, "nope": false, "": false} {
+		if got := config.ReportsSessions(name); got != want {
+			t.Errorf("ReportsSessions(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestAgyModels(t *testing.T) {
 	setup(t, nil)
 	const coordinator = "roles.coordinator.harness=agy"

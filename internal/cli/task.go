@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -33,7 +32,7 @@ func newTaskCmd(version string) *cobra.Command {
 		Use:   "task",
 		Short: "Create, inspect and tear down tasks",
 	}
-	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskShowCmd(), newTaskResolveCmd(),
+	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskStatusCmd(), newTaskResolveCmd(),
 		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd(),
 		newTaskTranscriptCmd(), newTaskStopCmd(), newTaskDiffCmd())
 	return cmd
@@ -73,14 +72,44 @@ func completeArgs(fns ...cobra.CompletionFunc) cobra.CompletionFunc {
 	}
 }
 
-// findTask looks up a command's <task> argument, or the task containing the
-// working directory when it's empty.
+// findTask looks up a command's <task> argument. When it's empty, that's the
+// task containing the working directory, else $MH_TASK.
 func findTask(cmd *cobra.Command, c *config.Config, hint string) (*task.Entry, error) {
+	if hint != "" {
+		return findNamedTask(cmd, c, hint)
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return nil, err
 	}
-	return task.Find(cmd.Context(), c, hint, cwd)
+	e, err := task.Find(cmd.Context(), c, "", cwd)
+	env := os.Getenv("MH_TASK")
+	if err == nil || env == "" {
+		return e, err
+	}
+	if e, err = findNamedTask(cmd, c, env); err != nil {
+		return nil, fmt.Errorf("not inside a task folder, and $MH_TASK: %w", err)
+	}
+	return e, nil
+}
+
+// findNamedTask looks up a task by name or issue ID only.
+func findNamedTask(cmd *cobra.Command, c *config.Config, hint string) (*task.Entry, error) {
+	return task.Find(cmd.Context(), c, hint, "")
+}
+
+// taskArgs requires n arguments, the first a <task>. An empty one, such as an
+// unset shell variable, must not pick a task to stop or delete.
+func taskArgs(n int) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := cobra.ExactArgs(n)(cmd, args); err != nil {
+			return err
+		}
+		if args[0] == "" {
+			return Usagef("<task> must not be empty")
+		}
+		return nil
+	}
 }
 
 // findManagedTask is findTask for commands that need a readable task.toml.
@@ -321,54 +350,6 @@ func newTaskRunCmd(version string) *cobra.Command {
 	return cmd
 }
 
-func newTaskListCmd() *cobra.Command {
-	var asJSON bool
-	cmd := &cobra.Command{
-		Use:   "list",
-		Short: "List active tasks with their worktrees' git state",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			l, err := loadConfig(cmd)
-			if err != nil {
-				return err
-			}
-			infos, err := task.ListInfo(cmd.Context(), l.Config)
-			if err != nil {
-				return err
-			}
-			out := cmd.OutOrStdout()
-			if asJSON {
-				return writeJSON(out, infos)
-			}
-			if len(infos) == 0 {
-				fmt.Fprintf(out, "no tasks in %s\n", l.Config.Paths.TasksDir)
-				return nil
-			}
-			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "TASK\tWORKTREE\tBRANCH\tSTATE")
-			for _, in := range infos {
-				name := in.Name
-				switch {
-				case in.Error != "":
-					name += " (broken)"
-					fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", in.Error)
-				case !in.Managed:
-					name += " (unmanaged)"
-				}
-				if len(in.Worktrees) == 0 {
-					fmt.Fprintf(tw, "%s\t-\t-\t-\n", name)
-				}
-				for _, w := range in.Worktrees {
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", name, w.Dir, orDash(w.Branch), worktreeState(w))
-				}
-			}
-			return tw.Flush()
-		},
-	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
-	return cmd
-}
-
 func orDash(s string) string {
 	if s == "" {
 		return "-"
@@ -376,130 +357,11 @@ func orDash(s string) string {
 	return s
 }
 
-// worktreeState summarizes a worktree's live state in one line.
-func worktreeState(w task.WorktreeInfo) string {
-	if !w.Exists {
-		return "missing"
-	}
-	var parts []string
-	if w.Branch != "" && w.CurrentBranch != w.Branch {
-		parts = append(parts, "on "+orDash(w.CurrentBranch))
-	}
-	if w.Dirty {
-		parts = append(parts, "uncommitted changes")
-	} else {
-		parts = append(parts, "clean")
-	}
-	if w.Upstream != "" && w.Error == "" {
-		parts = append(parts, fmt.Sprintf("+%d -%d vs %s", w.Ahead, w.Behind, w.Upstream))
-	}
-	if w.Error != "" {
-		parts = append(parts, "error: "+w.Error)
-	}
-	return strings.Join(parts, ", ")
-}
-
-func newTaskShowCmd() *cobra.Command {
-	var asJSON bool
-	cmd := &cobra.Command{
-		Use:               "show [<task>]",
-		Short:             "Show a task and its worktrees' git state (default: the task containing the current directory)",
-		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: completeArgs(completeTaskNames),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			l, err := loadConfig(cmd)
-			if err != nil {
-				return err
-			}
-			e, err := findTask(cmd, l.Config, firstArg(args))
-			if err != nil {
-				return err
-			}
-			in := task.Describe(cmd.Context(), l.Config, e)
-			out := cmd.OutOrStdout()
-			if asJSON {
-				if err := writeJSON(out, in); err != nil {
-					return err
-				}
-				if in.Error != "" {
-					return &ExitError{Code: ExitFailure}
-				}
-				return nil
-			}
-			printTask(out, in)
-			if in.Error != "" {
-				return fmt.Errorf("%s", in.Error)
-			}
-			return nil
-		},
-	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
-	return cmd
-}
-
 func firstArg(args []string) string {
 	if len(args) == 0 {
 		return ""
 	}
 	return args[0]
-}
-
-func printTask(out io.Writer, in *task.Info) {
-	tw := tabwriter.NewWriter(out, 0, 0, 1, ' ', 0)
-	fmt.Fprintf(tw, "task:\t%s\n", in.Name)
-	fmt.Fprintf(tw, "folder:\t%s\n", in.Dir)
-	if !in.Managed {
-		fmt.Fprintf(tw, "managed:\tno (v2-style folder without %s/)\n", task.MetaDir)
-	}
-	if in.Created != nil {
-		fmt.Fprintf(tw, "created:\t%s\n", in.Created.Format("2006-01-02 15:04:05 MST"))
-	}
-	if in.Playbook != "" {
-		fmt.Fprintf(tw, "playbook:\t%s\n", in.Playbook)
-	}
-	if in.Profile != "" {
-		fmt.Fprintf(tw, "profile:\t%s\n", in.Profile)
-	}
-	label := "roles:"
-	for _, role := range slices.Sorted(maps.Keys(in.Roles)) {
-		for _, key := range slices.Sorted(maps.Keys(in.Roles[role])) {
-			fmt.Fprintf(tw, "%s\t%s.%s=%s\n", label, role, key, in.Roles[role][key])
-			label = ""
-		}
-	}
-	if len(in.Issues) > 0 {
-		fmt.Fprintf(tw, "issues:\t%s\n", strings.Join(in.Issues, ", "))
-	}
-	if in.Source != "" {
-		fmt.Fprintf(tw, "source:\t%s\n", in.Source)
-	}
-	_ = tw.Flush()
-	if len(in.Worktrees) == 0 {
-		fmt.Fprintln(out, "worktrees: none")
-		return
-	}
-	fmt.Fprintln(out, "worktrees:")
-	for _, w := range in.Worktrees {
-		fmt.Fprintf(out, "  %s (repo %s)\n", w.Dir, orDash(w.Repo))
-		tw := tabwriter.NewWriter(out, 0, 0, 1, ' ', 0)
-		fmt.Fprintf(tw, "    path:\t%s\n", w.Path)
-		fmt.Fprintf(tw, "    branch:\t%s\n", orDash(w.Branch))
-		if w.Base != "" {
-			fmt.Fprintf(tw, "    base:\t%s (%s)\n", w.Base, shortSHA(w.BaseSHA))
-		}
-		if !w.Recorded {
-			fmt.Fprintf(tw, "    recorded:\tno\n")
-		}
-		fmt.Fprintf(tw, "    state:\t%s\n", worktreeState(w))
-		_ = tw.Flush()
-	}
-}
-
-func shortSHA(s string) string {
-	if len(s) > 12 {
-		return s[:12]
-	}
-	return s
 }
 
 func newTaskResolveCmd() *cobra.Command {
@@ -553,14 +415,14 @@ func newTaskAddRepoCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:               "add-repo <task> <repo>",
 		Short:             "Add a repo's worktree to a task",
-		Args:              cobra.ExactArgs(2),
+		Args:              taskArgs(2),
 		ValidArgsFunction: completeArgs(completeTaskNames, completeRepoNames(true)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			l, err := loadConfig(cmd)
 			if err != nil {
 				return err
 			}
-			e, err := findTask(cmd, l.Config, args[0])
+			e, err := findNamedTask(cmd, l.Config, args[0])
 			if err != nil {
 				return err
 			}
@@ -581,7 +443,7 @@ func newTaskAddIssueCmd() *cobra.Command {
 		Short: "Record issue IDs the task addresses",
 		Long: "Record issue IDs the task addresses.\n\n" +
 			"If the first argument is an issue ID, all arguments are IDs and the task is the one\n" +
-			"containing the current directory. Otherwise the first argument names the task.",
+			"containing the current directory, else $MH_TASK. Otherwise the first argument names the task.",
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -651,7 +513,7 @@ func newTaskAddWorktreeCmd() *cobra.Command {
 		Long: "Add a parallel worktree <repo>-<x> to a task, on branch <task branch>-<x> unless\n" +
 			"--branch is given. It branches from the task's branch for the repo unless --base is\n" +
 			"given, else from origin/<default branch>. <task> defaults to the task containing the\n" +
-			"current directory. Refused for slow_init repos.",
+			"current directory, else $MH_TASK. Refused for slow_init repos.",
 		Args: cobra.RangeArgs(1, 2),
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
 			switch len(args) {
@@ -931,9 +793,9 @@ func newTaskDiffCmd() *cobra.Command {
 			"since a snapshot in .mh/history/.\n\n" +
 			"If the first argument isn't a document selector (task, design, progress, notes, or a\n" +
 			"literal path relative to the task folder, such as notes/plan.md), it names the task;\n" +
-			"otherwise the task containing the current directory is used. Paths are literal (not\n" +
-			"globs), and a notes/ path absent from both disk and the base snapshot prints nothing\n" +
-			"and exits 0. With no documents named, all four are diffed.\n\n" +
+			"otherwise it's the task containing the current directory, else $MH_TASK. Paths are\n" +
+			"literal (not globs), and a notes/ path absent from both disk and the base snapshot\n" +
+			"prints nothing and exits 0. With no documents named, all four are diffed.\n\n" +
 			"--since defaults to turn (the last snapshot). Use --since approval for the latest\n" +
 			"recorded approval, or any git revision in .mh/history/. Prints nothing and exits 0\n" +
 			"when nothing changed.",

@@ -48,6 +48,10 @@ func TestHook(t *testing.T) {
 
 	quiet(payload(`"hook_event_name":"SessionStart","source":"startup"`), "hook", "session-start")
 	quiet(payload(`"hook_event_name":"UserPromptSubmit","prompt":"hi"`), "hook", "prompt-submit")
+	request := payload(`"agent_id":"a1","agent_type":"builder","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm x"}`)
+	quiet(request, "hook", "permission-request")
+	quiet(payload(`"hook_event_name":"Notification","notification_type":"permission_prompt","message":"May I?"`), "hook", "notification")
+	quiet(payload(`"agent_id":"a1","agent_type":"builder","hook_event_name":"PostToolUse","tool_name":"Bash"`), "hook", "post-tool")
 	writeFile(t, filepath.Join(dir, "progress.md"), "---\nphase: building\n---\n")
 	stop := payload(`"hook_event_name":"Stop","stop_hook_active":false`)
 	want := `{"decision":"block","reason":"progress.md front matter, line 2: unknown phase \"building\"; use one of outline, design, ` +
@@ -58,7 +62,7 @@ func TestHook(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\n---\n")
 	quiet(payload(`"hook_event_name":"Stop","stop_hook_active":true`), "hook", "stop")
 	quiet(payload(`"hook_event_name":"SessionEnd","reason":"other"`), "hook", "session-end")
-	wantTypes := []string{"session.started", "session.claimed", "frontmatter.invalid", "phase.changed", "turn.ended", "session.ended"}
+	wantTypes := []string{"session.started", "session.claimed", "permission.requested", "frontmatter.invalid", "phase.changed", "turn.ended", "session.ended"}
 	if got := eventTypes(readEvents(t, dir)); !slices.Equal(got, wantTypes) {
 		t.Errorf("events %q, want %q", got, wantTypes)
 	}
@@ -75,7 +79,10 @@ func TestHook(t *testing.T) {
 	}
 	quiet("garbage", "hook", "stop")
 	quiet("", "hook", "stop")
+	quiet("garbage", "hook", "permission-request")
+	quiet(request, "hook", "permission-request", "--bogus")
 	env = []string{"MH_TASK_DIR=/nonexistent", "MH_CONFIG=/nonexistent"}
 	quiet(stop, "hook", "stop")
 	quiet(strings.ReplaceAll(stop, dir, e.Root), "hook", "stop")
+	quiet(request, "hook", "permission-request")
 }

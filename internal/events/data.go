@@ -69,9 +69,12 @@ type SessionEndedData struct {
 	Reason string `json:"reason"`
 }
 
-// PermissionRequestedData is permission.requested's data.
+// PermissionRequestedData is permission.requested's data. Without a tool, mh
+// doesn't know who asks; with only a tool, it's the session itself.
 type PermissionRequestedData struct {
-	Message string `json:"message"`
+	Message   string `json:"message"`
+	Tool      string `json:"tool,omitempty"`
+	AgentType string `json:"agent_type,omitempty"`
 }
 
 // DocsEditedData is docs.edited's data: the task documents the user changed

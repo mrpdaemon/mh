@@ -76,6 +76,11 @@ type Step struct {
 	Needs    []int  `json:"needs"`
 }
 
+// Active reports whether the step is being worked on.
+func (s Step) Active() bool {
+	return s.Status == StatusImplementing || s.Status == StatusInReview || s.Status == StatusFixing
+}
+
 // Waiting is what the task needs from the user.
 type Waiting struct {
 	Kind    string `json:"kind"`
@@ -186,8 +191,7 @@ func (r *Result) Warnings(worktrees []string) []Problem {
 				ps.add(at.worktree, "step %d's worktree %q isn't one of the task's worktrees", s.ID, s.Worktree)
 			}
 		}
-		active := s.Status == StatusImplementing || s.Status == StatusInReview || s.Status == StatusFixing
-		if active && fm.Phase != PhaseImplementing && fm.Phase != PhaseDelivering {
+		if s.Active() && fm.Phase != PhaseImplementing && fm.Phase != PhaseDelivering {
 			ps.add(at.status, "step %d is %s while the phase is %s", s.ID, s.Status, fm.Phase)
 		}
 	}

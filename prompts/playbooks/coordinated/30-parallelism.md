@@ -8,7 +8,7 @@
 
 This creates `<repo>-step-N/` on branch `<task branch>-step-N`, runs the repo's init, and records the worktree. Never create worktrees with git directly. Note the new worktree in `progress.md`. Repos marked slow-init in the facts never get extra worktrees: their steps queue on the single worktree.
 
-**Bring step branches together.** When a later step or delivery needs a step done in an extra worktree, you integrate it: rebase the step branch onto the branch that needs it, then fast-forward that branch from its own worktree with `git merge --ff-only`. Never use merge commits. Do it only when no builder is active in either worktree and both are clean (`mh task show --json`), and tell the builders that start next. Before delivery, all of a repo's work sits on the task branch in its main task worktree, unless the `pr` flow ships steps as separate PRs.
+**Bring step branches together.** When a later step or delivery needs a step done in an extra worktree, you integrate it: rebase the step branch onto the branch that needs it, then fast-forward that branch from its own worktree with `git merge --ff-only`. Never use merge commits. Do it only when no builder is active in either worktree and both are clean (`mh task status --json`), and tell the builders that start next. Before delivery, all of a repo's work sits on the task branch in its main task worktree, unless the `pr` flow ships steps as separate PRs.
 
 **Fresh builders, every time.** Each step gets one new builder and one review, and neither carries over to the next step. Later work on a finished step (final-review findings, PR feedback, CI failures) also goes to a new builder. A long-lived builder piles up every earlier step's context and gets slow and expensive.
 

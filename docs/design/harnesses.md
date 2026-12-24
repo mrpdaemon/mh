@@ -356,7 +356,7 @@ Approved by the user on 2026-12-21, and recorded in M1 §21:
 - **Order:** items K–N land before wave 2. E waits for them, and C waits for K.
 - **C (`mh up`) and F (`task run`, `--continue`):** coordinator commands come from the task's interactive harness, through §3.3's helper, not from the `claudecode` package directly. F's `--continue` is Claude Code only; agy's comes with item O.
 - **E, F and D (hooks, sessions, transcript) are Claude Code only in M1.** A task whose coordinator runs in agy has no hooks until item O:
-  - it has no session records, so `status` shows its coordinator as stopped, and `mh task run` falls back to M0's window check;
+  - it has no session records, so `status` shows it as `unknown` (at first "stopped"; changed by the user on 2026-12-22), and `mh task run` falls back to M0's window check;
   - its front matter is checked whenever mh reads it, as spec §6.8 says for harnesses without hooks.
 - **H (status):** keeps the `roles` and `profile` keys that item M adds to `show --json`.
 - **I (phase prompts):** the phase sections are harness-neutral. The `Stop` reminder and the `compact` context are Claude Code only until item O.
@@ -446,7 +446,7 @@ Each probe runs against the installed version on a private tmux server, as in M0
   - agy-specific code and text stay in `internal/harness/agy` and the harness notes.
 - **Subagents in a forked workspace** would commit outside mh's worktrees. The trial and probe A4 check this first, and the notes say where to work.
 - **The prompts were tuned with Claude Code,** and agy may follow them differently. The trial, the goldens and the user's review of the notes are the checks.
-- **No hooks for agy until item O.** During M1, agy-coordinated tasks show as stopped in `status`, and their front matter is only checked when mh reads it.
+- **No hooks for agy until item O.** During M1, agy-coordinated tasks without a live coordinator that mh knows of show as `unknown` in `status`, not as stopped (changed by the user on 2026-12-22), and their front matter is only checked when mh reads it.
 - **Ambient customizations.** The user's global agy rules and skills reach the coordinator, as `CLAUDE.md` files do for Claude Code. That's documented, not relied on.
 - **Same-harness reviews.** A profile or the config can put a task's reviewer in its coordinator's harness. `task new` notes it but allows it, since that's the fallback when only one harness is installed.
 - **Schema 2 and the installed mh.** Until the user reinstalls after item M lands, the old mh refuses tasks the new one created. The after-landing reminder covers this.

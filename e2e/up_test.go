@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -44,10 +45,21 @@ func TestUp(t *testing.T) {
 	testutil.Git(t, app, "worktree", "add", "-q", "-b", "v2", filepath.Join(tasks, "v2", "app"))
 	writeFile(t, filepath.Join(tasks, "broken", ".mh", "task.toml"), "schema = [")
 
+	first := filepath.Join(tasks, "first")
+	writeFile(t, filepath.Join(first, "progress.md"),
+		"---\nphase: implementing\napproved: 2026-12-18\nsteps: [{id: 1, worktree: app, status: implementing}]\n---\n")
+	pid, stop := testutil.Sleeper(t)
+	putCoordinator(t, first, "s0", pid)
+	if r := mustMH(t, e.Root, "task", "list"); !strings.Contains(r.stdout, "waiting on agents, <1m: step 1 implementing\n") {
+		t.Errorf("task list before the reboot:\n%s", r.stdout)
+	}
+
+	stop()
 	testutil.KillTmux(sock)
 	if err := os.Remove(log); err != nil {
 		t.Fatal(err)
 	}
+	checkStopped(t, e.Root)
 	// check runs mh up; the broken task always fails, and the others all have status.
 	check := func(status, count string, args ...string) {
 		t.Helper()
@@ -101,18 +113,8 @@ func TestUp(t *testing.T) {
 
 	// A coordinator that survived the reboot drill, outside tmux, keeps its task's window from opening.
 	testutil.KillTmux(sock)
-	pid, stop := testutil.Sleeper(t)
-	p, err := procx.Get(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = session.Update(filepath.Join(tasks, "first"), "s1", func(r *session.Record, _ bool) (bool, error) {
-		r.Role, r.PID, r.PIDStart = session.RoleCoordinator, pid, p.Start
-		return true, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	pid, stop = testutil.Sleeper(t)
+	putCoordinator(t, first, "s1", pid)
 	r := mh(t, e.Root, nil, "up")
 	if want := fmt.Sprintf("\nfirst   home     skipped: its coordinator is running (process %d)\n", pid); !strings.Contains(r.stdout, want) ||
 		!strings.Contains(r.stdout, "created 3, already open 0, skipped 1, failed 1\n") {
@@ -137,5 +139,53 @@ func TestUp(t *testing.T) {
 	waitFile(t, log, "ENV coordinator first\n")
 	if got := waitFile(t, log, "ENV coordinator second\n"); strings.Count(got, "[/mh:new-task]\n") != 2 {
 		t.Errorf("claude log = %q", got)
+	}
+}
+
+// putCoordinator records process pid as the task's idle coordinator.
+func putCoordinator(t *testing.T, dir, id string, pid int) {
+	t.Helper()
+	p, err := procx.Get(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) {
+		r.Role, r.PID, r.PIDStart = session.RoleCoordinator, pid, p.Start
+		r.SetActivity(session.Idle, time.Now())
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkStopped checks that task list has first's phase and steps, and no live session.
+func checkStopped(t *testing.T, dir string) {
+	t.Helper()
+	r := mustMH(t, dir, "task", "list")
+	if !strings.Contains(r.stdout, "\nfirst            implementing  0/1    <1m   stopped, <1m: step 1 implementing\n") {
+		t.Errorf("task list after the reboot:\n%s", r.stdout)
+	}
+	var list []struct {
+		Name     string
+		Sessions []struct {
+			ID   string
+			Live bool
+		}
+	}
+	if err := json.Unmarshal([]byte(mustMH(t, dir, "task", "list", "--json").stdout), &list); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, task := range list {
+		for _, s := range task.Sessions {
+			n++
+			if s.Live {
+				t.Errorf("%s: session %s reads as live", task.Name, s.ID)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d sessions, want 1", n)
 	}
 }

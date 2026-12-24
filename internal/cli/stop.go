@@ -18,14 +18,14 @@ func newTaskStopCmd() *cobra.Command {
 			"Each session gets SIGTERM, and SIGKILL if it still runs 10 seconds later. A session\n" +
 			"whose process mh can't identify is left alone, and the command exits 1; --force\n" +
 			"marks it as ended without a signal. Refused from inside one of the sessions.",
-		Args:              cobra.ExactArgs(1),
+		Args:              taskArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			l, err := loadConfig(cmd)
 			if err != nil {
 				return err
 			}
-			e, err := findTask(cmd, l.Config, args[0])
+			e, err := findNamedTask(cmd, l.Config, args[0])
 			if err != nil {
 				return err
 			}

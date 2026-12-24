@@ -123,6 +123,7 @@ func TestNewData(t *testing.T) {
 			`{"harness":"claude-code","role":"coordinator","source":"startup","transcript":"/t","pid":7,"pane":"%1"}`},
 		{SessionEndedData{Reason: "gone"}, `{"reason":"gone"}`},
 		{PermissionRequestedData{Message: "May I?"}, `{"message":"May I?"}`},
+		{PermissionRequestedData{Message: "m", Tool: "Bash", AgentType: "builder"}, `{"message":"m","tool":"Bash","agent_type":"builder"}`},
 		{DocsEditedData{}, `{"files":[]}`},
 		{DocsEditedData{Files: []string{"task.md", "design.md"}}, `{"files":["task.md","design.md"]}`},
 		{FrontmatterInvalidData{}, `{"errors":[]}`},

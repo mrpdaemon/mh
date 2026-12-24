@@ -1,0 +1,520 @@
+package status
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mrpdaemon/mh/internal/agentrun"
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/session/sessiontest"
+	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/testutil"
+)
+
+var t0 = time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+
+type fixture struct {
+	t     *testing.T
+	tasks string
+	app   string // main checkout
+	l     *config.Loaded
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	e := testutil.Env(t)
+	f := &fixture{t: t, tasks: filepath.Join(e.Root, "tasks"), app: testutil.Clone(t, testutil.Origin(t))}
+	write(t, e.ConfigFile, "[paths]\ntasks_dir = \""+f.tasks+"\"\n[repos.app]\npath = \""+f.app+"\"\n")
+	l, err := config.Load(context.Background(), config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.l = l
+	return f
+}
+
+// new creates a task with an app worktree and returns its folder.
+func (f *fixture) new(name string) string {
+	f.t.Helper()
+	o := task.NewOptions{Name: name, Repos: []string{"app"}, Issues: []string{"ABC-1"}}
+	o.Stdio.Out = &bytes.Buffer{}
+	res, err := task.New(context.Background(), f.l, o)
+	if err != nil || res.Failed() {
+		f.t.Fatal(res, err)
+	}
+	return res.Dir
+}
+
+func (f *fixture) describe(name string) *Status {
+	f.t.Helper()
+	e, err := task.Find(context.Background(), f.l.Config, name, "")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return Describe(context.Background(), f.l.Config, e)
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func progress(t *testing.T, dir, frontMatter string) {
+	t.Helper()
+	write(t, filepath.Join(dir, frontmatter.FileName), "---\n"+frontMatter+"\n---\n\n# Progress\n")
+}
+
+// put records a session of process pid that has been idle, or whatever
+// activity says, since t0.
+func put(t *testing.T, dir, id, role string, pid int, activity string) {
+	t.Helper()
+	sessiontest.Put(t, dir, id, role, pid)
+	err := session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) {
+		r.Harness, r.Activity, r.ActivitySince, r.TmuxPane = config.HarnessClaudeCode, activity, t0, "%12"
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func useAgy(t *testing.T, dir string) {
+	t.Helper()
+	err := task.Update(dir, func(f *task.File) error {
+		f.Roles.Set("coordinator", "harness", config.HarnessAgy)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantAttention(t *testing.T, s *Status, state, summary string) {
+	t.Helper()
+	if s.Attention.State != state || s.Attention.Summary != summary {
+		t.Errorf("%s: attention %+v, want %s %q", s.Name, s.Attention, state, summary)
+	}
+}
+
+func TestReadyToArchive(t *testing.T) {
+	const (
+		phase    = "phase: %s\napproved: 2026-12-18"
+		unlanded = 0
+		landed   = 1
+		fresh    = 2
+		rebased  = 3
+	)
+	done := fmt.Sprintf(phase, "done")
+	for _, tc := range []struct {
+		name     string
+		work     int
+		front    string // "-" for a progress.md without front matter, "" for none at all
+		snapshot string // the last valid phase, if any
+		want     bool
+	}{
+		{"done and landed", landed, done, "", true},
+		{"done without commits", fresh, done, "", true},
+		{"done but not landed", unlanded, done, "", false},
+		{"rollout", landed, fmt.Sprintf(phase, "rollout"), "", false},
+		{"more steps to do", landed, fmt.Sprintf(phase, "implementing"), "", false},
+		{"rebased while in design", rebased, "phase: design", "", false},
+		{"fresh, no progress.md", fresh, "", "", false},
+		{"fresh, no front matter", fresh, "-", "", false},
+		{"M0 task, landed", landed, "", "", true},
+		{"no front matter, landed", landed, "-", "", true},
+		{"no front matter, not landed", unlanded, "-", "", false},
+		{"invalid without a snapshot, landed", landed, "phase: nope", "", true},
+		{"invalid without a snapshot, fresh", fresh, "phase: nope", "", false},
+		{"invalid, was implementing, landed", landed, "phase: nope", "implementing", false},
+		{"invalid, was done, landed", landed, "phase: nope", "done", true},
+		{"invalid, was done, not landed", unlanded, "phase: nope", "done", false},
+		{"no front matter any more, was implementing", landed, "-", "implementing", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := f.new("t1")
+			wt := filepath.Join(dir, "app")
+			switch tc.work {
+			case landed, unlanded:
+				testutil.Commit(t, wt, "a.txt", "a\n", "A")
+				if tc.work == landed {
+					testutil.Git(t, wt, "push", "--quiet", "origin", "HEAD:main")
+				}
+			case rebased:
+				testutil.Commit(t, f.app, "b.txt", "b\n", "Someone else's")
+				testutil.Git(t, f.app, "push", "--quiet", "origin", "main")
+				testutil.Git(t, wt, "rebase", "--quiet", "origin/main")
+			}
+			switch tc.front {
+			case "":
+			case "-":
+				write(t, filepath.Join(dir, frontmatter.FileName), "# Progress\n")
+			default:
+				progress(t, dir, tc.front)
+			}
+			if tc.snapshot != "" {
+				if err := frontmatter.SaveSnapshot(dir, &frontmatter.FrontMatter{Phase: tc.snapshot}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := f.describe("t1")
+			if s.ReadyToArchive != tc.want || (s.Attention.State == ReadyToArchive) != tc.want {
+				t.Errorf("ready %v, attention %+v; want %v", s.ReadyToArchive, s.Attention, tc.want)
+			}
+			if len(s.Warnings) > 0 {
+				t.Errorf("warnings %q", s.Warnings)
+			}
+		})
+	}
+}
+
+// TestReadyToArchiveUnmanaged checks that a folder that can't be ready doesn't
+// pay for the landed check.
+func TestReadyToArchiveUnmanaged(t *testing.T) {
+	f := newFixture(t)
+	wt := filepath.Join(f.tasks, "old", "app")
+	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "old", wt, "origin/main")
+	testutil.Commit(t, wt, "a.txt", "a\n", "A")
+
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	write(t, filepath.Join(bin, "git"), "#!/bin/sh\necho \"$*\" >> '"+log+"'\nexec '"+git+"' \"$@\"\n")
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	wantAttention(t, f.describe("old"), Unstructured, "")
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := string(b); !strings.Contains(calls, "status") || strings.Contains(calls, "merge-base") || strings.Contains(calls, "merge-tree") {
+		t.Errorf("git calls:\n%s", calls)
+	}
+}
+
+func TestDescribeLive(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	progress(t, dir, "phase: implementing\napproved: 2026-12-18\nsteps:\n  - {id: 1, worktree: app, status: in-review}\n  - {id: 2, worktree: gone, status: done}")
+	pid := sessiontest.Start(t, sessiontest.Sleep)
+	put(t, dir, "s-1", session.RoleCoordinator, pid, session.Idle)
+	out := filepath.Join(dir, "notes", "r.md")
+	if err := task.LogEvent(dir, "t1", events.RunStarted, events.RunStartedData{Role: "reviewer", Out: out, PID: pid}); err != nil {
+		t.Fatal(err)
+	}
+
+	s := f.describe("t1")
+	wantAttention(t, s, WaitingOnAgents, "step 1 in review, notes/r.md running")
+	if s.Attention.Since == nil || !s.Attention.Since.Equal(t0) {
+		t.Errorf("since %v", s.Attention.Since)
+	}
+	want := Coordinator{Session: "s-1", Activity: session.Idle, Since: s.Coordinator.Since, PID: pid, Pane: "%12", Verified: true}
+	if *s.Coordinator != want || !s.Coordinator.Since.Equal(t0) {
+		t.Errorf("coordinator %+v", s.Coordinator)
+	}
+	if len(s.Runs) != 1 || s.Runs[0].State != agentrun.StateRunning || s.LastEvent == nil || s.LastEvent.Type != events.RunStarted {
+		t.Errorf("runs %+v, last event %+v", s.Runs, s.LastEvent)
+	}
+	if fm := s.FrontMatter; len(fm.Warnings) != 1 || !strings.Contains(fm.Warnings[0], `"gone"`) || len(s.Warnings) > 0 {
+		t.Errorf("front matter warnings %q, warnings %q", fm.Warnings, s.Warnings)
+	}
+
+	put(t, dir, "s-1", session.RoleCoordinator, 0, session.Working)
+	if s := f.describe("t1"); s.Coordinator == nil || s.Coordinator.Verified || s.Attention.State != Working {
+		t.Errorf("unknown process: coordinator %+v, attention %+v", s.Coordinator, s.Attention)
+	}
+}
+
+func TestDescribeHookFields(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	progress(t, dir, "phase: implementing\napproved: 2026-12-18\nsteps:\n  - {id: 1, worktree: app, status: implementing}")
+	put(t, dir, "s-1", session.RoleCoordinator, sessiontest.Start(t, sessiontest.Sleep), session.Idle)
+	set := func(change func(r *session.Record)) *Status {
+		t.Helper()
+		err := session.Update(dir, "s-1", func(r *session.Record, _ bool) (bool, error) { change(r); return true, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.describe("t1")
+	}
+
+	s := set(func(r *session.Record) { r.SubagentsKnown = true })
+	wantAttention(t, s, Idle, "step 1 is implementing, but no agent is running")
+	if n := s.Coordinator.Subagents; n == nil || *n != 0 {
+		t.Errorf("subagents %v, want 0", n)
+	}
+	s = set(func(r *session.Record) { r.Subagents = 2 })
+	wantAttention(t, s, WaitingOnAgents, "step 1 implementing, 2 subagents")
+
+	asks := func(r *session.Record) { r.PromptAgent, r.PromptAgentType, r.PromptTool = "a1", "builder", "Bash" }
+	if s = set(asks); s.Coordinator.Prompt != nil {
+		t.Errorf("a prompt that isn't open: %+v", s.Coordinator.Prompt)
+	}
+	s = set(func(r *session.Record) { r.Activity = session.Permission })
+	wantAttention(t, s, NeedsYou, "permission prompt: Bash (builder subagent)")
+	s = set(func(r *session.Record) { r.PromptAgent, r.PromptAgentType = "", "" })
+	wantAttention(t, s, NeedsYou, "permission prompt: Bash")
+}
+
+// Records of an older mh lack the fields that later hooks fill in.
+func TestDescribeOldRecord(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	progress(t, dir, "phase: implementing\napproved: 2026-12-18\nsteps:\n  - {id: 1, worktree: app, status: implementing}")
+	for activity, want := range map[string]Attention{
+		session.Idle:       {State: WaitingOnAgents, Summary: "step 1 implementing"},
+		session.Permission: {State: NeedsYou, Summary: "permission prompt"},
+	} {
+		write(t, filepath.Join(dir, ".mh", "sessions", "s-1.toml"), `id = "s-1"
+role = "coordinator"
+started = 2026-12-20T18:00:00Z
+ended = 0001-01-01T00:00:00Z
+pid = 0
+activity = "`+activity+`"
+activity_since = 2026-12-20T18:00:00Z
+`)
+		s := f.describe("t1")
+		wantAttention(t, s, want.State, want.Summary)
+		if s.Coordinator == nil || s.Coordinator.Subagents != nil || s.Coordinator.Prompt != nil {
+			t.Errorf("%s: coordinator %+v", activity, s.Coordinator)
+		}
+	}
+}
+
+func TestDescribeStopped(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	progress(t, dir, "phase: design")
+	wantAttention(t, f.describe("t1"), Stopped, "never started")
+
+	pid, stop := testutil.Sleeper(t)
+	put(t, dir, "s-1", session.RoleCoordinator, pid, session.Working)
+	stop()
+	s := f.describe("t1")
+	wantAttention(t, s, Stopped, "")
+	if s.Coordinator != nil || len(s.Sessions) != 1 || s.Sessions[0].Live || s.Sessions[0].Ended == nil ||
+		s.Attention.Since == nil || !s.Attention.Since.Equal(*s.Sessions[0].Ended) {
+		t.Errorf("coordinator %+v, sessions %+v, attention %+v", s.Coordinator, s.Sessions, s.Attention)
+	}
+	if s.LastEvent == nil || s.LastEvent.Type != events.SessionEnded {
+		t.Errorf("last event %+v doesn't include the sweep's", s.LastEvent)
+	}
+}
+
+func TestDescribeAgy(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	useAgy(t, dir)
+	progress(t, dir, "phase: design\nnext: ask about retries")
+	wantAttention(t, f.describe("t1"), Unknown, "agy doesn't report its sessions to mh")
+
+	put(t, dir, "s-1", session.RoleCoordinator, sessiontest.Start(t, sessiontest.Sleep), session.Idle)
+	wantAttention(t, f.describe("t1"), Idle, "ask about retries")
+}
+
+func TestDescribeInvalidFrontMatter(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	progress(t, dir, "phase: nope")
+	s := f.describe("t1")
+	if fm := s.FrontMatter; fm.State != frontmatter.Invalid || fm.Stale || len(fm.Errors) != 1 || fm.Phase != "" || fm.Steps == nil {
+		t.Errorf("without a snapshot: %+v", fm)
+	}
+
+	err := frontmatter.SaveSnapshot(dir, &frontmatter.FrontMatter{Phase: frontmatter.PhaseDesign, Steps: []frontmatter.Step{},
+		Waiting: &frontmatter.Waiting{Kind: "question", Summary: "which repo?"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = f.describe("t1")
+	if fm := s.FrontMatter; fm.State != frontmatter.Invalid || !fm.Stale || len(fm.Errors) != 1 || fm.Phase != frontmatter.PhaseDesign {
+		t.Errorf("with a snapshot: %+v", fm)
+	}
+	wantAttention(t, s, NeedsYou, "question: which repo?")
+
+	progress(t, dir, "phase: outline")
+	if fm := f.describe("t1").FrontMatter; fm.State != frontmatter.OK || fm.Stale || fm.Phase != frontmatter.PhaseOutline || fm.Waiting != nil {
+		t.Errorf("fixed: %+v", fm)
+	}
+}
+
+func TestDescribeWarnings(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	if err := os.Mkdir(filepath.Join(dir, frontmatter.FileName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, ".mh", "cache", "frontmatter.json"), "{")
+	write(t, filepath.Join(dir, ".mh", "runs", "r.md.toml"), "not toml [")
+	log := filepath.Join(dir, ".mh", events.FileName)
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, log, string(b)+"noise\n")
+
+	s := f.describe("t1")
+	if fm := s.FrontMatter; fm.State != frontmatter.Invalid || len(fm.Errors) != 1 || !strings.HasPrefix(fm.Errors[0], "progress.md front matter can't be read: ") {
+		t.Errorf("front matter %+v", fm)
+	}
+	for i, want := range []string{"skipped 1 malformed line(s) in " + log, "run record r.md.toml: ", "reading the last valid front matter: "} {
+		if len(s.Warnings) != 3 || !strings.HasPrefix(s.Warnings[i], want) {
+			t.Fatalf("warnings %q, want %q at %d", s.Warnings, want, i)
+		}
+	}
+}
+
+func TestList(t *testing.T) {
+	f := newFixture(t)
+	if list, err := List(context.Background(), f.l.Config); err != nil || list == nil || len(list) > 0 {
+		t.Errorf("no tasks: %#v, %v", list, err)
+	}
+	broken := f.new("broken")
+	write(t, task.FilePath(broken), "not toml [")
+	f.new("ok")
+	old := filepath.Join(f.tasks, "old")
+	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "old", filepath.Join(old, "app"), "origin/main")
+
+	list, err := List(context.Background(), f.l.Config)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("%+v, %v", list, err)
+	}
+	if list[0].Error == "" {
+		t.Error("no error for the broken task")
+	}
+	wantAttention(t, list[0], Unknown, list[0].Error)
+	wantAttention(t, list[1], Stopped, "never started")
+	wantAttention(t, list[2], Unstructured, "")
+	if list[0].Name != "broken" || list[1].Name != "ok" || list[2].Name != "old" {
+		t.Errorf("order: %s, %s, %s", list[0].Name, list[1].Name, list[2].Name)
+	}
+	if _, err := os.Stat(filepath.Join(old, task.MetaDir)); !os.IsNotExist(err) {
+		t.Errorf("the unmanaged folder got a %s: %v", task.MetaDir, err)
+	}
+
+	put(t, broken, "s-1", session.RoleCoordinator, sessiontest.Start(t, sessiontest.Sleep), session.Idle)
+	wantAttention(t, f.describe("broken"), Idle, "")
+}
+
+// object decodes v's JSON.
+func object(t *testing.T, v any) map[string]any {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func wantKeys(t *testing.T, what string, v any, keys string) {
+	t.Helper()
+	m, _ := v.(map[string]any)
+	want := strings.Fields(keys)
+	slices.Sort(want)
+	if got := slices.Sorted(maps.Keys(m)); !slices.Equal(got, want) {
+		t.Errorf("%s has keys %q, want %q", what, got, want)
+	}
+}
+
+func TestJSON(t *testing.T) {
+	const added = " front_matter coordinator sessions runs attention ready_to_archive last_event warnings"
+	f := newFixture(t)
+	dir := f.new("t1")
+	err := task.Update(dir, func(tf *task.File) error {
+		tf.Source, tf.Profile = "https://tracker.example/ABC-1", "fast"
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	progress(t, dir, "phase: implementing\napproved: 2026-12-18\nsteps:\n  - {id: 1, title: log, worktree: app, status: done}\nwaiting: {kind: decision, summary: retries}")
+	put(t, dir, "s-1", session.RoleCoordinator, sessiontest.Start(t, sessiontest.Sleep), session.Idle)
+	err = session.Update(dir, "s-1", func(r *session.Record, _ bool) (bool, error) {
+		r.Activity, r.SubagentsKnown, r.Subagents, r.PromptTool = session.Permission, true, 1, "Bash"
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = task.LogEvent(dir, "t1", events.RunFailed, events.RunFailedData{Out: filepath.Join(dir, "notes", "r.md"), Reason: "timed out"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := f.describe("t1")
+	m := object(t, s)
+	wantKeys(t, "status", m, "name dir managed created playbook profile roles issues source worktrees"+added)
+	for k, v := range object(t, s.Info) {
+		if !reflect.DeepEqual(m[k], v) {
+			t.Errorf("%s is %v, but %v in task.Info", k, m[k], v)
+		}
+	}
+	first := func(k string) any { return m[k].([]any)[0] }
+	wantKeys(t, "worktree", first("worktrees"), "dir repo path recorded branch base base_sha created exists current_branch dirty upstream ahead behind")
+	wantKeys(t, "front_matter", m["front_matter"], "state stale errors warnings phase approved steps waiting next")
+	wantKeys(t, "coordinator", m["coordinator"], "session activity since pid pane verified subagents prompt")
+	wantKeys(t, "session", first("sessions"), "id harness role live activity since ended")
+	wantKeys(t, "run", first("runs"), "out role state findings reason at")
+	wantKeys(t, "attention", m["attention"], "state summary since")
+	wantKeys(t, "last_event", m["last_event"], "seq type ts")
+	c := m["coordinator"].(map[string]any)
+	if c["subagents"] != 1.0 || !reflect.DeepEqual(c["prompt"], map[string]any{"tool": "Bash", "agent": ""}) || c["since"] != "2026-12-20T18:00:00Z" {
+		t.Errorf("coordinator %v", c)
+	}
+
+	put(t, dir, "s-2", session.RoleCoordinator, 0, session.Idle)
+	if err := os.Remove(filepath.Join(dir, ".mh", "sessions", "s-1.toml")); err != nil {
+		t.Fatal(err)
+	}
+	c = object(t, f.describe("t1"))["coordinator"].(map[string]any)
+	wantKeys(t, "coordinator without hook data", c, "session activity since pid pane verified subagents prompt")
+	if c["subagents"] != nil || c["prompt"] != nil {
+		t.Errorf("coordinator without hook data %v", c)
+	}
+
+	// A folder mh knows nothing about: no list is null.
+	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "old", filepath.Join(f.tasks, "old", "app"), "origin/main")
+	m = object(t, f.describe("old"))
+	wantKeys(t, "unmanaged status", m, "name dir managed issues worktrees"+added)
+	want := map[string]any{
+		"front_matter": map[string]any{"state": "none", "stale": false, "errors": []any{}, "warnings": []any{},
+			"phase": "", "approved": "", "steps": []any{}, "waiting": nil, "next": ""},
+		"coordinator": nil, "sessions": []any{}, "runs": []any{}, "last_event": nil, "warnings": []any{},
+		"attention": map[string]any{"state": "unstructured", "summary": "", "since": nil}, "ready_to_archive": false,
+	}
+	for k, v := range want {
+		if !reflect.DeepEqual(m[k], v) {
+			t.Errorf("%s is %v, want %v", k, m[k], v)
+		}
+	}
+}

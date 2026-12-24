@@ -56,6 +56,7 @@ const hooksJSON = `{
     "StopFailure": [{"hooks": [{"type": "command", "command": "mh", "args": ["hook", "turn-aborted"], "timeout": 10}]}],
     "Interrupt": [{"hooks": [{"type": "command", "command": "mh", "args": ["hook", "turn-aborted"], "timeout": 10}]}],
     "Notification": [{"matcher": "permission_prompt", "hooks": [{"type": "command", "command": "mh", "args": ["hook", "notification"], "timeout": 10}]}],
+    "PermissionRequest": [{"matcher": "*", "hooks": [{"type": "command", "command": "mh", "args": ["hook", "permission-request"], "timeout": 10}]}],
     "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "mh", "args": ["hook", "post-tool"], "timeout": 10}]}],
     "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "mh", "args": ["hook", "post-tool"], "timeout": 10}]}]
   }

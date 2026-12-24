@@ -74,7 +74,7 @@ release; they're listed so readers can rely on their names and fields.
 | `session.claimed` | `role` | a hook or `mh role coordinator`, when a session becomes the task's coordinator |
 | `session.ended` | `reason` | a hook, when a session ends; or mh, when it finds it gone or stops it |
 | `turn.ended` | — | a hook, when an agent's turn ends normally |
-| `permission.requested` | `message` | a hook, when the harness says it's waiting for permission |
+| `permission.requested` | `message`, `tool` (optional), `agent_type` (optional) | a hook, when the harness says it's waiting for permission |
 | `docs.edited` | `files` | a hook, when the user changed `task.md` or `design.md` before a coordinator turn |
 | `frontmatter.invalid` | `errors` (at most 10) | a hook, when the coordinator ends a turn with invalid front matter |
 | `phase.changed` | `from`, `to` | a hook, when the coordinator ends a turn and the front matter's phase changed |
@@ -137,13 +137,16 @@ aren't logged, but their permission prompts are.
 - **`turn.ended`:** left out when the turn is interrupted, fails with an API
   error, or goes on because the front matter is invalid.
 - **`permission.requested`:** `message` is Claude Code's text, cut to 1 KB. It
-  names neither the tool nor the agent. Claude Code sends it some seconds after
-  the prompt appears, so a prompt answered at once isn't logged.
+  names neither the tool nor the agent, so `tool` is the tool of the last
+  permission request, and `agent_type` the type of the subagent that made it.
+  Without `agent_type`, the session itself asked; without `tool` too, mh doesn't
+  know who did. Claude Code sends the message some seconds after the prompt
+  appears, so a prompt answered at once isn't logged.
 - **`docs.edited`:** `files` lists the documents that changed since the last
   snapshot — `task.md`, `design.md`, or both, in that order. `progress.md` and
   `notes/` don't trigger it, and neither do mid-turn background-task
-  notifications. After an interrupted turn (where `Stop` did not run), the
-  coordinator's own edits from that turn are included.
+  notifications and messages from agents. After an interrupted turn (where
+  `Stop` did not run), the coordinator's own edits from that turn are included.
 - **`frontmatter.invalid`:** `errors` are the messages the agent gets, each cut
   to 500 bytes. The first time, the turn goes on so that the agent can fix them.
   If it doesn't, the event is logged again when the turn does end.

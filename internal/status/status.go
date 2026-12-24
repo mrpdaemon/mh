@@ -1,0 +1,232 @@
+// Package status combines what mh knows about a task into one view, for
+// `mh task status` and `list` (design M1 §11).
+package status
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"github.com/mrpdaemon/mh/internal/agentrun"
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/task"
+)
+
+// Status is a task's combined view. Its JSON is a public interface: lists are
+// never null, and unknown times are.
+type Status struct {
+	*task.Info
+	FrontMatter    FrontMatter          `json:"front_matter"`
+	Coordinator    *Coordinator         `json:"coordinator"` // nil when none is live
+	Sessions       []Session            `json:"sessions"`    // newest first
+	Runs           []agentrun.RunStatus `json:"runs"`        // newest first
+	Attention      Attention            `json:"attention"`
+	ReadyToArchive bool                 `json:"ready_to_archive"`
+	LastEvent      *LastEvent           `json:"last_event"`
+	Warnings       []string             `json:"warnings"` // problems reading any of this
+}
+
+// FrontMatter is progress.md's. When it's invalid, the values are the last
+// valid ones, if mh has them.
+type FrontMatter struct {
+	State    frontmatter.State `json:"state"`
+	Stale    bool              `json:"stale"` // the values are from the snapshot
+	Errors   []string          `json:"errors"`
+	Warnings []string          `json:"warnings"`
+	frontmatter.FrontMatter
+}
+
+// Coordinator is the live coordinator session.
+type Coordinator struct {
+	Session   string     `json:"session"`
+	Activity  string     `json:"activity"`
+	Since     *time.Time `json:"since"`
+	PID       int        `json:"pid"`
+	Pane      string     `json:"pane"`
+	Verified  bool       `json:"verified"`  // false when the PID is unknown
+	Subagents *int       `json:"subagents"` // running at the end of its last turn; nil when unknown
+	Prompt    *Prompt    `json:"prompt"`    // the open permission prompt, when known
+}
+
+// Prompt is who asks for permission, and for what.
+type Prompt struct {
+	Tool  string `json:"tool"`
+	Agent string `json:"agent"` // the subagent's type, "" for the coordinator itself
+}
+
+// Session is one harness session. Its activity is the last one known, so it
+// only means something while the session is live.
+type Session struct {
+	ID       string     `json:"id"`
+	Harness  string     `json:"harness"`
+	Role     string     `json:"role"`
+	Live     bool       `json:"live"`
+	Activity string     `json:"activity"`
+	Since    *time.Time `json:"since"`
+	Ended    *time.Time `json:"ended"`
+}
+
+type LastEvent struct {
+	Seq  int64       `json:"seq"`
+	Type string      `json:"type"`
+	TS   events.Time `json:"ts"`
+}
+
+// List describes every active task under tasks_dir, sorted by name.
+func List(ctx context.Context, c *config.Config) ([]*Status, error) {
+	entries, err := task.List(c.Paths.TasksDir)
+	if err != nil {
+		return nil, err
+	}
+	out := []*Status{}
+	for _, e := range entries {
+		out = append(out, Describe(ctx, c, e))
+	}
+	return out, nil
+}
+
+// Describe reads everything about one task. Whatever can't be read becomes a
+// warning. It ends the task's dead sessions, but changes nothing else.
+func Describe(ctx context.Context, c *config.Config, e *task.Entry) *Status {
+	s := &Status{Info: task.Describe(ctx, c, e), Sessions: []Session{}, Runs: []agentrun.RunStatus{}, Warnings: []string{}}
+	in := inputs{unmanaged: !s.Managed, unreported: unreported(e)}
+	if s.Managed {
+		in.last = s.readSessions()
+		s.readLog() // after the sessions, whose sweep logs events
+	}
+	s.readFrontMatter()
+
+	ready, err := readyToArchive(ctx, s.Info, &s.FrontMatter)
+	if err != nil {
+		s.warn("checking whether the task has landed: %v", err)
+	}
+	s.ReadyToArchive = ready
+	in.ready, in.front, in.coordinator, in.runs = ready, &s.FrontMatter, s.Coordinator, s.Runs
+	s.Attention = attention(in)
+	return s
+}
+
+func (s *Status) warn(format string, args ...any) {
+	s.Warnings = append(s.Warnings, fmt.Sprintf(format, args...))
+}
+
+// unreported says why having no live session doesn't mean that no coordinator
+// runs, or "" when it does.
+func unreported(e *task.Entry) string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	if e.File == nil {
+		return ""
+	}
+	if h := e.File.Roles["coordinator"]["harness"]; !config.ReportsSessions(h) {
+		return h + " doesn't report its sessions to mh"
+	}
+	return ""
+}
+
+// readSessions returns the last active coordinator session, live or not.
+func (s *Status) readSessions() (last *session.Record) {
+	recs, err := session.List(s.Dir, s.Name)
+	if err != nil {
+		s.warn("checking the sessions: %v", err)
+	}
+	live := session.Coordinator(recs)
+	if live != nil {
+		s.Coordinator = &Coordinator{Session: live.ID, Activity: live.Activity, Since: known(live.ActivitySince),
+			PID: live.PID, Pane: live.TmuxPane, Verified: live.PID != 0}
+		if live.SubagentsKnown {
+			s.Coordinator.Subagents = &live.Subagents
+		}
+		if live.Activity == session.Permission && live.PromptTool != "" {
+			s.Coordinator.Prompt = &Prompt{Tool: live.PromptTool, Agent: live.PromptAgentType}
+		}
+	}
+	for _, r := range recs {
+		s.Sessions = append(s.Sessions, Session{ID: r.ID, Harness: r.Harness, Role: r.Role, Live: r == live || r.Live(),
+			Activity: r.Activity, Since: known(r.ActivitySince), Ended: known(r.Ended)})
+	}
+	if prev := session.Previous(recs, ""); len(prev) > 0 {
+		last = prev[0]
+	}
+	return last
+}
+
+func (s *Status) readLog() {
+	log, err := events.Read(s.Dir, 0)
+	if err != nil {
+		s.warn("reading the event log: %v", err)
+		log = &events.Log{}
+	}
+	if log.Malformed > 0 {
+		s.warn("skipped %d malformed line(s) in %s", log.Malformed, filepath.Join(s.Dir, task.MetaDir, events.FileName))
+	}
+	if n := len(log.Events); n > 0 {
+		ev := log.Events[n-1]
+		s.LastEvent = &LastEvent{Seq: ev.Seq, Type: ev.Type, TS: ev.TS}
+	}
+	runs, warnings := agentrun.Runs(s.Dir, log.Events)
+	s.Runs = runs
+	s.Warnings = append(s.Warnings, warnings...)
+}
+
+func (s *Status) readFrontMatter() {
+	res, err := frontmatter.Load(s.Dir)
+	if err != nil {
+		res = &frontmatter.Result{State: frontmatter.Invalid, Errors: []frontmatter.Problem{{Message: "can't be read: " + err.Error()}}}
+	}
+	var dirs []string
+	for _, w := range s.Worktrees {
+		dirs = append(dirs, w.Dir)
+	}
+	fm := FrontMatter{State: res.State, Errors: texts(res.Errors), Warnings: texts(res.Warnings(dirs))}
+	values := res.FrontMatter
+	if res.State == frontmatter.Invalid {
+		if values, err = frontmatter.LoadSnapshot(s.Dir); err != nil {
+			s.warn("reading the last valid front matter: %v", err)
+		}
+		fm.Stale = values != nil
+	}
+	if values != nil {
+		fm.FrontMatter = *values
+	}
+	if fm.Steps == nil {
+		fm.Steps = []frontmatter.Step{}
+	}
+	s.FrontMatter = fm
+}
+
+// readyToArchive says whether everything has landed and nothing is left to do.
+// Without a phase to say so, not even a stale one, the task must have had
+// commits, or a fresh one would be ready.
+func readyToArchive(ctx context.Context, in *task.Info, fm *FrontMatter) (bool, error) {
+	if fm.Phase == "" {
+		// Before Landed, since it needs no git for unmanaged folders.
+		if past, err := task.PastBase(ctx, in); err != nil || !past {
+			return false, err
+		}
+	} else if fm.Phase != frontmatter.PhaseDone {
+		return false, nil
+	}
+	return task.Landed(ctx, in)
+}
+
+func texts(ps []frontmatter.Problem) []string {
+	out := []string{}
+	for _, p := range ps {
+		out = append(out, p.String())
+	}
+	return out
+}
+
+// known returns nil for the zero time.
+func known(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}

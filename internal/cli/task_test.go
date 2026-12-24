@@ -106,7 +106,7 @@ func TestTaskNew(t *testing.T) {
 	}
 	t.Chdir(filepath.Join(tasks, "t1", "app"))
 	code, out, _ = run(t, "task", "show")
-	if code != ExitOK || !strings.Contains(out, "issues:   ABC-1, ABC-2, ABC-3") || !strings.Contains(out, "state:  clean, +0 -0 vs origin/main") {
+	if code != ExitOK || !strings.Contains(out, "issues:       ABC-1, ABC-2, ABC-3") || !strings.Contains(out, "state:  clean, +0 -0 vs origin/main") {
 		t.Errorf("show: exit %d, %q", code, out)
 	}
 }
@@ -152,10 +152,6 @@ func TestTaskWorktreesAndList(t *testing.T) {
 	}
 	if code != ExitOK || json.Unmarshal([]byte(out), &infos) != nil || len(infos) != 1 || len(infos[0].Worktrees) != 3 {
 		t.Errorf("list --json: exit %d, %s", code, out)
-	}
-	code, out, _ = run(t, "task", "list")
-	if code != ExitOK || !strings.Contains(out, "app-s1") || !strings.Contains(out, "t1-s1") {
-		t.Errorf("list: exit %d, %s", code, out)
 	}
 
 	writeTestFile(t, filepath.Join(tasks, "zz", ".mh", "task.toml"), "not toml")
@@ -227,8 +223,8 @@ func TestTaskNewRoles(t *testing.T) {
 		t.Errorf("another profile: exit %d, stderr %q", code, errOut)
 	}
 
-	want := "profile:  quick\nroles:    coordinator.harness=stub\n          coordinator.model=\n" +
-		"          reviewer.harness=fake\n          reviewer.model=m2\n"
+	want := "profile:      quick\nroles:        coordinator.harness=stub\n              coordinator.model=\n" +
+		"              reviewer.harness=fake\n              reviewer.model=m2\n"
 	if code, out, _ := run(t, "task", "show", "t1"); code != ExitOK || !strings.Contains(out, want) {
 		t.Errorf("show: exit %d\n%s", code, out)
 	}

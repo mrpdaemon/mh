@@ -17,10 +17,12 @@ type InteractiveHarness struct {
 	// DefaultModel is for roles moved to this harness without a model. Empty
 	// means the harness's own default.
 	DefaultModel string
+	// ReportsSessions means mh has hooks in the harness that record its sessions.
+	ReportsSessions bool
 }
 
 var interactive = map[string]InteractiveHarness{
-	HarnessClaudeCode: {Rule: claudeSubagentModel, DefaultModel: "opus"},
+	HarnessClaudeCode: {Rule: claudeSubagentModel, DefaultModel: "opus", ReportsSessions: true},
 	HarnessAgy:        {Rule: agySubagentModel},
 }
 
@@ -29,6 +31,10 @@ func IsInteractive(name string) bool {
 	_, ok := interactive[name]
 	return ok
 }
+
+// ReportsSessions reports whether mh knows the harness's sessions. When it
+// doesn't, having no session records says nothing about the coordinator.
+func ReportsSessions(name string) bool { return interactive[name].ReportsSessions }
 
 // InteractiveHarnesses returns the interactive harnesses' names, sorted.
 func InteractiveHarnesses() []string { return sortedKeys(interactive) }

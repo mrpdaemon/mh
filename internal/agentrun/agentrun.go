@@ -28,6 +28,11 @@ import (
 // NotesDir is the task subfolder findings files must live in.
 const NotesDir = "notes"
 
+const (
+	recordExt = ".toml"
+	maxReason = 1024 // bytes of a failure kept in run.failed and RunStatus
+)
+
 // Request is one `mh agent run`. Brief and Out are resolved against Cwd.
 type Request struct {
 	Role, Brief, Out string
@@ -57,15 +62,17 @@ type Paths struct{ Session, JSON, Log, Prompt, Record string }
 
 // StatePaths returns the state files for findings file out of the task in taskDir.
 func StatePaths(taskDir, out string) Paths {
-	base := filepath.Join(taskDir, task.MetaDir, "runs", filepath.Base(out))
+	base := filepath.Join(runsDir(taskDir), filepath.Base(out))
 	return Paths{
 		Session: base + ".session",
 		JSON:    base + ".json",
 		Log:     base + ".log",
 		Prompt:  base + ".prompt.md",
-		Record:  base + ".toml",
+		Record:  base + recordExt,
 	}
 }
+
+func runsDir(taskDir string) string { return filepath.Join(taskDir, task.MetaDir, "runs") }
 
 // Record is the run record in <out-basename>.toml.
 type Record struct {
@@ -175,7 +182,7 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 		r.logEvent(o, events.RunFinished, d)
 	} else {
 		o.LogTail = logTail(r.paths.Log, 15)
-		r.logEvent(o, events.RunFailed, events.RunFailedData{Out: r.out, Reason: events.Truncate(o.Failure, 1024), Session: o.Session})
+		r.logEvent(o, events.RunFailed, events.RunFailedData{Out: r.out, Reason: events.Truncate(o.Failure, maxReason), Session: o.Session})
 	}
 	rec.Session, rec.Failure, rec.Warnings = o.Session, o.Failure, o.Warnings
 	if err := writeRecord(r.paths.Record, rec); err != nil {

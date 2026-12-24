@@ -25,7 +25,7 @@ func newTeardownCmd(verb, short string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               verb + " <task>",
 		Short:             short,
-		Args:              cobra.ExactArgs(1),
+		Args:              taskArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTeardown(cmd, verb, args[0], o)
@@ -42,7 +42,7 @@ func runTeardown(cmd *cobra.Command, verb, hint string, o task.TeardownOptions) 
 		return err
 	}
 	c := l.Config
-	e, err := findTask(cmd, c, hint)
+	e, err := findNamedTask(cmd, c, hint)
 	if err != nil {
 		return err
 	}

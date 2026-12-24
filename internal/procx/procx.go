@@ -78,6 +78,16 @@ func Running(pid int, start time.Time) bool {
 	return SameStart(p.Start, start)
 }
 
+// RunningSince is Running for a process known only to have been running at the
+// time at: it rules out one that took over the PID later.
+func RunningSince(pid int, at time.Time) bool {
+	p, err := Get(pid)
+	if err != nil {
+		return !errors.Is(err, ErrGone)
+	}
+	return !p.Start.After(at.Add(startTolerance))
+}
+
 // SameStart reports whether two readings of a PID's start time can be of the
 // same process.
 func SameStart(a, b time.Time) bool { return a.Sub(b).Abs() <= startTolerance }

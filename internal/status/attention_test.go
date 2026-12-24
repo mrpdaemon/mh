@@ -1,0 +1,122 @@
+package status
+
+import (
+	"testing"
+	"time"
+
+	"github.com/mrpdaemon/mh/internal/agentrun"
+	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/session"
+)
+
+func TestAttention(t *testing.T) {
+	since := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+	ended := since.Add(-time.Hour)
+
+	front := func(steps ...frontmatter.Step) *FrontMatter {
+		return &FrontMatter{State: frontmatter.OK, FrontMatter: frontmatter.FrontMatter{
+			Phase: frontmatter.PhaseImplementing, Steps: steps, Next: "start step 3"}}
+	}
+	step := func(id int, status string) frontmatter.Step { return frontmatter.Step{ID: id, Status: status} }
+	done, todo := step(1, frontmatter.StatusDone), step(4, frontmatter.StatusTodo)
+	active := front(done, step(2, frontmatter.StatusInReview), step(3, frontmatter.StatusImplementing), todo)
+	inactive := front(done, todo)
+	none := &FrontMatter{State: frontmatter.None}
+	missing := &FrontMatter{State: frontmatter.Missing}
+	waiting := func(fm *FrontMatter) *FrontMatter {
+		w := *fm
+		w.Waiting = &frontmatter.Waiting{Kind: "decision", Summary: "retry policy"}
+		return &w
+	}
+	stale := waiting(active)
+	stale.State, stale.Stale = frontmatter.Invalid, true
+
+	coord := func(activity string) *Coordinator { return &Coordinator{Activity: activity, Since: &since} }
+	withSubagents := func(n int) *Coordinator {
+		c := coord(session.Idle)
+		c.Subagents = &n
+		return c
+	}
+	withPrompt := func(p Prompt) *Coordinator {
+		c := coord(session.Permission)
+		c.Prompt = &p
+		return c
+	}
+	last := &session.Record{Role: session.RoleCoordinator, Ended: ended}
+	runs := []agentrun.RunStatus{
+		{Out: "notes/a.md", State: agentrun.StateRunning},
+		{Out: "notes/b.md", State: agentrun.StateInterrupted},
+		{Out: "notes/c.md", State: agentrun.StateFinished},
+		{Out: "notes/d.md", State: agentrun.StateFailed},
+	}
+	const agy = "agy doesn't report its sessions to mh"
+
+	for _, tc := range []struct {
+		name           string
+		in             inputs
+		state, summary string
+		since          *time.Time
+	}{
+		// 1
+		{"ready", inputs{ready: true, front: inactive, last: last}, ReadyToArchive, "", nil},
+		{"ready beats all", inputs{ready: true, unmanaged: true, unreported: agy, front: waiting(missing), coordinator: coord(session.Permission), runs: runs},
+			ReadyToArchive, "", nil},
+		// 2
+		{"unmanaged", inputs{unmanaged: true, front: none}, Unstructured, "", nil},
+		{"unmanaged with front matter", inputs{unmanaged: true, front: waiting(active)}, Unstructured, "", nil},
+		{"no front matter", inputs{front: missing}, Unstructured, "", nil},
+		{"no front matter beats a prompt", inputs{front: missing, coordinator: coord(session.Permission)}, Unstructured, "", nil},
+		// 3
+		{"prompt", inputs{front: active, coordinator: coord(session.Permission)}, NeedsYou, "permission prompt", &since},
+		{"the coordinator's prompt", inputs{front: active, coordinator: withPrompt(Prompt{Tool: "Bash"})},
+			NeedsYou, "permission prompt: Bash", &since},
+		{"a subagent's prompt", inputs{front: active, coordinator: withPrompt(Prompt{Tool: "Bash", Agent: "builder"})},
+			NeedsYou, "permission prompt: Bash (builder subagent)", &since},
+		{"prompt beats waiting", inputs{front: waiting(active), coordinator: coord(session.Permission)}, NeedsYou, "permission prompt", &since},
+		// 4
+		{"waiting, idle", inputs{front: waiting(inactive), coordinator: coord(session.Idle), last: last}, NeedsYou, "decision: retry policy", &since},
+		{"waiting beats agents", inputs{front: waiting(active), coordinator: withSubagents(1), runs: runs}, NeedsYou, "decision: retry policy", &since},
+		{"waiting, stopped", inputs{front: waiting(active), last: last}, NeedsYou, "decision: retry policy", &ended},
+		{"waiting, never started", inputs{front: waiting(active)}, NeedsYou, "decision: retry policy", nil},
+		{"waiting, unknown harness", inputs{front: waiting(active), unreported: agy, last: last}, NeedsYou, "decision: retry policy", nil},
+		{"waiting, stale", inputs{front: stale, coordinator: coord(session.Idle)}, NeedsYou, "decision: retry policy", &since},
+		// 5
+		{"working", inputs{front: active, coordinator: coord(session.Working)}, Working, "step 2 in review, step 3 implementing", &since},
+		{"working beats waiting and agents", inputs{front: waiting(inactive), coordinator: coord(session.Working), runs: runs}, Working, "", &since},
+		{"working before progress.md", inputs{front: none, coordinator: coord(session.Working)}, Working, "", &since},
+		{"working in an agy task", inputs{front: inactive, unreported: agy, coordinator: coord(session.Working)}, Working, "", &since},
+		// 6
+		{"subagent", inputs{front: inactive, coordinator: withSubagents(1)}, WaitingOnAgents, "1 subagent", &since},
+		{"run", inputs{front: inactive, coordinator: withSubagents(0), runs: runs}, WaitingOnAgents, "notes/a.md running", &since},
+		{"run, subagents unknown", inputs{front: inactive, coordinator: coord(session.Idle), runs: runs}, WaitingOnAgents, "notes/a.md running", &since},
+		{"steps, run and subagents", inputs{front: active, coordinator: withSubagents(2), runs: runs},
+			WaitingOnAgents, "step 2 in review, step 3 implementing, notes/a.md running, 2 subagents", &since},
+		{"steps, subagents unknown", inputs{front: active, coordinator: coord(session.Idle)},
+			WaitingOnAgents, "step 2 in review, step 3 implementing", &since},
+		// 7
+		{"idle", inputs{front: inactive, coordinator: withSubagents(0), runs: runs[1:]}, Idle, "start step 3", &since},
+		{"idle, subagents unknown", inputs{front: inactive, coordinator: coord(session.Idle)}, Idle, "start step 3", &since},
+		{"idle before progress.md", inputs{front: none, coordinator: coord(session.Idle)}, Idle, "", &since},
+		{"idle in an agy task", inputs{front: inactive, unreported: agy, coordinator: coord(session.Idle)}, Idle, "start step 3", &since},
+		{"leftover step", inputs{front: front(step(2, frontmatter.StatusFixing)), coordinator: withSubagents(0)},
+			Idle, "step 2 is fixing, but no agent is running", &since},
+		{"leftover steps", inputs{front: active, coordinator: withSubagents(0)},
+			Idle, "step 2 is in review and step 3 is implementing, but no agent is running", &since},
+		// 8
+		{"unknown", inputs{front: active, unreported: agy, last: last, runs: runs}, Unknown, agy, nil},
+		// 9
+		{"stopped", inputs{front: active, last: last, runs: runs}, Stopped, "step 2 in review, step 3 implementing, notes/b.md interrupted", &ended},
+		{"never started", inputs{front: none}, Stopped, "never started", nil},
+		{"end not recorded", inputs{front: inactive, last: &session.Record{}}, Stopped, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := attention(tc.in)
+			if got.State != tc.state || got.Summary != tc.summary {
+				t.Errorf("got %s %q, want %s %q", got.State, got.Summary, tc.state, tc.summary)
+			}
+			if (got.Since == nil) != (tc.since == nil) || got.Since != nil && !got.Since.Equal(*tc.since) {
+				t.Errorf("since %v, want %v", got.Since, tc.since)
+			}
+		})
+	}
+}

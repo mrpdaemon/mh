@@ -71,6 +71,28 @@ func TestRunning(t *testing.T) {
 	}
 }
 
+func TestRunningSince(t *testing.T) {
+	p, err := Get(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		pid   int
+		shift time.Duration
+		want  bool
+	}{
+		{p.PID, 0, true},
+		{p.PID, time.Hour, true},
+		{p.PID, -time.Second, true},
+		{p.PID, -3 * time.Second, false},
+		{0, 0, false},
+	} {
+		if got := RunningSince(tt.pid, p.Start.Add(tt.shift)); got != tt.want {
+			t.Errorf("RunningSince(%d, start%+v) = %v, want %v", tt.pid, tt.shift, got, tt.want)
+		}
+	}
+}
+
 func TestZombieAndReaped(t *testing.T) {
 	testutil.Env(t)
 	for name, get := range map[string]func(int) (Proc, error){"Get": Get, "psGet": psGet} {

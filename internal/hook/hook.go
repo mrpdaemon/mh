@@ -48,9 +48,11 @@ var pipelines = map[string]pipeline{
 	"session-end":   {steps: []step{endSession}},
 	"prompt-submit": {steps: []step{startTurn, surfaceEdits}},
 	"stop":          {steps: []step{checkFrontmatter, snapshotHistory, endTurn}},
-	"notification":  {steps: []step{requestPermission}, subagents: true},
-	"post-tool":     {steps: []step{resumeTurn}, unneeded: isWorking},
-	"turn-aborted":  {steps: []step{abortTurn}},
+	// permission-request must print nothing: output could answer the prompt.
+	"permission-request": {steps: []step{rememberPrompt}, unneeded: notRunning, subagents: true},
+	"notification":       {steps: []step{requestPermission}, subagents: true},
+	"post-tool":          {steps: []step{resumeTurn}, unneeded: nothingToResume, subagents: true},
+	"turn-aborted":       {steps: []step{abortTurn}},
 }
 
 // Events returns the events Run knows, sorted.

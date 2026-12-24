@@ -128,6 +128,7 @@ func TestHooks(t *testing.T) {
 		"StopFailure":        {"", "turn-aborted", 10},
 		"Interrupt":          {"", "turn-aborted", 10},
 		"Notification":       {"permission_prompt", "notification", 10},
+		"PermissionRequest":  {"*", "permission-request", 10},
 		"PostToolUse":        {"*", "post-tool", 10},
 		"PostToolUseFailure": {"*", "post-tool", 10},
 	}

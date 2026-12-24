@@ -11,6 +11,6 @@ A task is a folder holding:
   - `step-N-review-brief.md` and `step-N-rereview-brief.md`: what the reviewer should look at;
   - `step-N-review.md`: the findings, written by `mh agent run` (never edit it);
   - `final-review-brief.md` and `final-review.md`: the whole-task review before landing.
-- `.mh/`: mh's own state. Read it through `mh task show --json`; never edit it.
+- `.mh/`: mh's own state. Read it through `mh task status --json`; never edit it.
 
 Each file has one writer. Don't edit a file that belongs to someone else.

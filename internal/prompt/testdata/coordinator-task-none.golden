@@ -27,7 +27,7 @@ A task is a folder holding:
   - `step-N-review-brief.md` and `step-N-rereview-brief.md`: what the reviewer should look at;
   - `step-N-review.md`: the findings, written by `mh agent run` (never edit it);
   - `final-review-brief.md` and `final-review.md`: the whole-task review before landing.
-- `.mh/`: mh's own state. Read it through `mh task show --json`; never edit it.
+- `.mh/`: mh's own state. Read it through `mh task status --json`; never edit it.
 
 Each file has one writer. Don't edit a file that belongs to someone else.
 
@@ -72,11 +72,11 @@ Look in the task folder for `progress.md`, `task.md`, `design.md` and `notes/`.
 
 - **None of them:** a fresh start. Go to step 3.
 - **`progress.md` exists:** resume, below.
-- **`task.md` or `design.md`, but no `progress.md`:** rebuild `progress.md`, front matter included, from the task files (an approval recorded in `design.md` counts), `mh task show --json`, each worktree's git log, and PR state for `pr` repos. Then confirm it with the user using the summary below.
+- **`task.md` or `design.md`, but no `progress.md`:** rebuild `progress.md`, front matter included, from the task files (an approval recorded in `design.md` counts), `mh task status --json`, each worktree's git log, and PR state for `pr` repos. Then confirm it with the user using the summary below.
 
 **Resuming:**
 1. Read `progress.md` first. If it has no front matter, add it from the prose before anything else, and remove what it replaces from the prose. Read the other files only as far as the next action needs.
-2. Check it against reality. `mh task show --json` gives each worktree's branch, HEAD, uncommitted changes, and ahead/behind counts. Also check PR state for `pr` repos and new activity on the recorded sources. Fold new input, including any arguments this session was started with, into `task.md`, and register new issue IDs as in step 3. Where the files and reality disagree, reality wins: fix `progress.md`.
+2. Check it against reality. `mh task status --json` gives each worktree's branch, HEAD, uncommitted changes, and ahead/behind counts. Also check PR state for `pr` repos and new activity on the recorded sources. Fold new input, including any arguments this session was started with, into `task.md`, and register new issue IDs as in step 3. Where the files and reality disagree, reality wins: fix `progress.md`.
 3. Subagents from earlier sessions are gone. For a step that was in progress, brief a fresh builder to continue from the worktree's current state rather than start over. Never discard uncommitted changes without asking.
 4. Reviewer sessions survive, so a re-review can still use `--resume`. A review that was cut off runs again: its findings file is missing, or older than the commits it should cover.
 5. A recorded design approval stands unless the design has since changed in scope or behavior.
@@ -217,7 +217,7 @@ Handle each hand-back as it arrives: update `progress.md`, then start whatever i
 
 This creates `<repo>-step-N/` on branch `<task branch>-step-N`, runs the repo's init, and records the worktree. Never create worktrees with git directly. Note the new worktree in `progress.md`. Repos marked slow-init in the facts never get extra worktrees: their steps queue on the single worktree.
 
-**Bring step branches together.** When a later step or delivery needs a step done in an extra worktree, you integrate it: rebase the step branch onto the branch that needs it, then fast-forward that branch from its own worktree with `git merge --ff-only`. Never use merge commits. Do it only when no builder is active in either worktree and both are clean (`mh task show --json`), and tell the builders that start next. Before delivery, all of a repo's work sits on the task branch in its main task worktree, unless the `pr` flow ships steps as separate PRs.
+**Bring step branches together.** When a later step or delivery needs a step done in an extra worktree, you integrate it: rebase the step branch onto the branch that needs it, then fast-forward that branch from its own worktree with `git merge --ff-only`. Never use merge commits. Do it only when no builder is active in either worktree and both are clean (`mh task status --json`), and tell the builders that start next. Before delivery, all of a repo's work sits on the task branch in its main task worktree, unless the `pr` flow ships steps as separate PRs.
 
 **Fresh builders, every time.** Each step gets one new builder and one review, and neither carries over to the next step. Later work on a finished step (final-review findings, PR feedback, CI failures) also goes to a new builder. A long-lived builder piles up every earlier step's context and gets slow and expensive.
 

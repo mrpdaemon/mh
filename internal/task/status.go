@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/repo"
 )
 
-// Info is a task with live git state, for `mh task list` and `show`.
+// Info is a task with live git state, the base of `mh task status`.
 type Info struct {
 	Name     string     `json:"name"`
 	Dir      string     `json:"dir"`
@@ -48,19 +49,8 @@ type WorktreeInfo struct {
 	Ahead         int        `json:"ahead"`
 	Behind        int        `json:"behind"`
 	Error         string     `json:"error,omitempty"`
-}
 
-// ListInfo describes every active task under tasks_dir.
-func ListInfo(ctx context.Context, c *config.Config) ([]*Info, error) {
-	entries, err := List(c.Paths.TasksDir)
-	if err != nil {
-		return nil, err
-	}
-	out := []*Info{}
-	for _, e := range entries {
-		out = append(out, Describe(ctx, c, e))
-	}
-	return out, nil
+	main string // main checkout; "" when unknown, as for a missing worktree
 }
 
 // Describe reads a task's record and the live state of its worktrees. Live
@@ -124,21 +114,100 @@ func liveState(ctx context.Context, c *config.Config, w *WorktreeInfo) {
 	}
 	w.Dirty = status != ""
 
-	main := ""
 	if common, err := gitx.CommonDir(ctx, w.Path); err == nil {
-		main = filepath.Dir(common)
+		w.main = filepath.Dir(common)
 	}
 	configured := ""
 	if r := c.Repos[w.Repo]; r != nil {
-		main, configured = r.Path, r.DefaultBranch
-	} else if name, ok := repo.ByPath(c, main); ok {
+		w.main, configured = r.Path, r.DefaultBranch
+	} else if name, ok := repo.ByPath(c, w.main); ok {
 		w.Repo, configured = name, c.Repos[name].DefaultBranch
 	}
-	if main == "" {
+	if w.main == "" {
 		return
 	}
-	w.Upstream = "origin/" + gitx.DefaultBranch(ctx, main, configured)
+	w.Upstream = "origin/" + gitx.DefaultBranch(ctx, w.main, configured)
 	if w.Ahead, w.Behind, err = gitx.AheadBehind(ctx, w.Path, w.Upstream); err != nil {
 		w.Error = err.Error()
 	}
+}
+
+// Landed reports whether all of the task's work is in origin/<default>: every
+// worktree is there and clean, and its branches have landed. It uses local
+// refs; nothing is fetched. A task whose task.toml can't be read never has,
+// since its recorded worktrees are unknown.
+func Landed(ctx context.Context, in *Info) (bool, error) {
+	if in.Error != "" || len(in.Worktrees) == 0 {
+		return false, nil
+	}
+	for _, w := range in.Worktrees {
+		if !w.Exists || w.Dirty || w.Error != "" || w.main == "" {
+			return false, nil
+		}
+	}
+	for _, w := range in.Worktrees {
+		if ok, err := w.landed(ctx); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (w *WorktreeInfo) landed(ctx context.Context) (bool, error) {
+	var revs []string
+	if w.CurrentBranch != "" {
+		revs = append(revs, "refs/heads/"+w.CurrentBranch)
+	} else {
+		head, err := gitx.Head(ctx, w.Path)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", w.Dir, err)
+		}
+		revs = append(revs, head)
+	}
+	if w.Branch != "" && w.Branch != w.CurrentBranch {
+		local, _, err := gitx.BranchExists(ctx, w.main, w.Branch)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", w.Dir, err)
+		}
+		if local {
+			revs = append(revs, "refs/heads/"+w.Branch)
+		}
+	}
+	for _, rev := range revs {
+		// Pushed isn't landed, so safe gets no pushed ref.
+		ok, err := safe(ctx, w.main, rev, "", "refs/remotes/"+w.Upstream)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", w.Dir, err)
+		}
+		if !ok {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// PastBase reports whether some recorded branch has commits past the base it
+// was created from. Branches that are gone, and worktrees that are missing or
+// were recorded without a base, don't count.
+func PastBase(ctx context.Context, in *Info) (bool, error) {
+	for _, w := range in.Worktrees {
+		if !w.Recorded || w.Branch == "" || w.BaseSHA == "" || w.main == "" {
+			continue
+		}
+		local, _, err := gitx.BranchExists(ctx, w.main, w.Branch)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", w.Dir, err)
+		}
+		if !local {
+			continue
+		}
+		atBase, err := gitx.IsAncestor(ctx, w.main, "refs/heads/"+w.Branch, w.BaseSHA)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", w.Dir, err)
+		}
+		if !atBase {
+			return true, nil
+		}
+	}
+	return false, nil
 }

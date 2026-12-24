@@ -30,9 +30,14 @@ const (
 	helperVar = "HOOK_TEST_HELPER"
 
 	// What the payloads in testdata hold. They were recorded with Claude Code
-	// 2.1.357, and their paths, IDs and texts replaced.
+	// 2.1.357, and their paths, IDs and texts replaced. PermissionRequest*.json,
+	// Stop-background-tasks.json and UserPromptSubmit-hand-back.json are put
+	// together from what 2.1.358 sends.
 	recordedID  = "11111111-2222-4333-8444-555555555555"
 	recordedCwd = "/home/user/tasks/fix-foo"
+	recordedSub = "a0123456789abcdef"
+	otherSub    = "afedcba9876543210" // listed beside recordedSub in Stop-background-tasks.json, and in UserPromptSubmit-hand-back.json
+	shellTask   = "b01234567"         // there too, and in UserPromptSubmit-background-command-finished.json
 )
 
 var (
@@ -263,6 +268,8 @@ const (
 	turnEnded = "turn.ended {}"
 	claimed   = `session.claimed {"role":"coordinator"}`
 	asked     = `permission.requested {"message":"Claude needs your permission"}`
+	askedBash = `permission.requested {"message":"Claude needs your permission","tool":"Bash"}`
+	askedSub  = `permission.requested {"message":"Claude needs your permission","tool":"Bash","agent_type":"general-purpose"}`
 )
 
 var validEvents = []string{

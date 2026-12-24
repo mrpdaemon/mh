@@ -22,11 +22,10 @@ import (
 )
 
 const (
-	sourceCompact          = "compact"
-	permissionPrompt       = "permission_prompt"
-	taskNotificationPrefix = "<task-notification>"
-	pendingApprovalFile    = "pending-approval"
-	pendingApprovalLock    = "pending-approval.lock"
+	sourceCompact       = "compact"
+	permissionPrompt    = "permission_prompt"
+	pendingApprovalFile = "pending-approval"
+	pendingApprovalLock = "pending-approval.lock"
 
 	maxMessage   = 1 << 10 // of permission.requested
 	maxDiffLines = 150     // of surfaced user-edit diffs
@@ -66,6 +65,8 @@ func (r *run) start(rec *session.Record, source string) error {
 	if source != sourceCompact || rec.Activity == "" {
 		rec.Activity, rec.ActivitySince = session.Idle, r.now()
 		rec.InTurn = false
+		rec.ForgetPrompt()
+		rec.ForgetSubagents()
 	}
 	ev, err := events.New("", events.SessionStarted, events.SessionStartedData{
 		Harness: rec.Harness, Role: rec.Role, Source: source, Transcript: rec.Transcript, PID: rec.PID, Pane: rec.TmuxPane,
@@ -139,7 +140,8 @@ func endSession(r *run) error {
 	return nil
 }
 
-// startTurn also runs when background work ends, whose notification is a prompt.
+// startTurn also runs when background work ends or an agent sends a message,
+// which are prompts too. They leave another subagent's permission prompt open.
 func startTurn(r *run) error {
 	r.change(func(rec *session.Record) error {
 		if rec.Started.IsZero() || !rec.Ended.IsZero() {
@@ -147,7 +149,9 @@ func startTurn(r *run) error {
 				return err
 			}
 		}
-		rec.SetActivity(session.Working, r.now())
+		if !rec.SubagentPrompt() || !r.payload.fromOther(rec.PromptAgent) {
+			rec.SetActivity(session.Working, r.now())
+		}
 		rec.InTurn = true
 		return nil
 	})
@@ -161,11 +165,11 @@ func surfaceEdits(r *run) error {
 	if !r.coordinator() {
 		return nil
 	}
-	// Skip mid-turn background notifications so the coordinator's in-progress
-	// edits aren't attributed to the user; when the coordinator is idle (even
-	// if a subagent's permission prompt left Activity == permission), surface
-	// edits before the notification turn's Stop commits them.
-	if strings.HasPrefix(strings.TrimSpace(r.payload.Prompt), taskNotificationPrefix) && !coordinatorIdle(r.record) {
+	// Skip mid-turn notifications and agents' messages so the coordinator's
+	// in-progress edits aren't attributed to the user; when the coordinator is
+	// idle (even if a subagent's permission prompt left Activity == permission),
+	// surface edits before the notification turn's Stop commits them.
+	if _, ok := r.payload.sender(); ok && !coordinatorIdle(r.record) {
 		return nil
 	}
 	edits, err := history.CheckUserEdits(r.ctx, r.taskDir, r.in.Now)
@@ -363,7 +367,8 @@ func removePendingApproval(taskDir string) error {
 }
 
 // endTurn does nothing about a blocked turn but keep it working, whichever step
-// blocks it. It's the last step so that turn.ended is the last event.
+// blocks it. Either way, a subagent's prompt stays open unless the subagent is
+// gone. It's the last step so that turn.ended is the last event.
 func endTurn(r *run) error {
 	r.change(func(rec *session.Record) error {
 		if rec.Started.IsZero() {
@@ -371,14 +376,27 @@ func endTurn(r *run) error {
 				return err
 			}
 		}
-		if r.blocked() {
-			rec.SetActivity(session.Working, r.now())
-			rec.InTurn = true
+		rec.InTurn = r.blocked()
+		if !rec.SubagentPrompt() || r.payload.BackgroundTasks.lacks(rec.PromptAgent) {
+			rec.SetActivity(ownActivity(rec), r.now())
+		}
+		if rec.InTurn {
 			return nil
 		}
-		rec.SetActivity(session.Idle, r.now())
-		rec.InTurn = false
+		rec.Subagents, rec.SubagentsKnown = r.payload.BackgroundTasks.subagents()
 		return r.emit(events.TurnEnded, nil)
+	})
+	return nil
+}
+
+// rememberPrompt notes who asks for permission. The prompt only counts as open
+// once requestPermission runs, since most are answered before that.
+func rememberPrompt(r *run) error {
+	r.change(func(rec *session.Record) error {
+		if running(rec) {
+			rec.PromptAgent, rec.PromptAgentType, rec.PromptTool = r.payload.AgentID, r.payload.AgentType, r.payload.ToolName
+		}
+		return nil
 	})
 	return nil
 }
@@ -394,7 +412,9 @@ func requestPermission(r *run) error {
 			}
 		}
 		rec.SetActivity(session.Permission, r.now())
-		return r.emit(events.PermissionRequested, events.PermissionRequestedData{Message: events.Truncate(r.payload.Message, maxMessage)})
+		return r.emit(events.PermissionRequested, events.PermissionRequestedData{
+			Message: events.Truncate(r.payload.Message, maxMessage), Tool: rec.PromptTool, AgentType: rec.PromptAgentType,
+		})
 	})
 	return nil
 }
@@ -402,23 +422,51 @@ func requestPermission(r *run) error {
 // resumeTurn catches an answered permission prompt, and a turn whose start mh
 // missed.
 func resumeTurn(r *run) error {
-	r.change(func(rec *session.Record) error {
-		if waiting(rec) {
-			rec.SetActivity(session.Working, r.now())
-			rec.InTurn = true
-		}
-		return nil
-	})
+	r.change(func(rec *session.Record) error { r.resume(rec); return nil })
 	return nil
+}
+
+// resume tells whose prompt was answered by who made the call: another agent's
+// call says nothing about it.
+func (r *run) resume(rec *session.Record) {
+	asker := ""
+	if rec.SubagentPrompt() {
+		asker = rec.PromptAgent
+	}
+	caller := r.payload.AgentID
+	if !running(rec) || rec.Activity == session.Working || caller != "" && caller != asker {
+		return
+	}
+	if caller == "" {
+		rec.InTurn = true
+	}
+	if caller == asker {
+		rec.SetActivity(ownActivity(rec), r.now())
+	}
+}
+
+// ownActivity is the activity without a prompt.
+func ownActivity(rec *session.Record) string {
+	if rec.InTurn {
+		return session.Working
+	}
+	return session.Idle
 }
 
 func coordinatorIdle(rec *session.Record) bool {
 	return rec != nil && running(rec) && !rec.InTurn && rec.Activity != session.Working
 }
 
-func isWorking(r *run) bool { return r.record == nil || !waiting(r.record) }
+func nothingToResume(r *run) bool {
+	if r.record == nil {
+		return true
+	}
+	rec := *r.record
+	r.resume(&rec)
+	return rec == *r.record
+}
 
-func waiting(rec *session.Record) bool { return running(rec) && rec.Activity != session.Working }
+func notRunning(r *run) bool { return r.record == nil || !running(r.record) }
 
 func running(rec *session.Record) bool { return !rec.Started.IsZero() && rec.Ended.IsZero() }
 
@@ -429,6 +477,7 @@ func abortTurn(r *run) error {
 		if running(rec) {
 			rec.SetActivity(session.Idle, r.now())
 			rec.InTurn = false
+			rec.ForgetSubagents()
 		}
 		return nil
 	})

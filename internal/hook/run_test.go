@@ -481,6 +481,7 @@ func BenchmarkPostToolUnchanged(b *testing.B) {
 	small := f.payload("PostToolUse")
 	b.Run("launched by mh", func(b *testing.B) { benchmark(b, "post-tool", small, f.env) })
 	b.Run("found by cwd", func(b *testing.B) { benchmark(b, "post-tool", small, nil) })
+	b.Run("subagent", func(b *testing.B) { benchmark(b, "post-tool", f.payload("PostToolUse-subagent"), f.env) })
 	large := f.payload("PostToolUse", `"ok"`, `"`+strings.Repeat("x", 2*maxPayload)+`"`)
 	b.Run("2 MB response", func(b *testing.B) { benchmark(b, "post-tool", large, f.env) })
 }

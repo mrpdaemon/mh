@@ -53,7 +53,16 @@ type Record struct {
 	Activity      string    `toml:"activity"`
 	ActivitySince time.Time `toml:"activity_since"`
 	InTurn        bool      `toml:"in_turn,omitempty"` // the session's own turn is open; unlike Activity, a subagent's permission prompt doesn't affect it
-	RemindedPhase string    `toml:"reminded_phase"`
+
+	Subagents      int  `toml:"subagents"` // running when its last turn ended
+	SubagentsKnown bool `toml:"subagents_known"`
+
+	// Who asked for permission last. Whether the prompt is open is up to Activity.
+	PromptAgent     string `toml:"prompt_agent"` // the subagent's ID, "" for the session itself
+	PromptAgentType string `toml:"prompt_agent_type"`
+	PromptTool      string `toml:"prompt_tool"` // "" when mh doesn't know who asked
+
+	RemindedPhase string `toml:"reminded_phase"`
 }
 
 // Live reports whether the session still runs. One with an unknown PID counts
@@ -72,14 +81,26 @@ func (r *Record) End(reason string, now time.Time) bool {
 }
 
 // SetActivity reports whether that changed the activity; ActivitySince moves
-// only then.
+// only then. Leaving Permission forgets the prompt.
 func (r *Record) SetActivity(activity string, now time.Time) bool {
 	if r.Activity == activity {
 		return false
 	}
+	if r.Activity == Permission {
+		r.ForgetPrompt()
+	}
 	r.Activity, r.ActivitySince = activity, seconds(now)
 	return true
 }
+
+// ForgetPrompt makes it unknown who asked for permission last.
+func (r *Record) ForgetPrompt() { r.PromptAgent, r.PromptAgentType, r.PromptTool = "", "", "" }
+
+// ForgetSubagents makes it unknown how many subagents run.
+func (r *Record) ForgetSubagents() { r.Subagents, r.SubagentsKnown = 0, false }
+
+// SubagentPrompt reports whether a subagent's permission prompt is open.
+func (r *Record) SubagentPrompt() bool { return r.Activity == Permission && r.PromptAgent != "" }
 
 // Process names the harness process in messages.
 func (r *Record) Process() string {
