@@ -17,6 +17,7 @@ type payload struct {
 	HookEventName    string
 	Source           string // SessionStart
 	Reason           string // SessionEnd
+	Prompt           string // UserPromptSubmit
 	StopHookActive   bool   // Stop
 	Message          string // Notification
 	NotificationType string // Notification
@@ -34,6 +35,7 @@ func readPayload(in io.Reader) payload {
 		"hook_event_name":   &p.HookEventName,
 		"source":            &p.Source,
 		"reason":            &p.Reason,
+		"prompt":            &p.Prompt,
 		"stop_hook_active":  &p.StopHookActive,
 		"message":           &p.Message,
 		"notification_type": &p.NotificationType,

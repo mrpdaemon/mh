@@ -22,6 +22,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
+	"github.com/mrpdaemon/mh/internal/history"
 	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
@@ -34,7 +35,7 @@ func newTaskCmd(version string) *cobra.Command {
 	}
 	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskShowCmd(), newTaskResolveCmd(),
 		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd(),
-		newTaskTranscriptCmd(), newTaskStopCmd())
+		newTaskTranscriptCmd(), newTaskStopCmd(), newTaskDiffCmd())
 	return cmd
 }
 
@@ -916,4 +917,94 @@ func findTranscript(cmd *cobra.Command, taskDir, id string) (*claudecode.Session
 		return s, err
 	}
 	return claudecode.FindSession(dir, "", caller)
+}
+
+var diffDocCompletions = []cobra.Completion{"task", "design", "progress", "notes"}
+
+func newTaskDiffCmd() *cobra.Command {
+	var since string
+	var stat bool
+	cmd := &cobra.Command{
+		Use:   "diff [<task>] [task|design|progress|notes|<path>]...",
+		Short: "Show changes to a task's documents since a snapshot",
+		Long: "Show changes to a task's documents (task.md, design.md, progress.md and notes/)\n" +
+			"since a snapshot in .mh/history/.\n\n" +
+			"If the first argument isn't a document selector (task, design, progress, notes, or a\n" +
+			"literal path relative to the task folder, such as notes/plan.md), it names the task;\n" +
+			"otherwise the task containing the current directory is used. Paths are literal (not\n" +
+			"globs), and a notes/ path absent from both disk and the base snapshot prints nothing\n" +
+			"and exits 0. With no documents named, all four are diffed.\n\n" +
+			"--since defaults to turn (the last snapshot). Use --since approval for the latest\n" +
+			"recorded approval, or any git revision in .mh/history/. Prints nothing and exits 0\n" +
+			"when nothing changed.",
+		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
+			if len(args) == 0 {
+				return append(taskNames(cmd), diffDocCompletions...), cobra.ShellCompDirectiveNoFileComp
+			}
+			return diffDocCompletions, cobra.ShellCompDirectiveNoFileComp
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("since") && since == "" {
+				return Usagef("--since needs a revision")
+			}
+			if strings.HasPrefix(since, "-") {
+				return Usagef("invalid revision %q", since)
+			}
+			hint, docArgs := "", args
+			if len(args) > 0 {
+				if _, isDoc := history.ResolveDoc(args[0]); !isDoc {
+					hint, docArgs = args[0], args[1:]
+				}
+			}
+			var docs []string
+			for _, a := range docArgs {
+				p, ok := history.ResolveDoc(a)
+				if !ok {
+					return Usagef("unknown document %q (expected task, design, progress, notes, or a path under notes/)", a)
+				}
+				docs = append(docs, p)
+			}
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			e, err := findTask(cmd, l.Config, hint)
+			if err != nil {
+				return err
+			}
+			if !e.Managed() {
+				return fmt.Errorf("%s isn't managed by mh (no %s/), so it has no document history", e.Dir, task.MetaDir)
+			}
+			out, err := history.Diff(cmd.Context(), e.Dir, history.DiffOptions{
+				Since: since,
+				Docs:  docs,
+				Stat:  stat,
+			})
+			if err != nil {
+				if !history.IsWarning(err) {
+					return err
+				}
+				if out != "" {
+					if _, werr := io.WriteString(cmd.OutOrStdout(), out); werr != nil {
+						return werr
+					}
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", err)
+				return nil
+			}
+			if out != "" {
+				if _, err := io.WriteString(cmd.OutOrStdout(), out); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&since, "since", history.SinceTurn, "snapshot to diff from: turn, approval, or a git revision in .mh/history/")
+	f.BoolVar(&stat, "stat", false, "show a diffstat instead of a unified diff")
+	_ = cmd.RegisterFlagCompletionFunc("since", func(_ *cobra.Command, _ []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
+		return []cobra.Completion{history.SinceTurn, history.SinceApproval}, cobra.ShellCompDirectiveNoFileComp
+	})
+	return cmd
 }

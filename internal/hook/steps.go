@@ -1,6 +1,11 @@
 package hook
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,15 +14,22 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/fsx"
+	"github.com/mrpdaemon/mh/internal/history"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/task"
 )
 
 const (
-	sourceCompact    = "compact"
-	permissionPrompt = "permission_prompt"
+	sourceCompact          = "compact"
+	permissionPrompt       = "permission_prompt"
+	taskNotificationPrefix = "<task-notification>"
+	pendingApprovalFile    = "pending-approval"
+	pendingApprovalLock    = "pending-approval.lock"
 
-	maxMessage = 1 << 10 // of permission.requested
+	maxMessage   = 1 << 10 // of permission.requested
+	maxDiffLines = 150     // of surfaced user-edit diffs
 
 	// Limits of frontmatter.invalid, which keep it under events.MaxLine.
 	maxErrors   = 10
@@ -53,6 +65,7 @@ func (r *run) start(rec *session.Record, source string) error {
 	// An automatic compaction happens in the middle of a turn.
 	if source != sourceCompact || rec.Activity == "" {
 		rec.Activity, rec.ActivitySince = session.Idle, r.now()
+		rec.InTurn = false
 	}
 	ev, err := events.New("", events.SessionStarted, events.SessionStartedData{
 		Harness: rec.Harness, Role: rec.Role, Source: source, Transcript: rec.Transcript, PID: rec.PID, Pane: rec.TmuxPane,
@@ -135,9 +148,63 @@ func startTurn(r *run) error {
 			}
 		}
 		rec.SetActivity(session.Working, r.now())
+		rec.InTurn = true
 		return nil
 	})
 	return nil
+}
+
+// surfaceEdits checks whether the user edited task.md or design.md since the
+// last snapshot, surfaces the diff as added context, logs docs.edited, and
+// snapshots those edits as "user-edit".
+func surfaceEdits(r *run) error {
+	if !r.coordinator() {
+		return nil
+	}
+	// Skip mid-turn background notifications so the coordinator's in-progress
+	// edits aren't attributed to the user; when the coordinator is idle (even
+	// if a subagent's permission prompt left Activity == permission), surface
+	// edits before the notification turn's Stop commits them.
+	if strings.HasPrefix(strings.TrimSpace(r.payload.Prompt), taskNotificationPrefix) && !coordinatorIdle(r.record) {
+		return nil
+	}
+	edits, err := history.CheckUserEdits(r.ctx, r.taskDir, r.in.Now)
+	if edits == nil {
+		return err
+	}
+	r.fail(err)
+	r.addContext(formatUserEdits(edits))
+	return r.emit(events.DocsEdited, events.DocsEditedData{Files: edits.Files})
+}
+
+func formatUserEdits(edits *history.UserEdits) string {
+	header := fmt.Sprintf("The user changed %s since your last completed turn:\n\n", strings.Join(edits.Files, ", "))
+	body := strings.TrimSuffix(edits.Diff, "\n")
+	lines := strings.Split(body, "\n")
+
+	var footer string
+	if len(lines) > maxDiffLines {
+		more := len(lines) - maxDiffLines
+		body = strings.Join(lines[:maxDiffLines], "\n")
+		footer = fmt.Sprintf("\n... (%d more lines; run `mh task diff %s --since %s` for the rest)",
+			more, docShorthands(edits.Files), edits.BaseCommit)
+	}
+	if len(header)+len(body)+len(footer) <= maxText {
+		return header + body + footer
+	}
+	// Preserve the diff pointer even when long lines push the text past maxText.
+	footer = fmt.Sprintf("\n... (truncated; run `mh task diff %s --since %s` for the rest)",
+		docShorthands(edits.Files), edits.BaseCommit)
+	avail := max(maxText-len(header)-len(footer), 0)
+	return header + events.Truncate(body, avail) + footer
+}
+
+func docShorthands(files []string) string {
+	short := make([]string, len(files))
+	for i, f := range files {
+		short[i] = strings.TrimSuffix(f, ".md")
+	}
+	return strings.Join(short, " ")
 }
 
 // checkFrontmatter blocks on invalid front matter, and logs what changed in
@@ -179,9 +246,120 @@ func (r *run) diffFrontmatter(cur *frontmatter.FrontMatter) error {
 	if err != nil {
 		return err
 	}
+	approved := false
+	for _, ev := range evs {
+		if ev.Type == events.ApprovalRecorded {
+			approved = true
+			break
+		}
+	}
 	r.events = append(r.events, evs...)
-	r.saves = append(r.saves, func() error { return frontmatter.SaveSnapshot(r.taskDir, cur) })
+	r.saves = append(r.saves, func() error {
+		if err := frontmatter.SaveSnapshot(r.taskDir, cur); err != nil {
+			return err
+		}
+		if approved {
+			token := cur.Approved + " " + r.in.Now.UTC().Format(time.RFC3339Nano)
+			if err := writePendingApproval(r.taskDir, token); err != nil {
+				r.pendingApproval = true
+				return err
+			}
+		} else if cur.Approved == "" {
+			if err := removePendingApproval(r.taskDir); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	return nil
+}
+
+// snapshotHistory snapshots the task's tracked documents after commit, tagging
+// approvals whenever a pending approval marker is present (or was flagged in
+// memory if writing the marker failed).
+func snapshotHistory(r *run) error {
+	if !r.coordinator() {
+		return nil
+	}
+	r.after = append(r.after, func() error {
+		msg := fmt.Sprintf("turn %s %s", r.payload.SessionID, r.in.Now.UTC().Format(time.RFC3339))
+		runSnapshot := func(tag bool) (history.SnapshotResult, error) {
+			return history.Snapshot(r.ctx, r.taskDir, msg, history.SnapshotOptions{
+				Now:         r.in.Now,
+				TagApproval: tag,
+			})
+		}
+		if r.pendingApproval {
+			_, err := runSnapshot(true)
+			return err
+		}
+		if !hasPendingApproval(r.taskDir) {
+			_, err := runSnapshot(false)
+			return err
+		}
+		return fsx.WithLock(pendingApprovalLockPath(r.taskDir), func() error {
+			marker, ok, err := readPendingApproval(r.taskDir)
+			if err != nil {
+				return err
+			}
+			res, snapErr := runSnapshot(ok)
+			if ok && res.ApprovalTag != "" {
+				if clearErr := clearPendingApproval(r.taskDir, marker); clearErr != nil {
+					return errors.Join(snapErr, clearErr)
+				}
+			}
+			return snapErr
+		})
+	})
+	return nil
+}
+
+func pendingApprovalPath(taskDir string) string {
+	return filepath.Join(taskDir, task.MetaDir, "cache", pendingApprovalFile)
+}
+
+func pendingApprovalLockPath(taskDir string) string {
+	return filepath.Join(taskDir, task.MetaDir, "cache", pendingApprovalLock)
+}
+
+func writePendingApproval(taskDir, token string) error {
+	path := pendingApprovalPath(taskDir)
+	if err := os.Mkdir(filepath.Dir(path), 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return fsx.WriteFileNoSync(path, []byte(token+"\n"), 0o644)
+}
+
+func hasPendingApproval(taskDir string) bool {
+	fi, err := os.Stat(pendingApprovalPath(taskDir))
+	return err == nil && !fi.IsDir()
+}
+
+func readPendingApproval(taskDir string) (string, bool, error) {
+	b, err := os.ReadFile(pendingApprovalPath(taskDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return string(b), true, nil
+}
+
+func clearPendingApproval(taskDir, want string) error {
+	cur, ok, err := readPendingApproval(taskDir)
+	if err != nil || !ok || cur != want {
+		return err
+	}
+	return removePendingApproval(taskDir)
+}
+
+func removePendingApproval(taskDir string) error {
+	err := os.Remove(pendingApprovalPath(taskDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // endTurn does nothing about a blocked turn but keep it working, whichever step
@@ -195,9 +373,11 @@ func endTurn(r *run) error {
 		}
 		if r.blocked() {
 			rec.SetActivity(session.Working, r.now())
+			rec.InTurn = true
 			return nil
 		}
 		rec.SetActivity(session.Idle, r.now())
+		rec.InTurn = false
 		return r.emit(events.TurnEnded, nil)
 	})
 	return nil
@@ -225,10 +405,15 @@ func resumeTurn(r *run) error {
 	r.change(func(rec *session.Record) error {
 		if waiting(rec) {
 			rec.SetActivity(session.Working, r.now())
+			rec.InTurn = true
 		}
 		return nil
 	})
 	return nil
+}
+
+func coordinatorIdle(rec *session.Record) bool {
+	return rec != nil && running(rec) && !rec.InTurn && rec.Activity != session.Working
 }
 
 func isWorking(r *run) bool { return r.record == nil || !waiting(r.record) }
@@ -243,6 +428,7 @@ func abortTurn(r *run) error {
 	r.change(func(rec *session.Record) error {
 		if running(rec) {
 			rec.SetActivity(session.Idle, r.now())
+			rec.InTurn = false
 		}
 		return nil
 	})

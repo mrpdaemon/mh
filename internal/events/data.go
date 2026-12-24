@@ -74,6 +74,18 @@ type PermissionRequestedData struct {
 	Message string `json:"message"`
 }
 
+// DocsEditedData is docs.edited's data: the task documents the user changed
+// since the last snapshot.
+type DocsEditedData struct {
+	Files []string `json:"files"`
+}
+
+func (d DocsEditedData) MarshalJSON() ([]byte, error) {
+	type plain DocsEditedData
+	d.Files = nonNil(d.Files)
+	return marshal(plain(d))
+}
+
 // FrontmatterInvalidData is frontmatter.invalid's data: the first 10 errors at
 // most, worded for the agent.
 type FrontmatterInvalidData struct {

@@ -46,8 +46,8 @@ type step func(*run) error
 var pipelines = map[string]pipeline{
 	"session-start": {steps: []step{endStale, startSession}},
 	"session-end":   {steps: []step{endSession}},
-	"prompt-submit": {steps: []step{startTurn}},
-	"stop":          {steps: []step{checkFrontmatter, endTurn}},
+	"prompt-submit": {steps: []step{startTurn, surfaceEdits}},
+	"stop":          {steps: []step{checkFrontmatter, snapshotHistory, endTurn}},
 	"notification":  {steps: []step{requestPermission}, subagents: true},
 	"post-tool":     {steps: []step{resumeTurn}, unneeded: isWorking},
 	"turn-aborted":  {steps: []step{abortTurn}},
@@ -68,7 +68,7 @@ type Input struct {
 
 // run is one call in progress. Steps read the payload and the record, and ask
 // for effects with emit, change, block and addContext; commit carries those out
-// after the last step. Only endStale writes by itself.
+// after the last step, followed by after callbacks outside the session lock.
 type run struct {
 	in      Input
 	payload payload
@@ -76,17 +76,20 @@ type run struct {
 	managed bool            // taskDir is confirmed to be an active task
 	record  *session.Record // as it was before the steps; nil when there's none
 
-	started *events.Event // a new session's session.started, which goes first
-	events  []events.Event
-	changes []change
-	saves   []func() error // files to write once the events are logged
-	reasons []string
-	context []string
-	errs    []error
+	started         *events.Event // a new session's session.started, which goes first
+	events          []events.Event
+	changes         []change
+	saves           []func() error // files to write once the events are logged
+	after           []func() error // post-commit actions run outside the session lock
+	pendingApproval bool           // fallback if pending-approval marker write failed
+	reasons         []string
+	context         []string
+	errs            []error
 
-	ctx  context.Context // for steps that run commands
-	name string          // see taskName
-	proc *procx.Proc     // see harness
+	ctx   context.Context // for steps that run commands
+	name  string          // see taskName
+	proc  *procx.Proc     // see harness
+	coord *bool           // see coordinator
 }
 
 // change edits the session's current record under the lock; a zero Started
@@ -142,6 +145,9 @@ func (r *run) handle() error {
 		r.fail(safely(func() error { return s(r) }))
 	}
 	r.commit()
+	for _, fn := range r.after {
+		r.fail(safely(fn))
+	}
 	return r.print()
 }
 
@@ -289,18 +295,26 @@ func (r *run) print() error {
 	return err
 }
 
-// coordinator reports whether this is the coordinator's session. One without a
-// record is if it could claim the role.
+// coordinator reports whether this is the coordinator's session. A session
+// without a live record is one if it would claim the role.
 func (r *run) coordinator() bool {
-	if r.record != nil {
-		return r.record.Role == session.RoleCoordinator
+	if r.coord != nil {
+		return *r.coord
 	}
-	if r.in.Getenv("MH_ROLE") != session.RoleCoordinator {
-		return false
+	var is bool
+	if r.record != nil && running(r.record) {
+		is = r.record.Role == session.RoleCoordinator
+	} else {
+		rec := r.record
+		if rec == nil {
+			rec = &session.Record{}
+		}
+		role, _, err := r.role(rec, "")
+		r.fail(err)
+		is = role == session.RoleCoordinator
 	}
-	holder, _, err := r.otherSessions()
-	r.fail(err)
-	return holder == nil
+	r.coord = &is
+	return is
 }
 
 // taskName is the task's full name, for events.

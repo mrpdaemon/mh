@@ -118,6 +118,7 @@ mh task list [--json]
 mh task show [<task>] [--json]
 mh task resolve [hint] [--json]
 mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
+mh task diff [<task>] [task|design|progress|notes|<path>]... [--since turn|approval|<rev>] [--stat]
 mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
 mh task stop [--force] <task>
 mh task archive [--force] [--stop] <task>
@@ -197,6 +198,18 @@ and `-`, starting with a letter or digit.
   events after that seq, and `--type` (repeatable) keeps only those types.
   `--json` prints JSON Lines, each event exactly as stored. It's refused for a
   task without `.mh/`.
+- `task diff` shows changes to the task's documents (`task.md`, `design.md`,
+  `progress.md` and `notes/`) since a snapshot in `.mh/history/`. If the first
+  argument isn't a document selector (`task`, `design`, `progress`, `notes`, or
+  a literal path relative to the task folder, such as `notes/plan.md`), it names
+  the task; with no documents named, all four are diffed. Paths are literal (not
+  globs), and a `notes/` path absent from both disk and the base snapshot prints
+  nothing and exits 0. `--since` defaults to `turn` (the last snapshot), or
+  takes `approval` (the latest recorded design approval; an error if there is
+  none) or any git revision in `.mh/history/`. `--stat` prints a diffstat
+  instead of a unified diff. When nothing changed (or a managed task has no
+  snapshots yet with `--since turn`), it prints nothing and exits 0. It's
+  refused for a task without `.mh/`.
 - `task transcript` prints a condensed record of the task's last coordinator
   session: what you typed, what the agent wrote, the subagents it started and
   the messages it sent them, and its `mh agent run` commands with their exit
@@ -411,7 +424,17 @@ permission prompts, and after tool calls. In a task's folder, they:
   any other session is told not to coordinate the task or edit its files;
 - check the front matter of `progress.md` when the coordinator ends its turn. If
   it's invalid, the turn continues once, with the errors, so that the coordinator
-  can fix them. A file without front matter is fine.
+  can fix them. A file without front matter is fine;
+- snapshot `task.md`, `design.md`, `progress.md` and `notes/` into
+  `<task>/.mh/history/` when the coordinator ends its turn (creating the private
+  history repository on the first snapshot, without adding `.git` to the task
+  folder or tracking worktrees), and tag `approval-<n>` / `approval` whenever
+  `progress.md` records a design approval;
+- check `task.md` and `design.md` for user edits when a prompt is submitted to
+  the coordinator, surface the unified diff as added context (capped at 150
+  lines with a pointer to `mh task diff`), log `docs.edited`, and snapshot those
+  edits. Mid-turn background-task notifications are skipped so the coordinator's
+  own in-progress edits aren't treated as user edits.
 
 They never approve or deny anything, and write only to the task's `.mh/`. They do
 nothing outside active tasks made with `mh task new`, or in the reviews that
@@ -708,7 +731,7 @@ built-in agy argv won't reach it.
 | Generated Claude Code plugin | `~/.local/share/mh/claude-code/plugin/` |
 | Generated agy files | `<task>/.agents/`, for tasks with an agy coordinator |
 | Tasks | `{tasks_dir}/<name>/`, archived under `{tasks_dir}/.archived-tasks/` |
-| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `hooks.log`, init logs, `archive.toml` |
+| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `history/`, `hooks.log`, init logs, `archive.toml` |
 
 `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` move the first two, on macOS as well.
 

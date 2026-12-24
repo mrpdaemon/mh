@@ -52,6 +52,7 @@ type Record struct {
 	TmuxPane      string    `toml:"tmux_pane"`
 	Activity      string    `toml:"activity"`
 	ActivitySince time.Time `toml:"activity_since"`
+	InTurn        bool      `toml:"in_turn,omitempty"` // the session's own turn is open; unlike Activity, a subagent's permission prompt doesn't affect it
 	RemindedPhase string    `toml:"reminded_phase"`
 }
 
@@ -66,7 +67,7 @@ func (r *Record) End(reason string, now time.Time) bool {
 	if !r.Ended.IsZero() {
 		return false
 	}
-	r.Ended, r.EndReason = seconds(now), reason
+	r.Ended, r.EndReason, r.InTurn = seconds(now), reason, false
 	return true
 }
 
