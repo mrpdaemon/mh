@@ -26,7 +26,7 @@ Building needs GNU make and Go 1.27 or later.
 
 ```sh
 make build        # produces bin/mh
-make install      # copies bin/mh to ~/.local/bin (override with PREFIX=...)
+make install      # installs mh and its bash completion in ~/.local (override with PREFIX=...)
 make check        # lint, unit tests and end-to-end tests
 ```
 
@@ -74,9 +74,10 @@ Every command accepts `--set key=value` (repeatable) to override a config key
 for that run. `MH_DEBUG=1` echoes every git, tmux and agent command mh runs to
 stderr.
 
-Shell completion, including task and repo names, comes from
-`mh completion bash|zsh|fish`; for example
-`source <(mh completion bash)` in `~/.bashrc`.
+`make install` also installs bash completion, including task and repo names; it
+needs the `bash-completion` package. For zsh, fish or other installs, load the
+output of `mh completion bash|zsh|fish` yourself; for example
+`source <(mh completion bash)` in `~/.bashrc`, or see `mh completion zsh --help`.
 
 ### Repos
 

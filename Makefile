@@ -11,6 +11,8 @@ TESTFLAGS  ?=
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
+COMPLETIONS := $(PREFIX)/share/bash-completion/completions
+
 # Single-quote $(1) for the shell.
 sq = '$(subst ','\'',$(1))'
 
@@ -36,8 +38,10 @@ build:
 	$(call gorun,CGO_ENABLED=0 go build -ldflags '$(LDFLAGS)' -o bin/mh ./cmd/mh)
 
 install: build
-	install -d "$(PREFIX)/bin"
+	bin/mh completion bash > bin/mh.bash
+	install -d "$(PREFIX)/bin" "$(COMPLETIONS)"
 	install -m 0755 bin/mh "$(PREFIX)/bin/mh"
+	install -m 0644 bin/mh.bash "$(COMPLETIONS)/mh"
 
 test:
 	$(call gorun,go test $(PKG) -run $(call sq,$(RUN)) $(TESTFLAGS))
