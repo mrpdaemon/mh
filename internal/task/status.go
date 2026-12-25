@@ -12,6 +12,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/gitx"
+	"github.com/mrpdaemon/mh/internal/landing"
 	"github.com/mrpdaemon/mh/internal/repo"
 )
 
@@ -29,6 +30,10 @@ type Info struct {
 	Issues    []string             `json:"issues"`
 	Source    string               `json:"source,omitempty"`
 	Worktrees []WorktreeInfo       `json:"worktrees"`
+
+	// LandingsErr says why the landing records couldn't be read.
+	LandingsErr error `json:"-"`
+	landings    []landing.Record
 }
 
 // WorktreeInfo is one worktree of a task: recorded in task.toml, found on
@@ -49,8 +54,16 @@ type WorktreeInfo struct {
 	Ahead         int        `json:"ahead"`
 	Behind        int        `json:"behind"`
 	Error         string     `json:"error,omitempty"`
+	// Landing is the last recorded landing from this folder, or nil.
+	Landing *LandingInfo `json:"landing"`
 
 	main string // main checkout; "" when unknown, as for a missing worktree
+}
+
+// LandingInfo is what a landing pushed, and when.
+type LandingInfo struct {
+	SHA    string    `json:"sha"`
+	Landed time.Time `json:"landed"`
 }
 
 // Describe reads a task's record and the live state of its worktrees. Live
@@ -83,8 +96,15 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 			in.Worktrees = append(in.Worktrees, WorktreeInfo{Dir: d, Path: filepath.Join(e.Dir, d)})
 		}
 	}
+	in.landings, in.LandingsErr = landing.Load(e.Dir)
 	for i := range in.Worktrees {
-		liveState(ctx, c, &in.Worktrees[i])
+		w := &in.Worktrees[i]
+		for _, l := range in.landings {
+			if l.Worktree == w.Dir {
+				w.Landing = &LandingInfo{SHA: l.SHA, Landed: l.Landed}
+			}
+		}
+		liveState(ctx, c, w)
 	}
 	return in
 }
@@ -127,7 +147,7 @@ func liveState(ctx context.Context, c *config.Config, w *WorktreeInfo) {
 		return
 	}
 	w.Upstream = "origin/" + gitx.DefaultBranch(ctx, w.main, configured)
-	if w.Ahead, w.Behind, err = gitx.AheadBehind(ctx, w.Path, w.Upstream); err != nil {
+	if w.Ahead, w.Behind, err = gitx.AheadBehind(ctx, w.Path, "HEAD", w.Upstream); err != nil {
 		w.Error = err.Error()
 	}
 }
@@ -146,14 +166,14 @@ func Landed(ctx context.Context, in *Info) (bool, error) {
 		}
 	}
 	for _, w := range in.Worktrees {
-		if ok, err := w.landed(ctx); err != nil || !ok {
+		if ok, err := w.landed(ctx, landing.ForRepo(in.landings, w.Repo)); err != nil || !ok {
 			return false, err
 		}
 	}
 	return true, nil
 }
 
-func (w *WorktreeInfo) landed(ctx context.Context) (bool, error) {
+func (w *WorktreeInfo) landed(ctx context.Context, landings []landing.Record) (bool, error) {
 	var revs []string
 	if w.CurrentBranch != "" {
 		revs = append(revs, "refs/heads/"+w.CurrentBranch)
@@ -174,12 +194,12 @@ func (w *WorktreeInfo) landed(ctx context.Context) (bool, error) {
 		}
 	}
 	for _, rev := range revs {
-		// Pushed isn't landed, so safe gets no pushed ref.
-		ok, err := safe(ctx, w.main, rev, "", "refs/remotes/"+w.Upstream)
+		// Pushed isn't landed, so Safe gets no pushed ref.
+		v, err := landing.Safe(ctx, w.main, rev, "", "refs/remotes/"+w.Upstream, landings)
 		if err != nil {
 			return false, fmt.Errorf("%s: %w", w.Dir, err)
 		}
-		if !ok {
+		if v == landing.Unique {
 			return false, nil
 		}
 	}

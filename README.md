@@ -171,6 +171,8 @@ mh task resolve [hint] [--json]
 mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
 mh task diff [<task>] [task|design|progress|notes|<path>]... [--since turn|approval|<rev>] [--stat]
 mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
+mh task preview [<task>] [--repo <r>]... [--json]
+mh task land [<task>] --repo <r> --approved <sha> [--worktree <dir>] [--unreviewed]
 mh task stop [--force] <task>
 mh task archive [--force] [--stop] <task>
 mh task delete [--force] [--stop] <task>
@@ -260,8 +262,9 @@ and `-`, starting with a letter or digit.
   worktrees. It also has the profile and the roles that `task.toml` records.
   Git state comes from local refs; nothing is fetched. What a task needs is the
   first of these that applies:
-  - `ready to archive`: the phase is `done`, and everything is clean and in
-    `origin/<default>`. Without a phase, the task must have had commits;
+  - `ready to archive`: the phase is `done`, and everything is clean and has
+    landed, by the same rules as for `task archive`, except that a pushed branch
+    isn't enough. Without a phase, the task must have had commits;
   - `unstructured`: as above, or an unmanaged folder;
   - `needs you`: the coordinator is at a permission prompt; or `progress.md` says
     that the task waits for your approval, decision or answer, and the
@@ -285,7 +288,9 @@ and `-`, starting with a letter or digit.
   `--json` has the same and more: `front_matter`, `coordinator`, `sessions`,
   `runs`, `attention` (`state`, such as `needs-you`, with `summary` and `since`),
   `ready_to_archive`, `last_event` and `warnings`. `profile` and `roles` are left
-  out if nothing is recorded.
+  out if nothing is recorded. `worktrees[].landing` is the worktree's last recorded
+  landing (`sha` and `landed`, the time), or `null`; without `--json`, it's the
+  `landed:` line.
 - `task resolve` finds a task by name, issue ID, or the current directory, and
   prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
   directory point at different tasks). It exits 0 only for `found`.
@@ -330,6 +335,60 @@ and `-`, starting with a letter or digit.
     `assistant`, `dispatch`, `message`, `agent-run` or `marker`) and `text`, plus
     `to` for a message, `description` for a dispatch, and `status` for an agent
     run.
+- `task preview` shows, for each repo of the task (or those given with `--repo`),
+  what landing it would push to the default branch, from the worktree
+  `<task>/<repo>`: the branch and its HEAD, the commits with their full messages,
+  the changed files, the last [final review](#headless-agents) with its finding
+  counts and the commit it covered, and earlier landings. It fetches the default
+  branch and changes nothing else.
+  - Under `problems:` it lists everything that would stop the landing, each with
+    what to do about it. It exits 0 even with problems:
+
+    | Check | Problem |
+    |---|---|
+    | `repo` | the task isn't managed by mh, the repo isn't in it or isn't configured, or it's delivered by pull request |
+    | `worktree` | there's no worktree `<task>/<repo>` of the configured checkout, or it has uncommitted changes |
+    | `fetch` | the default branch couldn't be fetched; the rest is then from local refs |
+    | `landings` | `.mh/landings.toml` can't be read |
+    | `nothing-to-land` | HEAD is already in `origin/<default>`, without any work of its own |
+    | `fast-forward` | `origin/<default>` has moved, so the branch needs a rebase |
+    | `merge-commit` | there's a merge commit among the commits to land |
+    | `final-review` | the repo has `final_review` on, and the last final review is missing, hasn't finished, started with uncommitted changes, or doesn't cover HEAD |
+
+  - A `pr` repo is only listed as delivered by pull request.
+  - `--json` prints `task` and `repos`. Each repo has `repo`, `delivery`,
+    `worktree`, `branch`, `head`, `default_branch`, `ahead`, `behind`,
+    `merge_style`, `commits` (`sha` and `message`, oldest first), `files` (`path`,
+    `added` and `deleted`, which are `null` for a binary file),
+    `review_required`, `review` (or `null`), `landings`, `already_landed` and
+    `problems` (`check` and `message`). `review` has the fields of a run in
+    `task status --json`, plus `head`, `covers_head` and `warnings`.
+- `task land` **pushes** the HEAD of one repo's worktree to its default branch,
+  records the landing in `.mh/landings.toml`, and syncs the main checkout as
+  `repo sync` does. It never forces, and pushes only the commit it checked. The
+  repo's own `pre-push` hook runs as usual.
+  - First it runs all of `task preview`'s checks, and one more, `approval`: HEAD
+    must be the commit given with `--approved`, or the same change with the same
+    commit messages in the same order, as after a clean rebase. With any problem
+    it prints them all, exits 1 and ends with `(nothing was pushed)`.
+  - `--approved` takes a commit ID of at least 7 hex digits, not a name such as
+    `HEAD`. On a terminal it can be left out: mh then shows the preview and asks.
+  - `--worktree` lands from another worktree of the task, given by its folder
+    name, such as `myapp-step`.
+  - `--unreviewed` skips the `final-review` check, for a landing that can't wait
+    for a review.
+  - If the default branch has moved, rebase, run the repo's checks, and land
+    again with the same `--approved`. If you had to resolve a conflict, look at
+    the result before you approve it again.
+  - It's safe to repeat. If HEAD has already landed, mh says so and exits 0, and
+    adds the record if an earlier run was stopped before it could. That needs
+    `--approved` to be HEAD itself.
+  - A push that fails can still arrive, for example if the connection drops. mh
+    then fetches again: if the commit is there, it counts as landed, with a
+    warning. If mh can't tell, it says so and exits 1; run the same command
+    again. Over HTTPS, a failing `pre-push` hook is such a case too, since git
+    reports it like a lost connection.
+  - A main checkout that can't be synced is only a warning.
 - `task stop` ends every running session of the task, and prints a line for
   each. The agent gets SIGTERM, and SIGKILL if it still runs 10 seconds later.
   Windows and files are left alone, so the agent's pane drops back to its shell.
@@ -348,12 +407,17 @@ and `-`, starting with a letter or digit.
   task's name is left open.
   - First they fetch each repo's default branch and check, changing nothing,
     for uncommitted changes and for branches whose work would be lost. A branch
-    is safe if it's merged into `origin/<default>`, pushed to `origin/<branch>`,
-    or landed by squash or rebase (merging it into `origin/<default>` would
-    change nothing). A detached `HEAD` with commits that aren't safe by the
-    same rules, and an unreadable `task.toml`, are problems too. With any
-    problem they print it, change nothing and exit 1; `--force` goes ahead
-    anyway.
+    is safe if any of these holds:
+    - it's merged into `origin/<default>`, or pushed to `origin/<branch>`;
+    - it's in the history of the commit that was approved or reviewed for a
+      landing recorded in `.mh/landings.toml`, and that landing is still in
+      `origin/<default>`. This covers step branches merged before a squash, even
+      if the same lines have changed since;
+    - merging it into `origin/<default>` would change nothing, as after a squash
+      or rebase landed by hand.
+  - A detached `HEAD` with commits that aren't safe by the same rules, and an
+    unreadable `task.toml`, are problems too. With any problem they print it,
+    change nothing and exit 1; `--force` goes ahead anyway.
   - A session that still runs is a problem too, and `--force` doesn't skip it.
     With `--stop`, once the other checks have passed or `--force` skips them, it's
     ended as `task stop` does. Then the checks run again, since the agent may
@@ -507,6 +571,13 @@ the same `--out`, sending the brief as a follow-up round.
 - mh records every worktree's HEAD and status before and after the run, and
   warns `HEAD or status changed during the run in: <dirs>` if any changed. It
   also warns if `--out` itself changed during the run.
+- A review whose `--out` matches `notes/final-review*.md` is a **final review**,
+  and landing relies on that name. A repo with `final_review` on (see
+  [Configuration](#configuration)) needs the task's last final review to have
+  finished, and to cover the commit to land, unless `mh task land` gets
+  `--unreviewed`. It covers the HEAD that the worktree had when the review
+  started, if there were no uncommitted changes, and the same change after a
+  squash or a clean rebase. `mh task preview` shows whether it does.
 - After `roles.<role>.timeout`, or on Ctrl-C, the harness's process group gets
   SIGTERM, then SIGKILL 10 seconds later. `mh task status` shows a run that
   Ctrl-C or a shutdown ended as `interrupted`.
@@ -724,6 +795,8 @@ path           = "{code_dir}/mh"     # default
 label          = "mh"                # default: the repo name
 kind           = "git"               # git | github
 delivery       = "merge"             # merge | pr; default pr for github, else merge
+final_review   = true                # landing needs a final review; default true for merge, false for pr
+merge_style    = "squash"            # squash | rebase: how the coordinator proposes to land the work
 default_branch = ""                  # empty: detect from origin/HEAD, else main
 init           = []                  # shell commands run in each new worktree
 slow_init      = false
@@ -974,7 +1047,7 @@ built-in agy argv won't reach it.
 | Generated Claude Code plugin | `~/.local/share/mh/claude-code/plugin/` |
 | Generated agy files | `<task>/.agents/`, for tasks with an agy coordinator |
 | Tasks | `{tasks_dir}/<name>/`, archived under `{tasks_dir}/.archived-tasks/` |
-| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `history/`, `hooks.log`, init logs, `archive.toml` |
+| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `history/`, `hooks.log`, init logs, `landings.toml`, `archive.toml` |
 
 `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` move the first two, on macOS as well.
 

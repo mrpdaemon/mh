@@ -104,6 +104,15 @@ worktrees:
 		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, errOut, got, want)
 	}
 
+	if strings.Contains(out, "landed:") {
+		t.Errorf("a landing without a record:\n%s", out)
+	}
+	writeTestFile(t, filepath.Join(dir, ".mh", "landings.toml"), "[[landings]]\nrepo = \"app\"\nworktree = \"app\"\nsha = \""+strings.Repeat("3f2a", 10)+
+		"\"\nlanded = "+time.Now().Add(-26*time.Hour).UTC().Format(time.RFC3339)+"\n")
+	if _, out, _ = run(t, "task", "status", "t1"); strings.Count(out, "    landed: 3f2a3f2a3f2a, 1d ago\n") != 1 {
+		t.Errorf("no landing in:\n%s", out)
+	}
+
 	for _, flags := range [][]string{nil, {"--json"}} {
 		_, a, _ := run(t, append([]string{"task", "status", "t1"}, flags...)...)
 		_, b, _ := run(t, append([]string{"task", "show", "t1"}, flags...)...)

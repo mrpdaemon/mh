@@ -400,12 +400,15 @@ func TestDescribeWarnings(t *testing.T) {
 	}
 	write(t, log, string(b)+"noise\n")
 
+	landings := filepath.Join(dir, ".mh", "landings.toml")
+	write(t, landings, "not toml [")
+
 	s := f.describe("t1")
 	if fm := s.FrontMatter; fm.State != frontmatter.Invalid || len(fm.Errors) != 1 || !strings.HasPrefix(fm.Errors[0], "progress.md front matter can't be read: ") {
 		t.Errorf("front matter %+v", fm)
 	}
-	for i, want := range []string{"skipped 1 malformed line(s) in " + log, "run record r.md.toml: ", "reading the last valid front matter: "} {
-		if len(s.Warnings) != 3 || !strings.HasPrefix(s.Warnings[i], want) {
+	for i, want := range []string{"reading " + landings + ": ", "skipped 1 malformed line(s) in " + log, "run record r.md.toml: ", "reading the last valid front matter: "} {
+		if len(s.Warnings) != 4 || !strings.HasPrefix(s.Warnings[i], want) {
 			t.Fatalf("warnings %q, want %q at %d", s.Warnings, want, i)
 		}
 	}
@@ -501,7 +504,15 @@ func TestJSON(t *testing.T) {
 		}
 	}
 	first := func(k string) any { return m[k].([]any)[0] }
-	wantKeys(t, "worktree", first("worktrees"), "dir repo path recorded branch base base_sha created exists current_branch dirty upstream ahead behind")
+	wantKeys(t, "worktree", first("worktrees"), "dir repo path recorded branch base base_sha created exists current_branch dirty upstream ahead behind landing")
+	if l, ok := first("worktrees").(map[string]any)["landing"]; !ok || l != nil {
+		t.Errorf("landing is %v without one", l)
+	}
+	write(t, filepath.Join(dir, ".mh", "landings.toml"), "[[landings]]\nrepo = \"app\"\nworktree = \"app\"\nsha = \""+strings.Repeat("1", 40)+"\"\nlanded = 2026-12-24T18:04:05Z\n")
+	landed := object(t, f.describe("t1"))["worktrees"].([]any)[0].(map[string]any)["landing"]
+	if want := map[string]any{"sha": strings.Repeat("1", 40), "landed": "2026-12-24T18:04:05Z"}; !reflect.DeepEqual(landed, want) {
+		t.Errorf("landing is %v, want %v", landed, want)
+	}
 	wantKeys(t, "front_matter", m["front_matter"], "state stale errors warnings phase approved steps waiting next")
 	wantKeys(t, "coordinator", m["coordinator"], "session activity since pid pane verified subagents prompt")
 	wantKeys(t, "session", first("sessions"), "id harness role live activity since ended")

@@ -93,6 +93,9 @@ func List(ctx context.Context, c *config.Config) ([]*Status, error) {
 // warning. It ends the task's dead sessions, but changes nothing else.
 func Describe(ctx context.Context, c *config.Config, e *task.Entry) *Status {
 	s := &Status{Info: task.Describe(ctx, c, e), Sessions: []Session{}, Runs: []agentrun.RunStatus{}, Warnings: []string{}}
+	if s.LandingsErr != nil {
+		s.warn("%v", s.LandingsErr)
+	}
 	in := inputs{unmanaged: !s.Managed, unreported: unreported(e)}
 	if s.Managed {
 		in.last = s.readSessions()

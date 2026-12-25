@@ -60,6 +60,8 @@ type Repo struct {
 	Label          string   `toml:"label"`
 	Kind           string   `toml:"kind"`
 	Delivery       string   `toml:"delivery"`
+	FinalReview    bool     `toml:"final_review"`
+	MergeStyle     string   `toml:"merge_style"`
 	DefaultBranch  string   `toml:"default_branch"`
 	Init           []string `toml:"init"`
 	SlowInit       bool     `toml:"slow_init"`

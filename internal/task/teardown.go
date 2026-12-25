@@ -18,6 +18,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/gitx"
+	"github.com/mrpdaemon/mh/internal/landing"
 	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/session"
 )
@@ -167,7 +168,7 @@ func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, r
 		f = nil
 	}
 	wts := discover(ctx, c, e.Dir, f, res)
-	preflight(ctx, c, wts, res)
+	preflight(ctx, c, e.Dir, wts, res)
 	res.Refused = len(res.Problems) > 0 && !o.Force
 	var err error
 	if res.Sessions, err = session.Live(e.Dir); err != nil {
@@ -239,7 +240,11 @@ func discover(ctx context.Context, c *config.Config, taskDir string, f *File, re
 // preflight checks each worktree for uncommitted changes and lists the
 // branches to delete, checking each is safe to lose. It changes nothing
 // except fetching.
-func preflight(ctx context.Context, c *config.Config, wts []*tearWorktree, res *TeardownResult) {
+func preflight(ctx context.Context, c *config.Config, taskDir string, wts []*tearWorktree, res *TeardownResult) {
+	landings, err := landing.Load(taskDir)
+	if err != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("%v; checking without the recorded landings", err))
+	}
 	defaults := map[string]string{}
 	for _, w := range wts {
 		if w.main == "" {
@@ -262,6 +267,7 @@ func preflight(ctx context.Context, c *config.Config, wts []*tearWorktree, res *
 		}
 		target := "origin/" + def
 		targetRef := "refs/remotes/" + target
+		landed := landing.ForRepo(landings, w.repo)
 
 		var candidates []string
 		if w.isTree {
@@ -281,9 +287,9 @@ func preflight(ctx context.Context, c *config.Config, wts []*tearWorktree, res *
 				candidates = append(candidates, cur)
 			} else if head, err := gitx.Head(ctx, w.path); err == nil {
 				// A detached HEAD's commits are lost with the worktree too.
-				if ok, err := safe(ctx, w.main, head, "", targetRef); err != nil {
+				if v, err := landing.Safe(ctx, w.main, head, "", targetRef, landed); err != nil {
 					problem("checking detached HEAD: %v", err)
-				} else if !ok {
+				} else if v == landing.Unique {
 					problem("detached HEAD has commits that aren't in %s", target)
 				}
 			}
@@ -330,11 +336,11 @@ func preflight(ctx context.Context, c *config.Config, wts []*tearWorktree, res *
 			if remote {
 				pushed = "refs/remotes/origin/" + b
 			}
-			ok, err := safe(ctx, w.main, "refs/heads/"+b, pushed, targetRef)
+			v, err := landing.Safe(ctx, w.main, "refs/heads/"+b, pushed, targetRef, landed)
 			switch {
 			case err != nil:
 				problem("checking branch %s: %v", b, err)
-			case !ok:
+			case v == landing.Unique:
 				problem("branch %s has commits that aren't in %s or pushed to origin/%s", b, target, b)
 			}
 			w.branches = append(w.branches, b)
@@ -354,22 +360,6 @@ func tornAlready(wts []*tearWorktree, w *tearWorktree, b string) bool {
 		}
 	}
 	return false
-}
-
-// safe reports whether losing rev loses no work: it's in target, in pushed
-// (when non-empty), or merging it into target would change nothing. Callers
-// pass full ref names, since a tag or a local branch named origin/<b> would
-// shadow a short one.
-func safe(ctx context.Context, main, rev, pushed, target string) (bool, error) {
-	if ok, err := gitx.IsAncestor(ctx, main, rev, target); err != nil || ok {
-		return ok, err
-	}
-	if pushed != "" {
-		if ok, err := gitx.IsAncestor(ctx, main, rev, pushed); err != nil || ok {
-			return ok, err
-		}
-	}
-	return gitx.ContainedIn(ctx, main, rev, target)
 }
 
 // tearDown removes the worktrees, prunes each repo's worktree records, then

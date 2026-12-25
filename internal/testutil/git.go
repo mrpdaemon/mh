@@ -36,15 +36,21 @@ func RequireGit(t testing.TB) {
 // Origin creates a bare repo whose main branch has two commits. Call Env first.
 func Origin(t testing.TB) string {
 	t.Helper()
+	return OriginOn(t, "main")
+}
+
+// OriginOn is Origin with another name for the default branch.
+func OriginOn(t testing.TB, branch string) string {
+	t.Helper()
 	RequireGit(t)
 	root := tempDir(t)
 	origin := filepath.Join(root, "origin.git")
-	Git(t, root, "init", "--quiet", "--bare", "--initial-branch=main", origin)
+	Git(t, root, "init", "--quiet", "--bare", "--initial-branch="+branch, origin)
 	seed := filepath.Join(root, "seed")
 	Git(t, root, "clone", "--quiet", origin, seed)
 	Commit(t, seed, "README.md", "# origin\n", "Initial commit")
 	Commit(t, seed, "file.txt", "one\ntwo\nthree\n", "Add file.txt")
-	Git(t, seed, "push", "--quiet", "origin", "main")
+	Git(t, seed, "push", "--quiet", "origin", branch)
 	if err := os.RemoveAll(seed); err != nil {
 		t.Fatal(err)
 	}

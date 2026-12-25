@@ -36,8 +36,9 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 		Reviewer: Reviewer{"agy", "gemini-x", ReviewerCommand, "30m"},
 		Tracker:  Tracker{Kind: trackerKind, IDPattern: "[A-Z][A-Z0-9]+-[0-9]+"},
 		Repos: []Repo{
-			{Name: "api", Label: "API", Path: "/code/api", Kind: "github", DefaultBranch: "main", Delivery: "pr", Scoping: true},
-			{Name: "lib", Label: "lib", Path: "/code/lib", Kind: "git", DefaultBranch: "main", Delivery: "merge", SlowInit: true, Scoping: true},
+			{Name: "api", Label: "API", Path: "/code/api", Kind: "github", DefaultBranch: "main", Delivery: "pr", MergeStyle: "squash", Scoping: true},
+			{Name: "lib", Label: "lib", Path: "/code/lib", Kind: "git", DefaultBranch: "main", Delivery: "merge",
+				MergeStyle: "squash", FinalReview: true, SlowInit: true, Scoping: true},
 		},
 		Resolution: Resolution{Status: "none", Cwd: "/home/pat"},
 		Harness:    "claude-code",
@@ -83,7 +84,8 @@ func largeData(phase string) *Data {
 	d.Phase = phase
 	for i := range 6 {
 		name := fmt.Sprintf("repo%d", i)
-		d.Repos = append(d.Repos, Repo{Name: name, Label: name, Path: "/code/" + name, Kind: "git", DefaultBranch: "main", Delivery: "merge"})
+		d.Repos = append(d.Repos, Repo{Name: name, Label: name, Path: "/code/" + name, Kind: "git", DefaultBranch: "main", Delivery: "merge",
+			MergeStyle: "squash", FinalReview: true})
 		d.Task.Worktrees = append(d.Task.Worktrees, Worktree{Dir: name, Repo: name, Branch: "fix-foo", Base: "origin/main", Delivery: "merge", DefaultBranch: "main"})
 	}
 	return d
@@ -271,6 +273,19 @@ func TestSubagentModelsFact(t *testing.T) {
 		if out := render(t, d); !strings.Contains(out, "\n- **Subagent models:** "+tc.want+"\n") {
 			t.Errorf("%+v: the facts lack %q", tc.models, tc.want)
 		}
+	}
+}
+
+func TestLandingFacts(t *testing.T) {
+	d := sampleData(RoleCoordinator, true, "none")
+	d.Repos = []Repo{
+		{Name: "a", Label: "a", Path: "/a", Kind: "git", DefaultBranch: "main", Delivery: "merge", MergeStyle: "rebase"},
+		{Name: "b", Label: "b", Path: "/b", Kind: "github", DefaultBranch: "main", Delivery: "pr", MergeStyle: "squash", FinalReview: true},
+	}
+	want := "  - `a`: `/a`; git, delivery `merge`, default branch `main`; lands as `rebase`, final review optional\n" +
+		"  - `b`: `/b`; github, delivery `pr`, default branch `main`\n"
+	if out := render(t, d); !strings.Contains(out, want) {
+		t.Errorf("the facts lack\n%s", want)
 	}
 }
 

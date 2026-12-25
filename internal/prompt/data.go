@@ -64,8 +64,8 @@ type Reviewer struct{ Harness, Model, Command, Timeout string }
 type Tracker struct{ Kind, DefaultTeam, IDPattern, URLTemplate string }
 
 type Repo struct {
-	Name, Label, Path, Kind, DefaultBranch, Delivery string
-	SlowInit, Scoping                                bool
+	Name, Label, Path, Kind, DefaultBranch, Delivery, MergeStyle string
+	FinalReview, SlowInit, Scoping                               bool
 }
 
 // Resolution is how mh looked for the task: Cwd is the working directory, and
@@ -124,6 +124,7 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 		d.Repos = append(d.Repos, Repo{
 			Name: i.Name, Label: i.Label, Path: i.Path, Kind: i.Kind,
 			DefaultBranch: i.DefaultBranch, Delivery: i.Delivery,
+			MergeStyle: r.MergeStyle, FinalReview: r.FinalReview,
 			SlowInit: r.SlowInit, Scoping: r.Scoping,
 		})
 	}

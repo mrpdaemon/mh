@@ -272,10 +272,10 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 		}
 		_ = tw.Flush()
 	}
-	printWorktrees(out, s.Worktrees)
+	printWorktrees(out, s.Worktrees, now)
 }
 
-func printWorktrees(out io.Writer, worktrees []task.WorktreeInfo) {
+func printWorktrees(out io.Writer, worktrees []task.WorktreeInfo, now time.Time) {
 	if len(worktrees) == 0 {
 		fmt.Fprintln(out, "worktrees: none")
 		return
@@ -293,6 +293,9 @@ func printWorktrees(out io.Writer, worktrees []task.WorktreeInfo) {
 			fmt.Fprintf(tw, "    recorded:\tno\n")
 		}
 		fmt.Fprintf(tw, "    state:\t%s\n", worktreeState(w))
+		if l := w.Landing; l != nil {
+			fmt.Fprintf(tw, "    landed:\t%s, %s ago\n", shortSHA(l.SHA), age(l.Landed, now))
+		}
 		_ = tw.Flush()
 	}
 }

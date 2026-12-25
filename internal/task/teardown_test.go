@@ -10,6 +10,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/mrpdaemon/mh/internal/landing"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/session/sessiontest"
@@ -129,6 +130,85 @@ func TestArchiveLandings(t *testing.T) {
 				t.Error("branch kept")
 			}
 		})
+	}
+}
+
+// landSquashed lands wt's work as one commit from a step branch, squashed after
+// the review, then changes the same lines in origin/main again. It returns what
+// a landing would record.
+func landSquashed(t *testing.T, f *fixture, wt string) landing.Record {
+	t.Helper()
+	testutil.Commit(t, wt, "work.txt", "one\n", "Step 1")
+	reviewed := testutil.Commit(t, wt, "work.txt", "one\ntwo\n", "Step 2")
+	testutil.Git(t, wt, "branch", "t1-step", reviewed+"~1")
+	testutil.Git(t, wt, "reset", "--quiet", "--soft", "origin/main")
+	testutil.Git(t, wt, "commit", "--quiet", "-m", "Both steps")
+	sha := testutil.Git(t, wt, "rev-parse", "HEAD")
+	testutil.Git(t, wt, "push", "--quiet", "origin", "HEAD:main")
+	testutil.Git(t, wt, "reset", "--quiet", "--hard", reviewed)
+
+	other := testutil.Clone(t, f.appOrigin)
+	testutil.Commit(t, other, "work.txt", "ONE\nTWO\n", "Same lines again")
+	testutil.Git(t, other, "push", "--quiet", "origin", "main")
+	testutil.Git(t, f.app, "fetch", "--quiet", "origin")
+	return landing.Record{Repo: "app", Worktree: "app", Branch: "t1", DefaultBranch: "main", SHA: sha, Commits: 1,
+		Approved: sha, Reviewed: reviewed, Landed: now()}
+}
+
+func writeLanding(t *testing.T, taskDir string, r landing.Record) {
+	t.Helper()
+	writeFile(t, filepath.Join(taskDir, MetaDir, landing.FileName), "[[landings]]\nrepo = \""+r.Repo+"\"\nworktree = \""+r.Worktree+
+		"\"\nsha = \""+r.SHA+"\"\napproved = \""+r.Approved+"\"\nreviewed = \""+r.Reviewed+"\"\nlanded = 2026-12-24T18:04:05Z\n")
+}
+
+func TestArchiveRecordedLanding(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "t1", Repos: []string{"app"}})
+	dir := filepath.Join(f.tasks, "t1")
+	wt := filepath.Join(dir, "app")
+	rec := landSquashed(t, f, wt)
+	testutil.Git(t, f.app, "worktree", "add", "--quiet", filepath.Join(dir, "app-step"), "t1-step")
+	testutil.Git(t, f.app, "worktree", "add", "--quiet", "--detach", filepath.Join(dir, "app-detached"), "t1-step")
+
+	unsafe := []string{"app: branch t1 has commits", "app-step: branch t1-step has commits", "app-detached: detached HEAD has commits"}
+	refused := func(what string, warnings int) {
+		t.Helper()
+		res := f.teardown("t1", false, true)
+		if !res.Refused || len(res.Problems) != len(unsafe) || len(res.Warnings) != warnings {
+			t.Fatalf("%s: problems %q, warnings %q", what, res.Problems, res.Warnings)
+		}
+		for _, p := range unsafe {
+			if !hasLine(res.Problems, p) {
+				t.Errorf("%s: no %q in %q", what, p, res.Problems)
+			}
+		}
+		if warnings > 0 && !hasLine(res.Warnings, "checking without the recorded landings") {
+			t.Errorf("%s: warnings %q", what, res.Warnings)
+		}
+	}
+	refused("without a record", 0)
+	other := rec
+	other.Repo = "lib"
+	writeLanding(t, dir, other)
+	refused("landed in another repo", 0)
+	writeFile(t, filepath.Join(dir, MetaDir, landing.FileName), "not toml [")
+	refused("unreadable", 1)
+
+	writeLanding(t, dir, rec)
+	testutil.Commit(t, wt, "more.txt", "more\n", "Work after the landing")
+	if res := f.teardown("t1", false, true); !res.Refused || len(res.Problems) != 1 || !hasLine(res.Problems, unsafe[0]) {
+		t.Fatalf("with later work: problems %q", res.Problems)
+	}
+	testutil.Git(t, wt, "reset", "--quiet", "--hard", "HEAD~1")
+	res := f.teardown("t1", false, true)
+	if res.Refused || len(res.Errors) > 0 || len(res.Warnings) > 0 || res.ArchivedTo == "" {
+		t.Fatalf("problems %q, errors %q, warnings %q", res.Problems, res.Errors, res.Warnings)
+	}
+	if f.branchExists(f.app, "t1") || f.branchExists(f.app, "t1-step") {
+		t.Error("a branch was kept")
+	}
+	if !exists(filepath.Join(res.ArchivedTo, MetaDir, landing.FileName)) {
+		t.Error("the landings weren't archived")
 	}
 }
 

@@ -4,8 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/mrpdaemon/mh/internal/landing"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -86,6 +89,16 @@ func TestReadiness(t *testing.T) {
 			testutil.Commit(t, f.app, "a.txt", "a\nb\n", "A and B, squashed")
 			testutil.Git(t, f.app, "push", "--quiet", "origin", "main")
 		}, true, true},
+		{"squash, same lines changed again", func(t *testing.T, f *fixture, _, wt string) {
+			landSquashed(t, f, wt)
+		}, false, true},
+		{"recorded squash, same lines changed again", func(t *testing.T, f *fixture, dir, wt string) {
+			writeLanding(t, dir, landSquashed(t, f, wt))
+		}, true, true},
+		{"unreadable landings", func(t *testing.T, f *fixture, dir, wt string) {
+			landSquashed(t, f, wt)
+			writeFile(t, filepath.Join(dir, MetaDir, landing.FileName), "not toml [")
+		}, false, true},
 		{"landed on origin, not fetched", func(t *testing.T, f *fixture, _, wt string) {
 			testutil.Commit(t, wt, "a.txt", "a\n", "A")
 			other := testutil.Clone(t, f.appOrigin)
@@ -142,6 +155,26 @@ func TestReadiness(t *testing.T) {
 				t.Errorf("PastBase = %v, %v; want %v", got, err, tc.pastBase)
 			}
 		})
+	}
+}
+
+func TestDescribeLanding(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "t1", Repos: []string{"app", "lib"}})
+	dir := filepath.Join(f.tasks, "t1")
+	at := time.Date(2026, 12, 24, 18, 4, 5, 0, time.UTC)
+	for i, wt := range []string{"app", "app", "app-gone"} {
+		r := landing.Record{Repo: "app", Worktree: wt, SHA: strings.Repeat(string(rune('1'+i)), 40), Landed: at.Add(time.Duration(i) * time.Hour)}
+		if err := landing.Append(dir, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := Describe(context.Background(), f.c, f.entry("t1"))
+	if l := in.Worktrees[0].Landing; l == nil || l.SHA != strings.Repeat("2", 40) || !l.Landed.Equal(at.Add(time.Hour)) {
+		t.Errorf("app: %+v, want the second landing", l)
+	}
+	if l := in.Worktrees[1].Landing; l != nil || in.LandingsErr != nil {
+		t.Errorf("lib: %+v, %v", l, in.LandingsErr)
 	}
 }
 

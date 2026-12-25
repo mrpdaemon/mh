@@ -210,7 +210,7 @@ From mh test and the user's mh config. The sections above refer to these.
   - `lib/`: repo `lib`, branch `fix-foo`, cut from `origin/main`; delivery `merge`, default branch `main`; slow-init
 - **Main checkouts** (reference only):
   - `api` (API): `/code/api`; github, delivery `pr`, default branch `main`
-  - `lib`: `/code/lib`; git, delivery `merge`, default branch `main`; slow-init
+  - `lib`: `/code/lib`; git, delivery `merge`, default branch `main`; slow-init; lands as `squash`, final review required
 - **Reviews:** `mh agent run reviewer` runs the `agy` harness with model `gemini-x`.
 - **Subagent models:** `opus` for builders, `opus` for explorers.
 - **Tracker:** none.

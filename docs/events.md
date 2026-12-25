@@ -69,6 +69,7 @@ release; they're listed so readers can rely on their names and fields.
 | `run.started` | `role`, `harness`, `model`, `brief`, `out`, `resume`, `pid` | `mh agent run`, just before the harness starts |
 | `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `usage` (optional) | `mh agent run`, when the run succeeds |
 | `run.failed` | `out`, `reason`, `session` | `mh agent run`, when the run fails |
+| `landed` | `repo`, `worktree`, `branch`, `default_branch`, `before`, `sha`, `commits`, `approved`, `reviewed` | `mh task land`, once the work is on the default branch and recorded |
 | `archived` | `original_path`, `dest` | `mh task archive`, appended in the moved folder |
 | `session.started` | `harness`, `role`, `source`, `transcript`, `pid`, `pane` | a hook, when a session starts, resumes or is compacted |
 | `session.claimed` | `role` | a hook or `mh role coordinator`, when a session becomes the task's coordinator |
@@ -106,6 +107,14 @@ release; they're listed so readers can rely on their names and fields.
   the harness's usage report, as JSON, when it gave one.
 - **`run.failed`:** `reason` is why the run failed, cut to 1 KB. It's `cancelled`
   when a signal ended the run, and mh reports such a run as `interrupted`.
+- **`landed`:** the landing's entry in `.mh/landings.toml`, which is the source of
+  truth; its time is the event's `ts`. `worktree` is relative to the task folder,
+  and `branch` is `""` for a detached HEAD. `sha` is the commit that was pushed,
+  `before` where `origin/<default_branch>` was until then, and `commits` how many
+  commits landed. `approved` is the commit the user approved, and `reviewed` the
+  one the final review covered, or `""` if none covered this change. Both differ
+  from `sha` after a rebase or a squash. If mh found the work already landed and
+  only added the record, `before` is `""` and `commits` is 0.
 - **`archived`:** `original_path` is where the task folder was, and `dest`
   where it is now.
 
@@ -173,4 +182,4 @@ Code:
 
 ### Reserved
 
-`pr.changed` and `landed` are reserved for later releases.
+`pr.changed` is reserved for a later release.

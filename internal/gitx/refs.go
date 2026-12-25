@@ -3,6 +3,7 @@ package gitx
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -74,6 +75,15 @@ func RevParse(ctx context.Context, repo, ref string) (string, error) {
 	return runLine(ctx, repo, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 }
 
+// CommitExists reports whether the repo still has commit id, which may have been pruned.
+func CommitExists(ctx context.Context, repo, id string) (bool, error) {
+	_, err := RevParse(ctx, repo, id)
+	if exitCode(err) > 0 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // IsAncestor reports whether commit a is an ancestor of (or equal to) b.
 func IsAncestor(ctx context.Context, repo, a, b string) (bool, error) {
 	_, err := run(ctx, repo, "merge-base", "--is-ancestor", a, b)
@@ -84,6 +94,91 @@ func IsAncestor(ctx context.Context, repo, a, b string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+// MergeBase returns the best common ancestor of a and b, or "" without one.
+func MergeBase(ctx context.Context, repo, a, b string) (string, error) {
+	out, err := runLine(ctx, repo, "merge-base", a, b)
+	if exitCode(err) == 1 {
+		return "", nil
+	}
+	return out, err
+}
+
+// Diff returns the changes between two commits without context lines.
+func Diff(ctx context.Context, repo, from, to string) (string, error) {
+	return diff(ctx, repo, from, to, "--unified=0", "--inter-hunk-context=0", "--binary")
+}
+
+// diff has the flags that keep the user's git config from changing the output.
+func diff(ctx context.Context, repo, from, to string, format ...string) (string, error) {
+	args := append([]string{"diff"}, format...)
+	return run(ctx, repo, append(args, "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative",
+		"--submodule=short", "--ignore-submodules=none", from, to, "--")...)
+}
+
+// FileStat is a changed file's line counts, which are nil for a binary file.
+type FileStat struct {
+	Path    string `json:"path"`
+	Added   *int   `json:"added"`
+	Deleted *int   `json:"deleted"`
+}
+
+// NumStat returns the files that differ between two commits. A rename is two files.
+func NumStat(ctx context.Context, repo, from, to string) ([]FileStat, error) {
+	out, err := diff(ctx, repo, from, to, "--numstat", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var files []FileStat
+	for rec := range strings.SplitSeq(strings.TrimSuffix(out, "\x00"), "\x00") {
+		if rec == "" {
+			continue
+		}
+		parts := strings.SplitN(rec, "\t", 3)
+		if len(parts) != 3 {
+			return nil, fmt.Errorf("parsing numstat output %q", rec)
+		}
+		f := FileStat{Path: parts[2]}
+		if parts[0] != "-" {
+			added, errA := strconv.Atoi(parts[0])
+			deleted, errD := strconv.Atoi(parts[1])
+			if errA != nil || errD != nil {
+				return nil, fmt.Errorf("parsing numstat output %q", rec)
+			}
+			f.Added, f.Deleted = &added, &deleted
+		}
+		files = append(files, f)
+	}
+	return files, nil
+}
+
+// Commit is one commit of Log. Message has no trailing newlines.
+type Commit struct {
+	SHA     string   `json:"sha"`
+	Parents []string `json:"-"`
+	Message string   `json:"message"`
+}
+
+// Log returns the commits in to but not in from, oldest first.
+func Log(ctx context.Context, repo, from, to string) ([]Commit, error) {
+	out, err := run(ctx, repo, "log", "-z", "--reverse", "--topo-order", "--no-show-signature", "--no-color", "--encoding=UTF-8",
+		"--format=%H%n%P%n%B", from+".."+to, "--")
+	if err != nil {
+		return nil, err
+	}
+	var commits []Commit
+	for rec := range strings.SplitSeq(out, "\x00") {
+		if rec == "" {
+			continue
+		}
+		parts := strings.SplitN(rec, "\n", 3)
+		if len(parts) != 3 {
+			return nil, fmt.Errorf("parsing log output %q", rec)
+		}
+		commits = append(commits, Commit{SHA: parts[0], Parents: strings.Fields(parts[1]), Message: strings.TrimRight(parts[2], "\n")})
+	}
+	return commits, nil
 }
 
 // ContainedIn reports whether merging branch into target would change nothing,

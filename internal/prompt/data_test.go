@@ -76,8 +76,9 @@ base = "origin/main"
 		t.Errorf("resolution %+v", d.Resolution)
 	}
 	wantRepos := []Repo{
-		{Name: "app", Label: "app", Path: main, Kind: "git", DefaultBranch: "main", Delivery: "merge", SlowInit: true, Scoping: true},
-		{Name: "gh", Label: "gh", Path: filepath.Join(e.Root, "missing"), Kind: "github", Delivery: "pr", Scoping: true},
+		{Name: "app", Label: "app", Path: main, Kind: "git", DefaultBranch: "main", Delivery: "merge",
+			MergeStyle: "squash", FinalReview: true, SlowInit: true, Scoping: true},
+		{Name: "gh", Label: "gh", Path: filepath.Join(e.Root, "missing"), Kind: "github", Delivery: "pr", MergeStyle: "squash", Scoping: true},
 	}
 	if len(d.Repos) != 2 || d.Repos[0] != wantRepos[0] || d.Repos[1] != wantRepos[1] {
 		t.Errorf("repos %+v", d.Repos)

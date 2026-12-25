@@ -119,6 +119,8 @@ func TestNewData(t *testing.T) {
 		{RunFinishedData{Out: "o", DurationS: 3}, `{"out":"o","session":"","duration_s":3}`},
 		{RunFinishedData{Findings: &Findings{1, 2, 3}, Usage: json.RawMessage(`{"input_tokens":5}`)},
 			`{"out":"","session":"","duration_s":0,"findings":{"high":1,"medium":2,"low":3},"usage":{"input_tokens":5}}`},
+		{LandedData{Repo: "api", Worktree: "api-x", Branch: "b", DefaultBranch: "main", SHA: "3f2a", Approved: "3f2a"},
+			`{"repo":"api","worktree":"api-x","branch":"b","default_branch":"main","before":"","sha":"3f2a","commits":0,"approved":"3f2a","reviewed":""}`},
 		{SessionStartedData{Harness: "claude-code", Role: "coordinator", Source: "startup", Transcript: "/t", PID: 7, Pane: "%1"},
 			`{"harness":"claude-code","role":"coordinator","source":"startup","transcript":"/t","pid":7,"pane":"%1"}`},
 		{SessionEndedData{Reason: "gone"}, `{"reason":"gone"}`},

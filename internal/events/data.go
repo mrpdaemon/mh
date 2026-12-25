@@ -136,6 +136,20 @@ type RunFailedData struct {
 	Session string `json:"session"`
 }
 
+// LandedData is landed's data: the landing's entry in .mh/landings.toml, whose
+// time is the event's TS. Commits is 0 and Before "" if mh recovered the record.
+type LandedData struct {
+	Repo          string `json:"repo"`
+	Worktree      string `json:"worktree"`
+	Branch        string `json:"branch"`
+	DefaultBranch string `json:"default_branch"`
+	Before        string `json:"before"`
+	SHA           string `json:"sha"`
+	Commits       int    `json:"commits"`
+	Approved      string `json:"approved"`
+	Reviewed      string `json:"reviewed"`
+}
+
 // ArchivedData is archived's data, appended in the moved folder.
 type ArchivedData struct {
 	OriginalPath string `json:"original_path"`

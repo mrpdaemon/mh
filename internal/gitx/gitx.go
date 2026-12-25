@@ -197,10 +197,10 @@ func StatusPorcelain(ctx context.Context, dir string) (string, error) {
 	return run(ctx, dir, "status", "--porcelain=v1", "-z")
 }
 
-// AheadBehind counts commits on HEAD but not upstream (ahead), and on upstream
-// but not HEAD (behind).
-func AheadBehind(ctx context.Context, dir, upstream string) (ahead, behind int, err error) {
-	out, err := runLine(ctx, dir, "rev-list", "--left-right", "--count", "HEAD..."+upstream)
+// AheadBehind counts commits on rev but not upstream (ahead), and on upstream
+// but not rev (behind).
+func AheadBehind(ctx context.Context, dir, rev, upstream string) (ahead, behind int, err error) {
+	out, err := runLine(ctx, dir, "rev-list", "--left-right", "--count", rev+"..."+upstream)
 	if err != nil {
 		return 0, 0, err
 	}

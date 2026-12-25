@@ -201,6 +201,8 @@ func TestConfigList(t *testing.T) {
 repos.a.label = "A"  # ` + repos + `
 repos.a.kind = "git"  # default
 repos.a.delivery = "merge"  # default
+repos.a.final_review = true  # default
+repos.a.merge_style = "squash"  # default
 repos.a.default_branch = ""  # default
 repos.a.init = []  # default
 repos.a.slow_init = true  # MH_SET

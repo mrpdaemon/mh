@@ -14,8 +14,15 @@ import (
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
-// state is a worktree folder's HEAD and a hash of its status, keyed by folder name.
-type state map[string]string
+// state is the task's worktrees, keyed by folder name.
+type state map[string]worktreeState
+
+type worktreeState struct {
+	head       string
+	statusHash string
+	dirty      bool
+	unreadable string // why the rest couldn't be read
+}
 
 // snapshot records every worktree of the task: those task.toml records and
 // unrecorded linked worktrees in the folder, the set `mh task show` lists.
@@ -32,26 +39,37 @@ func snapshot(ctx context.Context, taskDir string) state {
 	s := state{}
 	for _, d := range dirs {
 		if _, ok := s[d]; !ok {
-			s[d] = worktreeState(ctx, filepath.Join(taskDir, d))
+			s[d] = readWorktree(ctx, filepath.Join(taskDir, d))
 		}
 	}
 	return s
 }
 
-func worktreeState(ctx context.Context, dir string) string {
+func readWorktree(ctx context.Context, dir string) worktreeState {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
-		return "missing"
+		return worktreeState{unreadable: "missing"}
 	}
 	head, err := gitx.Head(ctx, dir)
 	if err != nil {
-		return "error: " + err.Error()
+		return worktreeState{unreadable: err.Error()}
 	}
 	status, err := gitx.StatusPorcelain(ctx, dir)
 	if err != nil {
-		return "error: " + err.Error()
+		return worktreeState{unreadable: err.Error()}
 	}
 	sum := sha256.Sum256([]byte(status))
-	return head + " " + hex.EncodeToString(sum[:])
+	return worktreeState{head: head, statusHash: hex.EncodeToString(sum[:]), dirty: status != ""}
+}
+
+// heads returns the worktrees that could be read.
+func (s state) heads() map[string]WorktreeHead {
+	out := map[string]WorktreeHead{}
+	for d, w := range s {
+		if w.unreadable == "" {
+			out[d] = WorktreeHead{Head: w.head, Dirty: w.dirty}
+		}
+	}
+	return out
 }
 
 // fileState is a hash of the file at path, "missing", or the error reading it.

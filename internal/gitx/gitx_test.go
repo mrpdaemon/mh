@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -149,7 +150,7 @@ func TestFetchAndSync(t *testing.T) {
 	if got := testutil.Git(t, clone, "rev-parse", "origin/main"); got != head {
 		t.Errorf("origin/main = %s, want %s", got, head)
 	}
-	if ahead, behind, err := gitx.AheadBehind(ctx, clone, "origin/main"); err != nil || ahead != 0 || behind != 1 {
+	if ahead, behind, err := gitx.AheadBehind(ctx, clone, "HEAD", "origin/main"); err != nil || ahead != 0 || behind != 1 {
 		t.Errorf("AheadBehind = %d, %d, %v; want 0, 1", ahead, behind, err)
 	}
 
@@ -210,7 +211,7 @@ func TestBranchState(t *testing.T) {
 	}
 
 	testutil.Commit(t, clone, "c.txt", "c\n", "Local commit")
-	if ahead, behind, err := gitx.AheadBehind(ctx, clone, "origin/main"); err != nil || ahead != 1 || behind != 0 {
+	if ahead, behind, err := gitx.AheadBehind(ctx, clone, "HEAD", "origin/main"); err != nil || ahead != 1 || behind != 0 {
 		t.Errorf("AheadBehind = %d, %d, %v; want 1, 0", ahead, behind, err)
 	}
 
@@ -350,6 +351,111 @@ func TestIsAncestor(t *testing.T) {
 	}
 	if _, err := gitx.IsAncestor(ctx, clone, "no-such-ref", base); err == nil {
 		t.Error("IsAncestor with a bad ref returned no error")
+	}
+}
+
+func TestCommitExists(t *testing.T) {
+	_, clone := setup(t)
+	for id, want := range map[string]bool{testutil.Git(t, clone, "rev-parse", "HEAD"): true, strings.Repeat("ab", 20): false} {
+		if ok, err := gitx.CommitExists(ctx, clone, id); err != nil || ok != want {
+			t.Errorf("CommitExists(%s) = %v, %v", id, ok, err)
+		}
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := gitx.CommitExists(cancelled, clone, "HEAD"); err == nil {
+		t.Error("no error when git didn't run")
+	}
+}
+
+func TestMergeBase(t *testing.T) {
+	_, clone := setup(t)
+	base := testutil.Git(t, clone, "rev-parse", "HEAD")
+	testutil.Commit(t, clone, "x.txt", "x\n", "X")
+	testutil.Git(t, clone, "checkout", "--quiet", "-b", "side", base)
+	testutil.Commit(t, clone, "y.txt", "y\n", "Y")
+	if got, err := gitx.MergeBase(ctx, clone, "main", "side"); err != nil || got != base {
+		t.Errorf("MergeBase = %q, %v; want %s", got, err, base)
+	}
+	testutil.Git(t, clone, "checkout", "--quiet", "--orphan", "root")
+	testutil.Git(t, clone, "commit", "--quiet", "-m", "Unrelated root")
+	if got, err := gitx.MergeBase(ctx, clone, "main", "root"); err != nil || got != "" {
+		t.Errorf("unrelated history: %q, %v", got, err)
+	}
+	if _, err := gitx.MergeBase(ctx, clone, "main", "no-such-ref"); err == nil {
+		t.Error("a bad ref returned no error")
+	}
+}
+
+func TestDiffIgnoresConfig(t *testing.T) {
+	_, clone := setup(t)
+	testutil.Commit(t, clone, ".gitattributes", "*.txt diff=custom\n", "Attributes")
+	from := testutil.Git(t, clone, "rev-parse", "HEAD")
+	testutil.Git(t, clone, "mv", "README.md", "moved.md")
+	testutil.Commit(t, clone, "file.txt", "ONE\ntwo\nTHREE\n", "Edit and rename")
+	to := testutil.Commit(t, clone, "a.bin", "\x00\x01", "Binary")
+
+	want, err := gitx.Diff(ctx, clone, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"@@ -1 +1 @@\n-one\n+ONE\n@@ -3 +3 @@", "deleted file mode", "GIT binary patch"} {
+		if !strings.Contains(want, sub) {
+			t.Errorf("no %q in:\n%s", sub, want)
+		}
+	}
+	for _, kv := range []string{"diff.context=5", "diff.interHunkContext=5", "diff.renames=copies", "diff.external=false", "diff.custom.command=false",
+		"diff.custom.textconv=false", "color.ui=always", "diff.relative=true", "diff.submodule=log", "diff.ignoreSubmodules=all"} {
+		k, v, _ := strings.Cut(kv, "=")
+		testutil.Git(t, clone, "config", k, v)
+	}
+	if got, err := gitx.Diff(ctx, clone, from, to); err != nil || got != want {
+		t.Errorf("with other config: %v\n%s\nwant:\n%s", err, got, want)
+	}
+}
+
+func TestNumStat(t *testing.T) {
+	_, clone := setup(t)
+	from := testutil.Git(t, clone, "rev-parse", "HEAD")
+	testutil.Git(t, clone, "mv", "README.md", "a\tb é.md")
+	testutil.Commit(t, clone, "file.txt", "ONE\ntwo\n", "Edit and rename")
+	to := testutil.Commit(t, clone, "a.bin", "\x00\x01", "Binary")
+	testutil.Git(t, clone, "config", "diff.renames", "copies")
+
+	n := func(i int) *int { return &i }
+	want := []gitx.FileStat{{Path: "README.md", Added: n(0), Deleted: n(1)}, {Path: "a\tb é.md", Added: n(1), Deleted: n(0)},
+		{Path: "a.bin"}, {Path: "file.txt", Added: n(1), Deleted: n(2)}}
+	if got, err := gitx.NumStat(ctx, clone, from, to); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("NumStat = %+v, %v", got, err)
+	}
+	if got, err := gitx.NumStat(ctx, clone, to, to); err != nil || len(got) != 0 {
+		t.Errorf("without changes: %+v, %v", got, err)
+	}
+}
+
+func TestLog(t *testing.T) {
+	_, clone := setup(t)
+	from := testutil.Git(t, clone, "rev-parse", "HEAD")
+	one := testutil.Commit(t, clone, "one.txt", "1\n", "One\n\nWith a body.\n\n- and a list")
+	testutil.Git(t, clone, "checkout", "--quiet", "-b", "side")
+	two := testutil.Commit(t, clone, "two.txt", "2\n", "Two")
+	testutil.Git(t, clone, "checkout", "--quiet", "main")
+	testutil.Git(t, clone, "merge", "--quiet", "--no-ff", "-m", "Merge side", "side")
+	testutil.Git(t, clone, "commit", "--quiet", "--allow-empty", "--allow-empty-message", "-m", "")
+	testutil.Git(t, clone, "config", "log.showSignature", "true")
+	merge, last := testutil.Git(t, clone, "rev-parse", "HEAD~1"), testutil.Git(t, clone, "rev-parse", "HEAD")
+
+	want := []gitx.Commit{
+		{SHA: one, Parents: []string{from}, Message: "One\n\nWith a body.\n\n- and a list"},
+		{SHA: two, Parents: []string{one}, Message: "Two"},
+		{SHA: merge, Parents: []string{one, two}, Message: "Merge side"},
+		{SHA: last, Parents: []string{merge}},
+	}
+	if got, err := gitx.Log(ctx, clone, from, last); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Log = %+v, %v; want %+v", got, err, want)
+	}
+	if got, err := gitx.Log(ctx, clone, last, last); err != nil || len(got) != 0 {
+		t.Errorf("without commits: %+v, %v", got, err)
 	}
 }
 

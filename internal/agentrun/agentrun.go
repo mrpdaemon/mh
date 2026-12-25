@@ -91,6 +91,14 @@ type Record struct {
 	Failure  string    `toml:"failure,omitempty"`
 	Warnings []string  `toml:"warnings,omitempty"`
 	Usage    string    `toml:"usage,omitempty"` // raw JSON as the harness reported it
+	// Worktrees has each readable worktree as it was before the run, by folder name.
+	Worktrees map[string]WorktreeHead `toml:"worktrees,omitempty"`
+}
+
+// WorktreeHead is the commit a run started from. Dirty means that the worktree had uncommitted changes too.
+type WorktreeHead struct {
+	Head  string `toml:"head"`
+	Dirty bool   `toml:"dirty"`
 }
 
 // run is a validated request.
@@ -131,6 +139,7 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 	rec := &Record{Role: req.Role, Harness: r.harnessName, Model: r.model, Effort: r.effort,
 		Resume: req.Resume, Brief: r.brief, Out: r.out, Started: time.Now().UTC()}
 	before, outBefore := snapshot(ctx, r.taskDir), fileState(r.out)
+	rec.Worktrees = before.heads()
 	r.logEvent(o, events.RunStarted, events.RunStartedData{Role: req.Role, Harness: r.harnessName, Model: r.model,
 		Brief: r.brief, Out: r.out, Resume: req.Resume, PID: os.Getpid()})
 	res, runErr := r.invoke(ctx)

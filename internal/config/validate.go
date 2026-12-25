@@ -293,6 +293,7 @@ func (v *validator) repos(ctx context.Context) {
 		}
 		v.oneOf(key("kind"), r.Kind, "git", "github")
 		v.oneOf(key("delivery"), r.Delivery, "merge", "pr")
+		v.oneOf(key("merge_style"), r.MergeStyle, "squash", "rebase")
 		if r.BranchTemplate != "" {
 			v.vars(key("branch_template"), r.BranchTemplate, "task", "name")
 		}

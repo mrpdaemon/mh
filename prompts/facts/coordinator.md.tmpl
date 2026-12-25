@@ -16,7 +16,7 @@ From mh {{.Version}} and the user's mh config. The sections above refer to these
 {{- end}}
 - **Main checkouts** (reference only):
 {{- range .Repos}}
-  - `{{.Name}}`{{if ne .Label .Name}} ({{.Label}}){{end}}: `{{.Path}}`; {{.Kind}}, delivery `{{.Delivery}}`, default branch `{{or .DefaultBranch "unknown"}}`{{if .SlowInit}}; slow-init{{end}}
+  - `{{.Name}}`{{if ne .Label .Name}} ({{.Label}}){{end}}: `{{.Path}}`; {{.Kind}}, delivery `{{.Delivery}}`, default branch `{{or .DefaultBranch "unknown"}}`{{if .SlowInit}}; slow-init{{end}}{{if eq .Delivery "merge"}}; lands as `{{.MergeStyle}}`, final review {{if .FinalReview}}required{{else}}optional{{end}}{{end}}
 {{- else}} none registered.
 {{- end}}
 - **Reviews:** `{{.Reviewer.Command}}` runs the `{{.Reviewer.Harness}}` harness{{with .Reviewer.Model}} with model `{{.}}`{{end}}.

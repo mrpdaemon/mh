@@ -179,13 +179,20 @@ path = "~/src/custom"
 kind = "github"
 delivery = "merge"
 scoping = false
+[repos.set]
+final_review = false
+merge_style = "rebase"
+[repos.git-pr]
+delivery = "pr"
 `})
 	l := mustLoad(t)
 	home := os.Getenv("HOME")
 	for name, want := range map[string]config.Repo{
-		"plain":  {Path: "/code/plain", Label: "plain", Kind: "git", Delivery: "merge", Scoping: true},
-		"gh":     {Path: "/code/gh", Label: "gh", Kind: "github", Delivery: "pr", Scoping: true},
-		"custom": {Path: filepath.Join(home, "src", "custom"), Label: "custom", Kind: "github", Delivery: "merge"},
+		"plain":  {Path: "/code/plain", Label: "plain", Kind: "git", Delivery: "merge", FinalReview: true, MergeStyle: "squash", Scoping: true},
+		"gh":     {Path: "/code/gh", Label: "gh", Kind: "github", Delivery: "pr", MergeStyle: "squash", Scoping: true},
+		"custom": {Path: filepath.Join(home, "src", "custom"), Label: "custom", Kind: "github", Delivery: "merge", FinalReview: true, MergeStyle: "squash"},
+		"set":    {Path: "/code/set", Label: "set", Kind: "git", Delivery: "merge", MergeStyle: "rebase", Scoping: true},
+		"git-pr": {Path: "/code/git-pr", Label: "git-pr", Kind: "git", Delivery: "pr", MergeStyle: "squash", Scoping: true},
 	} {
 		got := *l.Config.Repos[name]
 		got.Init = nil
@@ -200,6 +207,7 @@ scoping = false
 
 func reflectEqual(a, b config.Repo) bool {
 	return a.Path == b.Path && a.Label == b.Label && a.Kind == b.Kind && a.Delivery == b.Delivery &&
+		a.FinalReview == b.FinalReview && a.MergeStyle == b.MergeStyle &&
 		a.DefaultBranch == b.DefaultBranch && a.SlowInit == b.SlowInit && a.Scoping == b.Scoping &&
 		a.BranchTemplate == b.BranchTemplate
 }
@@ -634,6 +642,7 @@ func TestValidation(t *testing.T) {
 		{[]string{"paths.tasks_dir={home}/tasks"}, "unknown variable {home}"},
 		{[]string{"repos.r.kind=svn", "repos.r.path=/nonexistent/r"}, `repos.r.kind (from --set): "svn" must be one of git, github`},
 		{[]string{"repos.r.delivery=email", "repos.r.path=/nonexistent/r"}, "repos.r.delivery"},
+		{[]string{"repos.r.merge_style=merge", "repos.r.path=/nonexistent/r"}, `repos.r.merge_style (from --set): "merge" must be one of squash, rebase`},
 		{[]string{"repos.r.branch_template={project}/{task}", "repos.r.path=/nonexistent/r"}, "repos.r.branch_template"},
 		{[]string{"repos.-bad.path=/nonexistent/r"}, "invalid repo name"},
 		{[]string{"harnesses.claude-code.headless.argv=[]"}, "harnesses.claude-code.headless.argv (from --set): must not be empty"},
