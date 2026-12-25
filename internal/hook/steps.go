@@ -502,6 +502,10 @@ func remindPhase(r *run) error {
 	if r.payload.StopHookActive || r.record != nil && r.record.RemindedPhase == r.phase {
 		return nil
 	}
+	if fullyReplaced() {
+		remind("")
+		return nil
+	}
 	remind(r.phase)
 
 	text := fmt.Sprintf("The phase in progress.md is now `%s`, but you haven't loaded its instructions.", r.phase)
@@ -516,6 +520,18 @@ func remindPhase(r *run) error {
 	}
 	r.block(text + fmt.Sprintf(" Run `mh role coordinator --phase %s` before you go on.", r.phase))
 	return err
+}
+
+// fullyReplaced reports whether the user has replaced all of the coordinator's
+// sections, perhaps since they were loaded: then no phase has its own. When mh
+// can't tell, the reminder goes ahead, and rendering it runs into the same error.
+func fullyReplaced() bool {
+	paths, err := loadPaths()
+	if err != nil {
+		return false
+	}
+	yes, err := prompt.HasReplacement(paths.RolesDir, prompt.RoleCoordinator)
+	return err == nil && yes
 }
 
 // instructions renders the phase's sections. It loads the whole config, which

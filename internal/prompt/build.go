@@ -23,10 +23,11 @@ type Request struct {
 }
 
 // Build finds the task and returns the template data, with the task's roles
-// applied, plus warnings for the user. Problems with TaskDir or Task, an EnvTask
-// that matches no task, and a task.toml that's broken or doesn't fit the config
-// are errors; other problems with EnvTask or the working directory are warnings,
-// and the prompt renders without a task.
+// and customizations applied, plus warnings for the user. Problems with TaskDir
+// or Task, an EnvTask that matches no task, a task.toml that's broken or doesn't
+// fit the config, and customizations that can't be read are errors. Other
+// problems with EnvTask or the working directory are warnings, and the prompt
+// renders without a task.
 func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, error) {
 	c := l.Config
 	in := Input{Role: r.Role, Version: r.Version, Step: r.Step}
@@ -93,6 +94,12 @@ func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, e
 	}
 	in.Resolution = res
 	d := NewData(ctx, l, in)
+	if d.Layers, err = LoadLayers(l.Config.Paths.RolesDir, r.Role); err != nil {
+		return nil, nil, err
+	}
+	for _, p := range d.Layers.Problems {
+		warnings = append(warnings, p.String())
+	}
 	if r.Role == RoleCoordinator {
 		setPhase(d, r.Phase)
 	}

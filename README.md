@@ -335,16 +335,18 @@ with `mh task events`; agents use `--since <seq>` to see only what's new.
 
 ```sh
 mh role coordinator|reviewer|builder|explorer|task-summary [--task <name|ID>] [--step N] [--phase <phase>|all]
+mh role <role> --sections [--task <name|ID>]   # list the prompt's sections and where each comes from
 ```
 
 Prints the prompt for a role: its sections, the playbook (coordinator only),
-notes for the role's harness, and a facts block built from your config and the
-task. The task is `--task` (a name or issue ID) if given, else `$MH_TASK`,
-else the task folder containing the current directory. A `--task` that matches
-no task, several tasks, or a folder mh doesn't manage is an error. So is a
-`$MH_TASK` that matches no task, which can mean that a sandbox hides mh's config.
-Other problems with `$MH_TASK` or the current directory print a warning, and the
-prompt prints without a task. `--step` is for builder and explorer briefs.
+notes for the role's harness, a facts block built from your config and the task,
+and [your own additions](#customizing-prompts). The task is `--task` (a name or
+issue ID) if given, else `$MH_TASK`, else the task folder containing the current
+directory. A `--task` that matches no task, several tasks, or a folder mh
+doesn't manage is an error. So is a `$MH_TASK` that matches no task, which can
+mean that a sandbox hides mh's config. Other problems with `$MH_TASK` or the
+current directory print a warning, and the prompt prints without a task.
+`--step` is for builder and explorer briefs.
 
 The coordinator gets its instructions phase by phase, which keeps its context
 small. By default it gets a core that's the same in every phase, plus the
@@ -368,6 +370,78 @@ one is live, it prints only a notice that says so.
 task is, where it stands and what's next, without changing anything, and never
 makes the session a coordinator. In Claude Code, `/mh:task-summary [task]` runs
 it.
+
+#### Customizing prompts
+
+Markdown files in `paths.roles_dir`, by default `roles/` next to `config.toml`,
+adapt the prompts to how you work:
+
+| File | Effect |
+|---|---|
+| `roles/_all.d/*.md` | added at the end of every role's prompt |
+| `roles/<role>.d/*.md` | added at the end of that role's prompt, after those from `_all.d` |
+| `roles/<role>/sections/<name>.md` | replaces one section of that role |
+| `roles/_all/sections/principles.md` | replaces the principles, a text shared by the coordinator's `locate` and the builder's `role` |
+| `roles/<role>.md` | replaces all of the role's sections, except the protected ones |
+
+**Prefer additions.** A replacement doesn't get later improvements to the text it
+replaces. An addition can also change a rule: say which one, and what you want
+instead.
+
+These are the sections, in prompt order. Those marked \* are protected: they hold
+the approval points or describe what mh parses, so they can't be replaced, but
+additions still apply.
+
+| Role | Sections |
+|---|---|
+| coordinator | `locate`, `state`\*, `resume`, `gates`\*, `sources`, `task-doc`, `design`, `approval`, `coordinate`, `steps`, `reviews`, `parallelism`, `deliver`, `delivered` |
+| builder | `role`, `brief-rules`, `handoff` |
+| explorer | `role`, `report` |
+| reviewer | `role`, `scope`, `read-only`\*, `format`\* |
+| task-summary | `role` |
+
+`mh role <role> --sections` lists them with their source, and for the coordinator
+with their phases, where `core` means every phase:
+
+```
+SECTION       PHASES                             SOURCE
+locate        core                               built in
+  principles  core                               built in
+state         core                               built in, protected
+…
+design        design, awaiting-approval          replaced by ~/.config/mh/roles/coordinator/sections/design.md
+…
+facts         core                               built in
+house.md      core                               added from ~/.config/mh/roles/_all.d/house.md
+```
+
+It lists every phase, whatever the task's is, and can't be combined with `--phase`
+or `--step`. It doesn't make the session the task's coordinator.
+
+- **Order:** additions come last, after the facts, in file-name order. They belong
+  to the coordinator's core, so `--phase <phase>` leaves them out. A replaced
+  section keeps its place and its phases.
+- **Your files are plain text, not templates.** Braces have no special meaning, and
+  mh fills nothing in. The facts give the task, its worktrees and the repos. In the
+  prompt, each file's text follows a comment with its name, such as
+  `<!-- from roles/_all.d/house.md -->`.
+- **A replaced section also loses the shared texts inside it.** Replacing `locate`
+  drops the principles and the rules for the task's files, and replacing the
+  builder's `role` drops the principles.
+- **A full replacement** (`roles/<role>.md`) keeps only the protected sections, the
+  harness notes, the facts and your additions. A full `coordinator.md` loses the
+  whole workflow, playbook included, and has no phases: `--phase <phase>` only says
+  that there's nothing more to load, the prompt doesn't warn about invalid front
+  matter, and the [hooks](#hooks) don't remind the coordinator to load a phase's
+  instructions.
+- **Ignored files get a warning:** a replacement for an unknown or protected
+  section, an empty replacement, section files next to a `<role>.md`, a top-level
+  `_all.md` (use `_all.d/`), and files or folders for a role that doesn't exist.
+- **A file that can't be read is an error:** `mh role` prints no prompt, and
+  `mh agent run` doesn't start, since skipping the file could drop a rule you rely
+  on. That includes a broken symlink, and a file where a folder belongs. Working
+  symlinks are followed.
+- Only `*.md` files count. Hidden files and other subfolders are skipped.
 
 ### Headless agents
 
@@ -581,6 +655,7 @@ other keys take a TOML value, e.g. `--set 'repos.mh.init=["make"]'`.
 code_dir  = "~/Code"                 # default
 tasks_dir = "{code_dir}/tasks"       # default
 hooks_dir = "~/.config/mh/hooks"     # default: hooks/ next to config.toml
+roles_dir = "~/.config/mh/roles"     # default: roles/ next to config.toml
 
 [identity]
 display_name  = "<you>"
@@ -845,7 +920,7 @@ built-in agy argv won't reach it.
 
 | What | Where |
 |---|---|
-| Config | `~/.config/mh/` (`config.toml`, `config.d/`, `hooks/`), or next to `$MH_CONFIG` |
+| Config | `~/.config/mh/` (`config.toml`, `config.d/`, `hooks/`, `roles/`), or next to `$MH_CONFIG` |
 | Generated Claude Code plugin | `~/.local/share/mh/claude-code/plugin/` |
 | Generated agy files | `<task>/.agents/`, for tasks with an agy coordinator |
 | Tasks | `{tasks_dir}/<name>/`, archived under `{tasks_dir}/.archived-tasks/` |

@@ -1,5 +1,5 @@
 # Built-in defaults (design §5.2). Harness adapters are added from adapters/.
-# hooks_dir and per-repo defaults depend on other values and are filled in by Load.
+# hooks_dir, roles_dir and per-repo defaults depend on other values and are filled in by Load.
 
 [paths]
 code_dir = "~/Code"

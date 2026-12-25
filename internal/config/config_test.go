@@ -67,6 +67,9 @@ func TestDefaults(t *testing.T) {
 	if c.Paths.HooksDir != filepath.Join(e.ConfigHome, "mh", "hooks") {
 		t.Errorf("hooks_dir = %q", c.Paths.HooksDir)
 	}
+	if c.Paths.RolesDir != filepath.Join(e.ConfigHome, "mh", "roles") || l.Sources["paths.roles_dir"] != config.SourceDefault {
+		t.Errorf("roles_dir = %q, from %q", c.Paths.RolesDir, l.Sources["paths.roles_dir"])
+	}
 	if got := c.ResolveModel(c.Roles.Coordinator.Model); got != "opus" {
 		t.Errorf("coordinator model = %q", got)
 	}
@@ -278,6 +281,9 @@ func TestMHConfig(t *testing.T) {
 	}
 	if l.ReposFile != filepath.Join(alt, "config.d", "repos.toml") || l.Config.Paths.HooksDir != filepath.Join(alt, "hooks") {
 		t.Errorf("repos file %q, hooks %q", l.ReposFile, l.Config.Paths.HooksDir)
+	}
+	if l.Config.Paths.RolesDir != filepath.Join(alt, "roles") {
+		t.Errorf("roles %q", l.Config.Paths.RolesDir)
 	}
 
 	t.Setenv("MH_CONFIG", filepath.Join(alt, "missing.toml"))
@@ -700,6 +706,20 @@ func TestShow(t *testing.T) {
 	}
 }
 
+func TestRolesDir(t *testing.T) {
+	e := setup(t, nil)
+	for value, want := range map[string]string{
+		"~/dotfiles/roles": filepath.Join(e.Home, "dotfiles", "roles"),
+		"{code_dir}/roles": "/src/roles",
+		"/etc/mh/roles/":   "/etc/mh/roles",
+	} {
+		if got := mustLoad(t, "paths.code_dir=/src", "paths.roles_dir="+value).Config.Paths.RolesDir; got != want {
+			t.Errorf("%s is %q, want %q", value, got, want)
+		}
+	}
+	loadErr(t, `paths.roles_dir (from --set): "roles" must be an absolute path`, "paths.roles_dir=roles")
+}
+
 // LoadPaths must agree with Load, and run no git.
 func TestLoadPaths(t *testing.T) {
 	for _, tt := range []struct {
@@ -708,10 +728,11 @@ func TestLoadPaths(t *testing.T) {
 	}{
 		{"defaults", "", "", false},
 		{"code_dir", "[paths]\ncode_dir = \"~/src/\"\n", "", false},
-		{"all", "[paths]\ncode_dir = \"/src\"\ntasks_dir = \"{code_dir}/x/../t\"\nhooks_dir = \"~/h\"\n", "", false},
+		{"all", "[paths]\ncode_dir = \"/src\"\ntasks_dir = \"{code_dir}/x/../t\"\nhooks_dir = \"~/h\"\nroles_dir = \"{code_dir}/r\"\n", "", false},
 		{"MH_SET", "[paths]\ntasks_dir = \"/a\"\n", "paths.tasks_dir=/b", false},
 		{"invalid elsewhere", "[paths]\ntasks_dir = \"/a\"\n[runner]\nkind = \"screen\"\n", "", false},
 		{"relative", "[paths]\ntasks_dir = \"a\"\n", "", true},
+		{"relative roles_dir", "[paths]\nroles_dir = \"r\"\n", "", true},
 		{"unknown variable", "[paths]\ntasks_dir = \"/{x}\"\n", "", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

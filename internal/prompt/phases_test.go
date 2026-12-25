@@ -63,10 +63,7 @@ func TestSectionsByPhase(t *testing.T) {
 		"done":              {"50-delivered.md"},
 	} {
 		for _, only := range []bool{false, true} {
-			got, err := Sections(phaseData(phase, only))
-			if err != nil {
-				t.Fatal(err)
-			}
+			got := templatePaths(t, phaseData(phase, only))
 			for i := range got {
 				got[i] = filepath.Base(got[i])
 			}

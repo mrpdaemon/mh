@@ -25,6 +25,7 @@ type Paths struct {
 	CodeDir  string `toml:"code_dir"`
 	TasksDir string `toml:"tasks_dir"`
 	HooksDir string `toml:"hooks_dir"`
+	RolesDir string `toml:"roles_dir"`
 }
 
 type Identity struct {

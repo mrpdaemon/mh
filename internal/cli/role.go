@@ -20,6 +20,7 @@ import (
 func newRoleCmd(version string) *cobra.Command {
 	var taskHint, phase string
 	var step int
+	var sections bool
 	cmd := &cobra.Command{
 		Use:       "role <role>",
 		Short:     "Print the prompt for a role: " + strings.Join(prompt.Roles, ", "),
@@ -50,6 +51,9 @@ func newRoleCmd(version string) *cobra.Command {
 					return Usagef("unknown phase %q; use one of %s", phase, strings.Join(phases, ", "))
 				}
 			}
+			if sections && (cmd.Flags().Changed("step") || cmd.Flags().Changed("phase")) {
+				return Usagef("--sections lists the whole prompt; it can't be combined with --step or --phase")
+			}
 			l, err := loadConfig(cmd)
 			if err != nil {
 				return err
@@ -67,6 +71,9 @@ func newRoleCmd(version string) *cobra.Command {
 			}
 			for _, w := range warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
+			}
+			if sections {
+				return prompt.WriteSections(cmd.OutOrStdout(), d)
 			}
 			var self *session.Record
 			if role == prompt.RoleCoordinator && d.Task != nil {
@@ -95,6 +102,7 @@ func newRoleCmd(version string) *cobra.Command {
 	cmd.Flags().StringVar(&taskHint, "task", "", "task name or issue ID (default: $MH_TASK, else the task containing the current directory)")
 	cmd.Flags().IntVar(&step, "step", 0, "design step number, for builder and explorer briefs")
 	cmd.Flags().StringVar(&phase, "phase", "", "for the coordinator: print only this phase's instructions, or everything with \"all\" (default: the core instructions plus the current phase's)")
+	cmd.Flags().BoolVar(&sections, "sections", false, "list the prompt's sections with their phases and source instead, for writing customizations")
 	_ = cmd.RegisterFlagCompletionFunc("task", completeTaskNames)
 	_ = cmd.RegisterFlagCompletionFunc("phase", cobra.FixedCompletions(phaseValues(), cobra.ShellCompDirectiveNoFileComp))
 	return cmd

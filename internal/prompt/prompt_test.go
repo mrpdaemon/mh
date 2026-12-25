@@ -171,12 +171,25 @@ func TestGolden(t *testing.T) {
 	}
 }
 
-func TestSectionOrder(t *testing.T) {
-	d := sampleData(RoleCoordinator, true, "none")
-	got, err := Sections(d)
+// templatePaths returns the built-in templates of d's sections, without shared texts.
+func templatePaths(t *testing.T, d *Data) []string {
+	t.Helper()
+	sections, err := Sections(d)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var out []string
+	for _, s := range sections {
+		if s.Kind != KindShared {
+			out = append(out, s.template)
+		}
+	}
+	return out
+}
+
+func TestSectionOrder(t *testing.T) {
+	d := sampleData(RoleCoordinator, true, "none")
+	got := templatePaths(t, d)
 	want := []string{
 		"roles/coordinator/10-locate.md", "roles/coordinator/15-state.md", "roles/coordinator/20-resume.md",
 		"roles/coordinator/25-gates.md", "roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md",
@@ -191,7 +204,7 @@ func TestSectionOrder(t *testing.T) {
 	}
 
 	d = sampleData(RoleReviewer, true, "none")
-	if got, _ := Sections(d); got[len(got)-2] != "roles/reviewer/40-format.md" {
+	if got := templatePaths(t, d); got[len(got)-2] != "roles/reviewer/40-format.md" {
 		t.Errorf("reviewer (agy) got a harness add-on: %v", got)
 	}
 

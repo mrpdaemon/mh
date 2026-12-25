@@ -7,9 +7,11 @@ import (
 	"io/fs"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"text/template"
+	"text/template/parse"
 
 	"github.com/mrpdaemon/mh/prompts"
 )
@@ -46,12 +48,38 @@ func templates() (*template.Template, []string, error) {
 	return parsed, files, parseErr
 }
 
-// Sections returns the template names assembled for d, in order (design
-// §11.2): role sections, playbook sections for the coordinator, the harness
-// add-on if there is one, then the facts. The coordinator gets only the sections
-// for d's phase, plus the core unless d.PhaseOnly is set (design M1 §12.1).
-func Sections(d *Data) ([]string, error) {
-	_, all, err := templates()
+// Kind says what a Section is.
+type Kind string
+
+const (
+	KindSection  Kind = "section" // a role or playbook section, or a role's full replacement
+	KindShared   Kind = "shared"  // a shared text inside the section before it
+	KindNotes    Kind = "notes"   // the harness notes
+	KindFacts    Kind = "facts"
+	KindAddition Kind = "addition" // a user's file at the end
+)
+
+// Section is one part of a prompt.
+type Section struct {
+	Name      string // "design"; for an addition or a full replacement, the file's label
+	Kind      Kind
+	Phases    []string // nil: the core, or a role without phases
+	Protected bool
+	File      *File  // the user's file; nil when built in
+	In        string // for a shared text: the section that includes it
+	template  string // built-in template, which a replaced section keeps
+}
+
+// Sections returns the parts of the prompt for d, in order (design §11.2): role
+// sections, playbook sections for the coordinator, the harness add-on if there
+// is one, the facts, then the user's additions. The coordinator gets only the
+// sections for d's phase, plus the core unless d.PhaseOnly is set (design M1
+// §12.1). A full replacement takes the place of all but the protected sections.
+//
+// A replaceable shared text follows each built-in section that includes it. It's
+// there for listing: the section's own text contains it.
+func Sections(d *Data) ([]Section, error) {
+	tmpl, all, err := templates()
 	if err != nil {
 		return nil, err
 	}
@@ -64,8 +92,8 @@ func Sections(d *Data) ([]string, error) {
 		}
 		return out
 	}
-	out := under("roles/" + d.Role)
-	if len(out) == 0 {
+	files := under("roles/" + d.Role)
+	if len(files) == 0 {
 		return nil, fmt.Errorf("no prompt sections for role %q", d.Role)
 	}
 	if d.Role == RoleCoordinator {
@@ -80,20 +108,110 @@ func Sections(d *Data) ([]string, error) {
 		if len(sections) == 0 {
 			return nil, fmt.Errorf("unknown playbook %q", pb)
 		}
-		out = slices.DeleteFunc(append(out, sections...), func(f string) bool { return !included(d, f) })
-		if d.PhaseOnly {
-			return out, nil
+		files = append(files, sections...)
+	}
+
+	layers := d.Layers
+	if layers == nil {
+		layers = &Layers{}
+	}
+	var out []Section
+	if f := layers.Replacement; f != nil && !d.PhaseOnly {
+		out = append(out, Section{Name: f.Label, Kind: KindSection, File: f})
+	}
+	for _, f := range files {
+		name := sectionName(f)
+		protected := isProtected(d.Role, name)
+		if !included(d, f) || layers.Replacement != nil && !protected {
+			continue
+		}
+		s := Section{Name: name, Kind: KindSection, Phases: sectionPhases[f], Protected: protected, template: f}
+		if !protected {
+			s.File = layers.Sections[name]
+		}
+		out = append(out, s)
+		if s.File != nil {
+			continue
+		}
+		for _, shared := range includedShared(tmpl, f) {
+			out = append(out, Section{Name: shared, Kind: KindShared, Phases: s.Phases, File: layers.Shared[shared], In: name, template: sharedTemplate(shared)})
 		}
 	}
+	if d.PhaseOnly {
+		return out, nil
+	}
 	if h := "harness/" + d.Harness + "/" + d.Role + ".md"; slices.Contains(all, h) {
-		out = append(out, h)
+		out = append(out, Section{Name: "notes", Kind: KindNotes, template: h})
 	}
 	facts := "facts/" + d.Role + ".md.tmpl"
 	if !slices.Contains(all, facts) {
 		return nil, fmt.Errorf("no facts template for role %q", d.Role)
 	}
-	return append(out, facts), nil
+	out = append(out, Section{Name: "facts", Kind: KindFacts, template: facts})
+	for _, f := range layers.Additions {
+		out = append(out, Section{Name: f.Label, Kind: KindAddition, File: f})
+	}
+	return out, nil
 }
+
+// includedShared returns the replaceable shared texts that a template includes,
+// directly or through another template.
+func includedShared(tmpl *template.Template, name string) []string {
+	var out []string
+	var walk func(*parse.ListNode)
+	walk = func(list *parse.ListNode) {
+		if list == nil {
+			return
+		}
+		for _, n := range list.Nodes {
+			switch n := n.(type) {
+			case *parse.IfNode:
+				walk(n.List)
+				walk(n.ElseList)
+			case *parse.RangeNode:
+				walk(n.List)
+				walk(n.ElseList)
+			case *parse.WithNode:
+				walk(n.List)
+				walk(n.ElseList)
+			case *parse.TemplateNode:
+				i := slices.IndexFunc(sharedTexts, func(s string) bool { return sharedTemplate(s) == n.Name })
+				if i < 0 {
+					walk(tmpl.Lookup(n.Name).Root)
+				} else if !slices.Contains(out, sharedTexts[i]) {
+					out = append(out, sharedTexts[i])
+				}
+			}
+		}
+	}
+	walk(tmpl.Lookup(name).Root)
+	return out
+}
+
+// withShared returns tmpl with the user's shared texts in place of mh's, where
+// those can be replaced. They become string constants, so that nothing in them
+// is parsed.
+func withShared(tmpl *template.Template, shared map[string]*File) (*template.Template, error) {
+	if len(shared) == 0 {
+		return tmpl, nil
+	}
+	tmpl, err := tmpl.Clone() // the original is cached
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range sharedTexts {
+		f := shared[name]
+		if f == nil {
+			continue
+		}
+		if _, err := tmpl.New(sharedTemplate(name)).Parse("{{" + strconv.Quote(f.render()+"\n") + "}}"); err != nil {
+			return nil, err
+		}
+	}
+	return tmpl, nil
+}
+
+func (f *File) render() string { return "<!-- from " + f.Label + " -->\n" + f.Text }
 
 // Render writes the assembled prompt for d.
 func Render(w io.Writer, d *Data) error {
@@ -101,18 +219,30 @@ func Render(w io.Writer, d *Data) error {
 	if err != nil {
 		return err
 	}
-	names, err := Sections(d)
+	sections, err := Sections(d)
 	if err != nil {
 		return err
 	}
+	if d.Layers != nil {
+		if tmpl, err = withShared(tmpl, d.Layers.Shared); err != nil {
+			return err
+		}
+	}
 	if d.Role == RoleCoordinator {
-		names = slices.Insert(names, 0, "shared/phase.md")
+		sections = slices.Insert(sections, 0, Section{template: "shared/phase.md"})
 	}
 	parts := []string{fmt.Sprintf("<!-- mh role %s, mh %s -->", d.Role, d.Version)}
-	for _, n := range names {
+	for _, s := range sections {
 		var b bytes.Buffer
-		if err := tmpl.ExecuteTemplate(&b, n, d); err != nil {
-			return err
+		switch {
+		case s.Kind == KindShared:
+			continue
+		case s.File != nil:
+			b.WriteString(s.File.render())
+		default:
+			if err := tmpl.ExecuteTemplate(&b, s.template, d); err != nil {
+				return err
+			}
 		}
 		parts = append(parts, strings.TrimSpace(b.String()))
 	}

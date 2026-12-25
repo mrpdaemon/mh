@@ -80,6 +80,10 @@ Prompt files live in `prompts/` and are embedded in the binary.
   `internal/prompt/phases.go` maps each one to the core or to its phases. Refer to
   another section by its name, never by a number, and only if it's in the core or
   in the same phases; otherwise name the phase that has it.
+- **Section names are a stable interface.** A section's name is its file name
+  without the number and the extension, and users' customizations refer to it
+  (design M2 §7.2). Renaming a prompt file breaks them; changing its number
+  doesn't. When you add a section, add it to the README's table.
 - Every file is a `text/template`. Facts come from the template data contract in
   design §11.3; shared sections are pulled in with
   `{{template "shared/<file>.md" .}}`.

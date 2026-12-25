@@ -2,7 +2,9 @@ package prompt
 
 import (
 	"fmt"
+	"path"
 	"slices"
+	"strings"
 
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 )
@@ -36,6 +38,48 @@ var sectionPhases = map[string][]string{
 	"playbooks/coordinated/30-parallelism.md": stepPhase,
 	"playbooks/coordinated/40-deliver.md":     deliverPhases,
 	"playbooks/coordinated/50-delivered.md":   append(slices.Clone(deliverPhases), frontmatter.PhaseDone),
+}
+
+// protectedSections can't be replaced: they hold the approval points, or
+// describe what mh parses (design M2 §7.2).
+var protectedSections = map[string][]string{
+	RoleCoordinator: {"state", "gates"},
+	RoleReviewer:    {"read-only", "format"},
+}
+
+// sharedTexts are the replaceable files of prompts/shared/.
+var sharedTexts = []string{"principles"}
+
+func sharedTemplate(name string) string { return "shared/" + name + ".md" }
+
+func isProtected(role, section string) bool {
+	return slices.Contains(protectedSections[role], section)
+}
+
+// sectionName is the file name without its number and extension.
+func sectionName(file string) string {
+	_, name, _ := strings.Cut(strings.TrimSuffix(path.Base(file), ".md"), "-")
+	return name
+}
+
+// sectionNames returns the names of the role's sections, in prompt order. The
+// coordinator has those of every playbook.
+func sectionNames(role string) []string {
+	_, files, _ := templates() // Sections and Render report the error
+	var own, playbook []string
+	for _, f := range files {
+		switch dir := path.Dir(f); {
+		case dir == "roles/"+role:
+			own = append(own, sectionName(f))
+		case role == RoleCoordinator && path.Dir(dir) == "playbooks":
+			playbook = append(playbook, sectionName(f))
+		}
+	}
+	return append(own, playbook...)
+}
+
+func replaceable(role string) []string {
+	return slices.DeleteFunc(sectionNames(role), func(name string) bool { return isProtected(role, name) })
 }
 
 // Phases returns the phases with instructions of their own, in order.
@@ -73,8 +117,12 @@ func included(d *Data, section string) bool {
 }
 
 // setPhase picks the coordinator's phase: the requested one alone, or else the
-// core plus the phase in the task's front matter.
+// core plus the phase in the task's front matter. A full replacement has no phases.
 func setPhase(d *Data, requested string) {
+	if d.Layers != nil && d.Layers.Replacement != nil {
+		d.Phase, d.PhaseOnly = PhaseAll, requested != "" && requested != PhaseAll
+		return
+	}
 	if requested != "" {
 		d.Phase, d.PhaseOnly = requested, requested != PhaseAll
 		return

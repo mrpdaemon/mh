@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -206,6 +207,75 @@ func TestRemindPhaseQuiet(t *testing.T) {
 				t.Errorf("prompt.toml: %v", err)
 			}
 		})
+	}
+}
+
+func (f *fixture) customize(name, content string) {
+	f.t.Helper()
+	path := filepath.Join(filepath.Dir(f.e.ConfigFile), "roles", name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	write(f.t, path, content)
+}
+
+func TestRemindPhaseReplacement(t *testing.T) {
+	for _, tt := range []struct{ name, loaded string }{
+		{"there at load time", "all"},
+		{"added later", "design"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := setup(t)
+			f.set(func(r *session.Record) { r.RemindedPhase = "done" })
+			f.customize("coordinator.md", "Do it my way.\n")
+			f.load(tt.loaded, recordedID)
+			f.phase("implementing")
+			f.quiet("stop", f.payload("Stop"))
+			f.wantReminded("")
+			f.wantLoaded(tt.loaded, recordedID, t0)
+		})
+	}
+
+	// Neither of these replaces anything.
+	f := setup(t)
+	f.set(func(*session.Record) {})
+	f.customize("coordinator.md", "\n")
+	f.customize("builder.md", "Build.\n")
+	f.load("design", recordedID)
+	f.phase("implementing")
+	if got := f.blockReason(); !strings.HasPrefix(got, reminder("implementing")+" Here they are:") {
+		t.Errorf("reason %s", got)
+	}
+}
+
+// When mh can't tell whether there's a replacement, the reminder goes ahead.
+func TestRemindPhaseUnreadableReplacement(t *testing.T) {
+	f := setup(t)
+	f.log = "coordinator.md"
+	f.set(func(*session.Record) {})
+	f.customize("builder.md", "Build.\n")
+	if err := os.Symlink("gone", filepath.Join(filepath.Dir(f.e.ConfigFile), "roles", "coordinator.md")); err != nil {
+		t.Fatal(err)
+	}
+	f.load("design", recordedID)
+	f.phase("implementing")
+	want := reminder("implementing") + " Run `mh role coordinator --phase implementing` before you go on."
+	if got := f.blockReason(); got != want {
+		t.Errorf("reason %q, want %q", got, want)
+	}
+}
+
+func TestRemindPhaseCustomized(t *testing.T) {
+	f := setup(t)
+	f.set(func(*session.Record) {})
+	f.customize("coordinator/sections/steps.md", "Build {{.Steps}} my way.\n")
+	f.customize("_all.d/house.md", "House rules.\n")
+	f.load("design", recordedID)
+	f.phase("implementing")
+	got := f.blockReason()
+	if !strings.Contains(got, "\n\n<!-- from roles/coordinator/sections/steps.md -->\nBuild {{.Steps}} my way.\n\n") ||
+		strings.Contains(got, "\n## Implement and review each step\n") || strings.Contains(got, "House rules") {
+		t.Errorf("reason %s", got)
 	}
 }
 

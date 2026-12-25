@@ -196,6 +196,21 @@ func TestSuccess(t *testing.T) {
 	}
 }
 
+func TestCustomizedPrompt(t *testing.T) {
+	f := newFixture(t, "")
+	roles := f.l.Config.Paths.RolesDir
+	write(t, filepath.Join(roles, "reviewer.d", "strict.md"), "Check the tests twice.\n")
+	write(t, filepath.Join(roles, "reviewer", "sections", "format.md"), "Reply in verse.\n")
+	o := f.mustRun(`{}`, false)
+	if o.Failure != "" || len(o.Warnings) != 1 || !strings.Contains(o.Warnings[0], `section "format" is protected`) {
+		t.Errorf("failure %q, warnings %q", o.Failure, o.Warnings)
+	}
+	sent := read(t, f.record)
+	if !strings.Contains(sent, "\n\n<!-- from roles/reviewer.d/strict.md -->\nCheck the tests twice.\n\n\n## Brief\n") || strings.Contains(sent, "verse") {
+		t.Errorf("prompt:\n%s", sent)
+	}
+}
+
 func TestResume(t *testing.T) {
 	f := newFixture(t, "")
 	f.mustRun(`{"session_id":"s-1"}`, false)

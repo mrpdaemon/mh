@@ -138,6 +138,7 @@ func (v *validator) paths() {
 	p.CodeDir = v.path("paths.code_dir", p.CodeDir, "")
 	p.TasksDir = v.path("paths.tasks_dir", p.TasksDir, p.CodeDir)
 	p.HooksDir = v.path("paths.hooks_dir", p.HooksDir, p.CodeDir)
+	p.RolesDir = v.path("paths.roles_dir", p.RolesDir, p.CodeDir)
 }
 
 func (v *validator) runner() {

@@ -43,6 +43,7 @@ type Data struct {
 	Task       *Task
 	Step       int
 	Harness    string
+	Layers     *Layers // the user's customizations; nil means none
 
 	// For the coordinator only: a phase or PhaseAll, whether to leave out the
 	// core, and why the phase is unknown, if it is.

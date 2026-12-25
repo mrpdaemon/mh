@@ -158,7 +158,7 @@ func (l *Loaded) locate() error {
 	return nil
 }
 
-// configDir is the folder holding config.toml, config.d/ and, by default, hooks/.
+// configDir is the folder holding config.toml, config.d/ and, by default, hooks/ and roles/.
 func (l *Loaded) configDir() string { return filepath.Dir(l.ConfigFile) }
 
 // readLayers parses the defaults and config files into l.files, and MH_SET and
@@ -408,8 +408,8 @@ func (l *Loaded) clearSources(key string) {
 	}
 }
 
-// fillDefaults adds defaults that depend on other values: hooks_dir, the
-// per-repo defaults, and max_arg_bytes for headless harnesses.
+// fillDefaults adds defaults that depend on other values: hooks_dir and
+// roles_dir, the per-repo defaults, and max_arg_bytes for headless harnesses.
 func (l *Loaded) fillDefaults(merged map[string]any) {
 	set := func(m map[string]any, path []string, v any) {
 		if _, ok := m[path[len(path)-1]]; !ok {
@@ -426,6 +426,7 @@ func (l *Loaded) fillDefaults(merged map[string]any) {
 		return t
 	}
 	set(table(merged, "paths"), []string{"paths", "hooks_dir"}, filepath.Join(l.configDir(), "hooks"))
+	set(table(merged, "paths"), []string{"paths", "roles_dir"}, filepath.Join(l.configDir(), "roles"))
 
 	repos, _ := merged["repos"].(map[string]any)
 	for name, v := range repos {
