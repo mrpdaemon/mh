@@ -280,19 +280,19 @@ model   = "opus"
 agy has no `--plugin-dir`. A global plugin would carry one set of models for every task and go stale after each landing (M1 decision 11). So mh writes agy's customizations into the task folder, where agy reads them as the workspace's own:
 ```
 <task>/.agents/
-  agents/mh-builder.md          builder subagent
-  agents/mh-explorer.md         explorer subagent
+  agents/mh-builder.md          builder subagent, with its full prompt
+  agents/mh-explorer.md         explorer subagent, with its full prompt
   skills/mh-new-task/SKILL.md   loads the coordinator prompt
-  hooks.json                    runs mh's hooks (§8.1, item O)
+  hooks.json                    runs mh's hooks (§8.1, item O), the gate hook included (M2 §8.2)
 ```
 - **The agents** carry a `name`, a `description`, a `model` from `.Models` (§7.5) and a `tools` list.
-  - **Their body is M0's stand-in:** the brief starts with an `mh role builder` (or `explorer`) command; run it first, outside agy's sandbox (`BypassSandbox: true`), read the saved file if the output was cut, and follow it.
+  - **Their body is the full prompt** that `mh role builder` (or `explorer`) prints for the task without a step, but without the list of worktrees (M2 §8.1). Until M2 it was a stand-in that ran the `mh role …` command its brief started with.
   - **The `tools` list is required.** Without one, a custom agent has no shell and no file editing (A3). The builder gets `read_file`, `write_file`, `edit_file`, `run_command`, `manage_task` and `send_message`; the explorer gets `read_file`, `run_command` and `send_message`.
-  - **The explorer is still read-only by its prompt,** as with Claude Code, because its shell can write files. Its harness notes don't mention a notes file, since it has no tool for writing one.
+  - **The explorer is still read-only by its prompt,** as with Claude Code, because its shell can write files. It has no tool for writing files, so its harness notes tell it to write a notes file that the brief names with the shell (M2 §8.1).
   - `commandExecutionPolicy` is left out: no value made a difference in Auto mode (A4).
 - **The skill** tells the agent to run `mh role coordinator` outside the sandbox, read the saved output to its end if it was cut, stop if the command fails, and follow the output as its instructions. Whatever follows `/mh-new-task` is the session's arguments.
-- **`Prepare` regenerates the files** when their content differs, atomically, as it does for the Claude Code plugin (M0 §18, step 9). They depend on the task's config, so every launch checks them.
-- **Never written:** `AGENTS.md`, `GEMINI.md`, `.agents/rules/`, or anything else agy reads as ambient instructions. Assembled prompts stay mh's only channel for context (spec §6.6); the agent and skill files only point at `mh role`.
+- **`WriteTaskFiles` regenerates the files** when their content differs, atomically (M2 §8.1; until M2, `Prepare` did). They depend on the task's config, so every launch checks them, and so does `mh role coordinator` in the coordinator's session.
+- **Never written:** `AGENTS.md`, `GEMINI.md`, `.agents/rules/`, or anything else agy reads as ambient instructions. Assembled prompts stay mh's only channel for context (spec §6.6); the skill file only points at `mh role`, and the agent files hold what `mh role` prints.
 - **Only agy tasks get them.** They're written only for tasks whose coordinator runs in agy, and they move with the folder when it's archived.
 
 ### 7.3 Loading the coordinator prompt
@@ -347,13 +347,16 @@ Unchanged. `archive.toml` already lists the task's Claude Code transcript folder
 agy coordinators get the state tracking that M1 built for Claude Code: session records, claims, `mh task stop`, activity in `status`, the checks at the end of a turn, and the document history. The pipelines (M1 §8.3) and the registry (M1 §9) are shared. This section has what differs. The first plan expected a prompt-submit and a tool-use event; §16 lists what changed.
 
 ### 8.1 Hooks
-`Prepare` writes `<task>/.agents/hooks.json` with the other files (§7.2), so only agy tasks have hooks:
+`WriteTaskFiles` writes `<task>/.agents/hooks.json` with the other files (§7.2), so only agy tasks have hooks:
 
 | agy event | Fires | Runs | Timeout |
 |---|---|---|---|
 | `SessionStart` | at the first prompt of a new conversation, also after `/clear` | `mh hook session-start agy` | 10 s |
 | `PreInvocation` | before every model call | `mh hook model-call agy` | 10 s |
+| `PreToolUse`, for `run_command` | before every shell command, also a subagent's | `mh hook pre-tool agy` | 10 s |
 | `Stop` | at the end of a turn | `mh hook stop agy` | 30 s |
+
+`PreToolUse` wraps its handlers in a group with a `matcher`, here `run_command`. The other events list them directly.
 
 - **`mh hook <event> [<harness>]`:** without the second argument, the harness is `claude-code`, so the plugin's hooks didn't change.
 - **A dialect per harness** in `internal/hook` reads the payload into mh's own fields, picks the pipeline, and writes the answer in the harness's format.
@@ -363,11 +366,13 @@ agy coordinators get the state tracking that M1 built for Claude Code: session r
   - `invocationNum` is 0 at a turn's first model call, and counts on after a block.
   - `lastUserInput` is the last prompt the user typed. It stays the same when background work wakes the agent.
   - `fullyIdle: true` means that no subagent runs. `false` can be a command or a subagent, so mh then doesn't know.
-- **agy's answers:** `{"decision": "continue", "reason": "…"}` blocks, and `{"injectSteps": [{"systemMessage": {"systemMessage": "…"}}]}` adds context.
+  - `toolCall.args.CommandLine` is the command that `PreToolUse` is about.
+- **agy's answers:** `{"decision": "continue", "reason": "…"}` blocks, and `{"injectSteps": [{"systemMessage": {"systemMessage": "…"}}]}` adds context. To `PreToolUse`, mh answers `{"decision": "force_ask", "reason": "…"}` for a gated command, so that agy asks the user, and `{}` for any other.
+- **The gate hook** (M2 §8.2) stands apart from the pipelines. It needs no session record or `rootConversationId`, answers for subagents and whatever `MH_ROLE` is, and records nothing.
 
 ### 8.2 Turns and conversations
 - **A turn starts** at `invocationNum: 0`. Later calls of a turn return at once, before mh loads the config or takes a lock, unless the user typed something in mid-turn, or the record is missing or has no open turn.
-- **No tool-use hook.** M1's `post-tool` clears `permission`, which agy never shows, and catches a missed turn start, which the next `PreInvocation` does.
+- **No tool-use hook for the state.** `PreToolUse` runs only the gate hook (§8.1). M1's `post-tool` clears `permission`, which agy never shows, and catches a missed turn start, which the next `PreInvocation` does.
 - **`USER_CANCELED` and `ERROR`** as a `Stop`'s `terminationReason` run `turn-aborted`. That's from agy's docs; no run has shown either.
 - **`/resume` and `--conversation`** fire no `SessionStart`, so `model-call` also ends the sessions that this one replaces. The conversation takes the role from the other one in its process, whose record ends as `gone`.
 - **A replaced conversation can wake up.** After `/clear`, background work of the old conversation still wakes it, in the same process. mh tells that from `/resume` by `lastUserInput`: the record keeps a SHA-256 of it (`last_input`), never the text. If the record has ended, another session of the process runs and the hash is the same, then:
@@ -492,7 +497,7 @@ Each probe runs against the installed version on a private tmux server, as in M0
 - **Subagents in a forked workspace** would commit outside mh's worktrees. The trial and probe A4 check this first, and the notes say where to work.
 - **The prompts were tuned with Claude Code,** and agy may follow them differently. The trial, the goldens and the user's review of the notes are the checks.
 - **agy's hooks report less than Claude Code's** (§8.5), so `status` can be behind, mostly after Esc. If an agy update breaks the hooks, its tasks show no running coordinator and `.mh/hooks.log` says why, unless agy no longer runs them at all. Until item O, agy tasks had no hooks and read as `unknown`.
-- **A process per model call.** agy waits for the hook before each one. It took about 3 ms, and 11–13 ms at the start of a turn (§16).
+- **A process per model call.** agy waits for the hook before each one. It took about 3 ms, and 11–13 ms at the start of a turn (§16). Since M2, there's also one per shell command, for the gate hook. It loads the whole config only for a push.
 - **Ambient customizations.** The user's global agy rules and skills reach the coordinator, as `CLAUDE.md` files do for Claude Code. That's documented, not relied on.
 - **Same-harness reviews.** A profile or the config can put a task's reviewer in its coordinator's harness. `task new` notes it but allows it, since that's the fallback when only one harness is installed.
 - **Schema 2 and the installed mh.** Until the user reinstalls after item M lands, the old mh refuses tasks the new one created. The after-landing reminder covers this.

@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/procx"
@@ -96,9 +98,12 @@ func newRoleCmd(version string) *cobra.Command {
 				return err
 			}
 			if self != nil && self.Role == session.RoleCoordinator {
-				l := &prompt.Loaded{Phase: d.Phase, Session: self.ID, At: time.Now()}
-				if err := prompt.SaveLoaded(d.Task.Dir, l); err != nil {
+				loaded := &prompt.Loaded{Phase: d.Phase, Session: self.ID, At: time.Now()}
+				if err := prompt.SaveLoaded(d.Task.Dir, loaded); err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: recording the loaded phase: %v\n", err)
+				}
+				if !cmd.Flags().Changed("phase") {
+					return updateTaskFiles(cmd, l, d, warnings)
 				}
 			}
 			return nil
@@ -111,6 +116,27 @@ func newRoleCmd(version string) *cobra.Command {
 	_ = cmd.RegisterFlagCompletionFunc("task", completeTaskNames)
 	_ = cmd.RegisterFlagCompletionFunc("phase", cobra.FixedCompletions(phaseValues(), cobra.ShellCompDirectiveNoFileComp))
 	return cmd
+}
+
+// updateTaskFiles writes the harness's files in the task folder, so that /clear
+// and new-task pick up a new mh or config, and tells the coordinator if it has
+// to act on that. A failure is only a warning, since the prompt has been printed.
+// warned are the warnings already shown.
+func updateTaskFiles(cmd *cobra.Command, l *config.Loaded, d *prompt.Data, warned []string) error {
+	files, err := launch.WriteTaskFiles(cmd.Context(), l, harness.Launch{Task: d.Task.FullName, TaskDir: d.Task.Dir, Version: d.Version})
+	for _, w := range files.Warnings {
+		if !slices.Contains(warned, w) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err)
+	}
+	if files.DefinitionsChanged && d.Harness == config.HarnessClaudeCode {
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", claudecode.DefinitionsChangedNote)
+		return err
+	}
+	return nil
 }
 
 func phaseValues() []string { return append(prompt.Phases(), prompt.PhaseAll) }

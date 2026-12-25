@@ -30,6 +30,7 @@ func readAgy(in io.Reader) payload {
 	var conversation, input string
 	var invocation *int
 	var idle bool
+	var tool struct{ Args struct{ CommandLine string } }
 	readFields(in, map[string]any{
 		"rootConversationId": &p.SessionID,
 		"conversationId":     &conversation,
@@ -41,7 +42,9 @@ func readAgy(in io.Reader) payload {
 		"continuationActive": &p.StopHookActive,
 		"terminationReason":  &p.Reason,
 		"fullyIdle":          &idle,
+		"toolCall":           &tool,
 	})
+	p.CommandLine = tool.Args.CommandLine
 	if conversation != p.SessionID {
 		p.AgentID = conversation
 	}

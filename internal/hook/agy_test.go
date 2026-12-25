@@ -18,7 +18,8 @@ import (
 )
 
 // What the payloads in testdata/agy hold. They were recorded with agy 1.6.4,
-// and their paths, IDs and prompts replaced.
+// and their paths, IDs and prompts replaced. PreToolUse*.json are put together
+// from agy's documentation and what a probe with 1.6.4 saw.
 const (
 	agyMain  = "11111111-1111-4111-8111-111111111111"
 	agySub   = "22222222-2222-4222-8222-222222222222"
@@ -55,7 +56,7 @@ func (f agyFixture) payload(name string, replace ...string) string {
 func (f agyFixture) call(name string, replace ...string) string {
 	f.t.Helper()
 	kind, _, _ := strings.Cut(name, "-")
-	event := map[string]string{"SessionStart": "session-start", "PreInvocation": "model-call", "Stop": "stop"}[kind]
+	event := map[string]string{"SessionStart": "session-start", "PreInvocation": "model-call", "PreToolUse": "pre-tool", "Stop": "stop"}[kind]
 	return f.runAs("agy", event, f.payload(name, replace...))
 }
 

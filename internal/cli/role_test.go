@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/harness/claudecode"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
@@ -565,5 +566,118 @@ func TestRoleRegistryErrors(t *testing.T) {
 		if l, err := prompt.LoadLoaded(dir); l != nil || err != nil {
 			t.Errorf("holder %q: a failed claim recorded %+v, %v", tt.holder, l, err)
 		}
+	}
+}
+
+func TestRoleWritesTaskFiles(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	dir := filepath.Join(tasks, "one")
+	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
+	writeTestFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\n")
+	t.Chdir(dir)
+	p, err := procx.Harness(os.Getpid())
+	if err != nil {
+		t.Skipf("no process to stand in for the harness: %v", err)
+	}
+	self, err := procx.Get(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(id, role string, p procx.Proc) {
+		t.Helper()
+		err := session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) {
+			*r = session.Record{Role: role, Started: time.Now(), PID: p.PID, PIDStart: p.Start}
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	builder := filepath.Join(dir, ".claude", "agents", "mh-builder.md")
+	// role runs mh role coordinator and reports whether it ended with the note.
+	role := func(wantErr string, args ...string) (noted bool) {
+		t.Helper()
+		code, out, errOut := run(t, append([]string{"role", "coordinator"}, args...)...)
+		if code != ExitOK || !strings.Contains(errOut, wantErr) || wantErr == "" && errOut != "" {
+			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
+		}
+		if strings.Contains(out, "**Subagent definitions changed.**") {
+			if !strings.HasPrefix(out, "<!-- mh role coordinator") || !strings.HasSuffix(out, "\n\n"+claudecode.DefinitionsChangedNote+"\n") {
+				t.Errorf("%q: the note isn't at the end of the prompt:\n%s", args, out)
+			}
+			return true
+		}
+		return false
+	}
+	exists := func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}
+
+	if role("") || exists(builder) {
+		t.Error("wrote the definitions without a session")
+	}
+	save("me", "", p)
+	save("holder", "coordinator", self)
+	if role("") || exists(builder) {
+		t.Error("wrote the definitions while another coordinator is live")
+	}
+	save("holder", "", self)
+	for _, args := range [][]string{{"--sections"}, {"--phase", "design"}, {"--phase", "all"}} {
+		if role("", args...) || exists(builder) {
+			t.Errorf("%q wrote the definitions", args)
+		}
+	}
+	if role("") {
+		t.Error("noted definitions that are new")
+	}
+	if b, err := os.ReadFile(builder); err != nil || !strings.Contains(string(b), "<!-- mh role builder, mh 1.2.3-test -->") {
+		t.Errorf("builder = %q, %v", b, err)
+	}
+	if role("") {
+		t.Error("noted unchanged definitions")
+	}
+
+	ignored := filepath.Join(filepath.Dir(e.ConfigFile), "roles", "reviwer.md")
+	writeTestFile(t, ignored, "x\n")
+	if role(ignored + " is ignored") {
+		t.Error("noted unchanged definitions, with a warning")
+	}
+	if _, _, errOut := run(t, "role", "coordinator"); strings.Count(errOut, "is ignored") != 1 {
+		t.Errorf("the warning isn't shown once: %q", errOut)
+	}
+	if err := os.Remove(ignored); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTestFile(t, filepath.Join(filepath.Dir(e.ConfigFile), "roles", "builder.d", "house.md"), "House rules.\n")
+	if role("", "--phase", "design") {
+		t.Error("--phase printed the note")
+	}
+	if !role("") {
+		t.Error("no note about a changed definition")
+	}
+	if role("") {
+		t.Error("noted the same change twice")
+	}
+
+	if err := os.RemoveAll(filepath.Join(dir, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(dir, ".claude"), "")
+	if role("mh: warning: generating Claude Code's subagent definitions: ") {
+		t.Error("noted a failed write")
+	}
+
+	// agy gets its files, but not Claude Code's note.
+	writeTestFile(t, task.FilePath(dir), "schema = 2\nname = \"one\"\n[roles.coordinator]\nharness = \"agy\"\n")
+	agyBuilder := filepath.Join(dir, ".agents", "agents", "mh-builder.md")
+	writeTestFile(t, agyBuilder, "old\n")
+	if role("") {
+		t.Error("printed Claude Code's note in agy")
+	}
+	if b, err := os.ReadFile(agyBuilder); err != nil || !strings.Contains(string(b), "House rules.") {
+		t.Errorf("agy's builder = %q, %v", b, err)
 	}
 }

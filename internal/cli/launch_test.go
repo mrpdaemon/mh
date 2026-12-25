@@ -545,6 +545,10 @@ func (h stubHarness) Prepare(_ context.Context, _ *config.Loaded, in harness.Lau
 	return os.WriteFile(filepath.Join(in.TaskDir, "stub.txt"), []byte(in.Version), 0o644)
 }
 
+func (stubHarness) WriteTaskFiles(context.Context, *config.Loaded, harness.Launch) (harness.TaskFiles, error) {
+	return harness.TaskFiles{Warnings: []string{"stub files"}}, nil
+}
+
 func (stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, error) {
 	return []string{"stub", "--model", l.Config.ResolveModel(l.Config.Roles.Coordinator.Model), "start " + in.Source}, nil
 }
@@ -634,6 +638,9 @@ func TestStubHarnessForeground(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "mh: warning: the coordinator will run "+filepath.Join(bin, "mh")+", not this mh (") {
 		t.Errorf("no PATH warning in stderr %q", errOut)
+	}
+	if !strings.Contains(errOut, "mh: warning: stub files\n") {
+		t.Errorf("no warning about the task files in stderr %q", errOut)
 	}
 	if want := []string{"stub", "--model", "stub-model", "start ABC-1"}; dir != filepath.Join(tasks, "t1") || !slices.Equal(argv, want) {
 		t.Errorf("exec in %q: %q, want %q", dir, argv, want)

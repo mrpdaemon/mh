@@ -115,6 +115,10 @@ func Run(ctx context.Context, in Input) {
 		// The harness may still be writing, and shouldn't get a broken pipe.
 		_, _ = io.Copy(io.Discard, in.Stdin)
 	}()
+	if in.Harness == config.HarnessAgy && in.Event == gateEvent {
+		r.fail(safely(r.gate))
+		return
+	}
 	if role := in.Getenv("MH_ROLE"); role != "" && role != session.RoleCoordinator {
 		return
 	}
@@ -295,10 +299,14 @@ func (r *run) print() error {
 	if reason == "" && added == "" {
 		return nil
 	}
+	return r.write(r.dialect.encode(&r.payload, reason, added))
+}
+
+func (r *run) write(answer any) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(r.dialect.encode(&r.payload, reason, added)); err != nil {
+	if err := enc.Encode(answer); err != nil {
 		return err
 	}
 	_, err := r.in.Stdout.Write(buf.Bytes())

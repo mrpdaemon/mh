@@ -45,6 +45,7 @@ type Data struct {
 	Step       int
 	Harness    string
 	Layers     *Layers // the user's customizations; nil means none
+	Definition bool    // for a generated subagent definition, which outlives changes to the worktrees
 
 	// For the coordinator only: a phase or PhaseAll, whether to leave out the
 	// core, and why the phase is unknown, if it is.

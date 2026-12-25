@@ -29,9 +29,10 @@ type payload struct {
 	BackgroundTasks  taskList // Stop
 
 	// From agy only.
-	LastInput string // of the last prompt the user typed, which work that wakes the agent repeats
-	Compact   bool   // that prompt was /compact
-	MidTurn   bool   // the model call isn't the first of its turn
+	CommandLine string // PreToolUse
+	LastInput   string // of the last prompt the user typed, which work that wakes the agent repeats
+	Compact     bool   // that prompt was /compact
+	MidTurn     bool   // the model call isn't the first of its turn
 }
 
 // Types of background tasks.

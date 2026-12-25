@@ -26,6 +26,8 @@ type stubHarness struct {
 	prepareErr, commandErr error
 	calls                  []string
 	model                  string // the coordinator model Command saw
+	files                  harness.TaskFiles
+	filesErr               error
 }
 
 func (*stubHarness) Name() string { return "stub" }
@@ -33,6 +35,12 @@ func (*stubHarness) Name() string { return "stub" }
 func (h *stubHarness) Prepare(context.Context, *config.Loaded, harness.Launch) error {
 	h.calls = append(h.calls, "prepare")
 	return h.prepareErr
+}
+
+func (h *stubHarness) WriteTaskFiles(_ context.Context, l *config.Loaded, in harness.Launch) (harness.TaskFiles, error) {
+	h.model = l.Config.Roles.Coordinator.Model
+	h.calls = append(h.calls, "files "+in.Version)
+	return h.files, h.filesErr
 }
 
 func (h *stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, error) {
@@ -58,7 +66,7 @@ func writeTask(t *testing.T, dir, content string) {
 
 func TestCoordinator(t *testing.T) {
 	testutil.Env(t)
-	h := &stubHarness{}
+	h := &stubHarness{files: harness.TaskFiles{Warnings: []string{"careful"}}}
 	remove := Register(h)
 	t.Cleanup(remove)
 	t.Cleanup(config.RegisterInteractive("stub", config.InteractiveHarness{
@@ -76,7 +84,7 @@ func TestCoordinator(t *testing.T) {
 	in := harness.Launch{Task: "ABC-1-x", TaskDir: dir, Source: "ABC-1", Version: "1.2.3"}
 	for _, submit := range []bool{true, false} {
 		h.calls = nil
-		got, err := Coordinator(ctx, l, in, submit)
+		got, warnings, err := Coordinator(ctx, l, in, submit)
 		want := runner.SessionSpec{
 			Task: "ABC-1-x", TaskDir: dir, Session: "home",
 			Env:          map[string]string{"MH_TASK": "ABC-1-x", "MH_TASK_DIR": dir},
@@ -84,10 +92,10 @@ func TestCoordinator(t *testing.T) {
 			AgentCommand: []string{"stub", "ABC-1", "1.2.3"},
 			Submit:       submit,
 		}
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("submit %v: %+v, %v\nwant %+v", submit, got, err, want)
+		if err != nil || !reflect.DeepEqual(got, want) || !slices.Equal(warnings, h.files.Warnings) {
+			t.Errorf("submit %v: %+v, %q, %v\nwant %+v", submit, got, warnings, err, want)
 		}
-		if !slices.Equal(h.calls, []string{"command", "prepare"}) {
+		if !slices.Equal(h.calls, []string{"command", "prepare", "files 1.2.3"}) {
 			t.Errorf("submit %v: calls = %v", submit, h.calls)
 		}
 		if h.model != "stub-model" {
@@ -112,7 +120,7 @@ func TestCoordinator(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := Coordinator(ctx, l, in, true); err != nil || got.Session != want {
+		if got, _, err := Coordinator(ctx, l, in, true); err != nil || got.Session != want {
 			t.Errorf("%s: session %q, %v; want %q", layout, got.Session, err, want)
 		}
 	}
@@ -141,27 +149,37 @@ func TestCoordinator(t *testing.T) {
 	h.calls = nil
 	cont := in
 	cont.Continue = true
-	got, err := Coordinator(ctx, l, cont, true)
+	got, _, err := Coordinator(ctx, l, cont, true)
 	if want := []string{"stub", "ABC-1-x", "[{s-2 /t/s-2} {s-1 /t/s-1}]", "s-4 s-5"}; err != nil || !slices.Equal(got.AgentCommand, want) || !got.Submit ||
-		!slices.Equal(h.calls, []string{"continue", "prepare"}) {
+		!slices.Equal(h.calls, []string{"continue", "prepare", "files 1.2.3"}) {
 		t.Errorf("Continue: %+v, %v, calls %v; want command %q", got, err, h.calls, want)
 	}
 
 	h.commandErr = errors.New("no command")
 	h.calls = nil
-	if _, err := Coordinator(ctx, l, cont, true); !errors.Is(err, h.commandErr) || !slices.Equal(h.calls, []string{"continue"}) {
+	if _, _, err := Coordinator(ctx, l, cont, true); !errors.Is(err, h.commandErr) || !slices.Equal(h.calls, []string{"continue"}) {
 		t.Errorf("failing ContinueCommand: %v, calls %v", err, h.calls)
 	}
-	if _, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.commandErr) {
+	if _, _, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.commandErr) {
 		t.Errorf("failing Command: %v", err)
 	}
 	h.commandErr, h.prepareErr, h.calls = nil, errors.New("not prepared"), nil
-	if _, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.prepareErr) || !slices.Equal(h.calls, []string{"command", "prepare"}) {
+	if _, _, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.prepareErr) || !slices.Equal(h.calls, []string{"command", "prepare"}) {
 		t.Errorf("failing Prepare: %v, calls %v", err, h.calls)
+	}
+	h.prepareErr, h.filesErr = nil, errors.New("not written")
+	if _, warnings, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.filesErr) || !slices.Equal(warnings, h.files.Warnings) {
+		t.Errorf("failing WriteTaskFiles: %v, warnings %q", err, warnings)
+	}
+
+	h.filesErr, h.files.DefinitionsChanged, h.model, h.calls = nil, true, "", nil
+	files, err := WriteTaskFiles(ctx, l, in)
+	if err != nil || !reflect.DeepEqual(files, h.files) || h.model != "stub-model" || !slices.Equal(h.calls, []string{"files 1.2.3"}) {
+		t.Errorf("WriteTaskFiles: %+v, %v, model %q, calls %v", files, err, h.model, h.calls)
 	}
 
 	remove()
-	if _, err := Coordinator(ctx, l, in, true); err == nil || !strings.Contains(err.Error(), `"stub"`) {
+	if _, _, err := Coordinator(ctx, l, in, true); err == nil || !strings.Contains(err.Error(), `"stub"`) {
 		t.Errorf("unknown harness: %v", err)
 	}
 
@@ -170,7 +188,7 @@ func TestCoordinator(t *testing.T) {
 		"schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"gone\"\n",
 	} {
 		writeTask(t, dir, content)
-		if _, err := Coordinator(ctx, l, in, true); err == nil || !strings.Contains(err.Error(), task.FilePath(dir)) {
+		if _, _, err := Coordinator(ctx, l, in, true); err == nil || !strings.Contains(err.Error(), task.FilePath(dir)) {
 			t.Errorf("%q: %v", content, err)
 		}
 	}

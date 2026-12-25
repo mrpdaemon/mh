@@ -44,6 +44,9 @@ type Loaded struct {
 	ReposFile  string // config.d/repos.toml next to ConfigFile
 	// Models holds the subagent models as the coordinator's harness names them.
 	Models SubagentModels
+	// DefinitionModels holds them as configured, with aliases resolved, for the
+	// generated subagent definitions, which also take full model IDs.
+	DefinitionModels SubagentModels
 
 	repoSources map[string][]string // repo name -> sources that define it
 	// The parsed layers, for merging again with a task layer in between.

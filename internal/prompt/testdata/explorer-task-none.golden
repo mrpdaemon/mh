@@ -23,7 +23,7 @@ If the brief names a notes file, write the full report there and return only a s
 
 ## Claude Code notes
 
-- Use read-only tools only: Read, Grep, Glob, and Bash for commands that change nothing. Use Write only for a notes file the brief names.
+- Use read-only tools only: Read, Grep, Glob, and Bash for commands that change nothing. The one exception is a notes file the brief names: write it with Bash, since you have no Write tool.
 - Put independent tool calls in a single message.
 
 ## Facts

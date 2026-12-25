@@ -24,13 +24,25 @@ type Conversation struct {
 	Transcript string // the path the hooks recorded, or ""
 }
 
+// TaskFiles is the outcome of WriteTaskFiles.
+type TaskFiles struct {
+	Warnings []string // for the user
+	// DefinitionsChanged means that a subagent definition which already existed has new content.
+	DefinitionsChanged bool
+}
+
 // Interactive is a harness that can run the coordinator in a terminal.
 type Interactive interface {
 	Name() string
 	// NewTaskCommand is what the user types to load the coordinator's prompt.
 	NewTaskCommand() string
-	// Prepare writes the files a launch needs: the Claude Code plugin, or agy's per-task files (§7.2).
+	// Prepare writes the files a launch needs outside the task folder, such as the Claude Code plugin.
 	Prepare(ctx context.Context, l *config.Loaded, in Launch) error
+	// WriteTaskFiles writes the generated files in the task folder that are
+	// missing or out of date (design M2 §8). l has the task's roles. It also runs
+	// during a session. The result is valid along with an error, for what was
+	// done before it.
+	WriteTaskFiles(ctx context.Context, l *config.Loaded, in Launch) (TaskFiles, error)
 	// Command returns the coordinator's argv.
 	Command(l *config.Loaded, in Launch) ([]string, error)
 	// ContinueCommand returns the argv that reopens the coordinator's last

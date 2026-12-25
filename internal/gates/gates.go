@@ -1,0 +1,42 @@
+// Package gates lists the commands that need the user's yes each time, for the
+// harnesses' own permission checks (design M2 §8.2). They catch the command an
+// agent normally writes. They aren't a security boundary.
+package gates
+
+import (
+	"slices"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/repo"
+	"github.com/mrpdaemon/mh/internal/task"
+)
+
+// AnyWord in a Command stands for one word, whatever it is.
+const AnyWord = "*"
+
+// Command is the first words of a gated command line. Any arguments may follow.
+type Command []string
+
+// Always are gated in every task.
+var Always = []Command{
+	{"mh", "task", "land"},
+	{"mh", "task", "archive"},
+	{"mh", "task", "delete"},
+	{"mh", "cleanup", "delete"},
+}
+
+// Pushes are gated only in tasks for which GatesPushes holds.
+var Pushes = []Command{
+	{"git", "push"},
+	{"git", "-C", AnyWord, "push"},
+}
+
+// GatesPushes reports whether a task with these worktrees should push only
+// through mh task land, so not if one of its repos delivers by pull request: each
+// follow-up push would ask. A repo that's no longer registered doesn't count as one.
+func GatesPushes(cfg *config.Config, worktrees []task.Worktree) bool {
+	return !slices.ContainsFunc(worktrees, func(w task.Worktree) bool {
+		r := cfg.Repos[w.Repo]
+		return r != nil && r.Delivery == repo.DeliveryPR
+	})
+}

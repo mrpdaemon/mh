@@ -121,10 +121,10 @@ When every repo has landed or every PR has merged, and the worktrees are clean, 
 ## Claude Code notes
 
 - **Arguments.** The arguments this session was started with are under **Arguments** at the end of the `/mh:new-task` prompt.
-- **Subagents.** Start builders and explorers with the Agent tool, and always set `model` explicitly: `opus` for builders and `opus` for explorers. That includes built-in exploration agent types, which otherwise use a smaller model. Never give the Agent tool a non-Claude model; reviews go through `mh agent run reviewer` only.
-- **Brief openings.**
-  - Start every builder brief with: "First run `mh role builder --task fix-foo --step N` and follow it." For work that isn't a design step (final-review fixes, PR feedback, CI failures), leave out `--step` and name the notes file in the brief, e.g. `notes/final-review-fixes-impl.md`.
-  - Start every explorer brief with: "First run `mh role explorer --task fix-foo` and follow it."
+- **Subagents.** Start builders with the Agent tool as `mh-builder` and explorers as `mh-explorer`, without a `model`: their instructions and models are set in their definitions. If the tool doesn't know these types, ask the user to run `/reload-plugins`. For a built-in agent type, always set `model` explicitly: `opus` for exploration, which may otherwise use a smaller model, and `opus` for anything else. Never give the Agent tool a non-Claude model; reviews go through `mh agent run reviewer` only.
+- **Brief openings.** The definitions already hold the role's instructions, the task and its folder.
+  - Open a builder brief with the step, the worktree and the notes file: "Step N of `design.md`, in worktree `<dir>/`. Hand-off notes: `notes/step-N-impl.md`." For work that isn't a design step (final-review fixes, PR feedback, CI failures), say what it is instead, and name its own notes file, e.g. `notes/final-review-fixes-impl.md`.
+  - Open an explorer brief with the question and the worktrees or main checkouts to look in, plus a notes file if you want the full report in one.
 - **Parallel starts.** Start independent subagents in a single message, with one Agent call each.
 - **Reviews.** Run `mh agent run reviewer` with the Bash tool's `run_in_background`, then keep working. You're notified when it exits, so don't poll; read its output then.
 - **Fixes.** Continue a step's builder with SendMessage, passing the findings file's path. A new step, or later work on a finished one, gets a new Agent call.

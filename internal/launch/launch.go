@@ -57,31 +57,49 @@ func Earlier(recs []*registry.Record, name string, skip ...string) []harness.Con
 }
 
 // Coordinator prepares the coordinator harness that the task's task.toml names
-// and returns the session to open. With submit false the command is typed but not run.
-func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submit bool) (runner.SessionSpec, error) {
+// and returns the session to open, plus warnings for the user. With submit false
+// the command is typed but not run.
+func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submit bool) (runner.SessionSpec, []string, error) {
 	l, spec, err := session(ctx, l, in)
 	if err != nil {
-		return runner.SessionSpec{}, err
+		return runner.SessionSpec{}, nil, err
 	}
-	name := l.Config.Roles.Coordinator.Harness
-	h, ok := harnesses[name]
-	if !ok {
-		return runner.SessionSpec{}, fmt.Errorf("mh can't launch a coordinator in harness %q", name)
+	h, err := Harness(l.Config.Roles.Coordinator.Harness)
+	if err != nil {
+		return runner.SessionSpec{}, nil, err
 	}
-	// Before Prepare, so that nothing is written when there's nothing to continue.
+	// Before the files are written, so that nothing is written when there's nothing to continue.
 	if in.Continue {
 		spec.AgentCommand, err = continueCommand(h, l, in)
 	} else {
 		spec.AgentCommand, err = h.Command(l, in)
 	}
 	if err != nil {
-		return runner.SessionSpec{}, err
+		return runner.SessionSpec{}, nil, err
 	}
 	if err := h.Prepare(ctx, l, in); err != nil {
-		return runner.SessionSpec{}, err
+		return runner.SessionSpec{}, nil, err
+	}
+	files, err := h.WriteTaskFiles(ctx, l, in)
+	if err != nil {
+		return runner.SessionSpec{}, files.Warnings, err
 	}
 	spec.Submit = submit
-	return spec, nil
+	return spec, files.Warnings, nil
+}
+
+// WriteTaskFiles updates the generated files in the task folder for a
+// coordinator that's already running.
+func WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (harness.TaskFiles, error) {
+	l, _, err := session(ctx, l, in)
+	if err != nil {
+		return harness.TaskFiles{}, err
+	}
+	h, err := Harness(l.Config.Roles.Coordinator.Harness)
+	if err != nil {
+		return harness.TaskFiles{}, err
+	}
+	return h.WriteTaskFiles(ctx, l, in)
 }
 
 func continueCommand(h harness.Interactive, l *config.Loaded, in harness.Launch) ([]string, error) {

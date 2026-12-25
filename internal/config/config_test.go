@@ -76,8 +76,8 @@ func TestDefaults(t *testing.T) {
 	if got := c.ResolveModel(c.Roles.Reviewer.Model); got != "" {
 		t.Errorf("reviewer model = %q, want empty", got)
 	}
-	if l.Models != (config.SubagentModels{Builder: "opus", Explorer: "opus"}) {
-		t.Errorf("models = %+v", l.Models)
+	if want := (config.SubagentModels{Builder: "opus", Explorer: "opus"}); l.Models != want || l.DefinitionModels != want {
+		t.Errorf("models = %+v, %+v", l.Models, l.DefinitionModels)
 	}
 	for _, h := range []string{"claude-code", "agy", "fake"} {
 		if c.Harnesses[h] == nil {
@@ -756,8 +756,8 @@ func TestAgyModels(t *testing.T) {
 	}
 	for _, m := range []string{"", "inherit", "flash_lite", "flash", "pro"} {
 		l := mustLoad(t, append(set(m, "pro"), `harnesses.agy.launch_args=["--mode", "auto"]`)...)
-		if l.Models != (config.SubagentModels{Builder: m, Explorer: "pro"}) {
-			t.Errorf("%q: models = %+v", m, l.Models)
+		if want := (config.SubagentModels{Builder: m, Explorer: "pro"}); l.Models != want || l.DefinitionModels != want {
+			t.Errorf("%q: models = %+v, %+v", m, l.Models, l.DefinitionModels)
 		}
 	}
 	for _, m := range []string{"opus", "claude-opus-5-5", "Flash", "gemini", "gemini-4-neon-low"} {
@@ -774,8 +774,19 @@ func TestNonInteractiveCoordinatorSkipsModels(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "roles.builder.model") {
 		t.Errorf("error = %v, want only the coordinator's", err)
 	}
-	if l.Models != (config.SubagentModels{}) {
-		t.Errorf("models = %+v", l.Models)
+	if l.Models != (config.SubagentModels{}) || l.DefinitionModels != (config.SubagentModels{}) {
+		t.Errorf("models = %+v, %+v", l.Models, l.DefinitionModels)
+	}
+}
+
+func TestDefinitionModels(t *testing.T) {
+	setup(t, nil)
+	l := mustLoad(t, "models.cheap=claude-haiku-5-5", "roles.builder.model=claude-sonnet-5-6", "roles.explorer.model=cheap")
+	if want := (config.SubagentModels{Builder: "sonnet", Explorer: "haiku"}); l.Models != want {
+		t.Errorf("models = %+v, want %+v", l.Models, want)
+	}
+	if want := (config.SubagentModels{Builder: "claude-sonnet-5-6", Explorer: "claude-haiku-5-5"}); l.DefinitionModels != want {
+		t.Errorf("definition models = %+v, want %+v", l.DefinitionModels, want)
 	}
 }
 

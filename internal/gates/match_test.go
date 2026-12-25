@@ -1,0 +1,128 @@
+package gates
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestMatch(t *testing.T) {
+	all := slices.Concat(Always, Pushes)
+	for _, tt := range []struct{ line, want string }{
+		{"mh task land", "mh task land"},
+		{"mh task land --repo app --approved 1234567", "mh task land"},
+		{"mh task archive t1", "mh task archive"},
+		{"  mh\ttask  delete t1", "mh task delete"},
+		{"mh cleanup delete app:old", "mh cleanup delete"},
+		{"git push", "git push"},
+		{"git push origin main 2>&1 | tail -3", "git push"},
+		{"git push>log", "git push"},
+		{"git -C app push", "git -C * push"},
+		{`git -C "my app" push -u origin x`, "git -C * push"},
+		{"git -C $(pwd)/app push", "git -C * push"},
+		{`git -C "" push`, "git -C * push"},
+
+		{"", ""},
+		{"mh task preview", ""},
+		{"mh task", ""},
+		{"mh task landing", ""},
+		{"mh cleanup", ""},
+		{"git -C app log", ""},
+		{"git -C app stash push", ""},
+		{"git -C push", ""},
+		{"git stash push", ""},
+		{"echo mh task land", ""},
+		{"grep -r 'git push' .", ""},
+		{"mhtask land", ""},
+
+		// Separators.
+		{"cd app && git push", "git push"},
+		{"cd app&&git push", "git push"},
+		{"true; mh task land", "mh task land"},
+		{"true || mh task land", "mh task land"},
+		{"sleep 1 & git push", "git push"},
+		{"yes | mh task delete t1", "mh task delete"},
+		{"git status\ngit push\n", "git push"},
+		{"git status\r\ngit push\r\n", "git push"},
+		{"(cd app; git push)", "git push"},
+		{"((git push))", "git push"},
+		{"f() { git push; }", "git push"},
+		{"git \\\n  push", "git push"},
+		{"git push;", "git push"},
+		{"git push && mh task land", "git push"},
+
+		// Before a command.
+		{"GIT_TRACE=1 A='x y' git push", "git push"},
+		{"if git diff --quiet; then git push; fi", "git push"},
+		{"for r in a b; do git -C $r push; done", "git -C * push"},
+		{"! git push", "git push"},
+
+		// Quotes and substitutions.
+		{`"git" 'push'`, "git push"},
+		{`g\it push`, "git push"},
+		{`git commit -m "one; git push"`, ""},
+		{`git commit -m 'one && git push'`, ""},
+		{`git commit -m "a \"b\"; git push"`, ""},
+		{`git commit -m 'a "b' && git push`, "git push"},
+		{`git commit -m "don't" && git push`, "git push"},
+		{`git commit -m don\'t && git push`, "git push"},
+		{`echo a\;git push`, ""},
+		{`echo "$(git push)"`, "git push"},
+		{"echo `git push`", "git push"},
+		{"echo \"`git push`\"", "git push"},
+		{`echo "\$(git push)"`, ""},
+		{`echo '$(git push)'`, ""},
+		{`git push "unclosed`, "git push"},
+		{`echo 'unclosed; git push`, ""},
+		{`echo \`, ""},
+		{`echo "\`, ""},
+
+		{`git commit -m $'fix: don\'t break it' && git push`, "git push"},
+		{"git commit -m $'don\\'t\ngit push'", ""},
+		{`git commit -m $'ends in \\' && git push`, "git push"},
+		{`$'git' $'push'`, "git push"},
+		{`echo $'unclosed\`, ""},
+		{`git commit -m "costs $'5" && git push`, "git push"},
+		{`git commit -m "$'a\'; git push"`, ""},
+		{`echo \$'a\' && git push`, "git push"},
+
+		// Comments.
+		{"# git push", ""},
+		{"ls # don't\ngit push", "git push"},
+		{"echo a#b; git push", "git push"},
+
+		// Here-documents.
+		{"cat > msg <<EOF\ngit push\nEOF\n", ""},
+		{"cat > msg <<'EOF'\nDon't\nEOF\ngit push", "git push"},
+		{"cat <<\"EOF\" && git push\nDon't\nEOF", "git push"},
+		{"cat <<\\EOF\nDon't\nEOF\ngit push", "git push"},
+		{"cat <<-EOF\n\tDon't\n\tEOF\ngit push", "git push"},
+		{"cat <<A; cat <<B\nDon't\nA\ngit push\nB\nmh task land", "mh task land"},
+		{"git commit -m \"$(cat <<'EOF'\nSay \"don't\"; it's fine\ngit push\nEOF\n)\"", ""},
+		{"git commit -m \"$(cat <<'EOF'\nSay \"don't\"\nEOF\n)\" && git push", "git push"},
+		{"cat <<< \"don't\"\ngit push", "git push"},
+		{"echo $((1<<2))\ngit push", "git push"},
+		{"cat <<", ""},
+		{"sort < in; git push", "git push"},
+
+		// Too deep to follow, but no harm done.
+		{strings.Repeat("(", 1<<20), ""},
+		{strings.Repeat("$(", 1<<19), ""},
+		{strings.Repeat(`"$(`, 1<<18), ""},
+		{strings.Repeat("(", 1000) + "git push", "git push"},
+
+		// Known to get past.
+		{"sh -c 'git push'", ""},
+		{"env git push", ""},
+		{"./bin/mh task land", ""},
+		{"mh --set a=b task land", ""},
+		{"git --no-pager push", ""},
+	} {
+		if got := strings.Join(Match(tt.line, all), " "); got != tt.want {
+			t.Errorf("%.200q matches %q, want %q", tt.line, got, tt.want)
+		}
+	}
+	if got := Match("git push", Always); got != nil {
+		t.Errorf("matches %q, which isn't in the list", got)
+	}
+}

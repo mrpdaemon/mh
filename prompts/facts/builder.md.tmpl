@@ -4,10 +4,14 @@ From mh {{.Version}}.
 
 {{with .Task -}}
 - **Task:** `{{.FullName}}` in `{{.Dir}}`.
+{{- if $.Definition}}
+- **Worktree:** the brief names it.
+{{- else}}
 - **Worktrees** in the task folder:
 {{- range .Worktrees}}
   - `{{.Dir}}/`: repo `{{.Repo}}`, branch `{{.Branch}}`, default branch `{{or .DefaultBranch "unknown"}}`{{if .SlowInit}}; slow-init{{end}}
 {{- else}} none.
+{{- end}}
 {{- end}}
 {{- else -}}
 - **Task:** none found; the brief says where to work.

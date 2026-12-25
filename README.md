@@ -375,6 +375,8 @@ and `-`, starting with a letter or digit.
     `HEAD`. On a terminal it can be left out: mh then shows the preview and asks.
   - `--worktree` lands from another worktree of the task, given by its folder
     name, such as `myapp-step`.
+  - Run by a coordinator or one of its subagents, it brings up a permission
+    prompt, also in auto mode (see [Gate rules](#gate-rules)).
   - `--unreviewed` skips the `final-review` check, for a landing that can't wait
     for a review.
   - If the default branch has moved, rebase, run the repo's checks, and land
@@ -490,7 +492,9 @@ directory. A `--task` that matches no task, several tasks, or a folder mh
 doesn't manage is an error. So is a `$MH_TASK` that matches no task, which can
 mean that a sandbox hides mh's config. Other problems with `$MH_TASK` or the
 current directory print a warning, and the prompt prints without a task.
-`--step` is for builder and explorer briefs.
+`--step` is for the builder and explorer. mh prints those two roles' prompts for
+debugging: the coordinator's subagents get theirs from
+[generated definitions](#subagent-definitions).
 
 The coordinator gets its instructions phase by phase, which keeps its context
 small. By default it gets a core that's the same in every phase, plus the
@@ -592,10 +596,14 @@ or `--step`. It doesn't make the session the task's coordinator.
 - **Ignored files get a warning:** a replacement for an unknown or protected
   section, an empty replacement, section files next to a `<role>.md`, a top-level
   `_all.md` (use `_all.d/`), and files or folders for a role that doesn't exist.
+- **Builder and explorer customizations** go into the
+  [generated definitions](#subagent-definitions), which mh updates at each launch
+  and each `/mh:new-task`.
 - **A file that can't be read is an error:** `mh role` prints no prompt, and
   `mh agent run` doesn't start, since skipping the file could drop a rule you rely
-  on. That includes a broken symlink, and a file where a folder belongs. Working
-  symlinks are followed.
+  on. A coordinator doesn't start either if the file is for its subagents. That
+  includes a broken symlink, and a file where a folder belongs. Working symlinks
+  are followed.
 - Only `*.md` files count. Hidden files and other subfolders are skipped.
 
 ### Headless agents
@@ -728,12 +736,82 @@ marketplace named `mh`, so `/mh:new-task`, `/mh:task-summary`,
 `/mh:find-task-repos` and the hooks below work in Claude Code sessions you start
 yourself. Run it again after upgrading mh to update that copy.
 
+#### Subagent definitions
+
+The coordinator's subagents, `mh-builder` and `mh-explorer`, have definitions that
+mh generates in the task folder: in `.claude/agents/` for Claude Code, in
+`.agents/agents/` for agy. Each holds the role's full prompt for the task,
+[your customizations](#customizing-prompts) included, and the model from
+`roles.builder` or `roles.explorer`. It's what `mh role <role>` prints, without the
+worktrees, which can change during a session; the coordinator's brief names the
+one to use. In Claude Code, the builder can't start subagents, and the explorer
+also has no file-editing tools. Both keep your MCP servers and skills.
+
+mh writes the definitions if they're missing or out of date: at each launch, and
+when the coordinator runs `mh role coordinator`, as `/mh:new-task` does. Your
+changes to them are overwritten; other files in `.claude/` and `.agents/` are left
+alone, apart from those that mh generates itself, such as the
+[gate rules](#gate-rules). Claude Code doesn't notice a changed definition during a session. If
+`/mh:new-task` changes one, for example after you upgraded mh or edited the config,
+the coordinator asks you to run `/reload-plugins`.
+
+#### Gate rules
+
+The prompts tell the agents to ask you before they land or delete anything. mh also
+has the harness ask, so that these commands bring up a permission prompt, whether
+the coordinator or a subagent runs them:
+
+- `mh task land`, `mh task archive`, `mh task delete` and `mh cleanup delete`;
+- `git push` and `git -C <dir> push`, unless one of the task's repos has `pr`
+  delivery, where every follow-up push would ask.
+
+**They prompt in auto mode as well.** So a landing asks you twice: in the
+conversation, where you can still change the commit message, and then in a prompt
+with the exact `mh task land` command.
+
+**In Claude Code,** these are permission rules in `<task>/.claude/settings.json`. A
+[headless](#headless-harnesses) Claude Code reviewer can't ask, so there these
+commands are refused. The file also lets these read-only commands run without a
+prompt, once you've trusted the folder: `mh role`, `mh task status`,
+`mh task preview`, `mh task diff` and `mh task transcript`.
+
+**In agy,** which reads no permission rules from the task folder, it's one of mh's
+[hooks](#hooks) in `<task>/.agents/hooks.json`, which only tasks with an agy
+coordinator have. The hook sees each shell command before it runs, and has agy ask
+you if the command is one of these. The prompt gives mh's reason. An agy reviewer in
+a task with a Claude Code coordinator has no gate rules. **Answer a subagent's
+prompt within 60 seconds:** after that it times out, and the command fails. If mh
+can't load its config, the hook doesn't ask about `git push`, only about the `mh`
+commands.
+
+**The rules aren't a security boundary.** They catch the command an agent normally
+writes, and compare its text. They don't catch:
+
+- a command inside `bash -c`, a script or a git alias, or in agy behind another
+  program, such as `env git push`;
+- options in other places, such as `mh --set … task land` or
+  `git --no-pager push`;
+- `mh` or `git` run by its path;
+- other ways to do the same thing, such as deleting a branch with `git branch -D`.
+
+They can also ask about something harmless, such as `mh task land --help`, or in
+Claude Code `git -C myapp stash push`.
+
+**Your own rules for a Claude Code task** belong in
+`<task>/.claude/settings.local.json`, which mh never touches. mh keeps `settings.json` up to date at the same times as the
+subagent definitions, so after `mh task add-repo` the rules for `git push` can be out
+of date until the next launch or `/mh:new-task`. It only overwrites a `settings.json`
+that is still as mh last wrote it. If you changed the file, or it was yours to begin
+with, mh leaves it alone and warns each time that its rules may be missing or out of
+date. To get mh's version back, delete the file. If you want none of its rules, keep
+a `settings.json` of your own.
+
 ### Hooks
 
 In Claude Code, the plugin's hooks run `mh` when a session or a turn starts or
 ends, at permission prompts, and after tool calls. In agy, those in the task's
-`.agents/hooks.json` run it when a conversation starts, before each model call,
-and when a turn ends. In a task's folder, they:
+`.agents/hooks.json` run it when a conversation starts, before each model call and
+each shell command, and when a turn ends. In a task's folder, they:
 
 - record each session in `.mh/sessions/`: its process, its transcript, and
   whether it's working, idle or waiting for permission. For a permission prompt,
@@ -764,11 +842,16 @@ and when a turn ends. In a task's folder, they:
   the coordinator, surface the unified diff as added context (capped at 150
   lines with a pointer to `mh task diff`), log `docs.edited`, and snapshot those
   edits. Mid-turn background-task notifications and messages from agents are
-  skipped so the coordinator's own in-progress edits aren't treated as user edits.
+  skipped so the coordinator's own in-progress edits aren't treated as user edits;
+- in agy only, have it ask you before a command that the [gate rules](#gate-rules)
+  cover. For any other command, mh's answer holds no decision.
 
-They never approve or deny anything, permission prompts included, and write only
-to the task's `.mh/`. They do nothing outside active tasks made with `mh task
-new`, or in the reviews that `mh agent run` starts.
+None of them answers a permission prompt, or tells the harness to allow or deny a
+command. They write only to the task's `.mh/`, and do nothing outside active tasks
+made with `mh task new`. In the reviews that `mh agent run` starts, they do nothing
+either, with one exception: in a task with an agy coordinator, the gate rules' hook
+also answers in an agy review. Whether agy then holds the command back is untested,
+since reviews run it with `--dangerously-skip-permissions`.
 
 **agy reports less than Claude Code,** so for its sessions:
 
@@ -1030,7 +1113,8 @@ launch_args = []                     # extra agy arguments
 Builders and explorers run as subagents of the coordinator's harness, so that
 harness decides which models they can use. With `claude-code` they must be
 Claude models: `opus`, `sonnet`, `haiku`, `fable`, or an ID like
-`claude-<family>-…`, which is reduced to its family. With `agy` they must be
+`claude-<family>-…`. The [definitions](#subagent-definitions) use the ID as
+written, and the coordinator's prompt its family. With `agy` they must be
 `inherit`, `flash_lite`, `flash` or `pro`, or empty, which means the same as
 `inherit`: the coordinator's model. agy can't start a subagent whose definition
 names any other model, so mh refuses those.
@@ -1116,11 +1200,12 @@ mh task new fix-login --repos myapp --profile agy --from ABC-12
   trust the folder, even if you already trust one above it. The coordinator
   starts once you say yes, and agy then keeps the folder in its list of trusted
   workspaces.
-- **Generated files.** Each launch checks four files in the task folder, and
-  writes them if they're missing or out of date: `.agents/agents/mh-builder.md`,
-  `.agents/agents/mh-explorer.md`, `.agents/skills/mh-new-task/SKILL.md` and
-  `.agents/hooks.json`, which has mh's [hooks](#hooks). Your changes to them are
-  overwritten; other files in `.agents/` are left alone.
+- **Generated files.** mh keeps four files in the task folder up to date: the two
+  [subagent definitions](#subagent-definitions), `.agents/agents/mh-builder.md` and
+  `.agents/agents/mh-explorer.md`, plus `.agents/skills/mh-new-task/SKILL.md` and
+  `.agents/hooks.json`, which has mh's [hooks](#hooks), the one for the
+  [gate rules](#gate-rules) included. Your changes to them are overwritten; other
+  files in `.agents/` are left alone.
 - **After `/clear`,** run `/mh-new-task` to load the coordinator's prompt again.
   `/compact` keeps only a summary of it, so mh tells the coordinator to load it
   at your next prompt.
@@ -1149,9 +1234,10 @@ the coordinator to run `mh` and git outside the sandbox. The command ran only
 without it, after agy asked for permission. That was one harmless command, not
 `mh` or git. Plan and accept-edits modes are untried.
 
-**What they don't do:**
+**What the settings don't do:**
 
-- **They block nothing.** Any other command, such as a review with `--set`, a
+- **They block nothing.** mh's [gate rules](#gate-rules) have agy ask you before a
+  landing, a deletion or a push. Any other command, such as a review with `--set`, a
   redirect or a second command added, goes to agy's safety review, and that may
   approve it without asking you. It did approve harmless uses of `--set`. One
   that replaces the reviewer's command hasn't been tried.
@@ -1228,7 +1314,9 @@ built-in agy argv won't reach it.
 |---|---|
 | Config | `~/.config/mh/` (`config.toml`, `config.d/`, `hooks/`, `roles/`), or next to `$MH_CONFIG` |
 | Generated Claude Code plugin | `~/.local/share/mh/claude-code/plugin/` |
-| Generated agy files | `<task>/.agents/`, for tasks with an agy coordinator |
+| Generated subagent definitions for Claude Code | `<task>/.claude/agents/`, for tasks with a Claude Code coordinator |
+| Generated [gate rules](#gate-rules) for Claude Code | `<task>/.claude/settings.json`, for tasks with a Claude Code coordinator |
+| Generated agy files, subagent definitions and gate rules included | `<task>/.agents/`, for tasks with an agy coordinator |
 | Tasks | `{tasks_dir}/<name>/`, archived under `{tasks_dir}/.archived-tasks/` |
 | mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `history/`, `hooks.log`, init logs, `landings.toml`, `archive.toml` |
 

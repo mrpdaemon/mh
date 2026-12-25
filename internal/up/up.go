@@ -209,7 +209,14 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 	if w.Reason == readyToArchive {
 		spec, err = launch.Idle(ctx, u.l, in)
 	} else {
-		spec, err = launch.Coordinator(ctx, u.l, in, u.o.Resume)
+		var warnings []string
+		spec, warnings, err = launch.Coordinator(ctx, u.l, in, u.o.Resume)
+		for _, w := range warnings {
+			// The same customizations apply to every task.
+			if !slices.Contains(u.warnings, w) {
+				u.warnings = append(u.warnings, w)
+			}
+		}
 	}
 	if err != nil {
 		return w.with(Failed, err.Error()), nil

@@ -39,6 +39,24 @@ func TestTaskNewLaunch(t *testing.T) {
 
 	checkShellPane(t, e, sock, dir)
 
+	b, err := os.ReadFile(filepath.Join(dir, ".claude", "agents", "mh-builder.md"))
+	if err != nil || !strings.HasPrefix(string(b), "---\nname: mh-builder\n") || !strings.Contains(string(b), "\nmodel: \"opus\"\n") ||
+		!strings.Contains(string(b), "<!-- mh role builder, mh ") || strings.Contains(string(b), "`app/`") {
+		t.Errorf("mh-builder = %q, %v", b, err)
+	}
+	settings, err := os.ReadFile(filepath.Join(dir, ".claude", "settings.json"))
+	if err != nil || !strings.Contains(string(settings), `"Bash(mh task land *)"`) || !strings.Contains(string(settings), `"Bash(git push *)"`) {
+		t.Errorf("settings.json = %q, %v", settings, err)
+	}
+	// The launch adds only the definitions, the gate rules and the runner's record of the window.
+	mustMH(t, e.Root, "task", "new", "t2", "--repos", "app", "--no-run")
+	wantFiles := append(taskFiles(t, filepath.Join(codeDir, "tasks", "t2")),
+		".mh/runner.toml", ".mh/cache/generated.toml", ".claude/agents/mh-builder.md", ".claude/agents/mh-explorer.md", ".claude/settings.json")
+	slices.Sort(wantFiles)
+	if got := taskFiles(t, dir); !slices.Equal(got, wantFiles) {
+		t.Errorf("task folder has %q\nwant %q", got, wantFiles)
+	}
+
 	// Archiving closes the recorded window, and only that one.
 	if err := exec.Command("tmux", "-L", sock, "new-window", "-d", "-t", "=home:", "-n", "other").Run(); err != nil {
 		t.Fatal(err)
@@ -139,7 +157,7 @@ func TestTaskNewLaunchAgy(t *testing.T) {
 	for name, model := range map[string]string{"mh-builder": "flash", "mh-explorer": "inherit"} {
 		b, err := os.ReadFile(filepath.Join(dir, ".agents", "agents", name+".md"))
 		if err != nil || !strings.HasPrefix(string(b), "---\nname: \""+name+"\"\n") ||
-			!strings.Contains(string(b), "\nmodel: \""+model+"\"\n") {
+			!strings.Contains(string(b), "\nmodel: \""+model+"\"\n") || !strings.Contains(string(b), "<!-- mh role "+strings.TrimPrefix(name, "mh-")+", mh ") {
 			t.Errorf("%s = %q, %v", name, b, err)
 		}
 	}
@@ -166,7 +184,12 @@ func runAgyHooks(t *testing.T, e *testutil.Environment, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var hooks map[string]map[string][]struct{ Type, Command string }
+	type handler struct{ Type, Command string }
+	var hooks map[string]map[string][]struct {
+		handler
+		Matcher string
+		Hooks   []handler
+	}
 	if err := json.Unmarshal(b, &hooks); err != nil {
 		t.Fatal(err)
 	}
@@ -178,21 +201,32 @@ func runAgyHooks(t *testing.T, e *testutil.Environment, dir string) {
 		}
 		writeFile(t, filepath.Join(copied, name), string(b))
 	}
-	for _, name := range []string{"SessionStart-new", "PreInvocation-turn-start", "Stop-idle"} {
+	for _, name := range []string{"SessionStart-new", "PreInvocation-turn-start", "PreToolUse", "Stop-idle"} {
 		payload, err := os.ReadFile(filepath.Join("..", "internal", "hook", "testdata", "agy", name+".json"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		event, _, _ := strings.Cut(name, "-")
-		if len(hooks["mh"][event]) != 1 || hooks["mh"][event][0].Type != "command" {
+		if len(hooks["mh"][event]) != 1 {
 			t.Fatalf("hooks for %s: %+v", event, hooks["mh"][event])
 		}
-		cmd := exec.Command("sh", "-c", hooks["mh"][event][0].Command)
+		h, want := hooks["mh"][event][0].handler, ""
+		if group := hooks["mh"][event][0]; event == "PreToolUse" {
+			if group.Matcher != "run_command" || len(group.Hooks) != 1 {
+				t.Fatalf("hooks for %s: %+v", event, group)
+			}
+			h, want = group.Hooks[0], `{"decision":"force_ask","reason":"mh asks the user before every `+"`git push`"+`."}`+"\n"
+			payload = []byte(strings.ReplaceAll(string(payload), "make test", "cd app && git push"))
+		}
+		if h.Type != "command" {
+			t.Fatalf("hook for %s: %+v", event, h)
+		}
+		cmd := exec.Command("sh", "-c", h.Command)
 		cmd.Dir = filepath.Join(copied, ".agents")
 		cmd.Env = append(os.Environ(), "MH_ROLE=coordinator", "MH_TASK_DIR="+copied)
 		cmd.Stdin = strings.NewReader(strings.ReplaceAll(string(payload), "/home/user/tasks/demo", copied))
-		if out, err := cmd.CombinedOutput(); err != nil || len(out) > 0 {
-			t.Errorf("%s: %v, printed %s", event, err, out)
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+			t.Errorf("%s: %v, printed %s, want %s", event, err, out, want)
 		}
 	}
 	if got, want := eventTypes(readEvents(t, copied)), []string{"session.started", "session.claimed", "turn.ended"}; !slices.Equal(got, want) {

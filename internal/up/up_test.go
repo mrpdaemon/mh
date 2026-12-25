@@ -281,6 +281,25 @@ func TestRunResume(t *testing.T) {
 	f.wait("claude", func() bool { return strings.HasSuffix(f.read(f.log), "ENV coordinator t1\n") })
 }
 
+func TestRunWarnsOnce(t *testing.T) {
+	f := newFixture(t)
+	f.managed("t1", "01", config.HarnessClaudeCode)
+	f.managed("t2", "02", config.HarnessClaudeCode)
+	l := f.load("")
+	ignored := filepath.Join(filepath.Dir(f.e.ConfigFile), "roles", "reviwer.md")
+	if err := os.MkdirAll(filepath.Dir(ignored), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ignored, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, got := f.up(l, Options{})
+	f.equal("windows", got, []string{"t1 home created", "t2 home created"})
+	if len(res.Warnings) != 1 || !strings.HasPrefix(res.Warnings[0], ignored+" is ignored") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+}
+
 const doneFrontMatter = "---\nphase: done\napproved: 2026-01-01\n---\n"
 
 func TestRunDone(t *testing.T) {

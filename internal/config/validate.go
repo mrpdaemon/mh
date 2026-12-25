@@ -281,6 +281,10 @@ func (v *validator) roles() {
 		Builder:  subagentModel("builder", c.Roles.Builder.Model),
 		Explorer: subagentModel("explorer", c.Roles.Explorer.Model),
 	}
+	v.l.DefinitionModels = SubagentModels{
+		Builder:  c.ResolveModel(c.Roles.Builder.Model),
+		Explorer: c.ResolveModel(c.Roles.Explorer.Model),
+	}
 }
 
 func (v *validator) repos(ctx context.Context) {

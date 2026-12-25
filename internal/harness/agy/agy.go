@@ -4,14 +4,11 @@
 package agy
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/mrpdaemon/mh/internal/config"
-	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/harness"
 )
 
@@ -30,25 +27,28 @@ func (Harness) Name() string { return config.HarnessAgy }
 
 func (Harness) NewTaskCommand() string { return NewTaskCommand }
 
-// Prepare writes the generated files that are missing or out of date. Other
-// files in .agents are the user's.
-func (Harness) Prepare(_ context.Context, l *config.Loaded, in harness.Launch) error {
-	for rel, want := range Files(l.Models) {
-		if err := ensureFile(filepath.Join(in.TaskDir, rel), want); err != nil {
-			return fmt.Errorf("generating agy's task files: %w", err)
-		}
-	}
-	return nil
-}
+// Prepare does nothing: all of agy's files are in the task folder.
+func (Harness) Prepare(context.Context, *config.Loaded, harness.Launch) error { return nil }
 
-func ensureFile(path string, want []byte) error {
-	if have, err := os.ReadFile(path); err == nil && bytes.Equal(have, want) {
-		return nil
+// WriteTaskFiles writes agy's customizations, which it reads from the task
+// folder. Other files in .agents are the user's.
+func (Harness) WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (harness.TaskFiles, error) {
+	agents, warnings, err := harness.SubagentPrompts(ctx, l, in)
+	res := harness.TaskFiles{Warnings: warnings}
+	if err == nil {
+		var replaced []string
+		replaced, err = harness.WriteFiles(in.TaskDir, Definitions(l.DefinitionModels, agents))
+		res.DefinitionsChanged = len(replaced) > 0
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
+	if err != nil {
+		err = fmt.Errorf("generating agy's subagent definitions: %w", err)
 	}
-	return fsx.WriteFileAtomic(path, want, 0o644)
+	// Even if the definitions failed, since a running session goes on without them.
+	_, fixedErr := harness.WriteFiles(in.TaskDir, fixedFiles())
+	if fixedErr != nil {
+		fixedErr = fmt.Errorf("generating agy's hooks and skill: %w", fixedErr)
+	}
+	return res, errors.Join(err, fixedErr)
 }
 
 // Command returns the coordinator's argv. -i takes the prompt as its value.

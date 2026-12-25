@@ -75,6 +75,12 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 	return d
 }
 
+// definitionData turns d into the data for a generated subagent definition.
+func definitionData(d *Data) *Data {
+	d.Definition, d.Step = true, 0
+	return d
+}
+
 func phaseData(phase string, only bool) *Data {
 	d := sampleData(RoleCoordinator, true, "none")
 	d.Phase, d.PhaseOnly = phase, only
@@ -145,6 +151,10 @@ func TestGolden(t *testing.T) {
 	}
 	for _, role := range []string{RoleCoordinator, RoleBuilder, RoleExplorer} {
 		golden[role+"-task-none-agy"] = agySampleData(role)
+	}
+	for _, role := range []string{RoleBuilder, RoleExplorer} {
+		golden[role+"-definition"] = definitionData(sampleData(role, true, "none"))
+		golden[role+"-definition-agy"] = definitionData(agySampleData(role))
 	}
 	for _, phase := range Phases() {
 		golden["coordinator-phase-"+phase] = phaseData(phase, false)

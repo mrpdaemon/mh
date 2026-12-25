@@ -57,7 +57,11 @@ func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch) e
 		return fmt.Errorf("%s runner: %w", r.Name(), err)
 	}
 	build := func() (runner.SessionSpec, error) {
-		return launch.Coordinator(cmd.Context(), l, in, true)
+		spec, warnings, err := launch.Coordinator(cmd.Context(), l, in, true)
+		for _, w := range warnings {
+			fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
+		}
+		return spec, err
 	}
 	if open {
 		return relaunchCoordinator(cmd, r, h, in.Task, in.TaskDir, build)
