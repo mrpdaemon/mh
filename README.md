@@ -6,13 +6,14 @@ repo it touches, and plain files (`task.md`, `design.md`, `progress.md`,
 design, gets your approval, then drives builder subagents and an independent
 reviewer until the work is delivered.
 
-**Status:** milestone M1, in which `mh` tracks where every task stands and
-resumes your tasks after a reboot. Its exit check, a real reboot in the middle
-of a task, has passed, but the milestone still has open work. Expect rough edges
-and breaking changes. The design is in
+**Status:** milestone M1 is done: `mh` tracks where every task stands and
+resumes your tasks after a reboot. Milestone M2 is next, in which `mh` lands
+work itself and gets easier to set up and customize. Expect rough edges and
+breaking changes. The design is in
 [`docs/design/m0.md`](docs/design/m0.md),
-[`docs/design/m1.md`](docs/design/m1.md) and
-[`docs/design/harnesses.md`](docs/design/harnesses.md).
+[`docs/design/m1.md`](docs/design/m1.md),
+[`docs/design/harnesses.md`](docs/design/harnesses.md) and
+[`docs/design/m2.md`](docs/design/m2.md).
 
 ## Requirements
 
