@@ -32,8 +32,13 @@ func newRoleCmd(version string) *cobra.Command {
 				return Usagef("unknown role %q; use one of %s", role, strings.Join(prompt.Roles, ", "))
 			}
 			explicit := cmd.Flags().Changed("task")
-			if explicit && taskHint == "" {
-				return Usagef("--task needs a task name or issue ID")
+			if explicit {
+				if role == prompt.RoleFindTaskRepos {
+					return Usagef("--task does not apply to the %s role", prompt.RoleFindTaskRepos)
+				}
+				if taskHint == "" {
+					return Usagef("--task needs a task name or issue ID")
+				}
 			}
 			if cmd.Flags().Changed("step") {
 				if role != prompt.RoleBuilder && role != prompt.RoleExplorer {

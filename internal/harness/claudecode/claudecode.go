@@ -1,6 +1,7 @@
 // Package claudecode is the built-in Claude Code harness (design §12): the
 // coordinator's launch command, the generated plugin that provides
-// /mh:new-task, /mh:task-summary and mh's hooks, and the transcript reader.
+// /mh:new-task, /mh:task-summary, /mh:find-task-repos and mh's hooks, and the
+// transcript reader.
 package claudecode
 
 import (
@@ -57,6 +58,18 @@ disable-model-invocation: true
 $ARGUMENTS
 `
 
+const findTaskReposMD = `---
+description: Find which repos an issue touches before creating an mh task
+argument-hint: "[issue]"
+allowed-tools: Bash(mh role:*)
+disable-model-invocation: true
+---
+!` + "`mh role find-task-repos`" + `
+
+## Arguments
+$ARGUMENTS
+`
+
 // hooksJSON runs mh without a shell. Claude Code cancels SessionEnd hooks after
 // 1.5 s, whatever their timeout says.
 const hooksJSON = `{
@@ -75,7 +88,7 @@ const hooksJSON = `{
 }
 `
 
-const description = "Start or resume the mh coordinator with /mh:new-task, and summarize a task with /mh:task-summary"
+const description = "Start or resume the mh coordinator with /mh:new-task, summarize a task with /mh:task-summary, and scope repos with /mh:find-task-repos"
 
 // Dir is the generated plugin's parent folder, which doubles as the local
 // marketplace for --global installs.
@@ -105,10 +118,11 @@ func Files(version string) (map[string][]byte, error) {
 		return nil, err
 	}
 	return map[string][]byte{
-		filepath.Join(".claude-plugin", "plugin.json"): append(manifest, '\n'),
-		filepath.Join("commands", "new-task.md"):       []byte(newTaskMD),
-		filepath.Join("commands", "task-summary.md"):   []byte(taskSummaryMD),
-		filepath.Join("hooks", "hooks.json"):           []byte(hooksJSON),
+		filepath.Join(".claude-plugin", "plugin.json"):  append(manifest, '\n'),
+		filepath.Join("commands", "new-task.md"):        []byte(newTaskMD),
+		filepath.Join("commands", "task-summary.md"):    []byte(taskSummaryMD),
+		filepath.Join("commands", "find-task-repos.md"): []byte(findTaskReposMD),
+		filepath.Join("hooks", "hooks.json"):            []byte(hooksJSON),
 	}, nil
 }
 

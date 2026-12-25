@@ -49,6 +49,9 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 	if role == RoleCoordinator {
 		d.Phase = PhaseAll
 	}
+	if role == RoleFindTaskRepos {
+		d.Repos = append(d.Repos, Repo{Name: "infra", Label: "Infra", Path: "/code/infra", Kind: "github", DefaultBranch: "main", Delivery: "pr", Scoping: false})
+	}
 	if trackerKind == "linear" {
 		d.Tracker.DefaultTeam = "ABC"
 		d.Tracker.URLTemplate = "https://linear.app/ws/issue/{id}"
@@ -119,10 +122,14 @@ func variants() []variant {
 	var out []variant
 	for _, role := range Roles {
 		trackers := []string{"none"}
-		if role == RoleCoordinator || role == RoleTaskSummary {
+		if role == RoleCoordinator || role == RoleTaskSummary || role == RoleFindTaskRepos {
 			trackers = []string{"none", "linear"}
 		}
-		for _, withTask := range []bool{false, true} {
+		tasks := []bool{false, true}
+		if role == RoleFindTaskRepos {
+			tasks = []bool{false}
+		}
+		for _, withTask := range tasks {
 			for _, tk := range trackers {
 				out = append(out, variant{role, withTask, tk})
 			}
@@ -256,6 +263,45 @@ func TestVariants(t *testing.T) {
 	if strings.Contains(out, "**User:**") || strings.Contains(out, "with model") || !strings.Contains(out, "none registered") {
 		t.Errorf("empty identity, reviewer model or repos rendered oddly:\n%s", out[strings.Index(out, "## Facts"):])
 	}
+
+	// find-task-repos: all repos scoping=true omits Skipped repos.
+	d = sampleData(RoleFindTaskRepos, false, "none")
+	d.Repos = d.Repos[:2]
+	out = render(t, d)
+	facts := out[strings.Index(out, "## Facts"):]
+	if !strings.Contains(facts, "`api` (API):") || !strings.Contains(facts, "`lib`:") ||
+		strings.Contains(facts, "Skipped repos") || strings.Contains(facts, "none configured for scoping.") {
+		t.Errorf("find-task-repos all scoping:\n%s", facts)
+	}
+	if strings.Contains(out, "Linear") || !strings.Contains(out, "No issue tracker is configured.") {
+		t.Errorf("find-task-repos tracker none:\n%s", out)
+	}
+
+	// find-task-repos: all repos scoping=false shows none configured and lists Skipped repos.
+	d = sampleData(RoleFindTaskRepos, false, "linear")
+	d.Repos = []Repo{
+		{Name: "infra", Label: "Infra", Path: "/code/infra", Kind: "github", DefaultBranch: "main", Delivery: "pr", Scoping: false},
+		{Name: "ops", Label: "ops", Path: "/code/ops", Kind: "git", DefaultBranch: "main", Delivery: "merge", Scoping: false},
+	}
+	out = render(t, d)
+	facts = out[strings.Index(out, "## Facts"):]
+	if !strings.Contains(facts, "- **Repos to inspect** (main checkouts, read-only): none configured for scoping.") ||
+		!strings.Contains(facts, "- **Skipped repos** (`scoping = false`): `infra` (Infra), `ops`.") {
+		t.Errorf("find-task-repos all skipped:\n%s", facts)
+	}
+	if !strings.Contains(out, "Issues live in Linear, default team `ABC`.") || !strings.Contains(facts, "**Tracker:** `linear`, default team `ABC`") {
+		t.Errorf("find-task-repos tracker linear:\n%s", out)
+	}
+
+	// find-task-repos: zero repos shows none configured and omits Skipped repos.
+	d = sampleData(RoleFindTaskRepos, false, "none")
+	d.Repos = nil
+	out = render(t, d)
+	facts = out[strings.Index(out, "## Facts"):]
+	if !strings.Contains(facts, "- **Repos to inspect** (main checkouts, read-only): none configured for scoping.") ||
+		strings.Contains(facts, "Skipped repos") {
+		t.Errorf("find-task-repos zero repos:\n%s", facts)
+	}
 }
 
 func TestSubagentModelsFact(t *testing.T) {
@@ -303,8 +349,8 @@ func TestTrackerTextDependsOnKind(t *testing.T) {
 // Design §11.1.
 func TestFileSet(t *testing.T) {
 	want := []string{
-		"facts/builder.md.tmpl", "facts/coordinator.md.tmpl", "facts/explorer.md.tmpl", "facts/reviewer.md.tmpl",
-		"facts/task-summary.md.tmpl",
+		"facts/builder.md.tmpl", "facts/coordinator.md.tmpl", "facts/explorer.md.tmpl", "facts/find-task-repos.md.tmpl",
+		"facts/reviewer.md.tmpl", "facts/task-summary.md.tmpl",
 		"harness/agy/builder.md", "harness/agy/coordinator.md", "harness/agy/explorer.md",
 		"harness/claude-code/builder.md", "harness/claude-code/coordinator.md", "harness/claude-code/explorer.md",
 		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-steps.md",
@@ -315,6 +361,7 @@ func TestFileSet(t *testing.T) {
 		"roles/coordinator/25-gates.md", "roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md",
 		"roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
 		"roles/explorer/10-role.md", "roles/explorer/20-report.md",
+		"roles/find-task-repos/10-role.md",
 		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
 		"roles/task-summary/10-role.md",
 		"shared/file-protocol.md", "shared/gates.md", "shared/phase.md", "shared/principles.md",
@@ -331,11 +378,13 @@ func TestFileSet(t *testing.T) {
 // Design §11.4: only harness sections may name harness tools.
 var toolNames = regexp.MustCompile(`\b(Agent tool|SendMessage|Bash|AskUserQuestion|TodoWrite|WebFetch|Grep|Glob|Claude Code|run_in_background|` +
 	`agy|BypassSandbox|invoke_subagent|send_message|run_command|read_file|write_file|edit_file|manage_task|` +
-	`WaitMsBeforeAsync|NotificationTimeoutSeconds|mh-(builder|explorer))\b|(^|[^\w/])/(clear|compact|(mh[:-])?(new-task|task-summary))\b`)
+	`WaitMsBeforeAsync|NotificationTimeoutSeconds|mh-(builder|explorer))\b|(^|[^\w/])/(clear|compact|(mh[:-])?(new-task|task-summary|find-task-repos))\b`)
 
 func TestNoToolNamesOutsideHarness(t *testing.T) {
 	for _, bad := range []string{"use the Agent tool", "suggest `/clear`", "run /new-task", "call SendMessage.",
-		"run `/mh-new-task`", "run `/mh:new-task`", "run `/mh:task-summary`", "set `BypassSandbox: true`", "with `invoke_subagent`"} {
+		"run `/mh-new-task`", "run `/mh:new-task`", "run `/mh:task-summary`",
+		"run /find-task-repos", "run `/mh:find-task-repos`", "run `/mh-find-task-repos`",
+		"set `BypassSandbox: true`", "with `invoke_subagent`"} {
 		if !toolNames.MatchString(bad) {
 			t.Fatalf("toolNames misses %q", bad)
 		}

@@ -99,3 +99,22 @@ base = "origin/main"
 		t.Errorf("reviewer without a lookup: %+v", d)
 	}
 }
+
+func TestScopingAndSkippedRepos(t *testing.T) {
+	d := Data{
+		Repos: []Repo{
+			{Name: "a", Scoping: true},
+			{Name: "b", Scoping: false},
+			{Name: "c", Scoping: true},
+			{Name: "d", Scoping: false},
+		},
+	}
+	scoping := d.ScopingRepos()
+	if len(scoping) != 2 || scoping[0].Name != "a" || scoping[1].Name != "c" {
+		t.Errorf("ScopingRepos = %+v", scoping)
+	}
+	skipped := d.SkippedRepos()
+	if len(skipped) != 2 || skipped[0].Name != "b" || skipped[1].Name != "d" {
+		t.Errorf("SkippedRepos = %+v", skipped)
+	}
+}

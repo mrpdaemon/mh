@@ -54,9 +54,15 @@ func TestEnsurePlugin(t *testing.T) {
 		t.Fatalf("first EnsurePlugin = %v, %v", changed, err)
 	}
 	// The arguments must stay out of the shell command.
-	for name, role := range map[string]string{"new-task.md": "coordinator", "task-summary.md": "task-summary"} {
+	for name, role := range map[string]string{
+		"new-task.md":        "coordinator",
+		"task-summary.md":    "task-summary",
+		"find-task-repos.md": "find-task-repos",
+	} {
 		cmd, err := os.ReadFile(filepath.Join(dir, "commands", name))
-		if err != nil || !strings.Contains(string(cmd), "allowed-tools: Bash(mh role:*)\ndisable-model-invocation: true\n---\n") ||
+		if err != nil || !strings.Contains(string(cmd), "description: ") ||
+			!strings.Contains(string(cmd), "argument-hint: ") ||
+			!strings.Contains(string(cmd), "allowed-tools: Bash(mh role:*)\ndisable-model-invocation: true\n---\n") ||
 			!strings.HasSuffix(string(cmd), "\n---\n!`mh role "+role+"`\n\n## Arguments\n$ARGUMENTS\n") {
 			t.Errorf("%s = %q, %v", name, cmd, err)
 		}

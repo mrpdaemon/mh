@@ -13,15 +13,16 @@ import (
 
 // Roles mh prints prompts for.
 const (
-	RoleCoordinator = "coordinator"
-	RoleReviewer    = "reviewer"
-	RoleBuilder     = "builder"
-	RoleExplorer    = "explorer"
-	RoleTaskSummary = "task-summary" // runs in whichever session asks for it
+	RoleCoordinator   = "coordinator"
+	RoleReviewer      = "reviewer"
+	RoleBuilder       = "builder"
+	RoleExplorer      = "explorer"
+	RoleTaskSummary   = "task-summary"    // runs in whichever session asks for it
+	RoleFindTaskRepos = "find-task-repos" // runs in whichever session asks for it
 )
 
 // Roles lists every role, in display order.
-var Roles = []string{RoleCoordinator, RoleReviewer, RoleBuilder, RoleExplorer, RoleTaskSummary}
+var Roles = []string{RoleCoordinator, RoleReviewer, RoleBuilder, RoleExplorer, RoleTaskSummary, RoleFindTaskRepos}
 
 // DefaultPlaybook is used when a task doesn't name one.
 const DefaultPlaybook = "coordinated"
@@ -161,6 +162,28 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 	}
 	d.Task = t
 	return d
+}
+
+// ScopingRepos returns registered repos included in scoping, preserving order.
+func (d Data) ScopingRepos() []Repo {
+	var out []Repo
+	for _, r := range d.Repos {
+		if r.Scoping {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// SkippedRepos returns registered repos excluded from scoping, preserving order.
+func (d Data) SkippedRepos() []Repo {
+	var out []Repo
+	for _, r := range d.Repos {
+		if !r.Scoping {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // harnessFor returns the harness a role runs in. Builders and explorers are

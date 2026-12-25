@@ -39,10 +39,18 @@ func TestRole(t *testing.T) {
 		{"role", "task-summary", "--phase", "design"},
 		{"role", "coordinator", "--sections", "--phase", "all"},
 		{"role", "builder", "--sections", "--step", "1"},
+		{"role", "find-task-repos", "--step", "1"},
+		{"role", "find-task-repos", "--phase", "design"},
+		{"role", "find-task-repos", "--task", "one"},
+		{"role", "find-task-repos", "--task", ""},
+		{"role", "find-task-repos", "--sections", "--task", "one"},
 	} {
 		if code, _, errOut := run(t, args...); code != ExitUsage {
 			t.Errorf("%v: exit %d, stderr %q", args, code, errOut)
 		}
+	}
+	if code, _, errOut := run(t, "role", "find-task-repos", "--task", "one"); code != ExitUsage || !strings.Contains(errOut, "--task does not apply to the find-task-repos role") {
+		t.Errorf("find-task-repos --task: exit %d, stderr %q", code, errOut)
 	}
 
 	t.Chdir(e.Root)
@@ -208,6 +216,68 @@ house.md     added from ~/.config/mh/roles/_all.d/house.md
 	}
 }
 
+func TestRoleFindTaskRepos(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	appDir := testutil.Clone(t, testutil.Origin(t))
+	infraDir := testutil.Clone(t, testutil.Origin(t))
+	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n"+
+		"[repos.app]\npath = \""+appDir+"\"\n"+
+		"[repos.infra]\npath = \""+infraDir+"\"\nscoping = false\n")
+
+	t.Chdir(e.Root)
+	t.Setenv("MH_TASK", "nope")
+	code, out, errOut := run(t, "role", "find-task-repos")
+	if code != ExitOK || errOut != "" || !strings.HasPrefix(out, "<!-- mh role find-task-repos, mh 1.2.3-test -->") {
+		t.Fatalf("find-task-repos: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	_, facts, ok := strings.Cut(out, "## Facts")
+	if !ok {
+		t.Fatalf("missing Facts section:\n%s", out)
+	}
+	for _, want := range []string{"`app`: `" + appDir + "`", "**Skipped repos** (`scoping = false`): `infra`."} {
+		if !strings.Contains(facts, want) {
+			t.Errorf("facts lack %q:\n%s", want, facts)
+		}
+	}
+
+	// Customizations and --sections work for find-task-repos while still skipping task resolution.
+	roles := filepath.Join(filepath.Dir(e.ConfigFile), "roles")
+	writeTestFile(t, filepath.Join(roles, "_all.d", "house.md"), "House rules.\n")
+	writeTestFile(t, filepath.Join(roles, "find-task-repos.d", "extra.md"), "Extra scoping rule.\n")
+	writeTestFile(t, filepath.Join(roles, "find-task-repos", "sections", "role.md"), "Scope my way.\n")
+	writeTestFile(t, filepath.Join(roles, "find-task-repos", "sections", "nope.md"), "x\n")
+
+	code, out, errOut = run(t, "role", "find-task-repos")
+	wantWarn := "mh: warning: " + filepath.Join(roles, "find-task-repos", "sections", "nope.md") + " is ignored: "
+	if code != ExitOK || !strings.HasPrefix(errOut, wantWarn) || strings.Count(errOut, "\n") != 1 {
+		t.Fatalf("customized find-task-repos: exit %d, stderr %q", code, errOut)
+	}
+	for _, want := range []string{
+		"<!-- from roles/find-task-repos/sections/role.md -->\nScope my way.",
+		"<!-- from roles/_all.d/house.md -->\nHouse rules.",
+		"<!-- from roles/find-task-repos.d/extra.md -->\nExtra scoping rule.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("customized output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "# mh find task repos") {
+		t.Errorf("built-in role section was not replaced:\n%s", out)
+	}
+
+	code, out, errOut = run(t, "role", "find-task-repos", "--sections")
+	wantSections := `SECTION   SOURCE
+role      replaced by ~/.config/mh/roles/find-task-repos/sections/role.md
+facts     built in
+house.md  added from ~/.config/mh/roles/_all.d/house.md
+extra.md  added from ~/.config/mh/roles/find-task-repos.d/extra.md
+`
+	if code != ExitOK || out != wantSections || !strings.HasPrefix(errOut, wantWarn) {
+		t.Errorf("find-task-repos --sections: exit %d, stderr %q\n%s\nwant\n%s", code, errOut, out, wantSections)
+	}
+}
+
 func TestRoleClaims(t *testing.T) {
 	e := testutil.Env(t)
 	tasks := filepath.Join(e.Root, "tasks")
@@ -254,6 +324,7 @@ func TestRoleClaims(t *testing.T) {
 	role("SECTION ", "", "coordinator", "--sections")
 	role("<!-- mh role builder", "", "builder")
 	role("<!-- mh role task-summary", "", "task-summary")
+	role("<!-- mh role find-task-repos", "", "find-task-repos")
 	role(prompt, "coordinator", "coordinator")
 	role(prompt, "coordinator", "coordinator") // again, without a second claim
 
@@ -280,6 +351,7 @@ func TestRoleClaims(t *testing.T) {
 		}
 	}
 	role("<!-- mh role task-summary", "extra", "task-summary")
+	role("<!-- mh role find-task-repos", "extra", "find-task-repos")
 
 	save("holder", "coordinator", self, time.Now())
 	role(prompt, "coordinator", "coordinator")

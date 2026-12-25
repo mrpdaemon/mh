@@ -3,6 +3,7 @@ package prompt
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,7 +20,8 @@ func TestBuild(t *testing.T) {
 	tasks := filepath.Join(e.Root, "tasks")
 	main := testutil.Clone(t, testutil.Origin(t))
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[tracker]\nkind = \"linear\"\n"+
-		"[repos.app]\npath = \""+main+"\"\nlabel = \"The App\"\ndelivery = \"pr\"\n")
+		"[repos.app]\npath = \""+main+"\"\nlabel = \"The App\"\ndelivery = \"pr\"\n"+
+		"[repos.infra]\npath = \""+filepath.Join(e.Root, "infra")+"\"\nlabel = \"Infra\"\nscoping = false\n")
 	managed := filepath.Join(tasks, "fix-foo")
 	writeFile(t, task.FilePath(managed), "schema = 1\nname = \"fix-foo\"\nissues = [\"ABC-12\"]\n"+
 		"[[worktrees]]\ndir = \"app\"\nrepo = \"app\"\nbranch = \"fix-foo\"\nbase = \"origin/main\"\n")
@@ -80,10 +82,48 @@ func TestBuild(t *testing.T) {
 		t.Errorf("unmanaged MH_TASK: %v, %v", err, warnings)
 	}
 	for _, role := range Roles {
+		if role == RoleFindTaskRepos {
+			continue
+		}
 		_, _, err = build(Request{Role: role, EnvTask: "nope", Cwd: filepath.Join(managed, "notes")})
 		if err == nil || !strings.Contains(err.Error(), `MH_TASK "nope" matches no task; if a sandbox hides mh's config`) {
 			t.Errorf("%s with an unmatched MH_TASK: %v", role, err)
 		}
+	}
+	// find-task-repos skips task resolution, so a stale MH_TASK or unmanaged cwd
+	// succeeds without warnings and renders configured scoping and skipped repos.
+	for _, r := range []Request{
+		{Role: RoleFindTaskRepos, Version: "v", EnvTask: "nope", Cwd: filepath.Join(managed, "notes")},
+		{Role: RoleFindTaskRepos, Version: "v", Cwd: filepath.Join(legacy, "app")},
+	} {
+		out, warnings, err = build(r)
+		if err != nil || len(warnings) > 0 {
+			t.Fatalf("%+v: %v, %v", r, err, warnings)
+		}
+		for _, want := range []string{
+			"`app` (The App): `" + main + "`; git, delivery `pr`, default branch `main`",
+			"- **Skipped repos** (`scoping = false`): `infra` (Infra).",
+			"**Tracker:** `linear`",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%+v lacks %q\n%s", r, want, out)
+			}
+		}
+	}
+	// find-task-repos still loads customization layers and surfaces their problems.
+	rolesDir := l.Config.Paths.RolesDir
+	writeFile(t, filepath.Join(rolesDir, "_all.d", "house.md"), "House rules.\n")
+	writeFile(t, filepath.Join(rolesDir, "find-task-repos.d", "local.md"), "Local rule.\n")
+	writeFile(t, filepath.Join(rolesDir, "find-task-repos", "sections", "nope.md"), "x\n")
+	out, warnings, err = build(Request{Role: RoleFindTaskRepos, Version: "v", EnvTask: "nope", Cwd: filepath.Join(legacy, "app")})
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], `has no section "nope"`) {
+		t.Fatalf("find-task-repos layers: %v, %q", err, warnings)
+	}
+	if !strings.HasSuffix(out, "\n\n<!-- from roles/_all.d/house.md -->\nHouse rules.\n\n<!-- from roles/find-task-repos.d/local.md -->\nLocal rule.\n") {
+		t.Errorf("find-task-repos layers output:\n%s", out)
+	}
+	if err := os.RemoveAll(rolesDir); err != nil {
+		t.Fatal(err)
 	}
 	if _, _, err = build(Request{Role: RoleCoordinator, Task: "nope"}); err == nil || err.Error() != `--task "nope" matches no task` {
 		t.Errorf("unmatched --task: %v", err)

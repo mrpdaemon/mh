@@ -1,0 +1,14 @@
+## Facts
+
+From mh {{.Version}} and the user's mh config.
+
+- **Repos to inspect** (main checkouts, read-only):
+{{- range .ScopingRepos}}
+  - `{{.Name}}`{{if ne .Label .Name}} ({{.Label}}){{end}}: `{{.Path}}`; {{.Kind}}, delivery `{{.Delivery}}`, default branch `{{or .DefaultBranch "unknown"}}`
+{{- else}} none configured for scoping.
+{{- end}}
+{{- with .SkippedRepos}}
+- **Skipped repos** (`scoping = false`): {{range $i, $r := .}}{{if $i}}, {{end}}`{{$r.Name}}`{{if ne $r.Label $r.Name}} ({{$r.Label}}){{end}}{{end}}.
+{{- end}}
+- **Tracker:** {{if eq .Tracker.Kind "none"}}none.{{else}}`{{.Tracker.Kind}}`{{with .Tracker.DefaultTeam}}, default team `{{.}}`{{end}}; issue IDs match `{{.Tracker.IDPattern}}`{{with .Tracker.URLTemplate}}; issue URLs look like `{{.}}`{{end}}.{{end}}
+- **Folders:** code `{{.Paths.CodeDir}}`, tasks `{{.Paths.TasksDir}}`.
