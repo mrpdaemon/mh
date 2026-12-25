@@ -29,6 +29,11 @@ func (l *Loaded) AddRepo(e RepoEntry) error {
 	if err != nil {
 		return err
 	}
+	return writeChecked(l.ReposFile, AppendRepo(text, e), e.Name, true)
+}
+
+// AppendRepo returns text, the content of a repos.toml, with e's block added at the end.
+func AppendRepo(text string, e RepoEntry) string {
 	var b strings.Builder
 	b.WriteString(text)
 	if text != "" && !strings.HasSuffix(text, "\n") {
@@ -46,7 +51,7 @@ func (l *Loaded) AddRepo(e RepoEntry) error {
 			fmt.Fprintf(&b, "%s = %s\n", f.k, tomlValue(f.v))
 		}
 	}
-	return writeChecked(l.ReposFile, b.String(), e.Name, true)
+	return b.String()
 }
 
 // CheckNewRepoName checks that name is valid and not configured yet.
@@ -161,7 +166,7 @@ func tableHeader(line string) ([]string, bool) {
 	if rest := strings.TrimSpace(s[end+len(closer):]); rest != "" && !strings.HasPrefix(rest, "#") {
 		return nil, false
 	}
-	segs, err := splitKey(s[:end])
+	segs, err := SplitKey(s[:end])
 	return segs, err == nil
 }
 

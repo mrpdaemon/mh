@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -314,5 +315,44 @@ func TestSync(t *testing.T) {
 	}
 	if results, err := Sync(context.Background(), c, []string{"a", "a"}); err != nil || len(results) != 1 {
 		t.Errorf("repeated name: %d results, %v", len(results), err)
+	}
+}
+
+func TestDiscover(t *testing.T) {
+	f := setup(t)
+	for _, name := range []string{"web", "app", "known", ".hidden", "tasks", "elsewhere/lib", "nested/deep"} {
+		dir := filepath.Join(f.codeDir, name)
+		if name == "elsewhere/lib" {
+			dir = filepath.Join(f.e.Root, name)
+		}
+		testutil.Git(t, f.e.Root, "init", "--quiet", dir)
+	}
+	app := filepath.Join(f.codeDir, "app")
+	testutil.Git(t, app, "remote", "add", "origin", "https://github.com/o/app.git")
+	testutil.Git(t, app, "commit", "--quiet", "--allow-empty", "-m", "x")
+	testutil.Git(t, app, "worktree", "add", "--quiet", filepath.Join(f.codeDir, "app-linked"))
+	writeFile(t, filepath.Join(f.codeDir, "plain", "x"), "")
+	writeFile(t, filepath.Join(f.codeDir, "file"), "")
+	for name, target := range map[string]string{
+		"lib": filepath.Join(f.e.Root, "elsewhere", "lib"), "a-link": app, "gone": filepath.Join(f.e.Root, "gone"), "work": f.tasks,
+	} {
+		if err := os.Symlink(target, filepath.Join(f.codeDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, f.reposFile, "[repos.other-name]\npath = \""+filepath.Join(f.codeDir, "known")+"\"\n")
+
+	c := load(t).Config
+	got, err := Discover(context.Background(), c, f.codeDir, f.tasks)
+	want := []Found{
+		{"app", app, "github", "pr"},
+		{"lib", filepath.Join(f.codeDir, "lib"), "git", "merge"},
+		{"web", filepath.Join(f.codeDir, "web"), "git", "merge"},
+	}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("Discover = %+v, %v\nwant %+v", got, err, want)
+	}
+	if got, err := Discover(context.Background(), c, filepath.Join(f.e.Root, "gone"), f.tasks); len(got) > 0 || err != nil {
+		t.Errorf("missing code folder: %+v, %v", got, err)
 	}
 }

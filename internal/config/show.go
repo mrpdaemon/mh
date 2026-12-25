@@ -50,6 +50,69 @@ func tree(v reflect.Value, path []string) node {
 	return n
 }
 
+// Value is one key of the effective config and where its value came from.
+type Value struct {
+	Path   []string
+	Value  any
+	Source string // as in Loaded.Sources
+}
+
+// Key returns the dotted key.
+func (v Value) Key() string { return KeyPath(v.Path...) }
+
+// TOML returns the value as TOML, on one line.
+func (v Value) TOML() string { return tomlValue(v.Value) }
+
+// Raw returns a string as is, and any other value as TOML.
+func (v Value) Raw() string {
+	if s, ok := v.Value.(string); ok {
+		return s
+	}
+	return v.TOML()
+}
+
+// Values returns the keys WriteTOML shows, in schema order.
+func (l *Loaded) Values() []Value {
+	var values []Value
+	var walk func(n node)
+	walk = func(n node) {
+		if !n.table && l.shown(n) {
+			values = append(values, l.value(n))
+		}
+		for _, c := range n.children {
+			walk(c)
+		}
+	}
+	walk(l.tree())
+	return values
+}
+
+// Get returns the value of one key, also when WriteTOML leaves it out.
+func (l *Loaded) Get(path []string) (Value, error) {
+	key := KeyPath(path...)
+	if _, known, err := schemaType(path); err != nil {
+		return Value{}, fmt.Errorf("unknown key %s: %w", key, err)
+	} else if !known {
+		return Value{}, fmt.Errorf("unknown key %s", key)
+	}
+	n := l.tree()
+	for i, seg := range path {
+		j := slices.IndexFunc(n.children, func(c node) bool { return c.path[i] == seg })
+		if j < 0 {
+			return Value{}, fmt.Errorf("%s is not set", key)
+		}
+		n = n.children[j]
+	}
+	if n.table {
+		return Value{}, fmt.Errorf("%s is a table; see mh config list %s", key, key)
+	}
+	return l.value(n), nil
+}
+
+func (l *Loaded) value(n node) Value {
+	return Value{Path: n.path, Value: n.value, Source: l.source(n.path)}
+}
+
 // WriteTOML prints the effective config as TOML, with each key's source as a comment.
 func (l *Loaded) WriteTOML(w io.Writer) error {
 	var b strings.Builder

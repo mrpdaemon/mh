@@ -247,3 +247,21 @@ func TestEarlier(t *testing.T) {
 		t.Errorf("another harness: %+v", got)
 	}
 }
+
+func TestInteractiveCommand(t *testing.T) {
+	testutil.Env(t)
+	l, err := config.Load(context.Background(), config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range config.InteractiveHarnesses() {
+		h, err := Harness(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv, err := h.Command(l, harness.Launch{Task: "x", TaskDir: t.TempDir()})
+		if err != nil || argv[0] != config.InteractiveCommand(name) {
+			t.Errorf("%s runs %q, %v; config says %q", name, argv, err, config.InteractiveCommand(name))
+		}
+	}
+}

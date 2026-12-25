@@ -26,8 +26,8 @@ func KeyPath(segs ...string) string {
 	return strings.Join(q, ".")
 }
 
-// splitKey parses a dotted TOML key such as repos."my.repo".path.
-func splitKey(key string) ([]string, error) {
+// SplitKey parses a dotted TOML key such as repos."my.repo".path.
+func SplitKey(key string) ([]string, error) {
 	var segs []string
 	rest := strings.TrimSpace(key)
 	for {

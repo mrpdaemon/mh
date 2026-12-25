@@ -297,6 +297,120 @@ func TestMHConfig(t *testing.T) {
 	mustLoad(t)
 }
 
+func TestReplace(t *testing.T) {
+	e := setup(t, map[string]string{
+		"config.toml":       "[runner]\nsession = \"disk\"\n",
+		"config.d/b.toml":   "[runner]\nhome_session = \"b\"\n",
+		"config.d/bad.toml": "[runner\n",
+	})
+	dropin := func(name string) string { return filepath.Join(filepath.Dir(e.ConfigFile), "config.d", name) }
+	load := func(replace map[string]string) (*config.Loaded, error) {
+		return config.Load(ctx, config.Options{Replace: replace})
+	}
+
+	l, err := load(map[string]string{
+		e.ConfigFile:       "[runner]\nsession = \"new\"\nhome_session = \"new\"\n",
+		dropin("a.toml"):   "[runner]\nhome_session = \"a\"\nlayout = \"single\"\n",
+		dropin("bad.toml"): "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := l.Config.Runner; r.Session != "new" || r.HomeSession != "b" || r.Layout != "single" {
+		t.Errorf("runner = %+v", r)
+	}
+	if got := l.Sources["runner.layout"]; got != dropin("a.toml") {
+		t.Errorf("source of a new file's key = %q", got)
+	}
+	if exists(dropin("a.toml")) {
+		t.Error("the new file was written")
+	}
+
+	if _, err := load(map[string]string{dropin("bad.toml"): "[runner]\nkind = 3\n"}); err == nil || !strings.Contains(err.Error(), dropin("bad.toml")) {
+		t.Errorf("invalid replacement: %v", err)
+	}
+	for _, p := range []string{dropin("a.txt"), filepath.Join(filepath.Dir(e.ConfigFile), "other.toml")} {
+		if _, err := load(map[string]string{dropin("bad.toml"): "", p: ""}); err == nil || !strings.Contains(err.Error(), "isn't a config file") {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+
+	// config.toml itself may be new too.
+	if err := os.Remove(e.ConfigFile); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Unsetenv(t, "MH_CONFIG")
+	l, err = load(map[string]string{e.ConfigFile: "[runner]\nsession = \"new\"\nhome_session = \"new\"\n", dropin("bad.toml"): ""})
+	if err != nil || l.Config.Runner.Session != "new" || l.Config.Runner.HomeSession != "b" {
+		t.Errorf("new config.toml: %v", err)
+	}
+}
+
+func TestFilesOnly(t *testing.T) {
+	setup(t, map[string]string{"config.toml": "[runner]\nkind = \"screen\"\n"})
+	t.Setenv("MH_SET", "runner.kind=tmux")
+	mustLoad(t)
+	if _, err := config.Load(ctx, config.Options{FilesOnly: true}); err == nil || !strings.Contains(err.Error(), "runner.kind") {
+		t.Errorf("MH_SET hid the files' error: %v", err)
+	}
+
+	setup(t, nil)
+	t.Setenv("MH_SET", "not a pair")
+	loadErr(t, "want key=value")
+	l, err := config.Load(ctx, config.Options{FilesOnly: true, Sets: []string{"runner.kind=screen"}})
+	if err != nil || l.Config.Runner.Kind != "tmux" {
+		t.Errorf("bad overrides: %v", err)
+	}
+}
+
+func TestFilesAndAllowMissing(t *testing.T) {
+	e := setup(t, map[string]string{"config.toml": "[broken"})
+	repos := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "repos.toml")
+	if c, r, err := config.Files(); err != nil || c != e.ConfigFile || r != repos {
+		t.Errorf("Files() = %q, %q, %v", c, r, err)
+	}
+
+	missing := filepath.Join(e.Root, "new", "mh.toml")
+	t.Setenv("MH_CONFIG", missing)
+	if _, _, err := config.Files(); err == nil {
+		t.Error("Files() accepted a missing MH_CONFIG")
+	}
+	l, err := config.Load(ctx, config.Options{AllowMissing: true})
+	if err != nil || l.ConfigFile != missing {
+		t.Errorf("AllowMissing: %v", err)
+	}
+	l, err = config.Load(ctx, config.Options{AllowMissing: true, Replace: map[string]string{missing: "[runner]\nsession = \"new\"\n"}})
+	if err != nil || l.Config.Runner.Session != "new" {
+		t.Errorf("AllowMissing with Replace: %v", err)
+	}
+}
+
+func TestValues(t *testing.T) {
+	e := setup(t, map[string]string{"config.toml": "[repos.\"my.repo\"]\npath = \"/nonexistent/r\"\n"})
+	l := mustLoad(t, "runner.session=flag")
+	var keys []string
+	byKey := map[string]config.Value{}
+	for _, v := range l.Values() {
+		keys = append(keys, v.Key())
+		byKey[v.Key()] = v
+	}
+	if keys[0] != "paths.code_dir" || slices.Index(keys, "roles.coordinator.model") > slices.Index(keys, "tracker.kind") {
+		t.Errorf("not in schema order: %v", keys)
+	}
+	for key, want := range map[string][2]string{
+		"runner.session":            {`"flag"`, config.SourceFlag},
+		`repos."my.repo".path`:      {`"/nonexistent/r"`, e.ConfigFile},
+		`repos."my.repo".slow_init`: {"false", config.SourceDefault},
+	} {
+		if v, ok := byKey[key]; !ok || v.TOML() != want[0] || v.Source != want[1] {
+			t.Errorf("%s = %+v, want %v", key, v, want)
+		}
+	}
+	if _, ok := byKey["roles.coordinator.timeout"]; ok {
+		t.Error("an unset key that doesn't apply is listed")
+	}
+}
+
 func TestTaskSession(t *testing.T) {
 	r := config.Runner{Layout: config.LayoutPerProject, HomeSession: "home", Session: "mh"}
 	if a, b := r.TaskSession(""), r.TaskSession("proj"); a != "home" || b != "proj" {

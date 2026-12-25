@@ -2,10 +2,26 @@
 // defaults, config.toml, config.d/*.toml, MH_SET and --set.
 package config
 
-import _ "embed"
+import (
+	_ "embed"
+
+	"github.com/BurntSushi/toml"
+)
 
 //go:embed defaults.toml
 var defaultsTOML string
+
+// Default returns the built-in default of a string key as defaults.toml has it,
+// with ~ and {variables} unexpanded.
+func Default(path ...string) string {
+	data := map[string]any{}
+	if _, err := toml.Decode(defaultsTOML, &data); err != nil {
+		panic(err) // Load would have failed
+	}
+	v, _ := lookup([]layer{{data: data}}, path...)
+	s, _ := v.(string)
+	return s
+}
 
 // Config is the effective configuration. Paths are absolute after Load.
 type Config struct {

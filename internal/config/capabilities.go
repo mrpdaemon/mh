@@ -14,6 +14,8 @@ type ModelRule func(model string) (string, error)
 // coordinator in.
 type InteractiveHarness struct {
 	Rule ModelRule
+	// Command is the harness's executable.
+	Command string
 	// DefaultModel is for roles moved to this harness without a model. Empty
 	// means the harness's own default.
 	DefaultModel string
@@ -22,8 +24,8 @@ type InteractiveHarness struct {
 }
 
 var interactive = map[string]InteractiveHarness{
-	HarnessClaudeCode: {Rule: claudeSubagentModel, DefaultModel: "opus", ReportsSessions: true},
-	HarnessAgy:        {Rule: agySubagentModel, ReportsSessions: true},
+	HarnessClaudeCode: {Rule: claudeSubagentModel, Command: "claude", DefaultModel: "opus", ReportsSessions: true},
+	HarnessAgy:        {Rule: agySubagentModel, Command: "agy", ReportsSessions: true},
 }
 
 // IsInteractive reports whether mh can run the coordinator in the harness.
@@ -35,6 +37,13 @@ func IsInteractive(name string) bool {
 // ReportsSessions reports whether mh knows the harness's sessions. When it
 // doesn't, having no session records says nothing about the coordinator.
 func ReportsSessions(name string) bool { return interactive[name].ReportsSessions }
+
+// InteractiveCommand returns the executable of an interactive harness.
+func InteractiveCommand(name string) string { return interactive[name].Command }
+
+// DefaultModel returns the model for roles moved to an interactive harness.
+// Empty means the harness's own default.
+func DefaultModel(harness string) string { return interactive[harness].DefaultModel }
 
 // InteractiveHarnesses returns the interactive harnesses' names, sorted.
 func InteractiveHarnesses() []string { return sortedKeys(interactive) }

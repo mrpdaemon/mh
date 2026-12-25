@@ -43,9 +43,13 @@ If `go` isn't on your `PATH`, the Makefile runs Go inside a
 
 ```sh
 make install                          # mh into ~/.local/bin; make sure it's on PATH
-mh repo add ~/Code/myapp              # or a clone URL
+mh init                               # asks for the main settings and your repos
+mh install claude-code                # if Claude Code runs the coordinator
 mh task new fix-login --repos myapp --from ABC-12
 ```
+
+`mh init` writes the config files and registers the repos you pick from your
+code folder. `mh repo add <path|url>` registers more later.
 
 `task new` creates `{tasks_dir}/fix-login` with a worktree of `myapp` on branch
 `fix-login`, then opens a tmux window with a shell and a Claude Code
@@ -69,11 +73,53 @@ files under `{tasks_dir}/.archived-tasks/`.
 
 ```sh
 mh version
+mh init [--yes]                              # set up mh: write the config files and register repos
 mh config show [--task <name|ID>] [--json]   # effective config, with where each value came from
+mh config get [--source] <key>               # one effective value
+mh config list [<prefix>]                    # key = value  # source, one key per line
+mh config set <key> <value> [--file <f>]     # change one key in a config file
+mh config edit                               # open config.toml in your editor, then check it
 ```
 
-`config show --task` prints the config as that task sees it, with the roles its
-`task.toml` records (see [Configuration](#configuration)).
+- `init` asks for the code and tasks folders, the repos to register, the
+  coordinator's and the reviewer's harness, the issue tracker and the branch
+  template. Then it shows the files it would write, `config.toml` and
+  `config.d/repos.toml`, and asks before writing them.
+  - It offers the main checkouts directly in the code folder, and the harnesses
+    on your `PATH`. It doesn't ask for what a file in `config.d/` already sets.
+  - For Linear, it asks for the issue URL template, since
+    `task new --from <issue URL>` only records the issue's ID with one.
+  - If `config.toml` exists, it only offers to register repos; use
+    `mh config set` or `mh config edit` for the rest.
+  - `--yes` takes the defaults without asking and registers no repos. If
+    `config.toml` exists, it changes nothing.
+  - If the input ends early or you answer no at the end, it writes nothing and
+    exits 1. It ignores `MH_SET` and `--set`.
+- `config show --task` prints the config as that task sees it, with the roles its
+  `task.toml` records (see [Configuration](#configuration)).
+- `config get` prints a string as is and anything else as TOML. With `--source`,
+  it prints `<value>  # <source>`. An unknown key, a key without a value and a
+  table exit 1.
+- `config list` is for searching. `<prefix>` is a key or a table, such as
+  `runner` or `repos.myapp`; if nothing is set there, it exits 1.
+- `config set` changes one key and keeps the rest of the file, comments included.
+  The value reads as with `--set`, without quotes around a string.
+  - It changes the file that sets the key now. A key that no file sets goes into
+    the file that defines its repo, or else into `config.toml`. `--file` picks
+    another: `config.toml`, or a `.toml` file in `config.d/`, which may be new.
+  - It changes nothing and exits 1 if the key is unknown, no config file defines
+    its repo (`mh repo add` registers one), a later file would override the new
+    value, or the config files would be invalid. It also can't change a value
+    that spans several lines, or keys in inline tables and `[[runner.pinned]]`.
+    Use `config edit` for those, and to change keys that are only valid together.
+  - If `MH_SET` sets the key too, it warns that the new value has no effect yet.
+- `config edit` runs `$VISUAL`, or else `$EDITOR`, which may have arguments, such
+  as `code --wait`. Afterwards it checks the config files, without `MH_SET` and
+  `--set`, and exits 1 with the errors if they're invalid. It never undoes your
+  edit.
+
+Keys are written as in TOML, so a repo name with a dot needs quotes:
+`mh config get 'repos."my.app".path'`.
 
 Every command accepts `--set key=value` (repeatable) to override a config key
 for that run. `MH_DEBUG=1` echoes every git, tmux and agent command mh runs to
@@ -645,6 +691,10 @@ and agy 1.6.4.
    they start the coordinator, `agent run`, `role` and `config show --task`), the
    roles recorded in its `task.toml`;
 5. `MH_SET="key=value;key=value"`, then `--set key=value` flags.
+
+`mh config set <key> <value>` changes a key in the files from layers 2 and 3,
+`mh config edit` opens the one from layer 2, and `mh config get --source <key>`
+says which layer a value comes from.
 
 Tables merge key by key; strings, numbers and arrays replace. Unknown keys
 print a warning. For `MH_SET` and `--set`, string keys take the text as is and

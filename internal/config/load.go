@@ -27,6 +27,11 @@ const (
 // Options are the inputs to Load that don't come from the environment.
 type Options struct {
 	Sets []string // --set key=value, in order
+	// Replace maps absolute paths of config files, which may not exist yet, to
+	// the text to read instead of what's on disk.
+	Replace      map[string]string
+	FilesOnly    bool // leave out MH_SET and Sets
+	AllowMissing bool // accept an $MH_CONFIG file that doesn't exist
 }
 
 // Loaded is the effective config plus where each value came from.
@@ -86,11 +91,21 @@ func LoadPaths() (Paths, error) {
 	return l.Config.Paths, errors.Join(v.errs...)
 }
 
+// Files returns the paths of config.toml, or $MH_CONFIG, and config.d/repos.toml
+// without reading them. Only an $MH_CONFIG file has to exist.
+func Files() (configFile, reposFile string, err error) {
+	l := &Loaded{}
+	if err := l.locate(false); err != nil {
+		return "", "", err
+	}
+	return l.ConfigFile, l.ReposFile, nil
+}
+
 // parse reads and merges the layers. The result isn't validated, and its paths
 // aren't expanded.
 func parse(opts Options) (*Loaded, error) {
 	parsed := &Loaded{}
-	if err := parsed.locate(); err != nil {
+	if err := parsed.locate(opts.AllowMissing); err != nil {
 		return nil, err
 	}
 	if err := parsed.readLayers(opts); err != nil {
@@ -134,7 +149,7 @@ func (l *Loaded) combine(layers ...[]layer) (*Loaded, error) {
 	return l, nil
 }
 
-func (l *Loaded) locate() error {
+func (l *Loaded) locate(allowMissing bool) error {
 	if f := os.Getenv("MH_CONFIG"); f != "" {
 		f, err := xdg.ExpandHome(f)
 		if err != nil {
@@ -143,7 +158,7 @@ func (l *Loaded) locate() error {
 		if f, err = filepath.Abs(f); err != nil {
 			return err
 		}
-		if _, err := os.Stat(f); err != nil {
+		if _, err := os.Stat(f); err != nil && (!allowMissing || !errors.Is(err, fs.ErrNotExist)) {
 			return fmt.Errorf("MH_CONFIG: %w", err)
 		}
 		l.ConfigFile = f
@@ -161,8 +176,14 @@ func (l *Loaded) locate() error {
 // configDir is the folder holding config.toml, config.d/ and, by default, hooks/ and roles/.
 func (l *Loaded) configDir() string { return filepath.Dir(l.ConfigFile) }
 
+// reads reports whether f is config.toml or a config.d/*.toml file, which may
+// not exist.
+func (l *Loaded) reads(f string) bool {
+	return f == l.ConfigFile || filepath.Dir(f) == filepath.Dir(l.ReposFile) && filepath.Ext(f) == ".toml"
+}
+
 // readLayers parses the defaults and config files into l.files, and MH_SET and
-// --set into l.sets.
+// --set into l.sets unless opts.FilesOnly.
 func (l *Loaded) readLayers(opts Options) error {
 	add := func(source, text string) error {
 		ly, err := l.parseFile(source, text)
@@ -190,12 +211,26 @@ func (l *Loaded) readLayers(opts Options) error {
 	}
 
 	files := []string{l.ConfigFile}
-	more, err := filepath.Glob(filepath.Join(l.configDir(), "config.d", "*.toml"))
+	more, err := filepath.Glob(filepath.Join(filepath.Dir(l.ReposFile), "*.toml"))
 	if err != nil {
 		return err
 	}
+	for f := range opts.Replace {
+		if !l.reads(f) {
+			return fmt.Errorf("%s %w", f, ErrNotConfigFile)
+		}
+		if f != l.ConfigFile && !slices.Contains(more, f) {
+			more = append(more, f)
+		}
+	}
 	slices.Sort(more)
 	for _, f := range append(files, more...) {
+		if text, ok := opts.Replace[f]; ok {
+			if err := add(f, text); err != nil {
+				return err
+			}
+			continue
+		}
 		b, err := os.ReadFile(f)
 		if errors.Is(err, fs.ErrNotExist) && f == l.ConfigFile {
 			continue
@@ -208,16 +243,13 @@ func (l *Loaded) readLayers(opts Options) error {
 		}
 	}
 
-	var envSets []string
-	for _, s := range strings.Split(os.Getenv("MH_SET"), ";") {
-		if s = strings.TrimSpace(s); s != "" {
-			envSets = append(envSets, s)
-		}
+	if opts.FilesOnly {
+		return nil
 	}
 	for _, set := range []struct {
 		source string
 		pairs  []string
-	}{{SourceEnv, envSets}, {SourceFlag, opts.Sets}} {
+	}{{SourceEnv, envSets()}, {SourceFlag, opts.Sets}} {
 		for _, kv := range set.pairs {
 			ly, err := l.parseSet(set.source, kv)
 			if err != nil {
@@ -227,6 +259,17 @@ func (l *Loaded) readLayers(opts Options) error {
 		}
 	}
 	return nil
+}
+
+// envSets returns the key=value pairs in MH_SET.
+func envSets() []string {
+	var sets []string
+	for _, s := range strings.Split(os.Getenv("MH_SET"), ";") {
+		if s = strings.TrimSpace(s); s != "" {
+			sets = append(sets, s)
+		}
+	}
+	return sets
 }
 
 // parseFile decodes one TOML file, warning about keys the schema doesn't know.
@@ -269,17 +312,12 @@ func (l *Loaded) parseSet(source, kv string) (layer, error) {
 		if value, err = parseValue(raw); err != nil {
 			value = raw
 		}
-	case t.Kind() == reflect.String:
-		value = raw
-	case t.Kind() == reflect.Struct || t.Kind() == reflect.Map:
+	case isTable(t):
 		return layer{}, fmt.Errorf("%s %s: is a table; set its keys instead", source, name)
 	default:
 		var md toml.MetaData
-		if value, err = parseValue(raw); err == nil {
-			md, err = toml.Decode(name+" = "+raw, &Config{})
-		}
-		if err != nil {
-			return layer{}, fmt.Errorf("%s %s: %q is not a valid %s", source, name, raw, typeName(t))
+		if value, md, err = typedValue(path, t, raw); err != nil {
+			return layer{}, fmt.Errorf("%s %s: %w", source, name, err)
 		}
 		l.warnUnknown(source, md)
 	}
@@ -294,6 +332,23 @@ func (l *Loaded) parseSet(source, kv string) (layer, error) {
 	return layer{source: source, data: data}, nil
 }
 
+// typedValue reads the text of a value for a key of type t. The metadata tells
+// which keys inside it the schema doesn't know.
+func typedValue(path []string, t reflect.Type, raw string) (value any, md toml.MetaData, err error) {
+	if t.Kind() == reflect.String {
+		return raw, md, nil
+	}
+	if value, err = parseValue(raw); err == nil {
+		md, err = toml.Decode(KeyPath(path...)+" = "+raw, &Config{})
+	}
+	if err != nil {
+		return nil, md, fmt.Errorf("%q is not a valid %s", raw, typeName(t))
+	}
+	return value, md, nil
+}
+
+func isTable(t reflect.Type) bool { return t.Kind() == reflect.Struct || t.Kind() == reflect.Map }
+
 // CheckSet reports whether kv has the key=value shape --set needs, with a valid key.
 func CheckSet(kv string) error {
 	_, _, err := splitSet(kv)
@@ -305,7 +360,7 @@ func splitSet(kv string) (path []string, raw string, err error) {
 	if !ok {
 		return nil, "", errors.New("want key=value")
 	}
-	if path, err = splitKey(key); err != nil {
+	if path, err = SplitKey(key); err != nil {
 		return nil, "", err
 	}
 	return path, strings.TrimSpace(raw), nil

@@ -1,5 +1,5 @@
 // Package repo implements the repo registry operations (design §8.1):
-// add, list, sync and init. Removal is config.RemoveRepo.
+// add, discover, list, sync and init. Removal is config.RemoveRepo.
 package repo
 
 import (
@@ -163,10 +163,7 @@ func add(ctx context.Context, l *config.Loaded, o AddOptions) (*Added, error) {
 
 	kind := o.Kind
 	if kind == "" {
-		kind = KindGit
-		if remote, err := gitx.RemoteURL(ctx, path, "origin"); err == nil && IsGitHub(remote) {
-			kind = KindGitHub
-		}
+		kind = detectKind(ctx, path)
 	}
 	entry := config.RepoEntry{
 		Name: name, Path: path, Label: o.Label, Kind: kind,
@@ -186,6 +183,13 @@ func add(ctx context.Context, l *config.Loaded, o AddOptions) (*Added, error) {
 		delivery = DefaultDelivery(kind)
 	}
 	return &Added{Name: name, Path: path, Kind: kind, Delivery: delivery, Cloned: clone}, nil
+}
+
+func detectKind(ctx context.Context, path string) string {
+	if remote, err := gitx.RemoteURL(ctx, path, "origin"); err == nil && IsGitHub(remote) {
+		return KindGitHub
+	}
+	return KindGit
 }
 
 // DefaultDelivery is pr for GitHub repos and merge otherwise (design §5.2).
@@ -222,6 +226,56 @@ func mainCheckout(ctx context.Context, dir string) (string, error) {
 		return "", fmt.Errorf("%s is a linked worktree of %s; register the main checkout", abs, owner)
 	}
 	return abs, nil
+}
+
+// Found is a main checkout that isn't registered yet.
+type Found struct {
+	Name, Path, Kind, Delivery string
+}
+
+// Discover returns the main checkouts directly in codeDir, by name, that c
+// doesn't have. It skips hidden folders and tasksDir. A symlink counts as a
+// folder, unless it leads to a checkout that's already found.
+func Discover(ctx context.Context, c *config.Config, codeDir, tasksDir string) ([]Found, error) {
+	entries, err := os.ReadDir(codeDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var dirs, links []string
+	for _, e := range entries {
+		path := filepath.Join(codeDir, e.Name())
+		switch {
+		case strings.HasPrefix(e.Name(), "."):
+		case e.IsDir():
+			dirs = append(dirs, path)
+		case e.Type()&fs.ModeSymlink != 0:
+			links = append(links, path)
+		}
+	}
+	var found []Found
+	seen := map[string]bool{resolve(tasksDir): true}
+	for _, path := range append(dirs, links...) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if fi, err := os.Stat(path); err != nil || !fi.IsDir() || seen[resolve(path)] {
+			continue
+		}
+		if _, ok := ByPath(c, path); ok {
+			continue
+		}
+		if _, err := mainCheckout(ctx, path); err != nil {
+			continue
+		}
+		seen[resolve(path)] = true
+		kind := detectKind(ctx, path)
+		found = append(found, Found{Name: filepath.Base(path), Path: path, Kind: kind, Delivery: DefaultDelivery(kind)})
+	}
+	slices.SortFunc(found, func(a, b Found) int { return strings.Compare(a.Name, b.Name) })
+	return found, nil
 }
 
 // ByPath returns the configured repo whose main checkout is path.
