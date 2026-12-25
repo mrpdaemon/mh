@@ -31,4 +31,4 @@ jobs:
         with:
           version: v2.15.0
           install-only: true
-      - run: make lint test e2e
+      - run: make -k lint test e2e
