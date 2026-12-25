@@ -27,6 +27,42 @@ func refExists(ctx context.Context, repo, ref string) (bool, error) {
 	return false, err
 }
 
+// Branch is a local branch.
+type Branch struct {
+	Name string
+	SHA  string
+}
+
+// Branches lists the local branches by name.
+func Branches(ctx context.Context, repo string) ([]Branch, error) {
+	// Not %(refname:short); see RefConflicts.
+	out, err := run(ctx, repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/")
+	if err != nil {
+		return nil, err
+	}
+	var list []Branch
+	for line := range strings.Lines(out) {
+		sha, ref, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if b, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+			list = append(list, Branch{Name: b, SHA: sha})
+		}
+	}
+	return list, nil
+}
+
+// BranchesWith lists the local branches that have rev in their history.
+func BranchesWith(ctx context.Context, repo, rev string) ([]string, error) {
+	out, err := run(ctx, repo, "for-each-ref", "--contains", rev, "--format=%(refname)", "refs/heads/")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for line := range strings.Lines(out) {
+		names = append(names, strings.TrimPrefix(strings.TrimSuffix(line, "\n"), "refs/heads/"))
+	}
+	return names, nil
+}
+
 // RefConflicts returns a local branch that would stop branch name from being
 // created: one nested under it (name/…) or one that is a prefix of it. It
 // returns "" when there's no conflict.
@@ -94,6 +130,19 @@ func IsAncestor(ctx context.Context, repo, a, b string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+// CountMissing counts the commits of rev that none of refs has.
+func CountMissing(ctx context.Context, repo, rev string, refs ...string) (int, error) {
+	out, err := runLine(ctx, repo, append([]string{"rev-list", "--count", rev, "--not"}, refs...)...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(out)
+	if err != nil {
+		return 0, fmt.Errorf("parsing rev-list output %q: %w", out, err)
+	}
+	return n, nil
 }
 
 // MergeBase returns the best common ancestor of a and b, or "" without one.

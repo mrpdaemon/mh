@@ -176,6 +176,13 @@ func TestReadyToArchive(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			e, err := task.Find(context.Background(), f.l.Config, "t1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ready, err := Ready(context.Background(), f.l.Config, e); err != nil || ready != tc.want {
+				t.Errorf("Ready = %v, %v; want %v", ready, err, tc.want)
+			}
 			s := f.describe("t1")
 			if s.ReadyToArchive != tc.want || (s.Attention.State == ReadyToArchive) != tc.want {
 				t.Errorf("ready %v, attention %+v; want %v", s.ReadyToArchive, s.Attention, tc.want)
@@ -324,6 +331,29 @@ func TestDescribeStopped(t *testing.T) {
 	}
 	if s.LastEvent == nil || s.LastEvent.Type != events.SessionEnded {
 		t.Errorf("last event %+v doesn't include the sweep's", s.LastEvent)
+	}
+}
+
+func TestReadyKeepsDeadSessions(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	progress(t, dir, "phase: done\napproved: 2026-12-18")
+	pid, stop := testutil.Sleeper(t)
+	put(t, dir, "s-1", session.RoleCoordinator, pid, session.Working)
+	stop()
+	e, err := task.Find(context.Background(), f.l.Config, "t1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := Ready(context.Background(), f.l.Config, e); err != nil || !ready {
+		t.Errorf("Ready = %v, %v", ready, err)
+	}
+	if r, err := session.Load(dir, "s-1"); err != nil || !r.Ended.IsZero() {
+		t.Errorf("the session was ended: %+v, %v", r, err)
+	}
+	f.describe("t1")
+	if r, err := session.Load(dir, "s-1"); err != nil || r.Ended.IsZero() {
+		t.Errorf("test setup: Describe didn't end the session either: %+v, %v", r, err)
 	}
 }
 

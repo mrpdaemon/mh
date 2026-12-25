@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,8 +68,8 @@ func TestDebugEcho(t *testing.T) {
 }
 
 func TestCommandLineQuoting(t *testing.T) {
-	got := gitx.CommandLine("/a b", []string{"commit", "-m", "it's done", "origin/main^{tree}"})
-	want := `git -C '/a b' commit -m 'it'\''s done' origin/main^{tree}`
+	got := gitx.CommandLine("/a b", []string{"commit", "-m", "it's done", "a^", "b~1", "{c,d}", "=e"})
+	want := `git -C '/a b' commit -m 'it'\''s done' a^ 'b~1' '{c,d}' '=e'`
 	if got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
@@ -643,6 +644,7 @@ func TestWorktrees(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(created, "dirty.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	testutil.Git(t, clone, "config", "status.showUntrackedFiles", "no")
 	if err := gitx.WorktreeRemove(ctx, clone, created, false); err == nil {
 		t.Error("removing a dirty worktree without force succeeded")
 	}
@@ -666,5 +668,354 @@ func TestWorktrees(t *testing.T) {
 	}
 	if list, _ := gitx.WorktreeList(ctx, clone); len(list) != 1 {
 		t.Errorf("after prune: %+v", list)
+	}
+}
+
+func TestFetchAll(t *testing.T) {
+	origin, clone := setup(t)
+	testutil.Git(t, clone, "push", "--quiet", "origin", "main:gone", "main:theirs")
+	testutil.Git(t, origin, "update-ref", "-d", "refs/heads/gone")
+	other := testutil.Clone(t, origin)
+	theirs := testutil.Commit(t, other, "theirs.txt", "x\n", "Theirs")
+	testutil.Git(t, other, "push", "--quiet", "origin", "HEAD:theirs", "HEAD:refs/tags/v1")
+	// Config that would prune, or fetch into local branches or tags.
+	testutil.Git(t, clone, "config", "fetch.prune", "true")
+	testutil.Git(t, clone, "config", "remote.origin.tagOpt", "--tags")
+	testutil.Git(t, clone, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/copy/*")
+
+	local := testutil.Git(t, clone, "for-each-ref", "refs/heads", "refs/tags")
+	if err := gitx.FetchAll(ctx, clone); err != nil {
+		t.Fatal(err)
+	}
+	if now := testutil.Git(t, clone, "for-each-ref", "refs/heads", "refs/tags"); now != local {
+		t.Errorf("local refs were\n%s\nand are\n%s", local, now)
+	}
+	if got := testutil.Git(t, clone, "rev-parse", "refs/remotes/origin/theirs"); got != theirs {
+		t.Errorf("origin/theirs is at %s, want %s", got, theirs)
+	}
+	if _, stale, err := gitx.BranchExists(ctx, clone, "gone"); err != nil || !stale {
+		t.Errorf("origin/gone: %v, %v", stale, err)
+	}
+	if _, err := os.Stat(filepath.Join(clone, ".git", "FETCH_HEAD")); !os.IsNotExist(err) {
+		t.Errorf("FETCH_HEAD: %v", err)
+	}
+
+	heads, err := gitx.RemoteHeads(ctx, clone)
+	if want := map[string]bool{"main": true, "theirs": true}; err != nil || !reflect.DeepEqual(heads, want) {
+		t.Errorf("RemoteHeads = %v, %v; want %v", heads, err, want)
+	}
+	testutil.Git(t, clone, "remote", "set-url", "origin", origin+"-gone")
+	if err := gitx.FetchAll(ctx, clone); !gitx.IsWarning(err) {
+		t.Errorf("FetchAll without a remote: %v", err)
+	}
+	if heads, err := gitx.RemoteHeads(ctx, clone); !gitx.IsWarning(err) || heads != nil {
+		t.Errorf("RemoteHeads without a remote: %v, %v", heads, err)
+	}
+}
+
+func TestBranches(t *testing.T) {
+	_, clone := setup(t)
+	testutil.Git(t, clone, "branch", "a/b", "main~1")
+	testutil.Git(t, clone, "tag", "a/b", "main")
+	old, tip := testutil.Git(t, clone, "rev-parse", "main~1"), testutil.Git(t, clone, "rev-parse", "main")
+	got, err := gitx.Branches(ctx, clone)
+	if want := []gitx.Branch{{Name: "a/b", SHA: old}, {Name: "main", SHA: tip}}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Branches = %+v, %v; want %+v", got, err, want)
+	}
+	for _, c := range []struct {
+		refs []string
+		want int
+	}{{nil, 2}, {[]string{old}, 1}, {[]string{old, tip}, 0}} {
+		if n, err := gitx.CountMissing(ctx, clone, "refs/heads/main", c.refs...); err != nil || n != c.want {
+			t.Errorf("CountMissing(%v) = %d, %v; want %d", c.refs, n, err, c.want)
+		}
+	}
+	if _, err := gitx.CountMissing(ctx, clone, "refs/heads/none"); err == nil {
+		t.Error("CountMissing of a missing branch succeeded")
+	}
+}
+
+func TestBranchesWith(t *testing.T) {
+	_, clone := setup(t)
+	head := testutil.Commit(t, clone, "a.txt", "a\n", "A")
+	testutil.Git(t, clone, "branch", "x/y")
+	testutil.Git(t, clone, "branch", "old", "main~1")
+	testutil.Git(t, clone, "tag", "x/y", "main~1")
+	if got, err := gitx.BranchesWith(ctx, clone, head); err != nil || !reflect.DeepEqual(got, []string{"main", "x/y"}) {
+		t.Errorf("BranchesWith = %q, %v", got, err)
+	}
+	testutil.Git(t, clone, "checkout", "--quiet", "--detach")
+	head = testutil.Commit(t, clone, "b.txt", "b\n", "B")
+	if got, err := gitx.BranchesWith(ctx, clone, head); err != nil || got != nil {
+		t.Errorf("a commit on no branch: %q, %v", got, err)
+	}
+}
+
+func TestBranchesInUse(t *testing.T) {
+	_, clone := setup(t)
+	wt := filepath.Join(filepath.Dir(clone), "wt")
+	testutil.Git(t, clone, "worktree", "add", "--quiet", "-b", "top", wt, "main")
+	testutil.Commit(t, wt, "a.txt", "a\n", "A")
+	testutil.Git(t, wt, "branch", "mid")
+	testutil.Commit(t, wt, "b.txt", "b\n", "B")
+	testutil.Commit(t, clone, "a.txt", "other\n", "Conflict")
+
+	check := func(dir string, want ...string) {
+		t.Helper()
+		g, admin := record(t, clone, dir)
+		if got, err := gitx.BranchesInUse(admin, g.Branch); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("BranchesInUse = %q, %v; want %q", got, err, want)
+		}
+		if dir == wt { // nothing of this is in the worktree itself
+			if err := os.Rename(wt, wt+"-away"); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = os.Rename(wt+"-away", wt) }()
+		}
+		// git has the last word.
+		for _, b := range want {
+			if err := gitx.DeleteBranch(ctx, clone, b); err == nil {
+				t.Errorf("git deleted %s", b)
+			}
+		}
+	}
+	rebase := func(args ...string) {
+		t.Helper()
+		if err := exec.Command("git", append([]string{"-C", wt, "rebase", "--quiet"}, args...)...).Run(); err == nil {
+			t.Fatal("the rebase has no conflict")
+		}
+	}
+	check(clone, "main")
+	check(wt, "top")
+	rebase("--merge", "--update-refs", "main")
+	check(wt, "top", "mid")
+	testutil.Git(t, wt, "rebase", "--abort")
+	rebase("--apply", "main")
+	check(wt, "top")
+	testutil.Git(t, wt, "rebase", "--abort")
+	testutil.Git(t, wt, "bisect", "start", "HEAD", "HEAD~3")
+	check(wt, "top")
+	testutil.Git(t, wt, "bisect", "reset")
+	testutil.Git(t, wt, "checkout", "--quiet", "--detach")
+	check(wt)
+	rebase("--merge", "main")
+	check(wt)
+	_, admin := record(t, clone, wt)
+	if sha, err := gitx.Autostash(admin); err != nil || sha != "" {
+		t.Errorf("Autostash without one = %q, %v", sha, err)
+	}
+	testutil.Git(t, wt, "rebase", "--abort")
+	for _, how := range []string{"--merge", "--apply"} {
+		if err := os.WriteFile(filepath.Join(wt, "b.txt"), []byte("not committed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rebase(how, "--autostash", "main")
+		sha, err := gitx.Autostash(admin)
+		if err != nil || sha == "" || testutil.Git(t, clone, "show", sha+":b.txt") != "not committed" {
+			t.Errorf("Autostash with %s = %q, %v", how, sha, err)
+		}
+		testutil.Git(t, wt, "rebase", "--abort")
+		testutil.Git(t, wt, "checkout", "--quiet", "b.txt")
+	}
+	rebase("--merge", "main")
+	testutil.Git(t, wt, "rebase", "--abort")
+	testutil.Git(t, wt, "bisect", "start", "HEAD", "HEAD~3")
+	check(wt)
+
+	for name, get := range map[string]func() error{
+		"rebase-merge/autostash": func() error { _, err := gitx.Autostash(admin); return err },
+		"rebase-merge/head-name": func() error { _, err := gitx.BranchesInUse(admin, ""); return err },
+		"BISECT_START":           func() error { _, err := gitx.BranchesInUse(admin, ""); return err },
+	} {
+		path := filepath.Join(admin, name)
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(path, 0o755); err != nil { // a folder can't be read as a file
+			t.Fatal(err)
+		}
+		if err := get(); err == nil {
+			t.Errorf("no error with an unreadable %s", name)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(admin, "rebase-merge", "autostash"), []byte("junk\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if sha, err := gitx.Autostash(admin); err == nil {
+		t.Errorf("Autostash with junk = %q", sha)
+	}
+}
+
+// record is the entry of git's list for the worktree at dir, and its admin folder.
+func record(t *testing.T, repo, dir string) (gitx.Worktree, string) {
+	t.Helper()
+	list, err := gitx.WorktreeList(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admins, errs := gitx.AdminDirs(ctx, repo, list)
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	i := slices.IndexFunc(list, func(g gitx.Worktree) bool { return g.Path == dir })
+	if i < 0 {
+		t.Fatalf("no %s in %+v", dir, list)
+	}
+	return list[i], admins[i]
+}
+
+func TestAdminDirs(t *testing.T) {
+	_, clone := setup(t)
+	parent := filepath.Dir(clone)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(parent, link); err != nil {
+		t.Fatal(err)
+	}
+	add := func(path, branch string, args ...string) {
+		t.Helper()
+		testutil.Git(t, filepath.Join(link, filepath.Base(clone)), append(args, "worktree", "add", "--quiet", "-b", branch, path)...)
+		testutil.Commit(t, path, branch+".txt", branch, branch)
+	}
+	add(filepath.Join(parent, "a"), "plain")
+	add(filepath.Join(link, "b", "a"), "linked") // git calls this one a1
+	add(filepath.Join(link, "c"), "relative", "-c", "worktree.useRelativePaths=true")
+	add(filepath.Join(parent, "one"), "one")
+	add(filepath.Join(parent, "two"), "two")
+	add(filepath.Join(parent, "three"), "three")
+	add(filepath.Join(parent, "broken"), "broken")
+	worktrees := filepath.Join(clone, ".git", "worktrees")
+	gitdir := func(id, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(worktrees, id, "gitdir"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Three records for one path, one of them through the symlink.
+	gitdir("two", filepath.Join(parent, "one", ".git")+"\n")
+	gitdir("three", filepath.Join(link, "one", ".git")+"\n")
+	testutil.Git(t, filepath.Join(parent, "one"), "checkout", "--quiet", "--detach")
+
+	check := func(want map[string]string) {
+		t.Helper()
+		list, err := gitx.WorktreeList(ctx, clone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 { // git's order of equal paths is arbitrary, so also try the reverse
+			admins, errs := gitx.AdminDirs(ctx, clone, list)
+			if errs != nil {
+				t.Error(errs)
+			}
+			got := map[string]string{}
+			for i, g := range list {
+				got[g.Branch] = admins[i]
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("got %q, want %q", got, want)
+			}
+			slices.Reverse(list[1:])
+		}
+	}
+	all := map[string]string{"main": filepath.Join(clone, ".git")}
+	for branch, id := range map[string]string{"plain": "a", "linked": "a1", "relative": "c", "": "one", "two": "two", "three": "three", "broken": "broken"} {
+		all[branch] = filepath.Join(worktrees, id)
+	}
+	check(all)
+	for _, dir := range []string{"a", "b", "c", "one"} {
+		if err := os.RemoveAll(filepath.Join(parent, dir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(all)
+
+	if err := os.WriteFile(filepath.Join(worktrees, "stray"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check(all)
+
+	// git ignores a record that it can't read or that has no path.
+	broken := filepath.Join(worktrees, "broken", "gitdir")
+	remove := func() {
+		t.Helper()
+		if err := os.Remove(broken); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		damage func()
+		want   string
+	}{
+		{"empty", func() { gitdir("broken", "") }, " doesn't say where the worktree is; "},
+		{"blank", func() { gitdir("broken", "\n") }, " doesn't say where the worktree is; "},
+		{"missing", remove, " doesn't say where the worktree is; "},
+		{"unreadable", func() {
+			if err := os.Mkdir(broken, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, ": is a directory"},
+	} {
+		tc.damage()
+		list, _ := gitx.WorktreeList(ctx, clone)
+		admins, errs := gitx.AdminDirs(ctx, clone, append(list, gitx.Worktree{Path: "/nope"}))
+		if len(errs) != 1 || !strings.Contains(errs[0].Error(), " in "+filepath.Join(worktrees, "broken")+tc.want) {
+			t.Errorf("%s: %v", tc.name, errs)
+		}
+		unknown := admins[len(list)]
+		found := slices.DeleteFunc(admins, func(dir string) bool { return dir == "" }) // git lists a blank one by its record's folder
+		if unknown != "" || len(found) != len(all)-1 {
+			t.Errorf("%s, with an unknown path: %q, %q", tc.name, unknown, found)
+		}
+	}
+}
+
+func TestWorktreeFiles(t *testing.T) {
+	_, clone := setup(t)
+	testutil.Git(t, clone, "config", "status.showUntrackedFiles", "no")
+	if changed, ignored, err := gitx.WorktreeFiles(ctx, clone); err != nil || changed != nil || ignored != nil {
+		t.Errorf("clean: %q, %q, %v", changed, ignored, err)
+	}
+	testutil.Git(t, clone, "mv", "file.txt", "moved.txt")
+	for path, content := range map[string]string{".git/info/exclude": "*.log\nout/\n", "a b.log": "", "out/1": "", "out/2": "", "new/x": "", "new/y": ""} {
+		path = filepath.Join(clone, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed, ignored, err := gitx.WorktreeFiles(ctx, clone)
+	if err != nil || !reflect.DeepEqual(changed, []string{"file.txt", "moved.txt", "new/"}) || !reflect.DeepEqual(ignored, []string{"a b.log", "out/"}) {
+		t.Errorf("changed %q, ignored %q, %v", changed, ignored, err)
+	}
+}
+
+func TestCheckWorktree(t *testing.T) {
+	_, clone := setup(t)
+	parent := filepath.Dir(clone)
+	for name, args := range map[string][]string{"absolute": nil, "relative": {"-c", "worktree.useRelativePaths=true"}} {
+		wt := filepath.Join(parent, name)
+		testutil.Git(t, clone, append(args, "worktree", "add", "--quiet", "--detach", wt)...)
+		if err := gitx.CheckWorktree(ctx, filepath.Join(clone, ".git", "worktrees", name), wt); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// The repo and the worktree through a symlink.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(parent, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.CheckWorktree(ctx, filepath.Join(link, filepath.Base(clone), ".git", "worktrees", "absolute"), filepath.Join(link, "absolute")); err != nil {
+		t.Errorf("through a symlink: %v", err)
+	}
+	admin := filepath.Join(clone, ".git", "worktrees", "absolute")
+	for name, dir := range map[string]string{"a plain folder": parent, "another worktree": filepath.Join(parent, "relative"), "the main checkout": clone} {
+		if err := gitx.CheckWorktree(ctx, admin, dir); err == nil {
+			t.Errorf("%s passed", name)
+		}
 	}
 }

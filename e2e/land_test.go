@@ -590,29 +590,7 @@ func TestLandOnTerminal(t *testing.T) {
 	head := l.work()
 	run := func(answer, want string, args ...string) string {
 		t.Helper()
-		cmd := mhBin + " task land t1 --repo app " + strings.Join(args, " ") + "; echo exit $?; exec sleep 1000"
-		if b, err := exec.Command("tmux", "-L", sock, "new-session", "-d", "-s", "land", "-x", "200", "-y", "50", cmd).CombinedOutput(); err != nil {
-			t.Fatalf("tmux: %v: %s", err, b)
-		}
-		defer func() { _ = exec.Command("tmux", "-L", sock, "kill-session", "-t", "=land").Run() }()
-		screen := func(want string) string {
-			t.Helper()
-			var b []byte
-			for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-				if b, _ = exec.Command("tmux", "-L", sock, "capture-pane", "-p", "-J", "-t", "=land:").Output(); strings.Contains(string(b), want) {
-					return string(b)
-				}
-			}
-			t.Fatalf("the screen never showed %q:\n%s", want, b)
-			return ""
-		}
-		if answer != "" {
-			screen("[y/N]")
-			if b, err := exec.Command("tmux", "-L", sock, "send-keys", "-t", "=land:", answer, "Enter").CombinedOutput(); err != nil {
-				t.Fatalf("send-keys: %v: %s", err, b)
-			}
-		}
-		return screen(want)
+		return onTerminal(t, sock, answer, want, append([]string{"task", "land", "t1", "--repo", "app"}, args...)...)
 	}
 
 	before := l.remote()

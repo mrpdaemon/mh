@@ -65,6 +65,36 @@ func waitFile(t *testing.T, path, want string) string {
 	return ""
 }
 
+// onTerminal runs mh in a pane of the tmux server at sock, answers its question
+// unless answer is "", and returns the screen once it shows want. After mh, the
+// screen has its exit code, as "exit 0". No argument may need quoting.
+func onTerminal(t *testing.T, sock, answer, want string, args ...string) string {
+	t.Helper()
+	cmd := mhBin + " " + strings.Join(args, " ") + "; echo exit $?; exec sleep 1000"
+	if b, err := exec.Command("tmux", "-L", sock, "new-session", "-d", "-s", "mh", "-x", "200", "-y", "50", cmd).CombinedOutput(); err != nil {
+		t.Fatalf("tmux: %v: %s", err, b)
+	}
+	defer func() { _ = exec.Command("tmux", "-L", sock, "kill-session", "-t", "=mh").Run() }()
+	screen := func(want string) string {
+		t.Helper()
+		var b []byte
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if b, _ = exec.Command("tmux", "-L", sock, "capture-pane", "-p", "-J", "-t", "=mh:").Output(); strings.Contains(string(b), want) {
+				return string(b)
+			}
+		}
+		t.Fatalf("the screen never showed %q:\n%s", want, b)
+		return ""
+	}
+	if answer != "" {
+		screen("[y/N]")
+		if b, err := exec.Command("tmux", "-L", sock, "send-keys", "-t", "=mh:", answer, "Enter").CombinedOutput(); err != nil {
+			t.Fatalf("send-keys: %v: %s", err, b)
+		}
+	}
+	return screen(want)
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

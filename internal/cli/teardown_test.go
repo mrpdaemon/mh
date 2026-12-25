@@ -187,3 +187,37 @@ func TestTeardownSessionStartsMeanwhile(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskArchiveAbsorbedBy(t *testing.T) {
+	_, tasks := taskSetup(t)
+	t.Setenv("MH_SET", "runner.kind=foreground")
+	// A task named like an issue ID: add-issue can't take it as an argument.
+	for _, args := range [][]string{{"t1", "--issue", "ABC-1", "--issue", "ABC-2"}, {"t2", "--issue", "ABC-3"}, {"t3"}, {"big"}, {"abc-9"}} {
+		if code, _, errOut := run(t, append([]string{"task", "new", "--repos", "app", "--no-run"}, args...)...); code != ExitOK {
+			t.Fatal(errOut)
+		}
+	}
+	for _, args := range [][]string{{"archive", "--absorbed-by", "", "t1"}, {"archive", "--absorbed-by=", "t1"}, {"delete", "--absorbed-by", "big", "t1"}} {
+		if code, _, _ := run(t, append([]string{"task"}, args...)...); code != ExitUsage {
+			t.Errorf("%q: exit %d", args, code)
+		}
+	}
+	code, out, errOut := run(t, "task", "archive", "--force", "--absorbed-by", "nope", "t1")
+	if code != ExitFailure || out != "" || errOut != "mh: --absorbed-by: no task matches \"nope\" (nothing was changed)\n" {
+		t.Errorf("unknown survivor: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if _, out, _ := run(t, "__complete", "task", "archive", "--absorbed-by", ""); !strings.Contains(out, "big\n") {
+		t.Errorf("completion: %q", out)
+	}
+
+	for _, tt := range []struct{ name, survivor, want string }{
+		{"t1", "big", "absorbed by task big, which doesn't have these issues yet: ABC-1, ABC-2\n  mh task add-issue big ABC-1 ABC-2\n"},
+		{"t2", "abc-9", "absorbed by task abc-9, which doesn't have these issues yet: ABC-3\n  cd " + filepath.Join(tasks, "abc-9") + " && mh task add-issue ABC-3\n"},
+		{"t3", "big", "absorbed by task big\n"},
+	} {
+		code, out, errOut := run(t, "task", "archive", "--absorbed-by", tt.survivor, tt.name)
+		if want := "archived to " + filepath.Join(tasks, ".archived-tasks", tt.name) + "\n" + tt.want; code != ExitOK || !strings.HasSuffix(out, want) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q, want %q", tt.name, code, out, errOut, want)
+		}
+	}
+}

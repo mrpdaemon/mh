@@ -51,3 +51,16 @@ func TestExpandHome(t *testing.T) {
 		}
 	}
 }
+
+func TestShortenHome(t *testing.T) {
+	e := testutil.Env(t)
+	for in, want := range map[string]string{
+		filepath.Join(e.Home, "Code"): "~/Code",
+		e.Home + "-other/x":           e.Home + "-other/x",
+		"/abs/path":                   "/abs/path",
+	} {
+		if got := xdg.ShortenHome(in); got != want {
+			t.Errorf("ShortenHome(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

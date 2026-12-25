@@ -114,7 +114,7 @@ These actions need the user's explicit yes, given for that action, before you ta
 - **Landing:** pushing to a repo's default branch, always with `mh task land`. The harness may ask for permission too, which doesn't replace the user's yes to the landing summary. Landing the approved change again after a clean rebase doesn't need a new yes.
 - **Posting:** opening PRs, PR reviews and comments, issue comments, chat messages, status updates: anything others will read.
 - **Creating issues,** or editing existing ones.
-- **Deleting branches,** removing worktrees, discarding uncommitted changes, or force-pushing anything.
+- **Deleting branches,** removing worktrees, discarding uncommitted changes, or force-pushing anything. For branches and worktrees that no active task owns, use `mh cleanup delete`, which refuses to lose commits or uncommitted changes. Ignored files such as `.env` still go with a worktree, so show the user which ones first. Its `--force` needs a yes of its own.
 
 Show exactly what you're about to do (the commits, the text, the list), so the user can approve, edit or decline it. Archiving or deleting the task is never yours to do: the user runs `mh task archive` or `mh task delete`.
 

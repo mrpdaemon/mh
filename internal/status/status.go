@@ -113,6 +113,13 @@ func Describe(ctx context.Context, c *config.Config, e *task.Entry) *Status {
 	return s
 }
 
+// Ready is Describe's ReadyToArchive on its own. Unlike Describe, it changes nothing.
+func Ready(ctx context.Context, c *config.Config, e *task.Entry) (bool, error) {
+	s := &Status{Info: task.Describe(ctx, c, e)}
+	s.readFrontMatter()
+	return readyToArchive(ctx, s.Info, &s.FrontMatter)
+}
+
 func (s *Status) warn(format string, args ...any) {
 	s.Warnings = append(s.Warnings, fmt.Sprintf(format, args...))
 }

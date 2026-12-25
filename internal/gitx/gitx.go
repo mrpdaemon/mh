@@ -59,12 +59,13 @@ func CommandLine(dir string, args []string) string {
 	return strings.Join(parts, " ")
 }
 
+// shellQuote also quotes what bash or zsh would expand: {a,b}, ~name and =name.
 func shellQuote(s string) string {
 	safe := func(r rune) bool {
 		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
-			strings.ContainsRune("-_./=:@+,^{}~", r)
+			strings.ContainsRune("-_./=:@+,^", r)
 	}
-	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !safe(r) }) < 0 {
+	if s != "" && s[0] != '=' && strings.IndexFunc(s, func(r rune) bool { return !safe(r) }) < 0 {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
@@ -72,6 +73,12 @@ func shellQuote(s string) string {
 
 // run executes git in dir and returns its stdout.
 func run(ctx context.Context, dir string, args ...string) (string, error) {
+	out, _, err := runWarn(ctx, dir, args...)
+	return out, err
+}
+
+// runWarn is run that also returns stderr, where git warns even if it succeeds.
+func runWarn(ctx context.Context, dir string, args ...string) (string, string, error) {
 	if os.Getenv("MH_DEBUG") == "1" {
 		fmt.Fprintln(DebugOut, "+ "+CommandLine(dir, args))
 	}
@@ -87,9 +94,9 @@ func run(ctx context.Context, dir string, args ...string) (string, error) {
 		if errors.As(err, &ee) {
 			code = ee.ExitCode()
 		}
-		return stdout.String(), &Error{Dir: dir, Args: args, Stderr: stderr.String(), ExitCode: code, Err: err}
+		return stdout.String(), stderr.String(), &Error{Dir: dir, Args: args, Stderr: stderr.String(), ExitCode: code, Err: err}
 	}
-	return stdout.String(), nil
+	return stdout.String(), stderr.String(), nil
 }
 
 // runLine is run with surrounding whitespace trimmed from stdout.
@@ -165,6 +172,36 @@ func Fetch(ctx context.Context, repo, ref string) error {
 	return nil
 }
 
+// FetchAll fetches every branch of origin into refs/remotes/origin and changes
+// nothing else, whatever refspecs the repo's config has. It doesn't prune, since
+// a stale origin/<b> may be all that keeps some commits. Failures are returned
+// as *FetchError.
+func FetchAll(ctx context.Context, repo string) error {
+	// Automatic maintenance would prune worktree records and loose objects.
+	if _, err := run(ctx, repo, "fetch", "--quiet", "--no-prune", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance",
+		"--no-write-fetch-head", "--refmap=", "origin", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+		return &FetchError{Err: err}
+	}
+	return nil
+}
+
+// RemoteHeads asks origin for the names of its branches. Failures are returned
+// as *FetchError.
+func RemoteHeads(ctx context.Context, repo string) (map[string]bool, error) {
+	out, err := run(ctx, repo, "ls-remote", "--quiet", "--heads", "origin")
+	if err != nil {
+		return nil, &FetchError{Err: err}
+	}
+	heads := map[string]bool{}
+	for line := range strings.Lines(out) {
+		_, ref, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		if b, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+			heads[b] = true
+		}
+	}
+	return heads, nil
+}
+
 // PullFFOnly fast-forwards the checked-out branch from origin/<branch>.
 func PullFFOnly(ctx context.Context, repo, branch string) error {
 	_, err := run(ctx, repo, "pull", "--quiet", "--ff-only", "origin", branch)
@@ -192,9 +229,36 @@ func Head(ctx context.Context, dir string) (string, error) {
 	return runLine(ctx, dir, "rev-parse", "--verify", "HEAD")
 }
 
-// StatusPorcelain returns `git status --porcelain=v1 -z` output; empty means clean.
+// StatusPorcelain returns `git status --porcelain=v1 -z` output; empty means
+// clean. It doesn't write the refreshed index back.
 func StatusPorcelain(ctx context.Context, dir string) (string, error) {
-	return run(ctx, dir, "status", "--porcelain=v1", "-z")
+	return run(ctx, dir, "--no-optional-locks", "status", "--porcelain=v1", "-z")
+}
+
+// WorktreeFiles returns the paths that differ from HEAD, untracked ones
+// included, and those that git ignores. A folder that is untracked or ignored
+// as a whole is one path. The user's git config can't hide any, and it's an
+// error if git had to leave some out, as it does for an unreadable subfolder.
+func WorktreeFiles(ctx context.Context, dir string) (changed, ignored []string, err error) {
+	out, warnings, err := runWarn(ctx, dir, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames",
+		"--untracked-files=normal", "--ignored", "--ignore-submodules=none")
+	if err != nil {
+		return nil, nil, err
+	}
+	if w := strings.TrimSpace(warnings); w != "" {
+		return nil, nil, fmt.Errorf("git status: %s", w)
+	}
+	for rec := range strings.SplitSeq(out, "\x00") {
+		if len(rec) < 4 {
+			continue
+		}
+		if rec[:3] == "!! " {
+			ignored = append(ignored, rec[3:])
+		} else {
+			changed = append(changed, rec[3:])
+		}
+	}
+	return changed, ignored, nil
 }
 
 // AheadBehind counts commits on rev but not upstream (ahead), and on upstream

@@ -40,7 +40,11 @@ func (e *Entry) FullName() string {
 // missing tasksDir has no tasks. An unreadable task.toml is recorded in the
 // entry's Err, so one broken task doesn't hide the others.
 func List(tasksDir string) ([]*Entry, error) {
-	root, err := realPath(tasksDir)
+	return entriesIn(tasksDir)
+}
+
+func entriesIn(dir string) ([]*Entry, error) {
+	root, err := realPath(dir)
 	if err != nil {
 		return nil, err
 	}

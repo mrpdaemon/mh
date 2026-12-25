@@ -51,3 +51,15 @@ func ExpandHome(path string) (string, error) {
 	}
 	return filepath.Join(home, path[1:]), nil
 }
+
+// ShortenHome replaces the home folder at the start of path with "~".
+func ShortenHome(path string) string {
+	home, err := Home()
+	if err != nil {
+		return path
+	}
+	if rest, ok := strings.CutPrefix(path, filepath.Clean(home)+"/"); ok {
+		return "~/" + rest
+	}
+	return path
+}

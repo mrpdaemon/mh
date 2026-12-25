@@ -130,6 +130,8 @@ func TestNewData(t *testing.T) {
 		{DocsEditedData{Files: []string{"task.md", "design.md"}}, `{"files":["task.md","design.md"]}`},
 		{FrontmatterInvalidData{}, `{"errors":[]}`},
 		{FrontmatterInvalidData{Errors: []string{"line 2: `x` & y"}}, "{\"errors\":[\"line 2: `x` & y\"]}"},
+		{ArchivedData{OriginalPath: "/t/a", Dest: "/t/b"}, `{"original_path":"/t/a","dest":"/t/b"}`},
+		{ArchivedData{OriginalPath: "/t/a", Dest: "/t/b", AbsorbedBy: "big-one"}, `{"original_path":"/t/a","dest":"/t/b","absorbed_by":"big-one"}`},
 		{PhaseChangedData{To: "design"}, `{"from":"","to":"design"}`},
 		{ApprovalRecordedData{Date: "2026-01-15"}, `{"date":"2026-01-15"}`},
 		{StepChangedData{ID: 2, Worktree: "mh", From: "todo"}, `{"id":2,"worktree":"mh","from":"todo","to":""}`},

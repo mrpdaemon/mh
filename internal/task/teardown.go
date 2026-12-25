@@ -33,12 +33,17 @@ type ArchiveFile struct {
 	// Claude Code's transcript folders for the task folder and each worktree;
 	// they may not exist.
 	ClaudeTranscripts []string `toml:"claude_transcripts"`
+	// Full name of the task this one continues in, if any (design M2 §9.3).
+	AbsorbedBy string `toml:"absorbed_by,omitempty"`
 }
 
 // TeardownOptions are the settings of Archive and Delete.
 type TeardownOptions struct {
 	Force bool // go ahead despite problems; live sessions still stop the teardown
 	Stop  bool // end the live sessions first
+	// AbsorbedBy is the active task this one continues in: work that it has is
+	// safe to lose here. Archive only.
+	AbsorbedBy *Entry
 }
 
 // TeardownResult is the outcome of Archive or Delete.
@@ -63,6 +68,10 @@ type TeardownResult struct {
 	// Errors during the teardown; the task folder is then kept.
 	Errors     []string
 	ArchivedTo string
+	// AbsorbedBy is the full name of the task this one was archived into, and
+	// MissingIssues are the issues which that task doesn't have.
+	AbsorbedBy    string
+	MissingIssues []string
 }
 
 // TornWorktree is what the teardown did to one worktree.
@@ -81,6 +90,7 @@ func Archive(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions)
 
 // Delete tears the task's worktrees down and removes its folder (design §9.6).
 func Delete(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions) (*TeardownResult, error) {
+	o.AbsorbedBy = nil
 	return teardown(ctx, c, e, o, false)
 }
 
@@ -92,7 +102,9 @@ type tearWorktree struct {
 	isTree    bool   // the folder exists and is a linked worktree
 	current   string // checked-out branch
 	recorded  string
+	leaving   []string // branches that would be deleted, before checking them
 	branches  []string // to delete
+	problems  []string
 }
 
 func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, archive bool) (*TeardownResult, error) {
@@ -135,7 +147,7 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions
 			return nil
 		}
 		if archive {
-			finishArchive(e, wts, dest, stamp, res)
+			finishArchive(e, o.AbsorbedBy, wts, dest, stamp, res)
 			return nil
 		}
 		if err := os.RemoveAll(e.Dir); err != nil {
@@ -155,6 +167,17 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions
 // of an earlier check in res. It changes nothing except fetching.
 func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, res *TeardownResult) ([]*tearWorktree, error) {
 	res.Problems, res.Warnings, res.Notes = nil, nil, nil
+	var s *survivor
+	if o.AbsorbedBy != nil {
+		var err error
+		if s, err = loadSurvivor(e, o.AbsorbedBy, res); err != nil {
+			state := "nothing was changed"
+			if res.StopResult != nil {
+				state = "nothing was removed"
+			}
+			return nil, fmt.Errorf("%s can't absorb %s: %w (%s)", o.AbsorbedBy.FullName(), e.FullName(), err, state)
+		}
+	}
 	f, loadErr := e.File, e.Err
 	if e.Managed() {
 		// Re-read under the lock, in case a worktree was added meanwhile.
@@ -168,7 +191,7 @@ func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, r
 		f = nil
 	}
 	wts := discover(ctx, c, e.Dir, f, res)
-	preflight(ctx, c, e.Dir, wts, res)
+	preflight(ctx, c, e.Dir, wts, s, res)
 	res.Refused = len(res.Problems) > 0 && !o.Force
 	var err error
 	if res.Sessions, err = session.Live(e.Dir); err != nil {
@@ -238,9 +261,9 @@ func discover(ctx context.Context, c *config.Config, taskDir string, f *File, re
 }
 
 // preflight checks each worktree for uncommitted changes and lists the
-// branches to delete, checking each is safe to lose. It changes nothing
-// except fetching.
-func preflight(ctx context.Context, c *config.Config, taskDir string, wts []*tearWorktree, res *TeardownResult) {
+// branches to delete, checking each is safe to lose. With a survivor, work that
+// it has is safe too. It changes nothing except fetching.
+func preflight(ctx context.Context, c *config.Config, taskDir string, wts []*tearWorktree, s *survivor, res *TeardownResult) {
 	landings, err := landing.Load(taskDir)
 	if err != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("%v; checking without the recorded landings", err))
@@ -249,9 +272,6 @@ func preflight(ctx context.Context, c *config.Config, taskDir string, wts []*tea
 	for _, w := range wts {
 		if w.main == "" {
 			continue
-		}
-		problem := func(format string, a ...any) {
-			res.Problems = append(res.Problems, w.dir+": "+fmt.Sprintf(format, a...))
 		}
 		def, fetched := defaults[w.main]
 		if !fetched {
@@ -265,86 +285,125 @@ func preflight(ctx context.Context, c *config.Config, taskDir string, wts []*tea
 				res.Warnings = append(res.Warnings, fmt.Sprintf("%s: %v; checking against local refs", w.repo, err))
 			}
 		}
-		target := "origin/" + def
-		targetRef := "refs/remotes/" + target
-		landed := landing.ForRepo(landings, w.repo)
+		listLeaving(ctx, w, wts, def, res)
+	}
+	// Only now, since the survivor can't vouch with a branch that any worktree lists.
+	for _, w := range wts {
+		if w.main != "" {
+			checkSafe(ctx, w, wts, "origin/"+defaults[w.main], landing.ForRepo(landings, w.repo), s)
+		}
+		res.Problems = append(res.Problems, w.problems...)
+	}
+}
 
-		var candidates []string
-		if w.isTree {
-			status, err := gitx.StatusPorcelain(ctx, w.path)
-			switch {
-			case err != nil:
-				problem("%v", err)
-			case status != "":
-				problem("uncommitted changes")
-			}
-			cur, err := gitx.CurrentBranch(ctx, w.path)
-			if err != nil {
-				problem("%v", err)
-			}
-			w.current = cur
-			if cur != "" {
-				candidates = append(candidates, cur)
-			} else if head, err := gitx.Head(ctx, w.path); err == nil {
-				// A detached HEAD's commits are lost with the worktree too.
-				if v, err := landing.Safe(ctx, w.main, head, "", targetRef, landed); err != nil {
-					problem("checking detached HEAD: %v", err)
-				} else if v == landing.Unique {
-					problem("detached HEAD has commits that aren't in %s", target)
-				}
-			}
-		}
-		if w.recorded != "" && w.recorded != w.current {
-			local, _, err := gitx.BranchExists(ctx, w.main, w.recorded)
-			if err != nil {
-				problem("%v", err)
-			} else if local {
-				candidates = append(candidates, w.recorded)
-			}
-		}
+func (w *tearWorktree) problem(format string, a ...any) {
+	w.problems = append(w.problems, w.dir+": "+fmt.Sprintf(format, a...))
+}
 
-		var others []gitx.Worktree
-		if len(candidates) > 0 {
-			list, err := gitx.WorktreeList(ctx, w.main)
-			if err != nil {
-				problem("%v", err)
-				continue
-			}
-			// The task's own worktrees are all being removed.
-			others = slices.DeleteFunc(list, func(o gitx.Worktree) bool {
-				return slices.ContainsFunc(wts, func(t *tearWorktree) bool { return samePath(o.Path, t.path) })
-			})
+// listLeaving checks w for uncommitted changes, and sets its checked-out branch
+// and the branches that would be deleted with it.
+func listLeaving(ctx context.Context, w *tearWorktree, wts []*tearWorktree, def string, res *TeardownResult) {
+	var candidates []string
+	if w.isTree {
+		status, err := gitx.StatusPorcelain(ctx, w.path)
+		switch {
+		case err != nil:
+			w.problem("%v", err)
+		case status != "":
+			w.problem("uncommitted changes")
 		}
-		for _, b := range candidates {
-			if b == def {
-				res.Notes = append(res.Notes, fmt.Sprintf("%s: keeping branch %s, the default branch", w.dir, b))
-				continue
-			}
-			if i := slices.IndexFunc(others, func(o gitx.Worktree) bool { return o.Branch == b }); i >= 0 {
-				res.Notes = append(res.Notes, fmt.Sprintf("%s: keeping branch %s, checked out in %s", w.dir, b, others[i].Path))
-				continue
-			}
-			if tornAlready(wts, w, b) {
-				continue
-			}
-			_, remote, err := gitx.BranchExists(ctx, w.main, b)
-			if err != nil {
-				problem("%v", err)
-				continue
-			}
-			pushed := ""
-			if remote {
-				pushed = "refs/remotes/origin/" + b
-			}
-			v, err := landing.Safe(ctx, w.main, "refs/heads/"+b, pushed, targetRef, landed)
-			switch {
-			case err != nil:
-				problem("checking branch %s: %v", b, err)
-			case v == landing.Unique:
-				problem("branch %s has commits that aren't in %s or pushed to origin/%s", b, target, b)
-			}
-			w.branches = append(w.branches, b)
+		if w.current, err = gitx.CurrentBranch(ctx, w.path); err != nil {
+			w.problem("%v", err)
 		}
+		if w.current != "" {
+			candidates = append(candidates, w.current)
+		}
+	}
+	if w.recorded != "" && w.recorded != w.current {
+		local, _, err := gitx.BranchExists(ctx, w.main, w.recorded)
+		if err != nil {
+			w.problem("%v", err)
+		} else if local {
+			candidates = append(candidates, w.recorded)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	others, err := gitx.WorktreeList(ctx, w.main)
+	if err != nil {
+		w.problem("%v", err)
+		return
+	}
+	// The task's own worktrees are all being removed.
+	others = slices.DeleteFunc(others, func(o gitx.Worktree) bool {
+		return slices.ContainsFunc(wts, func(t *tearWorktree) bool { return samePath(o.Path, t.path) })
+	})
+	for _, b := range candidates {
+		if b == def {
+			res.Notes = append(res.Notes, fmt.Sprintf("%s: keeping branch %s, the default branch", w.dir, b))
+			continue
+		}
+		if i := slices.IndexFunc(others, func(o gitx.Worktree) bool { return o.Branch == b }); i >= 0 {
+			res.Notes = append(res.Notes, fmt.Sprintf("%s: keeping branch %s, checked out in %s", w.dir, b, others[i].Path))
+			continue
+		}
+		if !tornAlready(wts, w, b) {
+			w.leaving = append(w.leaving, b)
+		}
+	}
+}
+
+// checkSafe checks that a detached HEAD and the branches that would be deleted
+// are safe to lose, and sets w.branches.
+func checkSafe(ctx context.Context, w *tearWorktree, wts []*tearWorktree, target string, landed []landing.Record, s *survivor) {
+	targetRef := "refs/remotes/" + target
+	var leaving []string
+	for _, o := range wts {
+		if o.main != "" && samePath(o.main, w.main) {
+			leaving = append(leaving, o.leaving...)
+		}
+	}
+	safe := func(rev, pushed string) (bool, error) {
+		v, err := landing.Safe(ctx, w.main, rev, pushed, targetRef, landed)
+		if err != nil || v != landing.Unique {
+			return err == nil, err
+		}
+		if s == nil {
+			return false, nil
+		}
+		return s.has(ctx, w.main, w.repo, rev, targetRef, leaving)
+	}
+	if w.isTree && w.current == "" {
+		// A detached HEAD's commits are lost with the worktree too.
+		if head, err := gitx.Head(ctx, w.path); err == nil {
+			if ok, err := safe(head, ""); err != nil {
+				w.problem("checking detached HEAD: %v", err)
+			} else if !ok && s != nil {
+				w.problem("detached HEAD has commits that aren't in %s or in task %s", target, s.name)
+			} else if !ok {
+				w.problem("detached HEAD has commits that aren't in %s", target)
+			}
+		}
+	}
+	for _, b := range w.leaving {
+		_, remote, err := gitx.BranchExists(ctx, w.main, b)
+		if err != nil {
+			w.problem("%v", err)
+			continue
+		}
+		pushed := ""
+		if remote {
+			pushed = "refs/remotes/origin/" + b
+		}
+		if ok, err := safe("refs/heads/"+b, pushed); err != nil {
+			w.problem("checking branch %s: %v", b, err)
+		} else if !ok && s != nil {
+			w.problem("branch %s has commits that aren't in %s, pushed to origin/%s, or in task %s", b, target, b, s.name)
+		} else if !ok {
+			w.problem("branch %s has commits that aren't in %s or pushed to origin/%s", b, target, b)
+		}
+		w.branches = append(w.branches, b)
 	}
 }
 
@@ -355,7 +414,7 @@ func tornAlready(wts []*tearWorktree, w *tearWorktree, b string) bool {
 		if o == w {
 			return false
 		}
-		if o.main == w.main && slices.Contains(o.branches, b) {
+		if o.main != "" && samePath(o.main, w.main) && slices.Contains(o.leaving, b) {
 			return true
 		}
 	}
@@ -430,8 +489,9 @@ func archiveDest(taskDir string, stamp time.Time) (string, error) {
 	return dest, nil
 }
 
-// finishArchive moves the folder to dest, then writes archive.toml in it.
-func finishArchive(e *Entry, wts []*tearWorktree, dest string, stamp time.Time, res *TeardownResult) {
+// finishArchive moves the folder to dest, then writes archive.toml in it. by is
+// the task that absorbed this one, or nil.
+func finishArchive(e, by *Entry, wts []*tearWorktree, dest string, stamp time.Time, res *TeardownResult) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		res.Errors = append(res.Errors, err.Error())
 		return
@@ -446,12 +506,16 @@ func finishArchive(e *Entry, wts []*tearWorktree, dest string, stamp time.Time, 
 		return
 	}
 	res.ArchivedTo = dest
+	if by != nil {
+		res.AbsorbedBy = by.FullName()
+	}
 	// An unmanaged folder has no log; archive.toml below creates its .mh/.
 	if fi, err := os.Stat(filepath.Join(dest, MetaDir)); err == nil && fi.IsDir() {
-		logWarning(&res.Warnings, dest, e.FullName(), events.Archived, events.ArchivedData{OriginalPath: e.Dir, Dest: dest})
+		logWarning(&res.Warnings, dest, e.FullName(), events.Archived, events.ArchivedData{
+			OriginalPath: e.Dir, Dest: dest, AbsorbedBy: res.AbsorbedBy})
 	}
 
-	af := ArchiveFile{OriginalPath: e.Dir, Archived: stamp}
+	af := ArchiveFile{OriginalPath: e.Dir, Archived: stamp, AbsorbedBy: res.AbsorbedBy}
 	if root, err := ClaudeProjectsDir(); err != nil {
 		res.Warnings = append(res.Warnings, "can't locate Claude Code's transcripts: "+err.Error())
 	} else {
@@ -470,6 +534,11 @@ func finishArchive(e *Entry, wts []*tearWorktree, dest string, stamp time.Time, 
 	}
 	if err != nil {
 		res.Warnings = append(res.Warnings, "archived, but writing "+ArchiveFileName+" failed: "+err.Error())
+	}
+	if by != nil {
+		if res.MissingIssues, err = missingIssues(e, dest, by); err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("can't tell which issues task %s lacks: %v", res.AbsorbedBy, err))
+		}
 	}
 }
 

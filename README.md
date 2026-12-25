@@ -174,7 +174,7 @@ mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
 mh task preview [<task>] [--repo <r>]... [--json]
 mh task land [<task>] --repo <r> --approved <sha> [--worktree <dir>] [--unreviewed]
 mh task stop [--force] <task>
-mh task archive [--force] [--stop] <task>
+mh task archive [--force] [--stop] [--absorbed-by <survivor>] <task>
 mh task delete [--force] [--stop] <task>
 ```
 
@@ -428,6 +428,16 @@ and `-`, starting with a letter or digit.
   - Archive records the original path, the time, and the Claude Code transcript
     folders of the task and its worktrees (under `$CLAUDE_CONFIG_DIR/projects`
     or `~/.claude/projects`) in `.mh/archive.toml`.
+  - With `--absorbed-by <survivor>`, archive takes the task as continued in
+    another active task, given by name or issue ID. Work that the survivor has is
+    then safe too: commits in one of its branches of the same repo, or in the
+    history of one of its recorded landings. A branch that the archive would
+    delete doesn't count as the survivor's. `--force` doesn't help if the
+    survivor doesn't exist, has no readable `task.toml`, or is the task itself.
+    The survivor's full name goes into `archive.toml` and the event log as
+    `absorbed_by`, and archive prints the `mh task add-issue` command for the
+    task's issues that the survivor doesn't have yet. See
+    [Splitting and combining tasks](#splitting-and-combining-tasks).
   - Running it from inside the task folder works; it prints a reminder to `cd`
     elsewhere.
 
@@ -440,6 +450,30 @@ adds a line, numbered by a per-task `seq`, whenever it does something to the
 task, or a [hook](#hooks) sees something happen in a session. Read it
 with `mh task events`; agents use `--since <seq>` to see only what's new.
 [docs/events.md](docs/events.md) describes the format and every event type.
+
+#### Splitting and combining tasks
+
+To split work off a task, start a new one from the original's branch, then narrow
+the original's `task.md` to what it keeps:
+
+```sh
+mh task new <name> --repos <r> --base <original's branch>
+```
+
+To combine two tasks, pick the one that survives and give it a worktree on top of
+the absorbed task's branch, for each repo the absorbed task has work in. The
+survivor's coordinator merges it like any other step. Then stop and archive the
+absorbed task:
+
+```sh
+mh task add-worktree <survivor> <repo> --name <x> --base <absorbed branch>
+mh task stop <absorbed>
+mh task archive --absorbed-by <survivor> <absorbed>
+```
+
+Archive it before the survivor squashes its branches, or after the survivor has
+landed with `mh task land`. In between, archive may need `--force`, since the
+squash drops the absorbed commits from the survivor's branch.
 
 ### Prompts
 
@@ -761,6 +795,141 @@ hooks only when it starts, so `/clear` isn't enough, and `mh task run` also writ
 agy's `hooks.json`. Until then, `mh task status` shows no running coordinator for
 an agy session from before the hooks. The hooks were built for Claude Code 2.1.357
 and agy 1.6.4.
+
+### Cleanup
+
+```sh
+mh cleanup [--repo <r>]... [--json]
+mh cleanup delete <repo>:<branch>... [--worktree <path>]... [--force]
+```
+
+`mh task archive` and `mh task delete` remove what belongs to one task. `mh cleanup`
+lists what's left over from anything else, in all registered repos or in those
+given with `--repo`: the worktrees and local branches that no active task owns.
+It fetches every branch of each repo into `refs/remotes/origin/`, without pruning,
+and changes nothing else. It exits 0 whatever it finds.
+
+```
+app (main): 1 active worktree
+  WORKTREE           CLASS      BRANCH     STATE
+  ~/scratch/app-try  elsewhere  try-cache  2 ignored paths
+  BRANCH     OWNER               VERDICT             IN USE
+  new-thing  new-thing (active)  landed              run mh task archive new-thing
+  old-fix    fix-old (archived)  landed              -
+  try-cache  -                   unique (3 commits)  ~/scratch/app-try
+  ignored files that go with ~/scratch/app-try:
+    .env
+    build/
+  3 branches: 2 landed, 1 unique; 1 worktree: 1 elsewhere
+nothing to clean up: lib, tools
+missing checkouts: old-repo (~/code/old-repo)
+```
+
+**Worktrees** are listed by class. Those in an active task's folder are only
+counted, and the main checkout is left out.
+
+| Class | Meaning |
+|---|---|
+| `archived` | in an archived task's folder, where none should be |
+| `elsewhere` | anywhere else, such as one made by hand |
+| `prunable` | only git's record is left, and the folder is gone |
+
+The state shows uncommitted changes, a lock, and how many paths git ignores there,
+such as build output or `.env`. Those would go with the worktree, so up to five are
+listed below the tables, and all of them in `--json`. Changes that an
+unfinished `git rebase --autostash` set aside count as uncommitted. If the folder is
+gone, the state names them on their own, since only git's record leads to them then;
+`--json` has their commit in `autostash`. If no branch is checked out, it also has the
+verdict on the commit that is. If mh can't inspect a worktree, the state is an error,
+and there may be work in the folder: for example, if the folder can't be read, its
+`.git` file is gone, or another repo is there now.
+
+**Branches** are listed with their owner, except for the default branch:
+
+- The owner is the active task that recorded the branch in its `task.toml` or has
+  it checked out in its folder, or else the last archived task that recorded it.
+  mh doesn't guess from names.
+- An active task's branches are listed only if the task is ready to archive.
+- `IN USE` is where a branch is checked out, or is being rebased or bisected. That
+  includes a worktree whose folder or `.git` file is gone, since git still refuses to
+  delete the branch then.
+
+The verdict says whether deleting the branch would lose work, by the rules of
+`task archive`:
+
+| Verdict | Meaning |
+|---|---|
+| `landed` | in `origin/<default>`, or in the history of what a recorded landing of any task was made from |
+| `pushed` | in `origin/<branch>`, and the remote still has that branch |
+| `contained` | merging it into `origin/<default>` would change nothing |
+| `unique` | none of these, with the number of commits that are in neither `origin/<default>` nor `origin/<branch>` |
+
+If a remote can't be reached, mh warns and uses the refs it has, so `pushed` may
+then be out of date. It also warns about a task whose `task.toml` can't be read,
+since that task's branches may show up without an owner.
+
+`--json` has the same and more: `warnings`, and for each of `repos` its
+`worktrees`, `branches` and `warnings`.
+
+**`mh cleanup delete`** deletes the branches and worktrees that you name, or only
+worktrees if you name no branch. It deletes only on your machine, and never changes
+a remote:
+
+```
+$ mh cleanup delete app:try-cache --worktree ~/scratch/app-try --force
+to delete in app:
+  WORKTREE           CLASS      BRANCH     STATE
+  ~/scratch/app-try  elsewhere  try-cache  2 ignored paths
+  BRANCH     OWNER  VERDICT             IN USE
+  try-cache  -      unique (3 commits)  ~/scratch/app-try
+  ignored files that go with ~/scratch/app-try:
+    .env
+    build/
+
+removed worktree ~/scratch/app-try
+deleted branches:
+  app  try-cache  4f1c0c9d7be24ef0a3c1f7d92c5b0a6e8d3f1b72
+to restore:
+  git -C /home/<you>/code/app branch try-cache 4f1c0c9d7be24ef0a3c1f7d92c5b0a6e8d3f1b72
+```
+
+It fetches like `mh cleanup`, and checks everything you named. If there's any
+problem, it lists them all, deletes nothing and exits 1. Otherwise it shows what
+will go, with up to five of the ignored paths in each worktree. On a terminal it
+then asks, and anywhere else it goes ahead. It refuses, also with `--force`:
+
+- a default branch, or a main checkout;
+- a branch or worktree that an active task owns. If the task is ready, archive it;
+- any branch, as long as an active task's `task.toml` can't be read, since that
+  task may own it;
+- any branch of a repo where git's record of a worktree can't be read or doesn't say
+  where the worktree is, since the branch may be in use there;
+- a branch in use in a worktree, unless you name every such worktree too;
+- a worktree that is locked, has uncommitted changes or untracked files, or can't
+  be inspected;
+- a folder that several of git's worktree records name, while it still exists;
+- a worktree with another worktree, a registered repo or a task's folder inside;
+- any worktree whose folder exists, as long as there's such a record in any registered
+  repo, since that worktree may be inside it.
+
+If a record doesn't say where its worktree is, `git worktree repair` fixes it, run in
+that worktree. If the worktree is gone, delete the record's folder, which mh names.
+Don't run `git worktree prune` while the worktree may still exist: it drops the record,
+and git then no longer works in that worktree.
+
+`--force` only allows what would lose commits: a `unique` branch, a worktree whose
+detached HEAD is `unique`, and one whose folder is gone while its record still has
+changes that a rebase set aside. The last two don't need it if a branch that you
+didn't name has that commit.
+
+A `prunable` worktree has just its own record removed, or all of them if several name
+that path. If git fails at something halfway, mh stops there, and prints what is
+already gone. Each deleted branch gets a command that restores it, and so does a
+worktree's detached HEAD if only `--force` let it go, as branch `restored-<commit>`.
+Changes that a rebase set aside get one too, and `git stash apply restored-<commit>`
+then brings them back. That doesn't work forever: git drops commits that nothing
+refers to after a while, by default two weeks at the earliest. Ignored files can't be
+restored.
 
 ## Configuration
 

@@ -123,7 +123,7 @@ func add(ctx context.Context, l *config.Loaded, o AddOptions) (*Added, error) {
 		}
 		path = filepath.Join(c.Paths.CodeDir, name)
 	} else {
-		if path, err = mainCheckout(ctx, src); err != nil {
+		if path, err = MainCheckout(ctx, src); err != nil {
 			return nil, err
 		}
 		if name == "" {
@@ -200,10 +200,10 @@ func DefaultDelivery(kind string) string {
 	return DeliveryMerge
 }
 
-// mainCheckout checks that dir is the top level of a main checkout, not a
+// MainCheckout checks that dir is the top level of a main checkout, not a
 // subfolder or a linked worktree, and returns it as an absolute path with
 // symlinks kept, so a checkout behind a symlinked mount is stored as given.
-func mainCheckout(ctx context.Context, dir string) (string, error) {
+func MainCheckout(ctx context.Context, dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
@@ -267,7 +267,7 @@ func Discover(ctx context.Context, c *config.Config, codeDir, tasksDir string) (
 		if _, ok := ByPath(c, path); ok {
 			continue
 		}
-		if _, err := mainCheckout(ctx, path); err != nil {
+		if _, err := MainCheckout(ctx, path); err != nil {
 			continue
 		}
 		seen[resolve(path)] = true
@@ -368,7 +368,7 @@ func Sync(ctx context.Context, c *config.Config, names []string) ([]SyncResult, 
 		r := c.Repos[n]
 		res := SyncResult{Repo: n}
 		// Not just IsRepo, which a plain folder inside some other repo passes.
-		if _, err := mainCheckout(ctx, r.Path); err != nil {
+		if _, err := MainCheckout(ctx, r.Path); err != nil {
 			res.Err = err
 			results = append(results, res)
 			continue

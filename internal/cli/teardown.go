@@ -8,6 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
 	"github.com/mrpdaemon/mh/internal/task"
 )
@@ -22,21 +24,29 @@ func newTaskDeleteCmd() *cobra.Command {
 
 func newTeardownCmd(verb, short string) *cobra.Command {
 	var o task.TeardownOptions
+	var absorbedBy string
 	cmd := &cobra.Command{
 		Use:               verb + " <task>",
 		Short:             short,
 		Args:              taskArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runTeardown(cmd, verb, args[0], o)
+			if cmd.Flags().Changed("absorbed-by") && absorbedBy == "" {
+				return Usagef("--absorbed-by must not be empty")
+			}
+			return runTeardown(cmd, verb, args[0], absorbedBy, o)
 		},
 	}
 	cmd.Flags().BoolVar(&o.Force, "force", false, "go ahead despite uncommitted changes or unmerged branches")
 	cmd.Flags().BoolVar(&o.Stop, "stop", false, "end the task's running sessions first")
+	if verb == "archive" {
+		cmd.Flags().StringVar(&absorbedBy, "absorbed-by", "", "the active `task` this one continues in, whose commits are safe too")
+		_ = cmd.RegisterFlagCompletionFunc("absorbed-by", completeTaskNames)
+	}
 	return cmd
 }
 
-func runTeardown(cmd *cobra.Command, verb, hint string, o task.TeardownOptions) error {
+func runTeardown(cmd *cobra.Command, verb, hint, absorbedBy string, o task.TeardownOptions) error {
 	l, err := loadConfig(cmd)
 	if err != nil {
 		return err
@@ -45,6 +55,11 @@ func runTeardown(cmd *cobra.Command, verb, hint string, o task.TeardownOptions) 
 	e, err := findNamedTask(cmd, c, hint)
 	if err != nil {
 		return err
+	}
+	if absorbedBy != "" {
+		if o.AbsorbedBy, err = findNamedTask(cmd, c, absorbedBy); err != nil {
+			return fmt.Errorf("--absorbed-by: %w (nothing was changed)", err)
+		}
 	}
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	fmt.Fprintf(out, "task %s: %s\n", e.FullName(), e.Dir)
@@ -115,6 +130,9 @@ func runTeardown(cmd *cobra.Command, verb, hint string, o task.TeardownOptions) 
 	}
 	if res.ArchivedTo != "" {
 		fmt.Fprintf(out, "archived to %s\n", res.ArchivedTo)
+		if o.AbsorbedBy != nil {
+			printAbsorbed(out, c, o.AbsorbedBy, res)
+		}
 	} else {
 		fmt.Fprintf(out, "deleted %s\n", e.Dir)
 	}
@@ -135,6 +153,25 @@ func runTeardown(cmd *cobra.Command, verb, hint string, o task.TeardownOptions) 
 		fmt.Fprintf(out, "note: left tmux window %s in session %s open, since mh didn't record it for this task\n", e.FullName(), h.Session)
 	}
 	return nil
+}
+
+// printAbsorbed prints which task absorbed the archived one, and how to add the
+// issues that it lacks.
+func printAbsorbed(w io.Writer, c *config.Config, by *task.Entry, res *task.TeardownResult) {
+	if len(res.MissingIssues) == 0 {
+		fmt.Fprintf(w, "absorbed by task %s\n", res.AbsorbedBy)
+		return
+	}
+	add := []string{"mh", "task", "add-issue"}
+	cd := ""
+	if task.IsIssueID(c, res.AbsorbedBy) {
+		// add-issue would take the task's name for an issue ID.
+		cd = runner.Quote([]string{"cd", by.Dir}) + " && "
+	} else {
+		add = append(add, res.AbsorbedBy)
+	}
+	fmt.Fprintf(w, "absorbed by task %s, which doesn't have these issues yet: %s\n  %s%s\n",
+		res.AbsorbedBy, strings.Join(res.MissingIssues, ", "), cd, runner.Quote(append(add, res.MissingIssues...)))
 }
 
 // printRefusal prints the live sessions that stopped the teardown, and what to do.

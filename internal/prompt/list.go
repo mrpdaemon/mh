@@ -3,11 +3,11 @@ package prompt
 import (
 	"fmt"
 	"io"
-	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"text/tabwriter"
+
+	"github.com/mrpdaemon/mh/internal/xdg"
 )
 
 // WriteSections lists the parts of the prompt for d with their phases and
@@ -46,23 +46,11 @@ func WriteSections(w io.Writer, d *Data) error {
 func (s Section) source() string {
 	switch {
 	case s.Kind == KindAddition:
-		return "added from " + tildePath(s.File.Path)
+		return "added from " + xdg.ShortenHome(s.File.Path)
 	case s.File != nil:
-		return "replaced by " + tildePath(s.File.Path)
+		return "replaced by " + xdg.ShortenHome(s.File.Path)
 	case s.Protected:
 		return "built in, protected"
 	}
 	return "built in"
-}
-
-// tildePath shortens the home folder to ~.
-func tildePath(p string) string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return p
-	}
-	if rest, ok := strings.CutPrefix(p, filepath.Clean(home)+"/"); ok {
-		return "~/" + rest
-	}
-	return p
 }

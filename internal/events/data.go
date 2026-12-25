@@ -150,10 +150,12 @@ type LandedData struct {
 	Reviewed      string `json:"reviewed"`
 }
 
-// ArchivedData is archived's data, appended in the moved folder.
+// ArchivedData is archived's data, appended in the moved folder. AbsorbedBy is
+// the full name of the task this one continues in, if any.
 type ArchivedData struct {
 	OriginalPath string `json:"original_path"`
 	Dest         string `json:"dest"`
+	AbsorbedBy   string `json:"absorbed_by,omitempty"`
 }
 
 // PhaseChangedData is phase.changed's data. From is "" when there was no

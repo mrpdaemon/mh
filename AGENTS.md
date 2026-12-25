@@ -105,7 +105,8 @@ other than the GitHub owner. Use placeholders such as `<you>` and `ABC-12`.
 - Exit codes: 0 success, 1 failure, 2 usage errors. Argument validators and
   unknown subcommands map to 2 automatically, as long as every command is added
   inside `newRoot` before `enforceUsageErrors` runs and group commands have no
-  `RunE`. Don't use `MarkFlagRequired` or
+  `RunE`. The exception is `mh cleanup`, which needs its `cobra.NoArgs` for a
+  mistyped subcommand to be an error. Don't use `MarkFlagRequired` or
   cobra flag groups, whose errors would exit 1. Check flags in `RunE` and return
   `cli.Usagef(…)`.
 - Errors go to stderr. Agent-facing commands accept `--json`.

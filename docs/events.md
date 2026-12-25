@@ -70,7 +70,7 @@ release; they're listed so readers can rely on their names and fields.
 | `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `usage` (optional) | `mh agent run`, when the run succeeds |
 | `run.failed` | `out`, `reason`, `session` | `mh agent run`, when the run fails |
 | `landed` | `repo`, `worktree`, `branch`, `default_branch`, `before`, `sha`, `commits`, `approved`, `reviewed` | `mh task land`, once the work is on the default branch and recorded |
-| `archived` | `original_path`, `dest` | `mh task archive`, appended in the moved folder |
+| `archived` | `original_path`, `dest`, `absorbed_by` (optional) | `mh task archive`, appended in the moved folder |
 | `session.started` | `harness`, `role`, `source`, `transcript`, `pid`, `pane` | a hook, when a session starts, resumes or is compacted |
 | `session.claimed` | `role` | a hook or `mh role coordinator`, when a session becomes the task's coordinator |
 | `session.ended` | `reason` | a hook, when a session ends; or mh, when it finds it gone or stops it |
@@ -116,7 +116,8 @@ release; they're listed so readers can rely on their names and fields.
   from `sha` after a rebase or a squash. If mh found the work already landed and
   only added the record, `before` is `""` and `commits` is 0.
 - **`archived`:** `original_path` is where the task folder was, and `dest`
-  where it is now.
+  where it is now. `absorbed_by` is the full name of the task that this one
+  continues in, as given with `--absorbed-by`.
 
 The hooks run in Claude Code sessions that have mh's plugin, and in agy sessions
 in the folder of a task with an agy coordinator. Subagents' turns and tool calls

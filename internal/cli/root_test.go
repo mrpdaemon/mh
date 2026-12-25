@@ -45,6 +45,13 @@ func TestUsageErrors(t *testing.T) {
 		{"unknown subcommand flag", []string{"version", "--bogus"}, "unknown flag: --bogus"},
 		{"extra args", []string{"version", "extra"}, "unknown command"},
 		{"unknown group subcommand", []string{"completion", "bogus"}, `unknown command "bogus" for "mh completion"`},
+		{"unknown cleanup subcommand", []string{"cleanup", "delte"}, `unknown command "delte" for "mh cleanup"`},
+		{"cleanup without a repo name", []string{"cleanup", "--repo", ""}, "--repo must not be empty"},
+		{"cleanup delete without a name", []string{"cleanup", "delete", "--force"}, "name at least one <repo>:<branch> or --worktree"},
+		{"cleanup delete without a colon", []string{"cleanup", "delete", "app"}, `"app" isn't <repo>:<branch>`},
+		{"cleanup delete without a repo", []string{"cleanup", "delete", "app:b", ":b"}, `":b" isn't <repo>:<branch>`},
+		{"cleanup delete without a branch", []string{"cleanup", "delete", "app:"}, `"app:" isn't <repo>:<branch>`},
+		{"cleanup delete with an empty path", []string{"cleanup", "delete", "app:b", "--worktree", ""}, "--worktree must not be empty"},
 		{"builtin args", []string{"completion", "bash", "extra"}, "extra"},
 	}
 	for _, tc := range cases {

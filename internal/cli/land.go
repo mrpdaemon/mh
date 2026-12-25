@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -188,13 +187,7 @@ func confirmLanding(cmd *cobra.Command, r *deliver.Repo) error {
 		}
 		question = fmt.Sprintf("Record %s as landed on %s?", shortSHA(r.Head), r.DefaultBranch)
 	}
-	fmt.Fprintf(out, "\n%s [y/N] ", question)
-	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
-	if err != nil {
-		fmt.Fprintln(out)
-	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes":
+	if confirm(cmd, question) {
 		return nil
 	}
 	return fmt.Errorf("not approved %s", deliver.NothingPushed)

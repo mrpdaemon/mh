@@ -306,6 +306,31 @@ func TestTeardownRecordedBranchAndMissingFolder(t *testing.T) {
 	}
 }
 
+// Two worktrees list branch x, and their repo is found by different paths.
+func TestTeardownSharedBranchBehindSymlink(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "t1", Repos: []string{"app"}})
+	dir := filepath.Join(f.tasks, "t1")
+	testutil.Git(t, filepath.Join(dir, "app"), "switch", "--quiet", "-c", "x")
+	// Without a folder, the main checkout is found by its configured path.
+	if err := Update(dir, func(tf *File) error {
+		tf.Worktrees = append(tf.Worktrees, Worktree{Dir: "app-x", Repo: "app", Branch: "x"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(f.env.Root, "link")
+	if err := os.Symlink(f.app, link); err != nil {
+		t.Fatal(err)
+	}
+	f.c.Repos["app"].Path = link
+
+	res := f.teardown("t1", false, true)
+	if res.Refused || len(res.Errors) > 0 || res.ArchivedTo == "" || f.branchExists(f.app, "x") {
+		t.Fatalf("problems %q, errors %q", res.Problems, res.Errors)
+	}
+}
+
 func TestTeardownDetached(t *testing.T) {
 	f := newFixture(t, "")
 	f.new(NewOptions{Name: "t1", Repos: []string{"app"}})
@@ -363,6 +388,9 @@ func TestArchiveFile(t *testing.T) {
 		filepath.Join(projects, ClaudeSlug(dir)),
 		filepath.Join(projects, ClaudeSlug(filepath.Join(dir, "app"))),
 		filepath.Join(projects, ClaudeSlug(filepath.Join(dir, "lib"))),
+	}
+	if b, _ := os.ReadFile(filepath.Join(res.ArchivedTo, MetaDir, ArchiveFileName)); strings.Contains(string(b), "absorbed_by") {
+		t.Errorf("absorbed_by without a survivor:\n%s", b)
 	}
 	if af.OriginalPath != dir || af.Archived.IsZero() || !slices.Equal(af.ClaudeTranscripts, want) {
 		t.Errorf("archive.toml: %+v, want transcripts %q", af, want)
