@@ -12,4 +12,4 @@ Write a design another agent could implement from without asking you, grounded i
 
 Size each step as one reviewable change. End with a **parallel plan**: waves of steps grouped by build dependency only, for example "wave 1: 1, 4; wave 2: 2, 3, 5".
 
-Investigate with explorer subagents where the code is wide or unfamiliar: shallow exploration makes a shallow design. Decisions that are the user's to make (behavior, scope, trade-offs, anything outward-facing) go to the user as numbered questions. Don't guess them.
+Investigate with explorer subagents where the code is wide or unfamiliar: shallow exploration makes a shallow design. Decisions that are the user's to make (behavior, scope, trade-offs, anything outward-facing) go to the user as numbered questions, each with the answer you recommend, if you have one. Don't guess them.

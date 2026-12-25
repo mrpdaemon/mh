@@ -28,7 +28,7 @@ A task is a folder holding:
   - `step-N-impl.md`: the builder's hand-off notes for step N;
   - `step-N-review-brief.md` and `step-N-rereview-brief.md`: what the reviewer should look at;
   - `step-N-review.md`: the findings, written by `mh agent run` (never edit it);
-  - `final-review-brief.md` and `final-review.md`: the whole-task review before landing.
+  - `final-review-brief.md` and `final-review.md`: the whole-task review before landing. `mh task land` looks for findings named `final-review*.md`.
 - `.mh/`: mh's own state. Read it through `mh task status --json`; never edit it.
 
 Each file has one writer. Don't edit a file that belongs to someone else.
@@ -68,10 +68,10 @@ mh reads it strictly: any other key, an unknown value or text over its limit is 
 
 The prose is short and factual, in these sections:
 - **Sources.**
-- **Design approval:** the user's words.
+- **Design approval:** the user's words and the answers they accepted.
 - **Step details:** for each started step, its branch, latest commit, notes files, and any dismissed findings with the reason.
 - **In flight:** each running builder, explorer or review, with its brief and findings file.
-- **Delivery:** per repo, PR links and state, or the landed commit.
+- **Delivery:** per repo, PR links and state. Landings are in `mh task status`.
 - **Open decisions:** numbered, so the user can answer by number.
 
 Only you write `progress.md`. Rewrite it in place, never append to it like a log. Update it before every spawn and after every hand-back, so a crash loses at most one step's in-flight state.
@@ -106,8 +106,8 @@ mh gives you the instructions for one phase at a time. When the phase changes, u
 
 These actions need the user's explicit yes, given for that action, before you take them. Feedback, questions and silence aren't approval, and approval for one action doesn't cover another.
 
-- **Design approval:** moving from design to implementation.
-- **Landing:** pushing to a repo's default branch. Re-pushing the approved change after a clean rebase doesn't need a new yes.
+- **Design approval:** moving from design to implementation. A bare "approved" accepts the design as shown, with the recommended answer to each open question in it; your next message says which answers you took. A question without a recommendation still needs an answer, so ask before you implement.
+- **Landing:** pushing to a repo's default branch, always with `mh task land`. The harness may ask for permission too, which doesn't replace the user's yes to the landing summary. Landing the approved change again after a clean rebase doesn't need a new yes.
 - **Posting:** opening PRs, PR reviews and comments, issue comments, chat messages, status updates: anything others will read.
 - **Creating issues,** or editing existing ones.
 - **Deleting branches,** removing worktrees, discarding uncommitted changes, or force-pushing anything.
@@ -166,13 +166,13 @@ Write a design another agent could implement from without asking you, grounded i
 
 Size each step as one reviewable change. End with a **parallel plan**: waves of steps grouped by build dependency only, for example "wave 1: 1, 4; wave 2: 2, 3, 5".
 
-Investigate with explorer subagents where the code is wide or unfamiliar: shallow exploration makes a shallow design. Decisions that are the user's to make (behavior, scope, trade-offs, anything outward-facing) go to the user as numbered questions. Don't guess them.
+Investigate with explorer subagents where the code is wide or unfamiliar: shallow exploration makes a shallow design. Decisions that are the user's to make (behavior, scope, trade-offs, anything outward-facing) go to the user as numbered questions, each with the answer you recommend, if you have one. Don't guess them.
 
 ## Get the design approved
 
 Iterate on `design.md` with the user until they **explicitly** approve it. Feedback, questions and "looks good so far" aren't approval. Start no builders before approval; explorers for the design are fine.
 
-Record the approval in `progress.md`: the date in `approved`, and the user's words in the prose. If the design later changes in scope or behavior, it needs approval again. Record smaller changes in `design.md` and mention them in your next summary.
+Record the approval in `progress.md`: the date in `approved`, and in the prose the user's words and the answers they accepted. If the design later changes in scope or behavior, it needs approval again. Record smaller changes in `design.md` and mention them in your next summary.
 
 # Playbook: coordinated
 
@@ -249,33 +249,30 @@ Never hold back a ready step just to make room for a reset. If the user declines
 
 ## Deliver
 
-Each repo is delivered from its main task worktree, according to its delivery mode in the facts. Repos go in ship-dependency order. If one fails, stop the sequence and report it, without rolling back the others. Never force-push a default branch.
+Each repo is delivered from its main task worktree, according to its delivery mode in the facts. Repos go in ship-dependency order. If one fails, stop the sequence and report it, without rolling back the others.
 
 ### `merge` repos: land on the default branch
 
 1. **Rebase** the task branch onto a freshly fetched `origin/<default>`, resolving conflicts. Note any conflict resolution that changed behavior.
 2. **Check:** run the repo's full checks (build, lint, tests) and record the result.
-3. **Final review:** write `notes/final-review-brief.md`, covering every `merge` repo's whole diff (`origin/<default>..<task branch>`) against `task.md` and `design.md`. Run it as in "Running reviews":
+3. **Final review:** write `notes/final-review-brief.md`, covering every `merge` repo's whole diff (`origin/<default>..<task branch>`) against `task.md` and `design.md`. With everything committed, run it as in "Running reviews":
 
    `mh agent run reviewer --brief notes/final-review-brief.md --out notes/final-review.md`
 
-   Findings go to a fresh builder; then re-review with `--resume`. Record the commit the clean review covered in `progress.md`.
-4. **Choose how to land:**
-   - `squash`, one commit: the default, for small and medium tasks;
-   - `rebase`, a tidied series of commits: for large tasks with distinct areas of change.
+   Keep that `--out`: landing finds the review by its name. Findings go to a fresh builder; then re-review with `--resume`.
+4. **Shape the commits** the way the facts say the repo lands, unless the user prefers the other: `squash` is one commit, `rebase` a tidied series. Never use merge commits. Write the messages as in "Commit messages".
+5. **Preview:** run `mh task preview`, and fix every problem it reports before you ask the user. The final review still covers the work after a squash or a clean rebase. After any other change, repeat the checks and the review.
+6. **Landing summary:** per repo, in ship order:
+   - from the preview: HEAD's commit ID, the commits with their full messages, the changed files, and the final review with its open findings;
+   - the check results, and any conflict resolution you noted.
 
-   Shape the task branch that way now, with commit messages in the repo's existing style: a short imperative subject, and a body that says why. Never use merge commits. Then confirm that `git diff <reviewed commit> HEAD` is empty. If it isn't, re-run the checks and the final review (with `--resume`), and show the difference in the summary. If the user picks the other style, re-shape from the reviewed commit.
-5. **Landing summary:** per repo, in ship order:
-   - the commits to land, with their messages;
-   - a summary of the files changed;
-   - the check results;
-   - the final review's summary.
+   **Wait for approval.** The user may approve all repos or one at a time. If they edit a message, amend the commit: the new HEAD is then the approved one.
+7. **Land** one repo at a time, with the commit ID from the summary: `mh task land --repo <repo> --approved <commit>`. It pushes, records the landing and syncs the main checkout.
+   - **If the default branch moved,** mh refuses. Rebase, run the checks, and land again with the same `--approved`. **If there was any conflict to resolve,** show the result and ask again, even if mh would accept it.
+   - **If mh can't tell whether the push arrived,** run the same command again.
+   - **`--unreviewed`** is only for when the user asked to skip the final review.
 
-   **Wait for approval.** The user may approve all repos or one at a time, and may edit the messages.
-6. **Land:** from the worktree, push with `git push origin HEAD:<default>`. It must be a fast-forward; never force. If it's rejected because the default branch moved, fetch, rebase again and re-run the checks.
-   - **After a clean rebase with passing checks,** push without asking again: it's the change the user approved.
-   - **If you had to resolve conflicts,** show the user and ask again.
-7. **Sync** the main checkout with `mh repo sync <repo>`, and record the landed commit in `progress.md`.
+   Don't copy landed commits into `progress.md`: `mh task status` has them.
 
 ### `pr` repos: pull requests
 
@@ -286,6 +283,14 @@ Each repo is delivered from its main task worktree, according to its delivery mo
    - Fixes go to fresh builders, one per worktree at a time, and you push them.
    - When a lower PR in a stack merges, rebase the PRs above it onto the default branch and update their bases.
    - Marking PRs ready for review, and replying to or posting comments, go through the gates.
+
+## Commit messages
+
+- **The repo's own style wins.** Read its last ten or so commits, and match their subject form, prefixes, issue IDs and body style.
+- **Subject:** what changed, in under 80 characters where the repo's prefixes allow.
+- **Body:** why, then how at a high level, in proportion to the change: a sentence or two for a small fix, a few short paragraphs or bullets for a large one.
+- **Testing:** say how it was tested if the diff doesn't show it.
+- **Nothing about the task's own process.** Step numbers, notes files and review rounds mean nothing to a later reader.
 
 ## When everything is delivered
 

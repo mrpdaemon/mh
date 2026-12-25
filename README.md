@@ -500,6 +500,7 @@ adapt the prompts to how you work:
 | `roles/<role>.d/*.md` | added at the end of that role's prompt, after those from `_all.d` |
 | `roles/<role>/sections/<name>.md` | replaces one section of that role |
 | `roles/_all/sections/principles.md` | replaces the principles, a text shared by the coordinator's `locate` and the builder's `role` |
+| `roles/_all/sections/commit-message.md` | replaces the commit-message rules, a text shared by the coordinator's `deliver` and the builder's `role` |
 | `roles/<role>.md` | replaces all of the role's sections, except the protected ones |
 
 **Prefer additions.** A replacement doesn't get later improvements to the text it
@@ -523,15 +524,15 @@ additions still apply.
 with their phases, where `core` means every phase:
 
 ```
-SECTION       PHASES                             SOURCE
-locate        core                               built in
-  principles  core                               built in
-state         core                               built in, protected
+SECTION           PHASES                             SOURCE
+locate            core                               built in
+  principles      core                               built in
+state             core                               built in, protected
 …
-design        design, awaiting-approval          replaced by ~/.config/mh/roles/coordinator/sections/design.md
+design            design, awaiting-approval          replaced by ~/.config/mh/roles/coordinator/sections/design.md
 …
-facts         core                               built in
-house.md      core                               added from ~/.config/mh/roles/_all.d/house.md
+facts             core                               built in
+house.md          core                               added from ~/.config/mh/roles/_all.d/house.md
 ```
 
 It lists every phase, whatever the task's is, and can't be combined with `--phase`
@@ -545,8 +546,9 @@ or `--step`. It doesn't make the session the task's coordinator.
   prompt, each file's text follows a comment with its name, such as
   `<!-- from roles/_all.d/house.md -->`.
 - **A replaced section also loses the shared texts inside it.** Replacing `locate`
-  drops the principles and the rules for the task's files, and replacing the
-  builder's `role` drops the principles.
+  drops the principles and the rules for the task's files, replacing `deliver`
+  drops the commit-message rules, and replacing the builder's `role` drops the
+  principles and the commit-message rules.
 - **A full replacement** (`roles/<role>.md`) keeps only the protected sections, the
   harness notes, the facts and your additions. A full `coordinator.md` loses the
   whole workflow, playbook included, and has no phases: `--phase <phase>` only says

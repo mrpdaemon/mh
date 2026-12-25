@@ -149,8 +149,8 @@ func TestLayerProblems(t *testing.T) {
 		{"protected section", RoleReviewer, map[string]string{"reviewer/sections/format.md": "x"},
 			[]string{`reviewer/sections/format.md: the reviewer's section "format" is protected and can't be replaced; roles/reviewer.d can add to it`}},
 		{"unknown shared texts", RoleBuilder, map[string]string{"_all/sections/gates.md": "x", "_all/sections/phase.md": "x"},
-			[]string{`_all/sections/gates.md: there's no shared text "gates"; it can replace principles`,
-				`_all/sections/phase.md: there's no shared text "phase"; it can replace principles`}},
+			[]string{`_all/sections/gates.md: there's no shared text "gates"; it can replace principles, commit-message`,
+				`_all/sections/phase.md: there's no shared text "phase"; it can replace principles, commit-message`}},
 		{"empty replacements", RoleBuilder, map[string]string{"builder.md": " \n", "builder/sections/role.md": "", "_all/sections/principles.md": "\n"},
 			[]string{"builder.md: it's empty", "builder/sections/role.md: it's empty", "_all/sections/principles.md: it's empty"}},
 		{"sections next to a full replacement", RoleBuilder, map[string]string{"builder.md": "x", "builder/sections/role.md": "x"},
@@ -367,12 +367,13 @@ section steps (implementing)
 section reviews (implementing delivering rollout)
 section parallelism (implementing)
 section deliver (delivering rollout)
+shared commit-message in deliver (delivering rollout)
 section delivered (delivering rollout done) from roles/coordinator/sections/delivered.md
 notes notes
 facts facts
 addition roles/_all.d/house.md from roles/_all.d/house.md
 `,
-		// The replaced section included principles.
+		// The replaced section included both shared texts.
 		RoleBuilder: `section role from roles/builder/sections/role.md
 section brief-rules
 section handoff
@@ -399,7 +400,7 @@ addition roles/_all.d/house.md from roles/_all.d/house.md
 	}
 
 	d := sampleData(RoleBuilder, true, "none")
-	if got := describe(t, d); !strings.HasPrefix(got, "section role\nshared principles in role\nsection brief-rules\n") {
+	if got := describe(t, d); !strings.HasPrefix(got, "section role\nshared principles in role\nshared commit-message in role\nsection brief-rules\n") {
 		t.Errorf("without layers:\n%s", got)
 	}
 	sections, err := Sections(data(RoleCoordinator))
@@ -530,6 +531,18 @@ func TestRenderReplacedPrinciples(t *testing.T) {
 		}
 		if render(t, sampleData(role, true, "none")) != string(golden) {
 			t.Errorf("%s without layers no longer matches its golden", role)
+		}
+	}
+}
+
+func TestRenderReplacedCommitMessage(t *testing.T) {
+	dir, _ := customize(t, RoleBuilder, map[string]string{"_all/sections/commit-message.md": "My messages."})
+	for role, next := range map[string]string{RoleCoordinator: "## When everything is delivered", RoleBuilder: "## Working efficiently"} {
+		d := sampleData(role, true, "none")
+		d.Layers = mustLoadLayers(t, dir, role)
+		out := render(t, d)
+		if !strings.Contains(out, "\n\n<!-- from roles/_all/sections/commit-message.md -->\nMy messages.\n\n"+next+"\n") || strings.Contains(out, "## Commit messages") {
+			t.Errorf("%s:\n%s", role, out)
 		}
 	}
 }

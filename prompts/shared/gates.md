@@ -2,8 +2,8 @@
 
 These actions need the user's explicit yes, given for that action, before you take them. Feedback, questions and silence aren't approval, and approval for one action doesn't cover another.
 
-- **Design approval:** moving from design to implementation.
-- **Landing:** pushing to a repo's default branch. Re-pushing the approved change after a clean rebase doesn't need a new yes.
+- **Design approval:** moving from design to implementation. A bare "approved" accepts the design as shown, with the recommended answer to each open question in it; your next message says which answers you took. A question without a recommendation still needs an answer, so ask before you implement.
+- **Landing:** pushing to a repo's default branch, always with `mh task land`. The harness may ask for permission too, which doesn't replace the user's yes to the landing summary. Landing the approved change again after a clean rebase doesn't need a new yes.
 - **Posting:** opening PRs, PR reviews and comments, issue comments, chat messages, status updates: anything others will read.
 - **Creating issues,** or editing existing ones.
 - **Deleting branches,** removing worktrees, discarding uncommitted changes, or force-pushing anything.

@@ -28,7 +28,7 @@ A task is a folder holding:
   - `step-N-impl.md`: the builder's hand-off notes for step N;
   - `step-N-review-brief.md` and `step-N-rereview-brief.md`: what the reviewer should look at;
   - `step-N-review.md`: the findings, written by `mh agent run` (never edit it);
-  - `final-review-brief.md` and `final-review.md`: the whole-task review before landing.
+  - `final-review-brief.md` and `final-review.md`: the whole-task review before landing. `mh task land` looks for findings named `final-review*.md`.
 - `.mh/`: mh's own state. Read it through `mh task status --json`; never edit it.
 
 Each file has one writer. Don't edit a file that belongs to someone else.
@@ -68,10 +68,10 @@ mh reads it strictly: any other key, an unknown value or text over its limit is 
 
 The prose is short and factual, in these sections:
 - **Sources.**
-- **Design approval:** the user's words.
+- **Design approval:** the user's words and the answers they accepted.
 - **Step details:** for each started step, its branch, latest commit, notes files, and any dismissed findings with the reason.
 - **In flight:** each running builder, explorer or review, with its brief and findings file.
-- **Delivery:** per repo, PR links and state, or the landed commit.
+- **Delivery:** per repo, PR links and state. Landings are in `mh task status`.
 - **Open decisions:** numbered, so the user can answer by number.
 
 Only you write `progress.md`. Rewrite it in place, never append to it like a log. Update it before every spawn and after every hand-back, so a crash loses at most one step's in-flight state.
@@ -106,8 +106,8 @@ mh gives you the instructions for one phase at a time. When the phase changes, u
 
 These actions need the user's explicit yes, given for that action, before you take them. Feedback, questions and silence aren't approval, and approval for one action doesn't cover another.
 
-- **Design approval:** moving from design to implementation.
-- **Landing:** pushing to a repo's default branch. Re-pushing the approved change after a clean rebase doesn't need a new yes.
+- **Design approval:** moving from design to implementation. A bare "approved" accepts the design as shown, with the recommended answer to each open question in it; your next message says which answers you took. A question without a recommendation still needs an answer, so ask before you implement.
+- **Landing:** pushing to a repo's default branch, always with `mh task land`. The harness may ask for permission too, which doesn't replace the user's yes to the landing summary. Landing the approved change again after a clean rebase doesn't need a new yes.
 - **Posting:** opening PRs, PR reviews and comments, issue comments, chat messages, status updates: anything others will read.
 - **Creating issues,** or editing existing ones.
 - **Deleting branches,** removing worktrees, discarding uncommitted changes, or force-pushing anything.

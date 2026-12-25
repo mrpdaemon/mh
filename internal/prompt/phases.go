@@ -48,7 +48,7 @@ var protectedSections = map[string][]string{
 }
 
 // sharedTexts are the replaceable files of prompts/shared/.
-var sharedTexts = []string{"principles"}
+var sharedTexts = []string{"principles", "commit-message"}
 
 func sharedTemplate(name string) string { return "shared/" + name + ".md" }
 

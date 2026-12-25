@@ -25,10 +25,10 @@ mh reads it strictly: any other key, an unknown value or text over its limit is 
 
 The prose is short and factual, in these sections:
 - **Sources.**
-- **Design approval:** the user's words.
+- **Design approval:** the user's words and the answers they accepted.
 - **Step details:** for each started step, its branch, latest commit, notes files, and any dismissed findings with the reason.
 - **In flight:** each running builder, explorer or review, with its brief and findings file.
-- **Delivery:** per repo, PR links and state, or the landed commit.
+- **Delivery:** per repo, PR links and state. Landings are in `mh task status`.
 - **Open decisions:** numbered, so the user can answer by number.
 
 Only you write `progress.md`. Rewrite it in place, never append to it like a log. Update it before every spawn and after every hand-back, so a crash loses at most one step's in-flight state.

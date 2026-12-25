@@ -364,7 +364,7 @@ func TestFileSet(t *testing.T) {
 		"roles/find-task-repos/10-role.md",
 		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
 		"roles/task-summary/10-role.md",
-		"shared/file-protocol.md", "shared/gates.md", "shared/phase.md", "shared/principles.md",
+		"shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/phase.md", "shared/principles.md",
 	}
 	_, got, err := templates()
 	if err != nil {

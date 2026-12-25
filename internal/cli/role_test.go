@@ -170,25 +170,26 @@ func TestRoleSections(t *testing.T) {
 	writeTestFile(t, filepath.Join(roles, "coordinator", "sections", "gates.md"), "x\n")
 
 	code, out, errOut := run(t, "role", "coordinator", "--sections", "--task", "one")
-	if want := `SECTION       PHASES                             SOURCE
-locate        core                               built in
-  principles  core                               built in
-state         core                               built in, protected
-resume        core                               built in
-gates         core                               built in, protected
-sources       outline                            built in
-task-doc      outline                            built in
-design        design, awaiting-approval          replaced by ~/.config/mh/roles/coordinator/sections/design.md
-approval      design, awaiting-approval          built in
-coordinate    implementing, delivering, rollout  built in
-steps         implementing                       built in
-reviews       implementing, delivering, rollout  built in
-parallelism   implementing                       built in
-deliver       delivering, rollout                built in
-delivered     delivering, rollout, done          built in
-notes         core                               built in
-facts         core                               built in
-house.md      core                               added from ~/.config/mh/roles/_all.d/house.md
+	if want := `SECTION           PHASES                             SOURCE
+locate            core                               built in
+  principles      core                               built in
+state             core                               built in, protected
+resume            core                               built in
+gates             core                               built in, protected
+sources           outline                            built in
+task-doc          outline                            built in
+design            design, awaiting-approval          replaced by ~/.config/mh/roles/coordinator/sections/design.md
+approval          design, awaiting-approval          built in
+coordinate        implementing, delivering, rollout  built in
+steps             implementing                       built in
+reviews           implementing, delivering, rollout  built in
+parallelism       implementing                       built in
+deliver           delivering, rollout                built in
+  commit-message  delivering, rollout                built in
+delivered         delivering, rollout, done          built in
+notes             core                               built in
+facts             core                               built in
+house.md          core                               added from ~/.config/mh/roles/_all.d/house.md
 `; code != ExitOK || out != want {
 		t.Errorf("coordinator: exit %d\n%s\nwant\n%s", code, out, want)
 	}
@@ -211,7 +212,7 @@ house.md     added from ~/.config/mh/roles/_all.d/house.md
 	outside := filepath.Join(e.Root, "home-2", "roles")
 	writeTestFile(t, filepath.Join(outside, "_all", "sections", "principles.md"), "x\n")
 	_, out, _ = run(t, "role", "builder", "--sections", "--set", "paths.roles_dir="+outside)
-	if want := "\n  principles  replaced by " + filepath.Join(outside, "_all", "sections", "principles.md") + "\n"; !strings.Contains(out, want) {
+	if want := "\n  principles      replaced by " + filepath.Join(outside, "_all", "sections", "principles.md") + "\n"; !strings.Contains(out, want) {
 		t.Errorf("a roles_dir outside the home folder:\n%s\nwant %q", out, want)
 	}
 }
