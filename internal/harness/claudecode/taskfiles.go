@@ -40,18 +40,22 @@ func Definitions(m config.SubagentModels, s harness.Subagents) map[string][]byte
 // WriteTaskFiles writes the subagent definitions, and the gate rules in
 // settings.json. Other files in .claude are the user's or Claude Code's.
 func (Harness) WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (harness.TaskFiles, error) {
-	agents, warnings, err := harness.SubagentPrompts(ctx, l, in)
+	defs, warnings, err := renderDefinitions(ctx, l, in)
 	res := harness.TaskFiles{Warnings: warnings}
 	if err == nil {
 		var replaced []string
-		replaced, err = harness.WriteFiles(in.TaskDir, Definitions(l.DefinitionModels, agents))
+		replaced, err = harness.WriteFiles(in.TaskDir, defs)
 		res.DefinitionsChanged = len(replaced) > 0
 	}
 	if err != nil {
 		err = fmt.Errorf("generating Claude Code's subagent definitions: %w", err)
 	}
 	// Even if the definitions failed, since a running session goes on without them.
-	warning, settingsErr := updateSettings(l, in.TaskDir)
+	var warning string
+	want, settingsErr := wantedSettings(l, in.TaskDir)
+	if settingsErr == nil {
+		warning, settingsErr = writeSettings(in.TaskDir, want)
+	}
 	if warning != "" {
 		res.Warnings = append(res.Warnings, warning)
 	}
@@ -61,14 +65,41 @@ func (Harness) WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 	return res, errors.Join(err, settingsErr)
 }
 
-func updateSettings(l *config.Loaded, taskDir string) (warning string, err error) {
+// CheckTaskFiles warns about a settings.json that isn't as mh last wrote it, or
+// that it can't read, with the same text as WriteTaskFiles.
+func (Harness) CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (stale []string, warnings []harness.FileWarning, err error) {
+	defs, _, err := renderDefinitions(ctx, l, in)
+	if err != nil {
+		err = fmt.Errorf("checking Claude Code's subagent definitions: %w", err)
+	}
+	stale = harness.StaleFiles(in.TaskDir, defs)
+	want, settingsErr := wantedSettings(l, in.TaskDir)
+	if settingsErr != nil {
+		return stale, nil, errors.Join(err, fmt.Errorf("checking Claude Code's gate rules: %w", settingsErr))
+	}
+	c := checkSettings(in.TaskDir, want)
+	if c.stale {
+		stale = append(stale, filepath.FromSlash(settingsFile)) // sorts after .claude/agents
+	}
+	if c.warning != "" {
+		warnings = append(warnings, harness.FileWarning{Text: c.warning, Unreadable: c.unreadable})
+	}
+	return stale, warnings, err
+}
+
+func renderDefinitions(ctx context.Context, l *config.Loaded, in harness.Launch) (files map[string][]byte, warnings []string, err error) {
+	agents, warnings, err := harness.SubagentPrompts(ctx, l, in)
+	if err != nil {
+		return nil, warnings, err
+	}
+	return Definitions(l.DefinitionModels, agents), warnings, nil
+}
+
+// wantedSettings returns the settings.json for the task's repos.
+func wantedSettings(l *config.Loaded, taskDir string) ([]byte, error) {
 	f, err := task.Load(taskDir)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	want, err := Settings(gates.GatesPushes(l.Config, f.Worktrees))
-	if err != nil {
-		return "", err
-	}
-	return writeSettings(taskDir, want)
+	return Settings(gates.GatesPushes(l.Config, f.Worktrees))
 }

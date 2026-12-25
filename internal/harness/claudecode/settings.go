@@ -75,35 +75,58 @@ func hash(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// writeSettings brings the task's settings.json up to date with want, unless
-// it's not as mh last wrote it. It then leaves the file alone and returns a warning.
-func writeSettings(taskDir string, want []byte) (warning string, err error) {
-	path := filepath.Join(taskDir, filepath.FromSlash(settingsFile))
-	var rec generated
-	if _, err := toml.DecodeFile(generatedPath(taskDir), &rec); err != nil {
-		rec = generated{} // missing or unreadable: nothing is known to be mh's
+// settingsCheck is what to do about a task's settings.json. With neither stale
+// nor a warning, its content is up to date.
+type settingsCheck struct {
+	path       string
+	stale      bool      // missing, or as mh last wrote it but out of date: mh may write it
+	warning    string    // why mh must leave the file alone
+	unreadable bool      // that's because mh can't read it
+	record     generated // as read, so possibly without the file's current hash
+}
+
+// checkSettings compares the task's settings.json with want. It writes nothing.
+func checkSettings(taskDir string, want []byte) settingsCheck {
+	c := settingsCheck{path: filepath.Join(taskDir, filepath.FromSlash(settingsFile))}
+	if _, err := toml.DecodeFile(generatedPath(taskDir), &c.record); err != nil {
+		c.record = generated{} // missing or unreadable: nothing is known to be mh's
 	}
-	have, readErr := os.ReadFile(path)
+	have, readErr := os.ReadFile(c.path)
 	missing := errors.Is(readErr, fs.ErrNotExist)
 	if missing {
-		_, err := os.Lstat(path)
+		_, err := os.Lstat(c.path)
 		missing = err != nil // else it's a broken symlink, which mh didn't make
 	}
 	switch {
 	case readErr == nil && bytes.Equal(have, want):
-	case missing, readErr == nil && hash(have) == rec.Files[settingsFile]:
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return "", err
-		}
-		if err := fsx.WriteFileAtomic(path, want, 0o644); err != nil {
-			return "", err
-		}
+	case missing, readErr == nil && hash(have) == c.record.Files[settingsFile]:
+		c.stale = true
 	case readErr != nil:
-		return fmt.Sprintf("mh can't read %s, so it left the file alone, and its gate rules may be missing: %v", path, readErr), nil
+		c.unreadable = true
+		c.warning = fmt.Sprintf("mh can't read %s, so it left the file alone, and its gate rules may be missing: %v", c.path, readErr)
 	default:
-		return fmt.Sprintf("%s isn't as mh last wrote it, so mh left it alone, and its gate rules may be missing or out of date. "+
-			"To get mh's version, move your own settings to settings.local.json in the same folder and delete this file", path), nil
+		c.warning = fmt.Sprintf("%s isn't as mh last wrote it, so mh left it alone, and its gate rules may be missing or out of date. "+
+			"To get mh's version, move your own settings to settings.local.json in the same folder and delete this file", c.path)
 	}
+	return c
+}
+
+// writeSettings brings the task's settings.json up to date with want, unless
+// it's not as mh last wrote it. It then leaves the file alone and returns a warning.
+func writeSettings(taskDir string, want []byte) (warning string, err error) {
+	c := checkSettings(taskDir, want)
+	if c.warning != "" {
+		return c.warning, nil
+	}
+	if c.stale {
+		if err := os.MkdirAll(filepath.Dir(c.path), 0o755); err != nil {
+			return "", err
+		}
+		if err := fsx.WriteFileAtomic(c.path, want, 0o644); err != nil {
+			return "", err
+		}
+	}
+	rec := c.record
 	if rec.Files[settingsFile] == hash(want) {
 		return "", nil
 	}

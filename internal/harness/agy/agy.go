@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness"
@@ -33,11 +34,11 @@ func (Harness) Prepare(context.Context, *config.Loaded, harness.Launch) error { 
 // WriteTaskFiles writes agy's customizations, which it reads from the task
 // folder. Other files in .agents are the user's.
 func (Harness) WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (harness.TaskFiles, error) {
-	agents, warnings, err := harness.SubagentPrompts(ctx, l, in)
+	defs, warnings, err := renderDefinitions(ctx, l, in)
 	res := harness.TaskFiles{Warnings: warnings}
 	if err == nil {
 		var replaced []string
-		replaced, err = harness.WriteFiles(in.TaskDir, Definitions(l.DefinitionModels, agents))
+		replaced, err = harness.WriteFiles(in.TaskDir, defs)
 		res.DefinitionsChanged = len(replaced) > 0
 	}
 	if err != nil {
@@ -49,6 +50,25 @@ func (Harness) WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 		fixedErr = fmt.Errorf("generating agy's hooks and skill: %w", fixedErr)
 	}
 	return res, errors.Join(err, fixedErr)
+}
+
+// CheckTaskFiles never warns, since every file it checks is mh's.
+func (Harness) CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (stale []string, warnings []harness.FileWarning, err error) {
+	files := fixedFiles()
+	defs, _, err := renderDefinitions(ctx, l, in)
+	if err != nil {
+		err = fmt.Errorf("checking agy's subagent definitions: %w", err)
+	}
+	maps.Copy(files, defs)
+	return harness.StaleFiles(in.TaskDir, files), nil, err
+}
+
+func renderDefinitions(ctx context.Context, l *config.Loaded, in harness.Launch) (files map[string][]byte, warnings []string, err error) {
+	agents, warnings, err := harness.SubagentPrompts(ctx, l, in)
+	if err != nil {
+		return nil, warnings, err
+	}
+	return Definitions(l.DefinitionModels, agents), warnings, nil
 }
 
 // Command returns the coordinator's argv. -i takes the prompt as its value.

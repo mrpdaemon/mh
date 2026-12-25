@@ -50,7 +50,8 @@ mh task new fix-login --repos myapp --from ABC-12
 ```
 
 `mh init` writes the config files and registers the repos you pick from your
-code folder. `mh repo add <path|url>` registers more later.
+code folder, then checks the setup, as [`mh doctor`](#checking-the-setup) does at
+any time. `mh repo add <path|url>` registers more repos later.
 
 `task new` creates `{tasks_dir}/fix-login` with a worktree of `myapp` on branch
 `fix-login`, then opens a tmux window with a shell and a Claude Code
@@ -80,6 +81,7 @@ mh config get [--source] <key>               # one effective value
 mh config list [<prefix>]                    # key = value  # source, one key per line
 mh config set <key> <value> [--file <f>]     # change one key in a config file
 mh config edit                               # open config.toml in your editor, then check it
+mh doctor [--json]                           # check the setup, and say how to fix what's wrong
 ```
 
 - `init` asks for the code and tasks folders, the repos to register, the
@@ -1014,6 +1016,71 @@ Changes that a rebase set aside get one too, and `git stash apply restored-<comm
 then brings them back. That doesn't work forever: git drops commits that nothing
 refers to after a while, by default two weeks at the earliest. Ignored files can't be
 restored.
+
+### Checking the setup
+
+```sh
+mh doctor [--json]
+```
+
+Checks mh's setup and says how to fix what's wrong. It changes nothing, uses no
+network, and exits 1 if a check fails, or 0 if there are only warnings.
+
+```
+config
+  ok    files            ~/.config/mh/config.toml and config.d/ are valid
+  ok    aliases          none names another alias
+  ok    task repos       every active task's repos are registered
+tools
+  ok    git              2.56.1 (needs 2.38)
+  ok    tmux             3.4 (needs 3.0)
+  ok    claude           2.1.400 (needs 2.1.357)
+  fail  agy              not found on PATH; needed by the reviewer
+                         fix: install agy 1.6.2 or later, or change roles.reviewer.harness
+…
+1 failure, 0 warnings, 23 ok
+```
+
+`mh init` ends with the same report, but exits 0 whatever it says. Like the rest of
+`mh init`, that report leaves out `MH_SET` and `--set`.
+
+| Status | Meaning |
+|---|---|
+| `fail` | something mh is configured to do doesn't work |
+| `warn` | it works, but something is out of date, ignored or unusual |
+| `ok` | nothing to do |
+
+| Group | Checks |
+|---|---|
+| `config` | the config files, `MH_SET` and `--set` are valid; no unknown keys; no model alias that names another alias, since mh resolves only one; every repo that an active task uses is registered |
+| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH` |
+| `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, and what mh can't see in that harness, such as [agy's permission prompts](#hooks). It warns if Claude Code would run on a model that mh doesn't know as Claude's |
+| `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
+| `prompts` | for each role, which [customizations](#customizing-prompts) apply. It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
+| `repos` | each checkout exists, is a main checkout and has an `origin`; its default branch is known, and exists as `origin/<default>` |
+| `tasks` | each active task's `task.toml` can be read, and its roles fit the config; its generated [definitions](#subagent-definitions), [gate rules](#gate-rules) and agy files are up to date |
+
+- **Only the agent CLIs in use are checked:** those of the configured coordinator
+  and reviewer, of active tasks and of profiles. If only a profile uses one, a
+  problem with it is a warning.
+- **After you upgrade mh,** the plugin and the files of active tasks are out of date,
+  since they carry its version. That's only a warning. `mh install claude-code`,
+  with `--global` if you use that, updates the plugin, and `/mh:new-task`
+  (`/mh-new-task` in agy) a task's files.
+- **Settings that turn hooks off** are a failure: `disableAllHooks`,
+  `allowManagedHooksOnly`, and `mh@inline` set to `false` in `enabledPlugins`. mh
+  looks at your settings, those in the folders of tasks with a Claude Code
+  coordinator, and the managed settings files on this machine. It can't see
+  policies that Claude Code gets from a server or from device management (MDM), so
+  those can still turn the hooks off.
+- **If the config doesn't parse,** only that, git and the `mh` on `PATH` are checked.
+  If it parses but isn't valid, each error is listed, and the rest is checked without
+  the invalid parts. The tasks' generated files aren't compared then, nor if only a
+  repo's path is invalid, which is listed under `repos`.
+- **Without a working git,** mh only checks that the repos' folders exist, and leaves
+  out the profiles and the tasks' generated files.
+- `--json` prints a list of `{group, name, status, message, fix}`. `fix` is empty
+  if there's nothing to do.
 
 ## Configuration
 

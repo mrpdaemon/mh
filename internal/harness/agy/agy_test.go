@@ -223,6 +223,70 @@ func TestWriteTaskFiles(t *testing.T) {
 	}
 }
 
+func TestCheckTaskFiles(t *testing.T) {
+	e := testutil.Env(t)
+	ctx := context.Background()
+	dir := filepath.Join(e.Root, "tasks", "t1")
+	put := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(task.FilePath(dir), "schema = 2\nname = \"t1\"\n[roles.coordinator]\nharness = \"agy\"\n")
+	in := harness.Launch{Task: "t1", TaskDir: dir, Version: "1.2.3"}
+	l, err := config.Load(ctx, config.Options{Sets: []string{"roles.coordinator.harness=agy", "roles.builder.model=pro", "roles.explorer.model="}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, want ...string) {
+		t.Helper()
+		before := testutil.Tree(t, e.Root)
+		stale, warnings, err := Harness{}.CheckTaskFiles(ctx, l, in)
+		if err != nil || !slices.Equal(stale, want) || len(warnings) != 0 {
+			t.Errorf("%s: stale %q, warnings %+v, %v; want %q", name, stale, warnings, err, want)
+		}
+		if after := testutil.Tree(t, e.Root); !maps.Equal(before, after) {
+			t.Errorf("%s: the check changed files: %v\nwas %v", name, after, before)
+		}
+	}
+	write := func() {
+		t.Helper()
+		if _, err := (Harness{}).WriteTaskFiles(ctx, l, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	definitions := []string{filepath.Join(agentsDir, "mh-builder.md"), filepath.Join(agentsDir, "mh-explorer.md")}
+	fixed := slices.Sorted(maps.Keys(fixedFiles()))
+	all := slices.Concat(definitions, fixed)
+	check("nothing written", all...)
+	write()
+	check("up to date")
+	for _, rel := range all {
+		put(filepath.Join(dir, rel), "changed")
+		check("changed "+rel, rel)
+		write()
+		if err := os.Remove(filepath.Join(dir, rel)); err != nil {
+			t.Fatal(err)
+		}
+		check("deleted "+rel, rel)
+		write()
+	}
+	in.Version = "1.2.4"
+	check("another version", definitions...)
+
+	// A customization that can't be read doesn't stop the check of the other files.
+	put(filepath.Join(filepath.Dir(e.ConfigFile), "roles", "builder.d"), "a file, not a folder")
+	put(filepath.Join(dir, fixed[0]), "changed")
+	stale, _, err := Harness{}.CheckTaskFiles(ctx, l, in)
+	if err == nil || !strings.HasPrefix(err.Error(), "checking agy's subagent definitions: ") || !slices.Equal(stale, fixed[:1]) {
+		t.Errorf("a broken customization: stale %q, %v", stale, err)
+	}
+}
+
 func TestContinueCommand(t *testing.T) {
 	e := testutil.Env(t)
 	writeTranscript(t, inBrain(e, "c-1", transcriptName), typed("hi"), reply("ok"))

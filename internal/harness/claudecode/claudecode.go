@@ -184,20 +184,28 @@ func EnsurePlugin(dir, version string) (bool, error) {
 }
 
 func upToDate(dir string, want map[string][]byte) bool {
-	have, err := readTree(dir)
+	have, err := readTree(dir, nil)
 	return err == nil && maps.EqualFunc(have, want, bytes.Equal)
 }
 
-// readTree reads every regular file under dir, keyed by relative path.
-func readTree(dir string) (map[string][]byte, error) {
+// readTree reads every regular file under dir, keyed by relative path, except
+// the files and folders for which skip, if any, is true.
+func readTree(dir string, skip func(rel string) bool) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
 		}
 		rel, err := filepath.Rel(dir, p)
 		if err != nil {
 			return err
+		}
+		skipped := skip != nil && skip(rel)
+		switch {
+		case skipped && d.IsDir():
+			return fs.SkipDir
+		case skipped, d.IsDir():
+			return nil
 		}
 		if files[rel], err = os.ReadFile(p); err != nil {
 			return err

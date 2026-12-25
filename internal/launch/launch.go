@@ -102,6 +102,21 @@ func WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (h
 	return h.WriteTaskFiles(ctx, l, in)
 }
 
+// CheckTaskFiles returns what WriteTaskFiles would write or leave alone, as
+// harness.Interactive describes. It writes nothing. As for a launch, reading the
+// task's config runs git in its repos.
+func CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (stale []string, warnings []harness.FileWarning, err error) {
+	l, _, err = session(ctx, l, in)
+	if err != nil {
+		return nil, nil, err
+	}
+	h, err := Harness(l.Config.Roles.Coordinator.Harness)
+	if err != nil {
+		return nil, nil, err
+	}
+	return h.CheckTaskFiles(ctx, l, in)
+}
+
 func continueCommand(h harness.Interactive, l *config.Loaded, in harness.Launch) ([]string, error) {
 	recs, err := registry.All(in.TaskDir)
 	if err != nil {
@@ -141,17 +156,36 @@ func session(ctx context.Context, l *config.Loaded, in harness.Launch) (*config.
 	}, nil
 }
 
-// PathWarning says why the coordinator's `mh role` won't run this binary, or returns "".
-func PathWarning() string {
+// PathMh describes the mh that agents and hooks run.
+type PathMh struct {
+	Path string // the mh on PATH, or "" if there's none
+	Self string // this binary, or "" if the system can't tell
+	Same bool   // Path is this binary, also through a symlink, or Self is unknown
+}
+
+// FindPathMh looks up mh on PATH. It doesn't run it.
+func FindPathMh() PathMh {
 	onPath, err := exec.LookPath("mh")
 	if err != nil {
-		return "mh is not on PATH, so the coordinator can't load its prompt"
+		return PathMh{}
 	}
 	self, err := os.Executable()
-	if err != nil || sameFile(onPath, self) {
-		return ""
+	if err != nil {
+		return PathMh{Path: onPath, Same: true}
 	}
-	return fmt.Sprintf("the coordinator will run %s, not this mh (%s)", onPath, self)
+	return PathMh{Path: onPath, Self: self, Same: sameFile(onPath, self)}
+}
+
+// PathWarning says why the coordinator's `mh role` won't run this binary, or returns "".
+func PathWarning() string {
+	switch p := FindPathMh(); {
+	case p.Path == "":
+		return "mh is not on PATH, so the coordinator can't load its prompt"
+	case p.Same:
+		return ""
+	default:
+		return fmt.Sprintf("the coordinator will run %s, not this mh (%s)", p.Path, p.Self)
+	}
 }
 
 func sameFile(a, b string) bool {

@@ -88,6 +88,14 @@ func TestEnsurePlugin(t *testing.T) {
 	if _, err := os.Stat(stray); !os.IsNotExist(err) {
 		t.Error("stray file survived regeneration")
 	}
+	// Also a hidden one, which PluginCurrent ignores.
+	hidden := filepath.Join(dir, ".hidden")
+	if err := os.WriteFile(hidden, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := EnsurePlugin(dir, "1.2.4"); err != nil || !changed {
+		t.Errorf("hidden file EnsurePlugin = %v, %v", changed, err)
+	}
 	// A leftover from an interrupted run is swept by the next regeneration.
 	if err := os.MkdirAll(filepath.Join(filepath.Dir(dir), ".plugin-123.old"), 0o755); err != nil {
 		t.Fatal(err)

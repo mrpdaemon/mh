@@ -31,6 +31,12 @@ type TaskFiles struct {
 	DefinitionsChanged bool
 }
 
+// FileWarning is about a file that mh leaves alone, although it would generate it.
+type FileWarning struct {
+	Text       string
+	Unreadable bool // mh can't read the file; otherwise it isn't mh's
+}
+
 // Interactive is a harness that can run the coordinator in a terminal.
 type Interactive interface {
 	Name() string
@@ -43,6 +49,12 @@ type Interactive interface {
 	// during a session. The result is valid along with an error, for what was
 	// done before it.
 	WriteTaskFiles(ctx context.Context, l *config.Loaded, in Launch) (TaskFiles, error)
+	// CheckTaskFiles returns the files that WriteTaskFiles would write, as sorted
+	// paths relative to the task folder, and a warning for each one it would leave
+	// alone. Unlike WriteTaskFiles, it doesn't report
+	// problems with the user's customizations. It writes nothing. The result is
+	// valid along with an error, for what could be checked.
+	CheckTaskFiles(ctx context.Context, l *config.Loaded, in Launch) (stale []string, warnings []FileWarning, err error)
 	// Command returns the coordinator's argv.
 	Command(l *config.Loaded, in Launch) ([]string, error)
 	// ContinueCommand returns the argv that reopens the coordinator's last

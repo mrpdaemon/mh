@@ -62,20 +62,28 @@ func Markdown(body string, fields ...string) []byte {
 	return []byte(b.String())
 }
 
-// WriteFiles writes those of files, keyed by path relative to dir, that are
-// missing or out of date. It returns the ones that existed with other content,
-// also along with an error.
-func WriteFiles(dir string, files map[string][]byte) (replaced []string, err error) {
+// StaleFiles returns the sorted paths of those of files, keyed by path relative
+// to dir, that are missing, unreadable or out of date. It writes nothing.
+func StaleFiles(dir string, files map[string][]byte) []string {
+	var stale []string
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
-		path, want := filepath.Join(dir, rel), files[rel]
-		have, readErr := os.ReadFile(path)
-		if readErr == nil && bytes.Equal(have, want) {
-			continue
+		if have, err := os.ReadFile(filepath.Join(dir, rel)); err != nil || !bytes.Equal(have, files[rel]) {
+			stale = append(stale, rel)
 		}
+	}
+	return stale
+}
+
+// WriteFiles writes the StaleFiles. It returns the ones that existed with other
+// content, also along with an error.
+func WriteFiles(dir string, files map[string][]byte) (replaced []string, err error) {
+	for _, rel := range StaleFiles(dir, files) {
+		path := filepath.Join(dir, rel)
+		_, readErr := os.ReadFile(path)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return replaced, err
 		}
-		if err := fsx.WriteFileAtomic(path, want, 0o644); err != nil {
+		if err := fsx.WriteFileAtomic(path, files[rel], 0o644); err != nil {
 			return replaced, err
 		}
 		if readErr == nil {

@@ -411,6 +411,35 @@ func (r *Runner) FindPane(ctx context.Context, id string) (runner.Handle, bool, 
 	return h, ok, nil
 }
 
+// AgentCommand returns the name of the program in the foreground of the task's
+// recorded agent pane, such as a shell's when the pane is idle. In that pane
+// itself, it's the caller's own name. ok is false if the task has no open window,
+// or the pane isn't known, was closed, moved to another window, or has exited.
+// It only runs tmux's list commands, which don't start a server.
+func (r *Runner) AgentCommand(ctx context.Context, task, taskDir string) (command string, ok bool, err error) {
+	st, _ := readState(taskDir)
+	if st.Window == "" || st.AgentPane == "" {
+		return "", false, nil
+	}
+	wins, err := r.windows(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	// As in Find: after a restart, tmux may reuse the ID for another window.
+	if !slices.ContainsFunc(wins, func(w win) bool { return w.id == st.Window && w.name == task }) {
+		return "", false, nil
+	}
+	panes, err := r.panes(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	i := slices.IndexFunc(panes, func(p pane) bool { return p.id == st.AgentPane && p.window == st.Window })
+	if i < 0 || panes[i].dead {
+		return "", false, nil
+	}
+	return panes[i].command, true, nil
+}
+
 // currentSessions is the session mh runs in, or none outside tmux.
 func (r *Runner) currentSessions(ctx context.Context) []string {
 	if Inside() {

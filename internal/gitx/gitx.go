@@ -137,12 +137,18 @@ func DefaultBranch(ctx context.Context, repo, configured string) string {
 	if configured != "" {
 		return configured
 	}
-	// Not --short, which is ambiguous when a local branch is named origin/<b>.
-	out, err := runLine(ctx, repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-	if b, ok := strings.CutPrefix(out, "refs/remotes/origin/"); err == nil && ok && b != "" {
+	if b, ok := OriginHead(ctx, repo); ok {
 		return b
 	}
 	return "main"
+}
+
+// OriginHead returns the branch origin/HEAD points at, or false if it isn't set.
+func OriginHead(ctx context.Context, repo string) (string, bool) {
+	// Not --short, which is ambiguous when a local branch is named origin/<b>.
+	out, err := runLine(ctx, repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+	b, ok := strings.CutPrefix(out, "refs/remotes/origin/")
+	return b, err == nil && ok && b != ""
 }
 
 // Clone clones url into dir, which must not exist yet. Missing parents are created.

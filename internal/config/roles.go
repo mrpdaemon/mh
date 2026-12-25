@@ -112,7 +112,11 @@ func (l *Loaded) Override(base, over RoleOverrides) RoleOverrides {
 // the config files and MH_SET, in place of any earlier task layer. Like Load,
 // it returns the config along with validation errors.
 func (l *Loaded) WithTask(ctx context.Context, name string, roles RoleOverrides) (*Loaded, error) {
-	source := "task " + name
+	return l.WithRoles(ctx, "task "+name, roles)
+}
+
+// WithRoles is WithTask for overrides that errors and Sources call source.
+func (l *Loaded) WithRoles(ctx context.Context, source string, roles RoleOverrides) (*Loaded, error) {
 	if err := roles.Check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
@@ -218,7 +222,7 @@ func (l *Loaded) validateProfiles() []error {
 		if path, err := roles.badKey(); err != nil {
 			path = append([]string{"profiles", name}, path...)
 			_, source := lookup(layers, path...)
-			errs = append(errs, fmt.Errorf("%s (from %s): %w", KeyPath(path...), source, err))
+			errs = append(errs, &KeyError{Key: KeyPath(path...), Source: source, Message: err.Error()})
 			continue
 		}
 		p, err := base.combine(layers, base.roleLayers("profile "+name, roles))

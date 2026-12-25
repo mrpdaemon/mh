@@ -25,6 +25,25 @@ var (
 	headlessVars = []string{"prompt", "prompt_file", "model", "effort", "session", "mh"}
 )
 
+// KeyError is a validation error about one key.
+type KeyError struct {
+	Key     string // dotted, as in KeyPath; may be a table or an array entry
+	Source  string // as in Loaded.Sources
+	Message string
+}
+
+func (e *KeyError) Error() string {
+	return fmt.Sprintf("%s (from %s): %s", e.Key, e.Source, e.Message)
+}
+
+// Warning is a problem with one key that doesn't make the config invalid.
+type Warning struct {
+	Key  string // as in KeyError
+	Text string // the whole warning, key or repo included
+}
+
+func (w Warning) String() string { return w.Text }
+
 type validator struct {
 	l      *Loaded
 	prefix string // "profiles.<name>." when checking a profile's roles
@@ -32,7 +51,7 @@ type validator struct {
 }
 
 func (v *validator) errorf(key, format string, a ...any) {
-	v.errs = append(v.errs, fmt.Errorf("%s%s (from %s): %s", v.prefix, key, v.source(key), fmt.Sprintf(format, a...)))
+	v.errs = append(v.errs, &KeyError{Key: v.prefix + key, Source: v.source(key), Message: fmt.Sprintf(format, a...)})
 }
 
 func (v *validator) source(key string) string {
@@ -45,8 +64,8 @@ func (v *validator) source(key string) string {
 	return SourceDefault
 }
 
-func (v *validator) warnf(format string, a ...any) {
-	v.l.Warnings = append(v.l.Warnings, fmt.Sprintf(format, a...))
+func (v *validator) warnf(key, format string, a ...any) {
+	v.l.Warnings = append(v.l.Warnings, Warning{Key: key, Text: fmt.Sprintf(format, a...)})
 }
 
 // vars checks that s only uses the given {variables} and has no stray braces.
@@ -185,7 +204,7 @@ func (v *validator) runner() {
 			continue
 		}
 		if _, err := os.Stat(p.Dir); errors.Is(err, fs.ErrNotExist) {
-			v.warnf("%s.dir: %s does not exist", entry, p.Dir)
+			v.warnf(entry+".dir", "%s.dir: %s does not exist", entry, p.Dir)
 		}
 	}
 }
@@ -306,7 +325,7 @@ func (v *validator) repos(ctx context.Context) {
 			continue
 		}
 		if _, err := os.Stat(r.Path); errors.Is(err, fs.ErrNotExist) {
-			v.warnf("repo %s: %s does not exist", name, r.Path)
+			v.warnf(key("path"), "repo %s: %s does not exist", name, r.Path)
 		} else if !gitx.IsRepo(ctx, r.Path) {
 			v.errorf(key("path"), "%s is not a git repository", r.Path)
 		}

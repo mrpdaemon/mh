@@ -1,0 +1,197 @@
+package doctor
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/gitx"
+	"github.com/mrpdaemon/mh/internal/harness/claudecode"
+	"github.com/mrpdaemon/mh/internal/launch"
+	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/runner/tmux"
+	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/xdg"
+)
+
+// tmuxTimeout bounds the tmux calls for all tasks together.
+var tmuxTimeout = 10 * time.Second
+
+func (c *checker) checkHooks(ctx context.Context) {
+	c.checkPath()
+	if c.l == nil {
+		return
+	}
+	configured := c.l.Harness("coordinator", nil) == config.HarnessClaudeCode
+	var dirs []string // of the tasks with a Claude Code coordinator
+	for _, e := range c.tasks {
+		if e.File != nil && c.l.Harness("coordinator", e.File.Roles) == config.HarnessClaudeCode {
+			dirs = append(dirs, e.Dir)
+		}
+	}
+	if configured || len(dirs) > 0 {
+		c.checkPlugin()
+	}
+	c.checkGlobalPlugin()
+	if configured || len(dirs) > 0 {
+		c.checkSettings(configured, dirs)
+	}
+	c.checkSessions(ctx)
+}
+
+// checkPath looks at the mh that agents and hooks run.
+func (c *checker) checkPath() {
+	switch p := launch.FindPathMh(); {
+	case p.Path == "":
+		c.fail("mh", "run make install, or put mh's folder on PATH", "not found on PATH, so agents and hooks can't run it")
+	case p.Same:
+		c.ok("mh", "agents and hooks run %s", xdg.ShortenHome(p.Path))
+	default:
+		c.warn("mh", "run make install, or put this mh's folder first on PATH",
+			"agents and hooks run %s, not this mh (%s)", xdg.ShortenHome(p.Path), xdg.ShortenHome(p.Self))
+	}
+}
+
+func (c *checker) checkPlugin() {
+	const name, fix = "plugin", "mh install claude-code; starting a coordinator also does it"
+	dir, err := claudecode.PluginDir()
+	if err != nil {
+		c.warn(name, "set HOME", "%v", err)
+		return
+	}
+	exists, current, err := claudecode.PluginCurrent(dir, c.Version)
+	switch dir := xdg.ShortenHome(dir); {
+	case err != nil:
+		c.warn(name, "make it readable, or remove it", "mh can't read it: %v", err)
+	case !exists:
+		c.warn(name, fix, "not generated yet: there's no %s", dir)
+	case !current:
+		c.warn(name, fix, "%s isn't what this mh generates", dir)
+	default:
+		c.ok(name, "%s is up to date", dir)
+	}
+}
+
+func (c *checker) checkGlobalPlugin() {
+	const name, fix = "global plugin", "mh install claude-code --global"
+	path, version, found, err := claudecode.GlobalPlugin()
+	if err != nil {
+		c.warn(name, "look for mh@mh in claude plugin list", "mh can't tell whether it's installed: %v", err)
+		return
+	}
+	if !found {
+		c.ok(name, "not installed; %s adds mh's commands to the sessions that you start yourself", fix)
+		return
+	}
+	exists, current, err := claudecode.PluginCurrent(path, c.Version)
+	switch {
+	case err != nil:
+		c.warn(name, "make it readable, or run "+fix, "mh can't read it: %v", err)
+	case !exists:
+		c.warn(name, fix, "installed, but its folder %s is gone", xdg.ShortenHome(path))
+	case !current:
+		c.warn(name, fix, "version %s is installed, and it isn't what this mh (%s) generates", version, c.Version)
+	default:
+		c.ok(name, "installed and up to date")
+	}
+}
+
+// checkSettings looks for Claude Code settings that turn mh's hooks off, in
+// taskDirs and, with everywhere, also for tasks that don't exist yet.
+func (c *checker) checkSettings(everywhere bool, taskDirs []string) {
+	const name = "Claude Code settings"
+	var off, unreadable []string
+	look := func(dirs []string) {
+		found, err := claudecode.HooksOff(c.ManagedDir, dirs)
+		off = append(off, found...)
+		if err != nil {
+			unreadable = append(unreadable, strings.Split(err.Error(), "\n")...)
+		}
+	}
+	if everywhere {
+		look(nil)
+	}
+	if len(taskDirs) > 0 {
+		look(taskDirs)
+	}
+	for _, setting := range unique(off) {
+		c.fail(name, "remove that setting", "%s, so mh's hooks don't run: it can't tell what a session does, or keep a task to one coordinator", setting)
+	}
+	for _, problem := range unique(unreadable) {
+		c.warn(name, "correct the file", "mh can't tell whether its hooks are off: %s", problem)
+	}
+	if len(off) == 0 && len(unreadable) == 0 {
+		c.ok(name, "none turns mh's hooks off")
+	}
+}
+
+// checkSessions looks for coordinators that the hooks didn't record.
+func (c *checker) checkSessions(ctx context.Context) {
+	const name = "sessions"
+	r := c.l.Config.Runner
+	if r.Kind != "tmux" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, tmuxTimeout)
+	defer cancel()
+	windows := &tmux.Runner{Socket: r.TmuxSocket, DebugOut: gitx.DebugOut}
+	checked, clean := false, true
+	for _, e := range c.tasks {
+		if e.File == nil {
+			continue
+		}
+		task, harness := e.FullName(), c.l.Harness("coordinator", e.File.Roles)
+		if !config.ReportsSessions(harness) {
+			continue
+		}
+		command, ok, err := windows.AgentCommand(ctx, task, e.Dir)
+		if err != nil {
+			c.warn(name, "fix tmux first", "not checked, since tmux doesn't work: %v", err)
+			return
+		}
+		checked = true
+		if !ok || procx.IsShell(command) || isMh(command) {
+			continue
+		}
+		live, err := session.Live(e.Dir)
+		if err != nil {
+			clean = false
+			c.warn("task "+task, "make the folder readable", "mh can't read its sessions: %v", err)
+			continue
+		}
+		if len(live) > 0 {
+			continue
+		}
+		clean = false
+		message := fmt.Sprintf("%s runs in the coordinator's pane, but mh has no record of a running session", command)
+		fix := "exit it, then run mh task run " + task
+		if harness == config.HarnessAgy {
+			message += "; agy reports none before the first prompt"
+			fix = "type a prompt if it's a new session, or else " + fix
+		}
+		c.warn("task "+task, fix, "%s", message)
+	}
+	if checked && clean {
+		c.ok(name, "mh knows the session of every coordinator that runs in a task's window")
+	}
+}
+
+// isMh reports whether a pane's command is mh, as when someone runs mh doctor
+// there by hand.
+func isMh(command string) bool { return command == "mh" || command == filepath.Base(os.Args[0]) }
+
+// unique drops repeated items and keeps the order.
+func unique(items []string) []string {
+	var out []string
+	for _, item := range items {
+		if !slices.Contains(out, item) {
+			out = append(out, item)
+		}
+	}
+	return out
+}

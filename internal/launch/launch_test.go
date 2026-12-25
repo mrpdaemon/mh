@@ -28,6 +28,7 @@ type stubHarness struct {
 	model                  string // the coordinator model Command saw
 	files                  harness.TaskFiles
 	filesErr               error
+	stale                  []string
 }
 
 func (*stubHarness) Name() string { return "stub" }
@@ -41,6 +42,12 @@ func (h *stubHarness) WriteTaskFiles(_ context.Context, l *config.Loaded, in har
 	h.model = l.Config.Roles.Coordinator.Model
 	h.calls = append(h.calls, "files "+in.Version)
 	return h.files, h.filesErr
+}
+
+func (h *stubHarness) CheckTaskFiles(_ context.Context, l *config.Loaded, in harness.Launch) (stale []string, warnings []harness.FileWarning, err error) {
+	h.model = l.Config.Roles.Coordinator.Model
+	h.calls = append(h.calls, "check "+in.Version)
+	return h.stale, []harness.FileWarning{{Text: "left alone", Unreadable: true}}, h.filesErr
 }
 
 func (h *stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, error) {
@@ -178,7 +185,17 @@ func TestCoordinator(t *testing.T) {
 		t.Errorf("WriteTaskFiles: %+v, %v, model %q, calls %v", files, err, h.model, h.calls)
 	}
 
+	h.filesErr, h.stale, h.model, h.calls = errors.New("not checked"), []string{"a"}, "", nil
+	stale, warnings, err := CheckTaskFiles(ctx, l, in)
+	if !errors.Is(err, h.filesErr) || !slices.Equal(stale, h.stale) || !slices.Equal(warnings, []harness.FileWarning{{Text: "left alone", Unreadable: true}}) ||
+		h.model != "stub-model" || !slices.Equal(h.calls, []string{"check 1.2.3"}) {
+		t.Errorf("CheckTaskFiles: %q, %+v, %v, model %q, calls %v", stale, warnings, err, h.model, h.calls)
+	}
+
 	remove()
+	if _, _, err := CheckTaskFiles(ctx, l, in); err == nil || !strings.Contains(err.Error(), `"stub"`) {
+		t.Errorf("CheckTaskFiles with an unknown harness: %v", err)
+	}
 	if _, _, err := Coordinator(ctx, l, in, true); err == nil || !strings.Contains(err.Error(), `"stub"`) {
 		t.Errorf("unknown harness: %v", err)
 	}
@@ -209,6 +226,9 @@ func TestPathWarning(t *testing.T) {
 	testutil.Env(t)
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
+	if got := FindPathMh(); got != (PathMh{}) {
+		t.Errorf("without mh: %+v", got)
+	}
 	if got, want := PathWarning(), "mh is not on PATH, so the coordinator can't load its prompt"; got != want {
 		t.Errorf("without mh: %q, want %q", got, want)
 	}
@@ -220,6 +240,9 @@ func TestPathWarning(t *testing.T) {
 	if err := os.WriteFile(mh, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if got, want := FindPathMh(), (PathMh{Path: mh, Self: self}); got != want {
+		t.Errorf("another mh: %+v, want %+v", got, want)
+	}
 	if got, want := PathWarning(), "the coordinator will run "+mh+", not this mh ("+self+")"; got != want {
 		t.Errorf("another mh: %q, want %q", got, want)
 	}
@@ -228,6 +251,9 @@ func TestPathWarning(t *testing.T) {
 	}
 	if err := os.Symlink(self, mh); err != nil {
 		t.Fatal(err)
+	}
+	if got, want := FindPathMh(), (PathMh{Path: mh, Self: self, Same: true}); got != want {
+		t.Errorf("this mh through a symlink: %+v, want %+v", got, want)
 	}
 	if got := PathWarning(); got != "" {
 		t.Errorf("this mh through a symlink: %q", got)

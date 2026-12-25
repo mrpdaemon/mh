@@ -46,6 +46,8 @@ func TestUsageErrors(t *testing.T) {
 		{"extra args", []string{"version", "extra"}, "unknown command"},
 		{"unknown group subcommand", []string{"completion", "bogus"}, `unknown command "bogus" for "mh completion"`},
 		{"unknown cleanup subcommand", []string{"cleanup", "delte"}, `unknown command "delte" for "mh cleanup"`},
+		{"doctor with an argument", []string{"doctor", "extra"}, "unknown command"},
+		{"doctor with a bad --set", []string{"doctor", "--set", "x"}, "want key=value"},
 		{"cleanup without a repo name", []string{"cleanup", "--repo", ""}, "--repo must not be empty"},
 		{"cleanup delete without a name", []string{"cleanup", "delete", "--force"}, "name at least one <repo>:<branch> or --worktree"},
 		{"cleanup delete without a colon", []string{"cleanup", "delete", "app"}, `"app" isn't <repo>:<branch>`},

@@ -131,8 +131,15 @@ func TestDefaultBranch(t *testing.T) {
 		t.Errorf("with a local origin/trunk branch: detected %q, want trunk", got)
 	}
 
+	if got, ok := gitx.OriginHead(ctx, clone); got != "trunk" || !ok {
+		t.Errorf("OriginHead = %q, %v", got, ok)
+	}
+
 	// Without origin/HEAD it falls back to main.
 	testutil.Git(t, clone, "remote", "set-head", "origin", "--delete")
+	if got, ok := gitx.OriginHead(ctx, clone); ok {
+		t.Errorf("OriginHead = %q without one", got)
+	}
 	if got := gitx.DefaultBranch(ctx, clone, ""); got != "main" {
 		t.Errorf("fallback %q, want main", got)
 	}

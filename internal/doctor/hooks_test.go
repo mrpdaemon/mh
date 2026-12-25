@@ -1,0 +1,259 @@
+package doctor
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/harness/claudecode"
+	"github.com/mrpdaemon/mh/internal/runner/tmux"
+	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/session/sessiontest"
+	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/testutil"
+)
+
+const agyRoles = `
+[roles]
+coordinator = { harness = "agy", model = "" }
+builder = { model = "" }
+explorer = { model = "" }
+`
+
+// window records a task window @1 with the agent pane %2.
+func window(t *testing.T, dir string) {
+	t.Helper()
+	write(t, filepath.Join(dir, tmux.StateFile), "session = \"home\"\nwindow = \"@1\"\nagent_pane = \"%2\"\n")
+}
+
+// panes makes tmux list that window for a task, with command in its agent pane.
+func panes(t *testing.T, bin, task, command string) {
+	t.Helper()
+	script(t, bin, "tmux", fmt.Sprintf(`case "$*" in
+-V) echo tmux 3.4 ;;
+*list-windows*) printf 'home\t@1\t%%s\n' '%s' ;;
+*list-panes*) printf 'home\t@1\t%%%%2\t0\t0\t%%s\t/\n' '%s' ;;
+*) exit 1 ;;
+esac`, task, command))
+}
+
+// installPlugin records a global install of the plugin at path.
+func installPlugin(t *testing.T, e *testutil.Environment, path string) {
+	t.Helper()
+	write(t, filepath.Join(e.Home, ".claude", "plugins", "installed_plugins.json"),
+		`{"version": 2, "plugins": {"mh@mh": [{"scope": "user", "installPath": "`+path+`", "version": "0.9"}]}}`)
+}
+
+// line returns the only finding with a name in a group.
+func line(t *testing.T, findings []Finding, group, name string) string {
+	t.Helper()
+	var found []string
+	for _, l := range in(findings, group) {
+		if _, rest, _ := strings.Cut(l, " "); strings.HasPrefix(rest, name+": ") {
+			found = append(found, l)
+		}
+	}
+	if len(found) != 1 {
+		t.Errorf("findings about %s: %q", name, found)
+		return ""
+	}
+	return found[0]
+}
+
+func wantLine(t *testing.T, group, name, want string) {
+	t.Helper()
+	if got := line(t, run(), group, name); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestMhOnPath(t *testing.T) {
+	e, bin := setup(t, "")
+	mh := filepath.Join(bin, "mh")
+	wantLine(t, "hooks", "mh", "ok mh: agents and hooks run "+mh)
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script(t, bin, "mh", "exit 1") // it isn't run
+	other := "warn mh: agents and hooks run " + mh + ", not this mh (" + self + ") [run make install, or put this mh's folder first on PATH]"
+	wantLine(t, "hooks", "mh", other)
+
+	write(t, e.ConfigFile, "[runner\n")
+	wantIn(t, run(), "hooks", other)
+	remove(t, mh)
+	wantIn(t, run(), "hooks", "fail mh: not found on PATH, so agents and hooks can't run it [run make install, or put mh's folder on PATH]")
+}
+
+func TestPlugin(t *testing.T) {
+	e, _ := setup(t, "")
+	const shown = "~/.local/share/mh/claude-code/plugin"
+	const fix = " [mh install claude-code; starting a coordinator also does it]"
+	dir, err := claudecode.PluginDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLine(t, "hooks", "plugin", "warn plugin: not generated yet: there's no "+shown+fix)
+	generatePlugin := func(version string) {
+		t.Helper()
+		if _, err := claudecode.EnsurePlugin(dir, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	generatePlugin("0.9")
+	wantLine(t, "hooks", "plugin", "warn plugin: "+shown+" isn't what this mh generates"+fix)
+	generatePlugin(testVersion)
+	wantLine(t, "hooks", "plugin", "ok plugin: "+shown+" is up to date")
+
+	// Only a Claude Code coordinator needs it.
+	write(t, e.ConfigFile, agyRoles)
+	names := func() []string {
+		var out []string
+		for _, f := range run() {
+			if f.Group == "hooks" {
+				out = append(out, f.Name)
+			}
+		}
+		return out
+	}
+	if got := names(); !slices.Equal(got, []string{"mh", "global plugin"}) {
+		t.Errorf("without a Claude Code coordinator: %q", got)
+	}
+	newTask(t, e, "fix", task.File{})
+	if got := names(); !slices.Equal(got, []string{"mh", "plugin", "global plugin", "Claude Code settings", "sessions"}) {
+		t.Errorf("with one in a task: %q", got)
+	}
+}
+
+func TestGlobalPlugin(t *testing.T) {
+	e, _ := setup(t, "")
+	const name, fix = "global plugin", " [mh install claude-code --global]"
+	wantLine(t, "hooks", name, "ok global plugin: not installed; mh install claude-code --global adds mh's commands to the sessions that you start yourself")
+
+	dir := filepath.Join(e.Home, "installed")
+	installPlugin(t, e, dir)
+	wantLine(t, "hooks", name, "warn global plugin: installed, but its folder ~/installed is gone"+fix)
+	if _, err := claudecode.EnsurePlugin(dir, "0.9"); err != nil {
+		t.Fatal(err)
+	}
+	wantLine(t, "hooks", name, "warn global plugin: version 0.9 is installed, and it isn't what this mh (1.2.3) generates"+fix)
+	if _, err := claudecode.EnsurePlugin(dir, testVersion); err != nil {
+		t.Fatal(err)
+	}
+	wantLine(t, "hooks", name, "ok global plugin: installed and up to date")
+
+	record := filepath.Join(e.Home, ".claude", "plugins", "installed_plugins.json")
+	write(t, record, `{"version": 3}`)
+	wantLine(t, "hooks", name, "warn global plugin: mh can't tell whether it's installed: "+record+" has a format that mh doesn't know (version 3) [look for mh@mh in claude plugin list]")
+}
+
+func TestClaudeCodeSettings(t *testing.T) {
+	e, _ := setup(t, "")
+	const (
+		clean = "ok Claude Code settings: none turns mh's hooks off"
+		why   = ", so mh's hooks don't run: it can't tell what a session does, or keep a task to one coordinator [remove that setting]"
+	)
+	check := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, l := range in(run(), "hooks") {
+			if strings.Contains(l, " Claude Code settings: ") {
+				got = append(got, l)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("got:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+		}
+	}
+	check(clean)
+
+	// The user's settings, both for a task and for the next one, are reported once.
+	dir := newTask(t, e, "fix", task.File{})
+	user := filepath.Join(e.Home, ".claude", "settings.json")
+	write(t, user, `{"disableAllHooks": true}`)
+	userOff := "fail Claude Code settings: disableAllHooks is true in " + user + why
+	check(userOff)
+	local := filepath.Join(dir, ".claude", "settings.local.json")
+	write(t, local, `{"disableAllHooks": false}`)
+	check(userOff) // the next task doesn't have that file
+
+	policy := filepath.Join(managed(), "managed-settings.json")
+	write(t, policy, `{"allowManagedHooksOnly": true}`)
+	write(t, user, `{"disableAllHooks": tru}`)
+	write(t, local, `{"enabledPlugins": {"mh@inline": false}}`)
+	check("fail Claude Code settings: allowManagedHooksOnly is true in "+policy+why,
+		`fail Claude Code settings: enabledPlugins["mh@inline"] is false in `+local+why,
+		"warn Claude Code settings: mh can't tell whether its hooks are off: "+user+": invalid character '}' in literal true (expecting 'e') [correct the file]")
+
+	// A configured agy coordinator leaves only the task's.
+	remove(t, policy)
+	remove(t, user)
+	write(t, e.ConfigFile, agyRoles)
+	check(`fail Claude Code settings: enabledPlugins["mh@inline"] is false in ` + local + why)
+}
+
+func TestSessions(t *testing.T) {
+	const clean = "ok sessions: mh knows the session of every coordinator that runs in a task's window"
+	e, bin := setup(t, "")
+	dir := newTask(t, e, "fix", task.File{})
+	sessions := func(sets ...string) string {
+		var got []string
+		for _, l := range in(run(sets...), "hooks") {
+			if strings.Contains(l, " sessions: ") || strings.Contains(l, " task fix: ") {
+				got = append(got, l)
+			}
+		}
+		return strings.Join(got, "\n")
+	}
+	check := func(what, want string) {
+		t.Helper()
+		if got := sessions(); got != want {
+			t.Errorf("%s: %s\nwant %s", what, got, want)
+		}
+	}
+	check("no window", clean)
+	window(t, dir)
+	panes(t, bin, "fix", "bash")
+	check("a shell", clean)
+	panes(t, bin, "fix", "mh")
+	check("mh itself", clean)
+	panes(t, bin, "fix", filepath.Base(os.Args[0]))
+	check("this binary", clean)
+
+	panes(t, bin, "fix", "claude")
+	const unknown = "warn task fix: claude runs in the coordinator's pane, but mh has no record of a running session [exit it, then run mh task run fix]"
+	check("no session", unknown)
+	pid, stop := testutil.Sleeper(t)
+	sessiontest.Put(t, dir, "s1", session.RoleCoordinator, pid)
+	check("a live session", clean)
+	stop()
+	check("a dead session", unknown)
+	records := filepath.Join(dir, ".mh", "sessions")
+	remove(t, records)
+	write(t, records, "")
+	check("unreadable records", "warn task fix: mh can't read its sessions: open "+records+": not a directory [make the folder readable]")
+	remove(t, records)
+	if got := sessions("runner.kind=foreground"); got != "" {
+		t.Errorf("foreground runner: %s", got)
+	}
+
+	newTask(t, e, "fix", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "agy"}}})
+	panes(t, bin, "fix", "agy")
+	check("agy", "warn task fix: agy runs in the coordinator's pane, but mh has no record of a running session; agy reports none before the first prompt "+
+		"[type a prompt if it's a new session, or else exit it, then run mh task run fix]")
+
+	script(t, bin, "tmux", "echo boom >&2; exit 1")
+	check("tmux fails", "warn sessions: not checked, since tmux doesn't work: tmux list-windows: boom [fix tmux first]")
+	setFor(t, &tmuxTimeout, 300*time.Millisecond)
+	setFor(t, &versionTimeout, 300*time.Millisecond)
+	script(t, bin, "tmux", "exec sleep 1000")
+	if got := sessions(); !strings.HasPrefix(got, "warn sessions: not checked, since tmux doesn't work: ") {
+		t.Errorf("tmux hangs: %s", got)
+	}
+}

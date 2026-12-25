@@ -12,6 +12,12 @@ func TestWriteFiles(t *testing.T) {
 	dir := t.TempDir()
 	write := func(want []string, files map[string][]byte) {
 		t.Helper()
+		defer func() {
+			t.Helper()
+			if got := StaleFiles(dir, files); got != nil {
+				t.Errorf("stale after writing: %q", got)
+			}
+		}()
 		got, err := WriteFiles(dir, files)
 		if err != nil || !slices.Equal(got, want) {
 			t.Errorf("replaced %q, %v; want %q", got, err, want)
@@ -41,5 +47,26 @@ func TestWriteFiles(t *testing.T) {
 	got, err := WriteFiles(dir, map[string][]byte{one: []byte("new"), filepath.Join("file", "x"): nil})
 	if err == nil || !slices.Equal(got, []string{one}) {
 		t.Errorf("replaced %q, %v; want %q and an error", got, err, one)
+	}
+}
+
+func TestStaleFiles(t *testing.T) {
+	dir := t.TempDir()
+	for rel, content := range map[string]string{"same": "1", "changed": "old", "other": "x", "folder/x": ""} {
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missing := filepath.Join("a", "missing")
+	got := StaleFiles(dir, map[string][]byte{"same": []byte("1"), "changed": []byte("new"), missing: nil, "folder": nil})
+	if want := []string{missing, "changed", "folder"}; !slices.Equal(got, want) {
+		t.Errorf("stale %q, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a")); !os.IsNotExist(err) {
+		t.Errorf("the missing file's folder: %v", err)
 	}
 }

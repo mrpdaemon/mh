@@ -39,7 +39,7 @@ type Loaded struct {
 	Config *Config
 	// Sources maps dotted keys (as in KeyPath) to a file path or a Source* constant.
 	Sources    map[string]string
-	Warnings   []string
+	Warnings   []Warning
 	ConfigFile string // config.toml, or $MH_CONFIG; may not exist
 	ReposFile  string // config.d/repos.toml next to ConfigFile
 	// Models holds the subagent models as the coordinator's harness names them.
@@ -291,8 +291,12 @@ func (l *Loaded) parseFile(source, text string) (layer, error) {
 
 func (l *Loaded) warnUnknown(source string, md toml.MetaData) {
 	for _, k := range md.Undecoded() {
-		l.Warnings = append(l.Warnings, fmt.Sprintf("%s: unknown key %s", source, KeyPath(k...)))
+		l.warnUnknownKey(source, KeyPath(k...))
 	}
+}
+
+func (l *Loaded) warnUnknownKey(source, key string) {
+	l.Warnings = append(l.Warnings, Warning{Key: key, Text: fmt.Sprintf("%s: unknown key %s", source, key)})
 }
 
 // parseSet turns one key=value pair into a layer. String keys take the raw
@@ -311,7 +315,7 @@ func (l *Loaded) parseSet(source, kv string) (layer, error) {
 	}
 	switch {
 	case !known:
-		l.Warnings = append(l.Warnings, fmt.Sprintf("%s: unknown key %s", source, name))
+		l.warnUnknownKey(source, name)
 		if value, err = parseValue(raw); err != nil {
 			value = raw
 		}

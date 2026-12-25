@@ -2,8 +2,10 @@ package claudecode
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -82,10 +84,19 @@ func TestWriteSettings(t *testing.T) {
 		if tt.record != "" {
 			writeTo(t, generatedPath(dir), tt.record)
 		}
+		wantStale := tt.disk != want && !tt.warn
 		for range 2 {
+			c := checkSettings(dir, []byte(want))
+			if c.stale != wantStale || (c.warning != "") != tt.warn {
+				t.Errorf("%s: check %+v; want stale %v, a warning: %v", tt.name, c, wantStale, tt.warn)
+			}
+			wantStale = false
 			warning, err := writeSettings(dir, []byte(want))
 			if err != nil || (warning != "") != tt.warn || tt.warn && !strings.HasPrefix(warning, path+" isn't as mh last wrote it") {
 				t.Errorf("%s: %q, %v; want a warning: %v", tt.name, warning, err, tt.warn)
+			}
+			if warning != c.warning {
+				t.Errorf("%s: the check says %q, the writer %q", tt.name, c.warning, warning)
 			}
 			wantDisk, wantRecord := want, "# SHA-256 of the files mh generated and may overwrite while they're unchanged.\n"+record(want)
 			if tt.record == record(want) {
@@ -137,8 +148,9 @@ func TestWriteSettingsNotAFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		c := checkSettings(dir, []byte("{}"))
 		warning, err := writeSettings(dir, []byte("{}"))
-		if err != nil || !strings.HasPrefix(warning, "mh can't read "+path) {
+		if err != nil || !strings.HasPrefix(warning, "mh can't read "+path) || c.stale || c.warning != warning {
 			t.Errorf("%s: %q, %v", name, warning, err)
 		}
 		if after, err := os.Lstat(path); err != nil || !os.SameFile(before, after) {
@@ -202,6 +214,104 @@ func TestWriteTaskFilesSettings(t *testing.T) {
 	_, err = Harness{}.WriteTaskFiles(ctx, l, harness.Launch{Task: "t1", TaskDir: dir})
 	if err == nil || !strings.HasPrefix(err.Error(), "generating Claude Code's subagent definitions: ") || readFrom(t, path) != wantSettings {
 		t.Errorf("with a broken customization: %v, settings.json:\n%s", err, readFrom(t, path))
+	}
+}
+
+func TestCheckTaskFiles(t *testing.T) {
+	e := testutil.Env(t)
+	ctx := context.Background()
+	dir := filepath.Join(e.Root, "tasks", "t1")
+	writeTo(t, task.FilePath(dir), "schema = 2\nname = \"t1\"\n[roles.coordinator]\nharness = \"claude-code\"\n")
+	roles := filepath.Join(filepath.Dir(e.ConfigFile), "roles")
+	writeTo(t, filepath.Join(roles, "nobody.md"), "ignored") // reported by the writer only
+	in := harness.Launch{Task: "t1", TaskDir: dir, Version: "1.2.3"}
+	load := func() *config.Loaded {
+		t.Helper()
+		l, err := config.Load(ctx, config.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	check := func(name string, want ...string) {
+		t.Helper()
+		before := testutil.Tree(t, e.Root)
+		stale, warnings, err := Harness{}.CheckTaskFiles(ctx, load(), in)
+		if err != nil || !slices.Equal(stale, want) || len(warnings) != 0 {
+			t.Errorf("%s: stale %q, warnings %+v, %v; want %q", name, stale, warnings, err, want)
+		}
+		if after := testutil.Tree(t, e.Root); !maps.Equal(before, after) {
+			t.Errorf("%s: the check changed files: %v\nwas %v", name, after, before)
+		}
+	}
+	write := func() {
+		t.Helper()
+		if _, err := (Harness{}).WriteTaskFiles(ctx, load(), in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	builder, explorer := filepath.Join(".claude", "agents", "mh-builder.md"), filepath.Join(".claude", "agents", "mh-explorer.md")
+	settings := filepath.FromSlash(settingsFile)
+	check("nothing written", builder, explorer, settings)
+	write()
+	check("up to date")
+	for _, rel := range []string{builder, explorer} {
+		writeTo(t, filepath.Join(dir, rel), "changed")
+		check("changed "+rel, rel)
+		write()
+	}
+	for _, rel := range []string{builder, explorer, settings} {
+		if err := os.Remove(filepath.Join(dir, rel)); err != nil {
+			t.Fatal(err)
+		}
+		check("deleted "+rel, rel)
+		write()
+	}
+	in.Version = "1.2.4"
+	check("another version", builder, explorer)
+	in.Version = "1.2.3"
+
+	// The rules follow the task's repos, as long as the file is mh's.
+	writeTo(t, e.ConfigFile, "[repos.p]\npath = \"/code/p\"\nkind = \"github\"\n")
+	check("another repo in the prompts", builder, explorer)
+	write()
+	writeTo(t, task.FilePath(dir), readFrom(t, task.FilePath(dir))+"[[worktrees]]\ndir = \"p\"\nrepo = \"p\"\nbranch = \"t1\"\n")
+	check("other rules", settings)
+	write()
+	check("other rules, written")
+
+	path := filepath.Join(dir, settings)
+	writeTo(t, path, "mine")
+	stale, warnings, err := Harness{}.CheckTaskFiles(ctx, load(), in)
+	if err != nil || len(stale) != 0 || len(warnings) != 1 || warnings[0].Unreadable || !strings.HasPrefix(warnings[0].Text, path+" isn't as mh last wrote it") {
+		t.Errorf("the user's own file: stale %q, warnings %+v, %v", stale, warnings, err)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("gone.json", path); err != nil {
+		t.Fatal(err)
+	}
+	stale, warnings, err = Harness{}.CheckTaskFiles(ctx, load(), in)
+	if err != nil || len(stale) != 0 || len(warnings) != 1 || !warnings[0].Unreadable || !strings.HasPrefix(warnings[0].Text, "mh can't read "+path) {
+		t.Errorf("a broken symlink: stale %q, warnings %+v, %v", stale, warnings, err)
+	}
+
+	// A customization that can't be read doesn't stop the check of the rules.
+	writeTo(t, filepath.Join(roles, "builder.d"), "a file, not a folder")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	stale, _, err = Harness{}.CheckTaskFiles(ctx, load(), in)
+	if err == nil || !strings.HasPrefix(err.Error(), "checking Claude Code's subagent definitions: ") || !slices.Equal(stale, []string{settings}) {
+		t.Errorf("a broken customization: stale %q, %v", stale, err)
+	}
+	if err := os.Remove(task.FilePath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = (Harness{}).CheckTaskFiles(ctx, load(), in); err == nil || !strings.Contains(err.Error(), "checking Claude Code's gate rules: ") {
+		t.Errorf("no task.toml: %v", err)
 	}
 }
 

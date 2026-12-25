@@ -1,0 +1,241 @@
+package doctor
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/testutil"
+)
+
+func TestTools(t *testing.T) {
+	const agyInstead = ", or change roles.reviewer.harness]"
+	for _, tc := range []struct {
+		name  string
+		cfg   string
+		tools map[string]string // script bodies; "" removes the tool
+		want  []string
+	}{
+		{"all fine", "", nil, []string{
+			"ok git: 2.40.1 (needs 2.38)", "ok tmux: 3.4 (needs 3.0)", "ok claude: 2.1.400 (needs 2.1.357)", "ok agy: 1.7.0 (needs 1.6.2)",
+		}},
+		{"missing", "", map[string]string{"git": "", "tmux": "", "agy": ""}, []string{
+			"fail git: not found on PATH; needed by every task [install git 2.38 or later]",
+			`fail tmux: not found on PATH; needed by the tmux runner [install tmux 3.0 or later, or set runner.kind to "foreground"]`,
+			"ok claude: 2.1.400 (needs 2.1.357)",
+			"fail agy: not found on PATH; needed by the reviewer [install agy 1.6.2 or later" + agyInstead,
+		}},
+		{"too old", "", map[string]string{"git": "echo git version 2.9.5", "tmux": "echo tmux 2.9a", "claude": "echo 2.1.356", "agy": "echo 1.6.1"}, []string{
+			"fail git: 2.9.5 is older than the 2.38 that mh needs; needed by every task [upgrade to git 2.38 or later]",
+			`fail tmux: 2.9 is older than the 3.0 that mh needs; needed by the tmux runner [upgrade to tmux 3.0 or later, or set runner.kind to "foreground"]`,
+			"fail claude: 2.1.356 is older than the 2.1.357 that mh needs; needed by the coordinator [upgrade to Claude Code 2.1.357 or later, or change roles.coordinator.harness]",
+			"fail agy: 1.6.1 is older than the 1.6.2 that mh needs; needed by the reviewer [upgrade to agy 1.6.2 or later" + agyInstead,
+		}},
+		{"no version, or doesn't run", "", map[string]string{"tmux": "echo tmux master", "agy": "echo 1.7.0; echo broken >&2; echo more >&2; exit 3"}, []string{
+			"ok git: 2.40.1 (needs 2.38)",
+			`warn tmux: can't find a version in what tmux -V prints: "tmux master" [check that it's tmux 3.0 or later]`,
+			"ok claude: 2.1.400 (needs 2.1.357)",
+			"fail agy: agy --version failed: exit status 3: broken; needed by the reviewer [install a working agy 1.6.2 or later" + agyInstead,
+		}},
+		{"tools not in use", "runner.kind = \"foreground\"\nroles.reviewer.harness = \"claude-code\"\n", map[string]string{"tmux": "", "agy": ""}, []string{
+			"ok git: 2.40.1 (needs 2.38)", "ok claude: 2.1.400 (needs 2.1.357)",
+		}},
+		{"mh itself and a private socket", "runner.tmux_socket = \"s\"\nroles.reviewer.harness = \"fake\"\n", map[string]string{"tmux": `[ "$*" = "-L s -V" ] && echo tmux 3.1`}, []string{
+			"ok git: 2.40.1 (needs 2.38)", "ok tmux: 3.1 (needs 3.0)", "ok claude: 2.1.400 (needs 2.1.357)",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, bin := setup(t, tc.cfg)
+			script(t, bin, "git", "echo git version 2.40.1")
+			for name, body := range tc.tools {
+				if body == "" {
+					remove(t, filepath.Join(bin, name))
+				} else {
+					script(t, bin, name, body)
+				}
+			}
+			wantIn(t, run(), "tools", tc.want...)
+		})
+	}
+}
+
+// toolLine returns the only tools finding about name.
+func toolLine(t *testing.T, name string, sets ...string) string {
+	t.Helper()
+	var found []string
+	for _, line := range in(run(sets...), "tools") {
+		if _, rest, _ := strings.Cut(line, " "); strings.HasPrefix(rest, name+": ") {
+			found = append(found, line)
+		}
+	}
+	if len(found) > 1 {
+		t.Errorf("several findings about %s: %q", name, found)
+	}
+	return strings.Join(found, "\n")
+}
+
+func TestWhoNeedsAHarness(t *testing.T) {
+	const custom = `
+[roles.reviewer]
+harness = "claude-code"
+[harnesses.other.headless]
+argv = ["@nice", "other", "@model"]
+prompt_via = "stdin"
+groups = { nice = ["wrapper", "-n10"], model = ["-m", "{model}"] }
+output = { format = "text" }
+[profiles.p.roles.reviewer]
+harness = "agy"
+[profiles.q.roles.reviewer]
+harness = "other"
+[profiles.bad.roles.reviewer]
+harness = "nope"
+`
+	e, bin := setup(t, custom)
+	remove(t, filepath.Join(bin, "agy"))
+
+	// Only profiles use them.
+	if got := toolLine(t, "agy"); got != "warn agy: not found on PATH; needed by profile p's reviewer [install agy 1.6.2 or later, or change profiles.p.roles.reviewer.harness]" {
+		t.Error(got)
+	}
+	if got := toolLine(t, "wrapper"); got != "warn wrapper: not found on PATH; needed by profile q's reviewer [install wrapper, or change profiles.q.roles.reviewer.harness]" {
+		t.Error(got)
+	}
+	prints(t, bin, "agy", "1.0.0")
+	if got := toolLine(t, "agy"); !strings.HasPrefix(got, "warn agy: 1.0.0 is older") {
+		t.Error(got)
+	}
+
+	// A configured role.
+	if got := toolLine(t, "wrapper", "roles.reviewer.harness=other"); !strings.HasPrefix(got, "fail wrapper: not found on PATH; needed by the reviewer [") {
+		t.Error(got)
+	}
+	prints(t, bin, "wrapper", "no version")
+	if got := toolLine(t, "wrapper"); got != "ok wrapper: found at "+filepath.Join(bin, "wrapper") {
+		t.Error(got)
+	}
+
+	// An archived task doesn't count, an active one does.
+	agy := config.RoleOverrides{"coordinator": {"harness": "agy"}, "builder": {"model": ""}, "explorer": {"model": ""}}
+	newTask(t, e, ".archived-tasks/old", task.File{Roles: agy})
+	if got := toolLine(t, "agy"); !strings.HasPrefix(got, "warn agy: ") {
+		t.Error(got)
+	}
+	newTask(t, e, "fix", task.File{Roles: agy})
+	if got := toolLine(t, "agy"); got != "fail agy: 1.0.0 is older than the 1.6.2 that mh needs; needed by task fix's coordinator [upgrade to agy 1.6.2 or later]" {
+		t.Error(got)
+	}
+}
+
+// A task is only named if it recorded the harness, since then changing the config doesn't help it.
+func TestTasksThatPickTheirHarness(t *testing.T) {
+	e, bin := setup(t, "")
+	remove(t, filepath.Join(bin, "agy"))
+	remove(t, filepath.Join(bin, "claude"))
+	const reviewerOnly = "fail agy: not found on PATH; needed by the reviewer [install agy 1.6.2 or later, or change roles.reviewer.harness]"
+
+	newTask(t, e, "plain", task.File{}) // records only the coordinator's
+	if got := toolLine(t, "agy"); got != reviewerOnly {
+		t.Error(got)
+	}
+	if got := toolLine(t, "claude"); got != "fail claude: not found on PATH; needed by the coordinator and task plain's coordinator [install Claude Code 2.1.357 or later]" {
+		t.Error(got)
+	}
+
+	newTask(t, e, "own", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "claude-code"}, "reviewer": {"harness": "agy"}}})
+	if got := toolLine(t, "agy"); got != "fail agy: not found on PATH; needed by the reviewer and task own's reviewer [install agy 1.6.2 or later]" {
+		t.Error(got)
+	}
+	if got := toolLine(t, "agy", "roles.reviewer.harness=claude-code"); got != "" {
+		t.Errorf("--set overrides the task's harness: %s", got)
+	}
+	const agy = "roles.reviewer.harness=agy"
+	if got := toolLine(t, "agy", agy); got != reviewerOnly {
+		t.Errorf("--set: %s", got)
+	}
+	t.Setenv("MH_SET", agy)
+	if got := toolLine(t, "agy"); got != reviewerOnly {
+		t.Errorf("MH_SET: %s", got)
+	}
+}
+
+func TestGh(t *testing.T) {
+	_, bin := setup(t, "[repos.a]\ndelivery = \"merge\"\n")
+	if got := toolLine(t, "gh"); got != "" {
+		t.Error(got)
+	}
+	const pr = "repos.b.delivery=pr"
+	if got := toolLine(t, "gh", pr); got != "warn gh: not found on PATH; needed by the pull requests of repo b [install gh]" {
+		t.Error(got)
+	}
+	script(t, bin, "gh", "exit 1") // it isn't run
+	if got := toolLine(t, "gh", pr); got != "ok gh: found at "+filepath.Join(bin, "gh") {
+		t.Error(got)
+	}
+}
+
+func setFor[T any](t *testing.T, v *T, value T) {
+	old := *v
+	*v = value
+	t.Cleanup(func() { *v = old })
+}
+
+func TestToolThatHangs(t *testing.T) {
+	_, bin := setup(t, "")
+	setFor(t, &versionTimeout, 500*time.Millisecond)
+	setFor(t, &versionWait, 100*time.Millisecond)
+	pids := filepath.Join(t.TempDir(), "pids")
+	t.Cleanup(func() { killAll(t, pids) })
+	child := "sleep 1000 & echo $! >> '" + pids + "'"
+	start := time.Now()
+
+	script(t, bin, "claude", "exec sleep 1000")
+	if got := toolLine(t, "claude"); !strings.HasPrefix(got, "fail claude: claude --version failed: it didn't finish within 500ms; ") {
+		t.Error(got)
+	}
+	script(t, bin, "claude", child+"\nwait")
+	if got := toolLine(t, "claude"); !strings.HasPrefix(got, "fail claude: claude --version failed: it didn't finish within 500ms; ") {
+		t.Errorf("with a child: %s", got)
+	}
+	script(t, bin, "claude", child+"\necho 2.1.400")
+	if got := toolLine(t, "claude"); got != "ok claude: 2.1.400 (needs 2.1.357)" {
+		t.Errorf("exited, with a child: %s", got)
+	}
+	if d := time.Since(start); d > 30*time.Second {
+		t.Errorf("took %s", d)
+	}
+}
+
+func killAll(t *testing.T, pids string) {
+	b, err := os.ReadFile(pids)
+	if err != nil {
+		t.Error(err)
+	}
+	for f := range strings.FieldsSeq(string(b)) {
+		if pid, err := strconv.Atoi(f); err == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
+
+func TestDebugEcho(t *testing.T) {
+	setup(t, "")
+	t.Setenv("MH_DEBUG", "1")
+	out := captureDebug(t)
+	run()
+	for _, want := range []string{"+ git --version\n", "+ tmux -V\n", "+ claude --version\n", "+ agy --version\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in %q", want, out)
+		}
+	}
+	testutil.Unsetenv(t, "MH_DEBUG")
+	out.Reset()
+	if run(); out.String() != "" {
+		t.Errorf("without MH_DEBUG: %q", out)
+	}
+}

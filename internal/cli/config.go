@@ -19,6 +19,15 @@ import (
 // loadConfig loads the layered config, applying --set, and prints warnings to
 // stderr. On validation errors it returns both the config and the error.
 func loadConfig(cmd *cobra.Command) (*config.Loaded, error) {
+	sets, err := setFlags(cmd)
+	if err != nil {
+		return nil, err
+	}
+	return loadConfigWith(cmd, config.Options{Sets: sets})
+}
+
+// setFlags returns the --set values, after checking their shape.
+func setFlags(cmd *cobra.Command) ([]string, error) {
 	sets, err := cmd.Flags().GetStringArray("set")
 	if err != nil {
 		return nil, err
@@ -28,7 +37,7 @@ func loadConfig(cmd *cobra.Command) (*config.Loaded, error) {
 			return nil, Usagef("--set %q: %v", s, err)
 		}
 	}
-	return loadConfigWith(cmd, config.Options{Sets: sets})
+	return sets, nil
 }
 
 // loadConfigWith is loadConfig with explicit options instead of --set.

@@ -54,7 +54,7 @@ func loadErr(t *testing.T, want string, sets ...string) {
 }
 
 func hasWarning(l *config.Loaded, sub string) bool {
-	return slices.ContainsFunc(l.Warnings, func(w string) bool { return strings.Contains(w, sub) })
+	return slices.ContainsFunc(l.Warnings, func(w config.Warning) bool { return strings.Contains(w.String(), sub) })
 }
 
 func TestDefaults(t *testing.T) {
@@ -740,6 +740,37 @@ func TestInteractiveCapability(t *testing.T) {
 	}
 }
 
+func TestUnreported(t *testing.T) {
+	for name, want := range map[string][]string{
+		"claude-code": nil,
+		"agy":         {"permission prompts", "interrupts", "session ends"},
+		"gone":        nil,
+	} {
+		if got := config.Unreported(name); !slices.Equal(got, want) {
+			t.Errorf("Unreported(%q) = %q, want %q", name, got, want)
+		}
+	}
+	t.Cleanup(config.RegisterInteractive("partial", config.InteractiveHarness{ReportsPermissions: true, ReportsEnds: true}))
+	if got := config.Unreported("partial"); !slices.Equal(got, []string{"interrupts"}) {
+		t.Errorf("partial: %q", got)
+	}
+}
+
+func TestKnownModel(t *testing.T) {
+	for model, want := range map[string]bool{
+		"": true, "opus": true, "opus[1m]": true, "claude-opus-5-6": true, "claude-sonnet-4-6[1m]": true,
+		"default": true, "best": true, "opusplan": true, "opusplan[1m]": true,
+		"strongest": false, "gpt-6": false, "claude-": false, "claude-opus": false, "[1m]": false, "opus[1m": false, "opus[]": false, "opus[1m]x]": false, "opus[1m][1m]": false, "claude-opus-5-6[]": false, "opus]": false, "gemini-x[1m]": false,
+	} {
+		if got := config.KnownModel("claude-code", model); got != want {
+			t.Errorf("KnownModel(claude-code, %q) = %v, want %v", model, got, want)
+		}
+		if !config.KnownModel("agy", model) || !config.KnownModel("codex", model) {
+			t.Errorf("%q isn't known for another harness", model)
+		}
+	}
+}
+
 func TestReportsSessions(t *testing.T) {
 	for name, want := range map[string]bool{"claude-code": true, "agy": true, "nope": false, "": false} {
 		if got := config.ReportsSessions(name); got != want {
@@ -910,4 +941,49 @@ func TestLoadPaths(t *testing.T) {
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+func TestKeyErrorsAndWarnings(t *testing.T) {
+	e := setup(t, map[string]string{"config.toml": `
+bogus = 1
+[runner]
+kind = "screen"
+pinned = [{name = "a", dir = "/nonexistent/a"}]
+[repos."my.app"]
+path = "relative"
+[repos.gone]
+path = "/nonexistent/gone"
+[profiles.p.roles.builder]
+effort = "low"
+[profiles.q.roles.coordinator]
+harness = "nope"
+`})
+	l, err := config.Load(ctx, config.Options{})
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		t.Fatalf("error = %v", err)
+	}
+	want := []struct{ key, source, text string }{
+		{"runner.kind", e.ConfigFile, "runner.kind (from " + e.ConfigFile + `): "screen" must be one of tmux, foreground`},
+		{`repos."my.app".path`, e.ConfigFile, `repos."my.app".path (from ` + e.ConfigFile + `): "relative" must be an absolute path or start with ~ or {code_dir}`},
+		{"profiles.p.roles.builder.effort", e.ConfigFile, "profiles.p.roles.builder.effort (from " + e.ConfigFile + "): can't be overridden; for the builder, only model can"},
+		{"profiles.q.roles.coordinator.harness", e.ConfigFile, "profiles.q.roles.coordinator.harness (from " + e.ConfigFile + `): "nope" can't run the coordinator; interactive harnesses: agy, claude-code`},
+	}
+	errs := joined.Unwrap()
+	if len(errs) != len(want) {
+		t.Fatalf("%d errors, want %d: %v", len(errs), len(want), err)
+	}
+	for i, w := range want {
+		var ke *config.KeyError
+		if !errors.As(errs[i], &ke) || ke.Key != w.key || ke.Source != w.source || ke.Error() != w.text {
+			t.Errorf("error %d = %#v\nwant %+v", i, errs[i], w)
+		}
+	}
+	if want := []config.Warning{
+		{Key: "bogus", Text: e.ConfigFile + ": unknown key bogus"},
+		{Key: "runner.pinned[0].dir", Text: "runner.pinned[0].dir: /nonexistent/a does not exist"},
+		{Key: "repos.gone.path", Text: "repo gone: /nonexistent/gone does not exist"},
+	}; !slices.Equal(l.Warnings, want) {
+		t.Errorf("warnings = %+v", l.Warnings)
+	}
 }

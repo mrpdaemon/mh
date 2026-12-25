@@ -24,9 +24,15 @@ func TestInit(t *testing.T) {
 	testutil.Git(t, e.Root, "clone", "--quiet", testutil.Origin(t), app)
 
 	// Folders, repos, harnesses, tracker, branch template, confirmation.
-	r := mhInput(t, e.Root, nil, "\n\n1\n\n\nlinear\nabc\n\n\nwork/{task}\ny\n", "init")
+	// agy as the coordinator, since for Claude Code the report also reads its system-wide settings.
+	r := mhInput(t, e.Root, nil, "\n\n1\nagy\n\nlinear\nabc\n\n\nwork/{task}\ny\n", "init")
 	if r.code != 0 || r.stderr != "" {
 		t.Fatalf("mh init: %+v", r)
+	}
+	wizard, report, _ := strings.Cut(r.stdout, "\nChecking the setup:\n\n")
+	if !strings.Contains(wizard, "\nNext:\n") || !strings.HasPrefix(report, "config\n") || !strings.Contains(report, "\n  ok    repo app ") ||
+		!strings.Contains(report, "\n  fail  agy ") || !strings.HasSuffix(report, " ok\n") { // testutil's agy doesn't work
+		t.Errorf("mh init's report:\n%s", r.stdout)
 	}
 	r = mustMH(t, e.Root, "task", "new", "fix-login", "--repos", "app", "--from", "abc-12", "--no-run")
 	if !strings.Contains(r.stdout, "app: ready") {

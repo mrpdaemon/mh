@@ -21,11 +21,15 @@ type InteractiveHarness struct {
 	DefaultModel string
 	// ReportsSessions means mh has hooks in the harness that record its sessions.
 	ReportsSessions bool
+	// What else the hooks record: permission prompts, the end of a session, and
+	// a turn that the user interrupts (harnesses design §8.5).
+	ReportsPermissions, ReportsEnds, ReportsInterrupts bool
 }
 
 var interactive = map[string]InteractiveHarness{
-	HarnessClaudeCode: {Rule: claudeSubagentModel, Command: "claude", DefaultModel: "opus", ReportsSessions: true},
-	HarnessAgy:        {Rule: agySubagentModel, Command: "agy", ReportsSessions: true},
+	HarnessClaudeCode: {Rule: claudeSubagentModel, Command: "claude", DefaultModel: "opus", ReportsSessions: true,
+		ReportsPermissions: true, ReportsEnds: true, ReportsInterrupts: true},
+	HarnessAgy: {Rule: agySubagentModel, Command: "agy", ReportsSessions: true},
 }
 
 // IsInteractive reports whether mh can run the coordinator in the harness.
@@ -37,6 +41,30 @@ func IsInteractive(name string) bool {
 // ReportsSessions reports whether mh knows the harness's sessions. When it
 // doesn't, having no session records says nothing about the coordinator.
 func ReportsSessions(name string) bool { return interactive[name].ReportsSessions }
+
+// Unreported returns what mh can't know about a coordinator's sessions in the
+// harness, as plural nouns for a message. It's nil when nothing is missing, and
+// for a harness that can't run a coordinator.
+func Unreported(harness string) []string {
+	h, ok := interactive[harness]
+	if !ok {
+		return nil
+	}
+	var missing []string
+	for _, c := range []struct {
+		reported bool
+		name     string
+	}{
+		{h.ReportsPermissions, "permission prompts"},
+		{h.ReportsInterrupts, "interrupts"},
+		{h.ReportsEnds, "session ends"},
+	} {
+		if !c.reported {
+			missing = append(missing, c.name)
+		}
+	}
+	return missing
+}
 
 // InteractiveCommand returns the executable of an interactive harness.
 func InteractiveCommand(name string) string { return interactive[name].Command }
@@ -79,6 +107,28 @@ func ClaudeFamily(model string) (string, bool) {
 		return "", false
 	}
 	return family, true
+}
+
+// Claude Code's model aliases that aren't a family.
+var claudeAliases = []string{"default", "best", "opusplan"}
+
+// KnownModel reports whether a resolved model, with aliases already replaced,
+// is one mh can tell the harness takes. Only Claude Code's names are known: for
+// any other harness, and for an empty model, it's always true.
+func KnownModel(harness, model string) bool {
+	if harness != HarnessClaudeCode || model == "" {
+		return true
+	}
+	// A context window suffix, as in opus[1m].
+	if base, rest, ok := strings.Cut(model, "["); ok {
+		window, closed := strings.CutSuffix(rest, "]")
+		if !closed || window == "" || strings.ContainsAny(window, "[]") {
+			return false
+		}
+		model = base
+	}
+	_, ok := ClaudeFamily(model)
+	return ok || slices.Contains(claudeAliases, model)
 }
 
 func claudeSubagentModel(model string) (string, error) {

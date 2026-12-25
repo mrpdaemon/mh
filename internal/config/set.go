@@ -24,7 +24,7 @@ var ErrNotConfigFile = errors.New("isn't a config file mh reads")
 type SetResult struct {
 	Value    Value // its source is the file
 	Changed  bool  // false if the file already had the value
-	Warnings []string
+	Warnings []Warning
 }
 
 // Set sets one key in a config file, keeping the rest of the file's text. raw
@@ -88,7 +88,7 @@ func Set(ctx context.Context, path []string, raw, file string) (SetResult, error
 	}
 	for _, kv := range envSets() {
 		if p, _, err := splitSet(kv); err == nil && slices.Equal(p, path) {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("%s also sets %s and overrides %s", SourceEnv, key, target))
+			res.Warnings = append(res.Warnings, Warning{Key: key, Text: fmt.Sprintf("%s also sets %s and overrides %s", SourceEnv, key, target)})
 			break
 		}
 	}
