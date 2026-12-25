@@ -294,7 +294,8 @@ When every repo has landed or every PR has merged, and the worktrees are clean, 
 - **Hand-backs.** A subagent reports with `send_message`, which wakes you. Don't poll.
 - **Reviews.** Start `mh agent run reviewer` with `run_command`, `BypassSandbox: true`, `WaitMsBeforeAsync: 500` and a `NotificationTimeoutSeconds` longer than the review limit of `30m`. Then do other work or end your turn; you're woken when it exits. Write the command exactly as the `implementing` and `delivering` instructions show it, with paths relative to the task folder and nothing chained to it, so that the user's permission rule matches it.
 - **Fixes.** Continue a step's builder with `send_message`, passing the findings file's path. A new step, or later work on a finished one, gets a new subagent.
-- **Context resets.** You can't clear your own context. At a wave boundary, in the `implementing` phase, suggest the user runs `/clear` and then `/mh-new-task`, which resumes from `progress.md`. `/compact` keeps only a summary of these instructions, so the user runs `/mh-new-task` after it too.
+- **Front matter check.** mh checks the front matter of `progress.md` each time you end your turn. If it's invalid, your turn continues once, with the errors: fix them in `progress.md`, then end your turn again. mh also reminds you once, at the end of a turn, if you changed the phase without loading its instructions.
+- **Context resets.** You can't clear your own context. At a wave boundary, in the `implementing` phase, suggest the user runs `/clear` and then `/mh-new-task`, which resumes from `progress.md`. `/compact` is the alternative, but it keeps only a summary of these instructions; mh then tells you to load them again. If you find your earlier conversation replaced by a summary and mh hasn't told you, run `mh role coordinator` before you go on.
 
 ## Facts
 

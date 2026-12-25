@@ -28,7 +28,15 @@ func Notice(task string, holder *Record) string {
 		"Tell the user that `mh task run %s` goes to it, and `mh task stop %s` ends it.", task, at, dont, task, task)
 }
 
-// RoleNotice is Notice for a session that asked for the role and lost.
-func RoleNotice(task string, holder *Record) string {
-	return Notice(task, holder) + " Once it has ended, `/mh:new-task` claims the role for this session."
+// RoleNotice is Notice for a session that asked for the role and lost. command
+// is what its user types to ask again.
+func RoleNotice(task string, holder *Record, command string) string {
+	return Notice(task, holder) + " Once it has ended, `" + command + "` claims the role for this session."
+}
+
+// ReplacedNotice is for a conversation that background work woke after the
+// user had moved on to another one in the same process.
+func ReplacedNotice(task string) string {
+	return fmt.Sprintf("This conversation was replaced by a newer one in the same window, which now coordinates the mh task `%s`. "+
+		"Only background work has woken it. Start nothing, change nothing, and end your turn.", task)
 }

@@ -374,7 +374,7 @@ launch_args = ["--settings", '''{"allow": "it's \s+ $HOME"}''']
 	// agy gets the added argument only if the command hasn't run yet.
 	f.tmux("send-keys", "-t", agent, " added", "Enter")
 	f.wait("agy to run on Enter", func() bool { return strings.HasSuffix(f.read(f.log), "ENV coordinator t1\n") })
-	want := `ARGS [--settings] [{"allow": "it's \s+ $HOME"}] [-i] [/mh-new-task] [added]` + "\nPWD " + dir + "\nENV coordinator t1\n"
+	want := `ARGS [--no-server] [--settings] [{"allow": "it's \s+ $HOME"}] [-i] [/mh-new-task] [added]` + "\nPWD " + dir + "\nENV coordinator t1\n"
 	if got := f.read(f.log); got != want {
 		t.Errorf("agy log = %q\nwant %q", got, want)
 	}

@@ -1,10 +1,11 @@
-// Package hook handles the harness's hook calls, `mh hook <event>` (design M1
-// §8). A hook must never break the session it runs in, so nothing here returns
+// Package hook handles the harness's hook calls, `mh hook <event> [<harness>]`
+// (design M1 §8). A hook must never break the session it runs in, so nothing here returns
 // an error: failures go to the task's .mh/hooks.log.
 package hook
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,7 @@ type pipeline struct {
 type step func(*run) error
 
 // pipelines has the events of `mh hook`, with their steps in M1 §8.3's order.
+// A dialect can have more.
 var pipelines = map[string]pipeline{
 	"session-start": {steps: []step{endStale, startSession, reloadAfterCompact}},
 	"session-end":   {steps: []step{endSession}},
@@ -55,17 +57,19 @@ var pipelines = map[string]pipeline{
 	"turn-aborted":       {steps: []step{abortTurn}},
 }
 
-// Events returns the events Run knows, sorted.
+// Events returns the events that Claude Code's hooks use, sorted.
 func Events() []string { return slices.Sorted(maps.Keys(pipelines)) }
 
 // Input is one hook call.
 type Input struct {
-	Event  string
-	Stdin  io.Reader // the harness's JSON payload
-	Stdout io.Writer // gets nothing, or one JSON object
-	Getenv func(string) string
-	PID    int // the hook process's own
-	Now    time.Time
+	Event string
+	// Harness says whose payload and output it is; "" means Claude Code.
+	Harness string
+	Stdin   io.Reader // the harness's JSON payload
+	Stdout  io.Writer // gets nothing, or one JSON object
+	Getenv  func(string) string
+	PID     int // the hook process's own
+	Now     time.Time
 
 	Version string // mh's, for the prompts
 }
@@ -75,6 +79,7 @@ type Input struct {
 // after the last step, followed by after callbacks outside the session lock.
 type run struct {
 	in      Input
+	dialect dialect
 	payload payload
 	taskDir string
 	managed bool            // taskDir is confirmed to be an active task
@@ -117,13 +122,17 @@ func Run(ctx context.Context, in Input) {
 }
 
 func (r *run) handle() error {
-	r.payload = readPayload(r.in.Stdin)
+	d, speaks := dialects[cmp.Or(r.in.Harness, config.HarnessClaudeCode)]
+	if !speaks {
+		d = claudeCode // only to find the task, whose log gets the error
+	}
+	r.dialect, r.payload = d, d.read(r.in.Stdin)
 	if r.findTask(); r.taskDir == "" {
 		return nil
 	}
-	p, known := pipelines[r.in.Event]
+	p, known := d.pipeline(r.in.Event, &r.payload)
 	usable := session.ValidID(r.payload.SessionID)
-	if known && usable {
+	if speaks && known && usable {
 		if r.payload.AgentID != "" && !p.subagents {
 			return nil
 		}
@@ -141,10 +150,16 @@ func (r *run) handle() error {
 		return nil
 	}
 	switch {
+	case !speaks:
+		return fmt.Errorf("unknown harness %q", r.in.Harness)
 	case !known:
 		return errors.New("unknown event")
 	case !usable:
-		return errors.New("the payload has no usable session_id")
+		return fmt.Errorf("the payload has no usable %s", d.idField)
+	}
+	if other := r.replacement(r.record); other != nil {
+		r.noteReplaced(other)
+		return r.print()
 	}
 	for _, s := range p.steps {
 		r.fail(safely(func() error { return s(r) }))
@@ -216,8 +231,8 @@ func (r *run) block(reason string) {
 
 func (r *run) blocked() bool { return len(r.reasons) > 0 }
 
-// addContext adds a line to the agent's context. Only session-start and
-// prompt-submit support it.
+// addContext adds a line to the agent's context. Only session-start,
+// prompt-submit and model-call support it.
 func (r *run) addContext(line string) { r.context = append(r.context, line) }
 
 func (r *run) fail(err error) {
@@ -234,6 +249,12 @@ func (r *run) commit() {
 		return
 	}
 	r.fail(session.Update(r.taskDir, r.payload.SessionID, func(rec *session.Record, _ bool) (bool, error) {
+		if other := r.replacement(rec); other != nil { // since handle read the record
+			r.started, r.events, r.changes, r.saves, r.after = nil, nil, nil, nil, nil
+			r.reasons, r.context = nil, nil
+			r.noteReplaced(other)
+			return false, nil
+		}
 		before := *rec
 		for _, c := range r.changes {
 			saved, started, logged, saves, added := *rec, r.started, r.events, r.saves, r.context
@@ -268,32 +289,16 @@ func (r *run) appendEvents() error {
 	return events.Append(r.taskDir, r.events...)
 }
 
-type output struct {
-	Decision string          `json:"decision,omitempty"`
-	Reason   string          `json:"reason,omitempty"`
-	Specific *specificOutput `json:"hookSpecificOutput,omitempty"`
-}
-
-type specificOutput struct {
-	HookEventName     string `json:"hookEventName"`
-	AdditionalContext string `json:"additionalContext"`
-}
-
 func (r *run) print() error {
-	var out output
-	if r.blocked() {
-		out.Decision, out.Reason = "block", events.Truncate(strings.Join(r.reasons, "\n\n"), maxText)
-	}
-	if len(r.context) > 0 {
-		out.Specific = &specificOutput{r.payload.HookEventName, events.Truncate(strings.Join(r.context, "\n"), maxText)}
-	}
-	if out == (output{}) {
+	reason := events.Truncate(strings.Join(r.reasons, "\n\n"), maxText)
+	added := events.Truncate(strings.Join(r.context, "\n"), maxText)
+	if reason == "" && added == "" {
 		return nil
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(out); err != nil {
+	if err := enc.Encode(r.dialect.encode(&r.payload, reason, added)); err != nil {
 		return err
 	}
 	_, err := r.in.Stdout.Write(buf.Bytes())

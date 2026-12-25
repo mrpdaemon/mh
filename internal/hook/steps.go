@@ -32,6 +32,8 @@ const (
 	maxMessage   = 1 << 10 // of permission.requested
 	maxDiffLines = 150     // of surfaced user-edit diffs
 
+	reloadLine = "Your context was compacted. Run `mh role coordinator` to load your instructions again before you go on."
+
 	promptTimeout = 5 * time.Second // of rendering a phase, well within the Stop hook's 30 s
 
 	// Limits of frontmatter.invalid, which keep it under events.MaxLine.
@@ -44,6 +46,46 @@ func endStale(r *run) error {
 	return session.EndStale(r.taskDir, r.taskName(), r.payload.SessionID, r.harness())
 }
 
+// replaceStale is endStale for a harness that announces only new sessions, not
+// resumed ones. A session can also have moved to another process unnoticed.
+func replaceStale(r *run) error {
+	moved := func(rec *session.Record) bool {
+		return running(rec) && r.harness().PID != 0 && session.ByProcess([]*session.Record{rec}, r.harness()) == nil
+	}
+	if r.record != nil && running(r.record) && !moved(r.record) {
+		return nil
+	}
+	err := endStale(r)
+	if rec, loadErr := session.Load(r.taskDir, r.payload.SessionID); loadErr == nil {
+		r.record = rec
+	}
+	r.change(func(rec *session.Record) error {
+		if moved(rec) {
+			return r.start(rec, "")
+		}
+		return nil
+	})
+	return err
+}
+
+// replacement returns the session that took over from rec's in the same
+// process, if this call is only background work waking rec's. Coming back with
+// /resume looks the same, but for a new prompt.
+func (r *run) replacement(rec *session.Record) *session.Record {
+	if rec == nil || rec.Ended.IsZero() || r.payload.LastInput == "" || rec.LastInput != r.payload.LastInput {
+		return nil
+	}
+	recs, err := session.All(r.taskDir)
+	r.fail(err)
+	return session.ByProcess(recs, r.harness())
+}
+
+func (r *run) noteReplaced(by *session.Record) {
+	if r.in.Event == "model-call" && by.Role == session.RoleCoordinator {
+		r.addContext(session.ReplacedNotice(r.taskName()))
+	}
+}
+
 func startSession(r *run) error {
 	r.change(func(rec *session.Record) error { return r.start(rec, r.payload.Source) })
 	return nil
@@ -53,7 +95,7 @@ func startSession(r *run) error {
 // part of a summary.
 func reloadAfterCompact(r *run) error {
 	if r.payload.Source == sourceCompact && r.coordinator() {
-		r.addContext("Your context was compacted. Run `mh role coordinator` to load your instructions again before you go on.")
+		r.addContext(reloadLine)
 	}
 	return nil
 }
@@ -71,7 +113,7 @@ func (r *run) start(rec *session.Record, source string) error {
 	}
 	rec.Ended, rec.EndReason = time.Time{}, ""
 	proc := r.harness()
-	rec.Harness, rec.Role, rec.MHLaunched = config.HarnessClaudeCode, role, r.in.Getenv("MH_ROLE") != ""
+	rec.Harness, rec.Role, rec.MHLaunched = r.dialect.harness, role, r.in.Getenv("MH_ROLE") != ""
 	rec.Source, rec.Transcript, rec.Cwd = source, r.payload.Transcript, r.payload.Cwd
 	rec.PID, rec.PIDStart, rec.TmuxPane = proc.PID, proc.Start, r.in.Getenv("TMUX_PANE")
 	// An automatic compaction happens in the middle of a turn.
@@ -96,7 +138,7 @@ func (r *run) start(rec *session.Record, source string) error {
 		// Ahead of what the call's other steps logged, so right after session.started.
 		r.events = slices.Concat([]events.Event{ev}, r.events)
 	}
-	if role == session.RoleExtra && (r.in.Event == "session-start" || r.in.Event == "prompt-submit") {
+	if role == session.RoleExtra && slices.Contains([]string{"session-start", "prompt-submit", "model-call"}, r.in.Event) {
 		r.addContext(session.Notice(r.taskName(), holder))
 	}
 	return nil
@@ -166,8 +208,55 @@ func startTurn(r *run) error {
 			rec.SetActivity(session.Working, r.now())
 		}
 		rec.InTurn = true
+		r.noteInput(rec)
 		return nil
 	})
+	return nil
+}
+
+func (r *run) noteInput(rec *session.Record) {
+	if r.payload.LastInput != "" {
+		rec.LastInput = r.payload.LastInput
+	}
+}
+
+// startsNoTurn also passes a prompt that the user typed in mid-turn, so that
+// the record has it.
+func startsNoTurn(r *run) bool {
+	noted := r.record != nil && (r.payload.LastInput == "" || r.payload.LastInput == r.record.LastInput)
+	if r.payload.MidTurn {
+		return noted && running(r.record) && r.record.InTurn
+	}
+	// The call that compacts. Once noteCompaction has run, it's a wake-up.
+	return r.payload.Compact && !noted
+}
+
+// noteCompaction leaves the reminder to the next turn: agy reports a compaction
+// when it's done, and as a turn of its own.
+func noteCompaction(r *run) error {
+	r.change(func(rec *session.Record) error {
+		if !running(rec) {
+			if err := r.start(rec, ""); err != nil {
+				return err
+			}
+		}
+		rec.SetActivity(session.Idle, r.now())
+		rec.InTurn, rec.Reload = false, true
+		r.noteInput(rec)
+		return nil
+	})
+	return nil
+}
+
+// remindReload is reloadAfterCompact for the turn after noteCompaction.
+func remindReload(r *run) error {
+	if r.record == nil || !r.record.Reload {
+		return nil
+	}
+	if r.coordinator() {
+		r.addContext(reloadLine)
+	}
+	r.change(func(rec *session.Record) error { rec.Reload = false; return nil })
 	return nil
 }
 
@@ -182,19 +271,32 @@ func surfaceEdits(r *run) error {
 	// in-progress edits aren't attributed to the user; when the coordinator is
 	// idle (even if a subagent's permission prompt left Activity == permission),
 	// surface edits before the notification turn's Stop commits them.
-	if _, ok := r.payload.sender(); ok && !coordinatorIdle(r.record) {
+	if _, ok := r.payload.sender(); (ok || r.payload.MidTurn) && !coordinatorIdle(r.record) {
 		return nil
+	}
+	// A conversation replaced meanwhile leaves the edits to the new one. That
+	// can still happen during the git calls, which mustn't hold the session lock.
+	if r.payload.LastInput != "" {
+		if rec, err := session.Load(r.taskDir, r.payload.SessionID); err == nil && r.replacement(rec) != nil {
+			return nil
+		}
 	}
 	edits, err := history.CheckUserEdits(r.ctx, r.taskDir, r.in.Now)
 	if edits == nil {
 		return err
 	}
 	r.fail(err)
-	r.addContext(formatUserEdits(edits))
+	limit := maxText
+	for _, line := range r.context {
+		limit -= len(line) + 1
+	}
+	r.addContext(limitUserEdits(edits, limit))
 	return r.emit(events.DocsEdited, events.DocsEditedData{Files: edits.Files})
 }
 
-func formatUserEdits(edits *history.UserEdits) string {
+func formatUserEdits(edits *history.UserEdits) string { return limitUserEdits(edits, maxText) }
+
+func limitUserEdits(edits *history.UserEdits, limit int) string {
 	header := fmt.Sprintf("The user changed %s since your last completed turn:\n\n", strings.Join(edits.Files, ", "))
 	body := strings.TrimSuffix(edits.Diff, "\n")
 	lines := strings.Split(body, "\n")
@@ -206,13 +308,13 @@ func formatUserEdits(edits *history.UserEdits) string {
 		footer = fmt.Sprintf("\n... (%d more lines; run `mh task diff %s --since %s` for the rest)",
 			more, docShorthands(edits.Files), edits.BaseCommit)
 	}
-	if len(header)+len(body)+len(footer) <= maxText {
+	if len(header)+len(body)+len(footer) <= limit {
 		return header + body + footer
 	}
-	// Preserve the diff pointer even when long lines push the text past maxText.
+	// Preserve the diff pointer even when long lines push the text past the limit.
 	footer = fmt.Sprintf("\n... (truncated; run `mh task diff %s --since %s` for the rest)",
 		docShorthands(edits.Files), edits.BaseCommit)
-	avail := max(maxText-len(header)-len(footer), 0)
+	avail := max(limit-len(header)-len(footer), 0)
 	return header + events.Truncate(body, avail) + footer
 }
 
@@ -447,6 +549,7 @@ func endTurn(r *run) error {
 			}
 		}
 		rec.InTurn = r.blocked()
+		r.noteInput(rec)
 		if !rec.SubagentPrompt() || r.payload.BackgroundTasks.lacks(rec.PromptAgent) {
 			rec.SetActivity(ownActivity(rec), r.now())
 		}
@@ -540,8 +643,8 @@ func notRunning(r *run) bool { return r.record == nil || !running(r.record) }
 
 func running(rec *session.Record) bool { return !rec.Started.IsZero() && rec.Ended.IsZero() }
 
-// abortTurn is for turns that end without a Stop: the user interrupted, or the
-// API failed.
+// abortTurn is for turns that the user interrupted, or that ended in an error.
+// Claude Code sends no Stop for them. agy does, according to its docs.
 func abortTurn(r *run) error {
 	r.change(func(rec *session.Record) error {
 		if running(rec) {

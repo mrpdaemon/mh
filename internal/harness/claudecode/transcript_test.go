@@ -2,7 +2,6 @@ package claudecode
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/mrpdaemon/mh/internal/transcript"
 )
 
 // The transcripts here are made up, following the shapes probe P9 found.
@@ -90,9 +91,9 @@ func notice(id, status, summary string) string {
 		"<status>" + status + "</status>\n<summary>" + summary + "</summary>\n</task-notification>"
 }
 
-func condense(t *testing.T, records ...obj) *Transcript {
+func condense(t *testing.T, records ...obj) *transcript.Transcript {
 	t.Helper()
-	tr, err := Condense(strings.NewReader(jsonl(t, records...)))
+	tr, err := (Harness{}).Condense(strings.NewReader(jsonl(t, records...)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestFindSession(t *testing.T) {
 	}
 	missing := filepath.Join(dir, "missing")
 	for d, id := range map[string]string{dir: "", missing: "", missing + "2": "s-1"} {
-		if _, err := FindSession(d, id, "s-caller"); err == nil || !strings.Contains(err.Error(), d) || !strings.Contains(err.Error(), "Claude Code transcripts") {
+		if _, err := FindSession(d, id, "s-caller"); err == nil || !strings.Contains(err.Error(), d) || !strings.Contains(err.Error(), "Claude Code") {
 			t.Errorf("FindSession(%s, %q) error: %v", d, id, err)
 		}
 	}
@@ -199,37 +200,37 @@ func TestCondenseKinds(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		rec  obj
-		want []Entry
+		want []transcript.Entry
 	}{
-		{"typed prompt", typed(" Fix ABC-12 \n"), []Entry{{Kind: "prompt", Text: "Fix ABC-12"}}},
-		{"typed prompt with an image", typed([]any{obj{"type": "image"}, obj{"type": "text", "text": "look"}}), []Entry{{Kind: "prompt", Text: "look"}}},
-		{"typed prompt that quotes a tag", typed("<system-reminder> is a tag"), []Entry{{Kind: "prompt", Text: "<system-reminder> is a tag"}}},
-		{"prompt without an origin", user("Fix it"), []Entry{{Kind: "prompt", Text: "Fix it"}}},
-		{"prompt without an origin, in blocks", user(text("Fix it")), []Entry{{Kind: "prompt", Text: "Fix it"}}},
-		{"mid-turn prompt", queued("prompt", "human", "also this"), []Entry{{Kind: "prompt", Text: "also this"}}},
+		{"typed prompt", typed(" Fix ABC-12 \n"), []transcript.Entry{{Kind: "prompt", Text: "Fix ABC-12"}}},
+		{"typed prompt with an image", typed([]any{obj{"type": "image"}, obj{"type": "text", "text": "look"}}), []transcript.Entry{{Kind: "prompt", Text: "look"}}},
+		{"typed prompt that quotes a tag", typed("<system-reminder> is a tag"), []transcript.Entry{{Kind: "prompt", Text: "<system-reminder> is a tag"}}},
+		{"prompt without an origin", user("Fix it"), []transcript.Entry{{Kind: "prompt", Text: "Fix it"}}},
+		{"prompt without an origin, in blocks", user(text("Fix it")), []transcript.Entry{{Kind: "prompt", Text: "Fix it"}}},
+		{"mid-turn prompt", queued("prompt", "human", "also this"), []transcript.Entry{{Kind: "prompt", Text: "also this"}}},
 		{"plugin command", typed("<command-message>mh:new-task</command-message>\n<command-name>/mh:new-task</command-name>\n<command-args>ABC-12 \"b\"</command-args>"),
-			[]Entry{{Kind: "prompt", Text: `/mh:new-task ABC-12 "b"`}}},
+			[]transcript.Entry{{Kind: "prompt", Text: `/mh:new-task ABC-12 "b"`}}},
 		{"built-in command", user("<command-name>/clear</command-name>\n    <command-message>clear</command-message>\n    <command-args></command-args>"),
-			[]Entry{{Kind: "prompt", Text: "/clear"}}},
-		{"shell command", user("<bash-input> ls -l</bash-input>"), []Entry{{Kind: "prompt", Text: "! ls -l"}}},
-		{"assistant", assistant(obj{"type": "thinking", "thinking": "hmm"}, obj{"type": "text", "text": "Done."}), []Entry{{Kind: "assistant", Text: "Done."}}},
+			[]transcript.Entry{{Kind: "prompt", Text: "/clear"}}},
+		{"shell command", user("<bash-input> ls -l</bash-input>"), []transcript.Entry{{Kind: "prompt", Text: "! ls -l"}}},
+		{"assistant", assistant(obj{"type": "thinking", "thinking": "hmm"}, obj{"type": "text", "text": "Done."}), []transcript.Entry{{Kind: "assistant", Text: "Done."}}},
 		{"progress update", with(assistant(
 			obj{"type": "text", "text": "a"}, obj{"type": "thinking", "thinking": "Checking the config next.\n", "signature": "x"}, obj{"type": "text", "text": "b"}),
 			"thinkingDisplay", "updates"),
-			[]Entry{{Kind: "assistant", Text: "a"}, {Kind: "assistant", Text: "Checking the config next."}, {Kind: "assistant", Text: "b"}}},
+			[]transcript.Entry{{Kind: "assistant", Text: "a"}, {Kind: "assistant", Text: "Checking the config next."}, {Kind: "assistant", Text: "b"}}},
 		{"dispatch", toolUse("t1", "Agent", obj{"description": "Build\nstep 1", "prompt": long, "model": "x"}),
-			[]Entry{{Kind: "dispatch", Description: "Build step 1", Text: long[:600*len("é")] + "…"}}},
+			[]transcript.Entry{{Kind: "dispatch", Description: "Build step 1", Text: long[:600*len("é")] + "…"}}},
 		{"dispatch, older name", toolUse("t1", "Task", obj{"description": "Look", "prompt": long[:600*len("é")]}),
-			[]Entry{{Kind: "dispatch", Description: "Look", Text: long[:600*len("é")]}}},
+			[]transcript.Entry{{Kind: "dispatch", Description: "Look", Text: long[:600*len("é")]}}},
 		{"message", toolUse("t1", "SendMessage", obj{"to": "builder", "message": "go on", "summary": "s", "recipient": "builder", "content": "go on"}),
-			[]Entry{{Kind: "message", To: "builder", Text: "go on"}}},
+			[]transcript.Entry{{Kind: "message", To: "builder", Text: "go on"}}},
 		{"structured message", toolUse("t1", "SendMessage", obj{"to": "builder", "message": obj{"type": "stop"}}),
-			[]Entry{{Kind: "message", To: "builder", Text: `{"type":"stop"}`}}},
-		{"interrupt", with(user(text("[Request interrupted by user]")), "interruptedMessageId", "m1"), []Entry{{Kind: "marker", Text: "interrupted by the user"}}},
-		{"interrupted tool use", user(text("[Request interrupted by user for tool use]")), []Entry{{Kind: "marker", Text: "interrupted by the user"}}},
-		{"compaction", obj{"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted"}, []Entry{{Kind: "marker", Text: "context compacted"}}},
+			[]transcript.Entry{{Kind: "message", To: "builder", Text: `{"type":"stop"}`}}},
+		{"interrupt", with(user(text("[Request interrupted by user]")), "interruptedMessageId", "m1"), []transcript.Entry{{Kind: "marker", Text: "interrupted by the user"}}},
+		{"interrupted tool use", user(text("[Request interrupted by user for tool use]")), []transcript.Entry{{Kind: "marker", Text: "interrupted by the user"}}},
+		{"compaction", obj{"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted"}, []transcript.Entry{{Kind: "marker", Text: "context compacted"}}},
 		{"control characters", assistant(obj{"type": "text", "text": "\x1b[1;31mred\x1b[0m\tx\r\n\x1b]0;title\x07y\x00\x7f\u009b2Jz \x1b]open"}),
-			[]Entry{{Kind: "assistant", Text: "red\tx\nyz open"}}},
+			[]transcript.Entry{{Kind: "assistant", Text: "red\tx\nyz open"}}},
 
 		{"sidechain", with(typed("x"), "isSidechain", true), nil},
 		{"command expansion", with(user(text("Expanded")), "isMeta", true), nil},
@@ -342,76 +343,6 @@ func TestCondenseAgentRunInEscapeSequence(t *testing.T) {
 	}
 }
 
-func TestAgentRunLines(t *testing.T) {
-	for command, want := range map[string]string{
-		"mh agent run reviewer":                                    "mh agent run reviewer",
-		"cd /x\n  mh agent run reviewer --resume\necho done":       "mh agent run reviewer --resume",
-		"cd /x && mh agent run reviewer; echo $?":                  "cd /x && mh agent run reviewer; echo $?",
-		"out=$(mh agent run reviewer)":                             "out=$(mh agent run reviewer)",
-		`MH_DEBUG=1 A="b c" nice -n10 ./bin/mh agent run reviewer`: `MH_DEBUG=1 A="b c" nice -n10 ./bin/mh agent run reviewer`,
-		`nice -n 10 "$HOME/bin/mh" agent run reviewer`:             `nice -n 10 "$HOME/bin/mh" agent run reviewer`,
-		"nice mh agent run reviewer":                               "nice mh agent run reviewer",
-		"nice \\\n  mh agent run reviewer \\\n  --brief b":         "nice    mh agent run reviewer    --brief b",
-		"mh agent run reviewer --out a &\nmh agent run explorer &": "mh agent run reviewer --out a &\nmh agent run explorer &",
-		"grep -rn 'mh agent run' docs":                             "",
-		"echo mh agent run reviewer":                               "",
-		"git log --grep 'the mh agent run reviewer'":               "",
-		"mh agent running":                                         "",
-		"mh agent runs; mh task list":                              "",
-		"xmh agent run reviewer":                                   "",
-		"mh task list | grep x":                                    "",
-		"\x1b]0;;mh agent run \x07":                                "",
-		"\x1b[1mmh agent run reviewer\x1b[0m\r\n":                  "mh agent run reviewer",
-	} {
-		if got := agentRunLines(command); got != want {
-			t.Errorf("agentRunLines(%q) = %q, want %q", command, got, want)
-		}
-	}
-}
-
-// Text that a command only writes or passes on runs nothing. In these, `mh agent run fake` never runs.
-func TestAgentRunLinesInText(t *testing.T) {
-	const fake, real = "mh agent run fake\n", "mh agent run reviewer"
-	for name, tc := range map[string]struct{ command, want string }{
-		"heredoc":                     {"cat > notes.md <<E\n" + fake + "E", ""},
-		"single-quoted end":           {"cat > notes.md <<'E'\nit's\n" + fake + "E\n" + real, real},
-		"double-quoted end":           {"cat <<\"END OF IT\"\n" + fake + "END OF IT\n" + real, real},
-		"escaped end":                 {"cat <<\\E\n" + fake + "E\n" + real, real},
-		"space before the end word":   {"cat << 'E' > notes.md\n" + fake + "E\n" + real, real},
-		"tab-indented end":            {"cat <<-E\n\t" + fake + "\t\tE\n" + real, real},
-		"tab-indented, but not <<-":   {"cat <<E\n\tE\n" + fake + "E\n" + real, real},
-		"end word inside a line":      {"cat <<E\nE x\n E\n" + fake + "E\n" + real, real},
-		"two on a line":               {"diff <(cat <<A) <(cat <<-'B')\n" + fake + "B\n" + fake + "A\n" + fake + "\tB\n" + real, real},
-		"one after another":           {"cat <<A\n" + fake + "A\ncat <<B\n" + fake + "B\n" + real, real},
-		"never ends":                  {"cat <<E\n" + fake + "E2\n" + fake, ""},
-		"never ends, after a run":     {real + " <<E\n" + fake, real + " <<E"},
-		"run on the opening line":     {"cat <<E | " + real + "\n" + fake + "E", "cat <<E | " + real},
-		"body ends in a backslash":    {"cat <<'E'\n" + fake + "a \\\nE\n" + real, real},
-		"in a quoted substitution":    {"git commit -m \"$(cat <<'E'\nDon't \"\n" + fake + "E\n)\" && " + real, ")\" && " + real},
-		"here-string":                 {"cat <<<E\n" + real, real},
-		"here-string without a space": {"cat <<<'E'; " + real + "\n", "cat <<<'E'; " + real},
-		"shift":                       {"echo $((1 << (2<<n))) $((1<<n))\n" + real, real},
-		"shift in (( ))":              {"((n = 1<<n))\n" + real, real},
-		"double-quoted lines":         {"git commit -m \"Title\n\n" + fake + "\\\"" + "\n" + fake + "it's\"\n" + real, real},
-		"single-quoted lines":         {"python3 -c '\nx = 1 << n\n" + fake + "\"\\'\n" + real, real},
-		"$'…' lines":                  {"printf $'it\\'s\n" + fake + "'\n" + real, real},
-		"quoted separators":           {"grep -E 'a|mh agent run fake' x; grep \"(mh agent run fake)\" x", ""},
-		"quoted substitution":         {"out=\"$(" + real + ")\"", "out=\"$(" + real + ")\""},
-		"quotes in a substitution":    {"echo \"$(echo \"a\n" + fake + "\")\n" + fake + "\"\n" + real, real},
-		"unclosed quote":              {real + "\necho 'a\n" + fake, real},
-		"comment":                     {"# don't; mh agent run fake\n" + real + " # it's\n" + real, real + " # it's\n" + real},
-		"not a comment":               {"echo ${#a} a#'\n" + fake + "'\n" + real, real},
-		"escaped quote":               {"echo it\\'s\n" + real, real},
-		"twice on a line":             {real + "; " + real, real + "; " + real},
-		"unterminated escape":         {"echo \x1b]0;\n" + real + "\necho \a", real},
-		"blank lines before":          {"echo a;\n\n" + real, real},
-	} {
-		if got := agentRunLines(tc.command); got != tc.want {
-			t.Errorf("%s: agentRunLines(%q) = %q, want %q", name, tc.command, got, tc.want)
-		}
-	}
-}
-
 func TestCondenseAgentRunLength(t *testing.T) {
 	const start = "mh agent run reviewer "
 	fits := start + strings.Repeat("é", 600-len(start))
@@ -430,7 +361,7 @@ func TestCondenseLines(t *testing.T) {
 	last := obj{"type": "mode", "timestamp": "2026-12-20T19:42:10Z"}
 	in := jsonl(t, first, typed(big), noTime) + "not json\n\n{\"type\":\n" + jsonl(t, last)
 	for _, tail := range []string{"", `{"type":"user","mess`} {
-		tr, err := Condense(strings.NewReader(in + tail))
+		tr, err := (Harness{}).Condense(strings.NewReader(in + tail))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -442,45 +373,12 @@ func TestCondenseLines(t *testing.T) {
 		}
 	}
 	// A complete last line counts, even without its newline.
-	tr, err := Condense(strings.NewReader(strings.TrimSuffix(jsonl(t, typed("a"), typed("b")), "\n")))
+	tr, err := (Harness{}).Condense(strings.NewReader(strings.TrimSuffix(jsonl(t, typed("a"), typed("b")), "\n")))
 	if err != nil || len(tr.Entries) != 2 {
 		t.Errorf("unterminated but complete: %+v, %v", tr, err)
 	}
-	if tr, err := Condense(strings.NewReader("")); err != nil || len(tr.Entries) != 0 || !tr.Started.IsZero() {
+	if tr, err := (Harness{}).Condense(strings.NewReader("")); err != nil || len(tr.Entries) != 0 || !tr.Started.IsZero() {
 		t.Errorf("empty file: %+v, %v", tr, err)
-	}
-}
-
-func TestRender(t *testing.T) {
-	day := time.Date(2026, 12, 20, 18, 0, 0, 0, time.Local)
-	entries := []Entry{
-		{Time: day, Kind: KindPrompt, Text: "/mh:new-task ABC-12"},
-		{Time: day.Add(time.Minute), Kind: KindDispatch, Description: "Build step 1", Text: "First run"},
-		{Time: day.Add(7 * time.Hour), Kind: KindMessage, To: "builder", Text: "go on"},
-		{Time: day.Add(8 * time.Hour), Kind: KindAgentRun, Status: "exit 0", Text: "mh agent run reviewer"},
-		{Time: day.Add(9 * time.Hour), Kind: KindMarker, Text: "context compacted"},
-		{Time: day.Add(10 * time.Hour), Kind: KindAssistant, Text: "a\nb"},
-	}
-	want := `[18:00:00] user
-/mh:new-task ABC-12
-
-[18:01:00] subagent: Build step 1
-First run
-
-[2026-12-21 01:00:00] message to builder
-go on
-
-[02:00:00] agent run (exit 0)
-mh agent run reviewer
-
-[03:00:00] context compacted
-
-[04:00:00] assistant
-a
-b
-`
-	if got := Render(entries, day); got != want {
-		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -489,56 +387,17 @@ func TestRenderWithoutTime(t *testing.T) {
 	prompt["timestamp"], marker["timestamp"] = "", ""
 	tr := condense(t, prompt, marker, typed("later"))
 	want := "user\nhi\n\ncontext compacted\n\n[" + tr.Started.Local().Format(time.TimeOnly) + "] user\nlater\n"
-	if got := Render(tr.Entries, tr.Started); got != want {
+	if got := transcript.Render(tr.Entries, tr.Started); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	if kept, omitted := Tail(tr.Entries, tr.Started, len(want)); len(kept) != 3 || omitted != 0 {
+	if kept, omitted := transcript.Tail(tr.Entries, tr.Started, len(want)); len(kept) != 3 || omitted != 0 {
 		t.Errorf("exact fit: kept %d, omitted %d", len(kept), omitted)
 	}
-	if kept, omitted := Tail(tr.Entries, tr.Started, len(want)-1); len(kept) != 2 || omitted != 1 {
+	if kept, omitted := transcript.Tail(tr.Entries, tr.Started, len(want)-1); len(kept) != 2 || omitted != 1 {
 		t.Errorf("one byte less: kept %d, omitted %d", len(kept), omitted)
 	}
 	b, err := json.Marshal(tr.Entries[0])
 	if err != nil || string(b) != `{"kind":"prompt","text":"hi"}` {
 		t.Errorf("JSON: %s, %v", b, err)
-	}
-}
-
-func TestTail(t *testing.T) {
-	var entries []Entry
-	for i := range 6 {
-		entries = append(entries, Entry{Time: t0.Add(time.Duration(i) * 9 * time.Hour), Kind: KindAssistant, Text: fmt.Sprintf("entry %d é", i)})
-	}
-	for n := 1; n <= len(entries); n++ {
-		size := len(Render(entries[len(entries)-n:], t0))
-		if kept, omitted := Tail(entries, t0, size); len(kept) != n || omitted != len(entries)-n {
-			t.Errorf("exact fit of %d: kept %d, omitted %d", n, len(kept), omitted)
-		}
-		if n == 1 {
-			continue
-		}
-		if kept, omitted := Tail(entries, t0, size-1); len(kept) != n-1 || omitted != len(entries)-n+1 {
-			t.Errorf("one byte less than %d: kept %d, omitted %d", n, len(kept), omitted)
-		}
-	}
-
-	newest := entries[5:]
-	newest[0].Text = strings.Repeat("aé€😀", 50)
-	full := len(Render(newest, t0))
-	overhead := full - len(newest[0].Text)
-	for maxBytes := overhead + len("…"); maxBytes < full; maxBytes++ {
-		kept, omitted := Tail(entries, t0, maxBytes)
-		got := Render(kept, t0)
-		rest, marked := strings.CutPrefix(kept[0].Text, "…")
-		if len(kept) != 1 || omitted != 5 || !marked || !utf8.ValidString(got) || !strings.HasSuffix(newest[0].Text, rest) ||
-			len(got) > maxBytes || len(got) < maxBytes-3 {
-			t.Fatalf("oversized newest entry at %d bytes: %d bytes, omitted %d, %q", maxBytes, len(got), omitted, kept[0].Text)
-		}
-	}
-	if kept, _ := Tail(entries, t0, 1); len(kept) != 1 || kept[0].Text != "…" {
-		t.Errorf("no room for any text: %+v", kept)
-	}
-	if kept, omitted := Tail(nil, t0, 1); len(kept) != 0 || omitted != 0 {
-		t.Errorf("no entries: %+v, %d", kept, omitted)
 	}
 }

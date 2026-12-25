@@ -260,7 +260,10 @@ model   = "opus"
 ## 7. The agy coordinator (item N)
 
 ### 7.1 Launch
-`agy [--model <coordinator model> [--effort <effort>]] [launch_args…] -i '<initial prompt>'`
+`agy --no-server [--model <coordinator model> [--effort <effort>]] [launch_args…] -i '<initial prompt>'`
+
+`mh task run --continue` ends it with `--conversation <id>` instead of `-i` and a prompt (§8.4).
+- **`--no-server`** gives each window its own agy process, even if the user's agy settings share one server between windows. Otherwise `mh task stop`, which ends the process that the hooks ran under, could end every window (item O, A4).
 - **`--effort` goes only with `--model`.** On its own, agy ignores it and only logs an error (A1). So with an empty model, the config's effort has no effect.
 - `-i` starts an interactive session with an initial prompt. agy sends it only once the workspace is trusted (A1).
 - The initial prompt is `/mh-new-task [source]` (§7.3).
@@ -280,6 +283,7 @@ agy has no `--plugin-dir`. A global plugin would carry one set of models for eve
   agents/mh-builder.md          builder subagent
   agents/mh-explorer.md         explorer subagent
   skills/mh-new-task/SKILL.md   loads the coordinator prompt
+  hooks.json                    runs mh's hooks (§8.1, item O)
 ```
 - **The agents** carry a `name`, a `description`, a `model` from `.Models` (§7.5) and a `tools` list.
   - **Their body is M0's stand-in:** the brief starts with an `mh role builder` (or `explorer`) command; run it first, outside agy's sandbox (`BypassSandbox: true`), read the saved file if the output was cut, and follow it.
@@ -294,7 +298,7 @@ agy has no `--plugin-dir`. A global plugin would carry one set of models for eve
 ### 7.3 Loading the coordinator prompt
 - **With tool calls.** agy skills don't appear to splice a command's output into their text the way Claude Code's `!` block does. So the coordinator runs `mh role coordinator` itself, M0 §12.2's fallback. agy cuts the output and saves it to a file, so it takes a second call to read the rest (A2).
 - **Skills load from the task folder and take arguments** (A2), so the plain-text launch prompt planned as a fallback isn't needed.
-- **After a context reset,** by `/clear` or `/compact`, the user runs `/mh-new-task` again (A8).
+- **After `/clear`,** the user runs `/mh-new-task` again (A8). After `/compact`, mh tells the coordinator to load its instructions again (§8.3).
 
 ### 7.4 Harness notes (`prompts/harness/agy/`)
 `coordinator.md`, `builder.md` and `explorer.md` mirror the Claude Code notes. They're the only place agy's tool names appear (M0 §11.4).
@@ -308,7 +312,8 @@ agy has no `--plugin-dir`. A global plugin would carry one set of models for eve
 - **Workspace:** subagents work in the task's worktrees, never in a copy of a repository (A4).
 - **Brief openings, parallel starts, and continuing a builder** with its findings file, as in the Claude Code notes.
 - **Reviews:** run `mh agent run` as a background command, with a notification timeout above `roles.reviewer.timeout`, and act on it once its completion wakes you (A6). The command is written exactly as the playbook shows it, so that the user's rule matches (§7.1).
-- **Context resets:** what the user runs at a wave boundary (A8).
+- **Front matter check:** what mh checks at the end of a turn, and how to fix it (item O).
+- **Context resets:** what the user runs at a wave boundary (A8), and what the agent does when it finds its conversation replaced by a summary.
 
 The user reviews the notes before item N lands, as in M0's step 4 and M1 §12.6.
 
@@ -339,27 +344,63 @@ Unchanged. `archive.toml` already lists the task's Claude Code transcript folder
 
 ## 8. agy in the state layer (item O, after M1)
 
-agy's hooks can live in `.agents/hooks.json`, so only task folders get them. Of M1's nine events (M1 §8.1), they cover `SessionStart`, `UserPromptSubmit`, `Stop` and `PostToolUse`. There's no `SessionEnd` or `Notification`. The other three, `StopFailure`, `Interrupt` and `PostToolUseFailure`, were added to M1 later and haven't been checked for agy.
+agy coordinators get the state tracking that M1 built for Claude Code: session records, claims, `mh task stop`, activity in `status`, the checks at the end of a turn, and the document history. The pipelines (M1 §8.3) and the registry (M1 §9) are shared. This section has what differs. The first plan expected a prompt-submit and a tool-use event; §16 lists what changed.
 
-Item O:
-- writes `.agents/hooks.json` calling `mh hook <event>`, and maps agy's payloads onto M1's pipelines (M1 §8);
-- records agy sessions. Since nothing reports a session's end, liveness relies on the PID check (M1 §9.3);
-- never shows `permission` activity for agy;
-- adds `mh task run --continue` for agy (`--conversation <id>`), and a transcript reader for `mh task transcript`;
-- delivers the phase reminder by blocking agy's `Stop` (M1 §12.3).
+### 8.1 Hooks
+`Prepare` writes `<task>/.agents/hooks.json` with the other files (§7.2), so only agy tasks have hooks:
 
-It depends on M1's items F and I. Until it lands, agy-coordinated tasks run without hooks (§9).
+| agy event | Fires | Runs | Timeout |
+|---|---|---|---|
+| `SessionStart` | at the first prompt of a new conversation, also after `/clear` | `mh hook session-start agy` | 10 s |
+| `PreInvocation` | before every model call | `mh hook model-call agy` | 10 s |
+| `Stop` | at the end of a turn | `mh hook stop agy` | 30 s |
+
+- **`mh hook <event> [<harness>]`:** without the second argument, the harness is `claude-code`, so the plugin's hooks didn't change.
+- **A dialect per harness** in `internal/hook` reads the payload into mh's own fields, picks the pipeline, and writes the answer in the harness's format.
+- **agy's payload:**
+  - `rootConversationId` is the session. Without it, mh logs an error and does nothing, since each subagent would look like a session of its own.
+  - A `conversationId` that differs from it is a subagent's, which mh leaves out.
+  - `invocationNum` is 0 at a turn's first model call, and counts on after a block.
+  - `lastUserInput` is the last prompt the user typed. It stays the same when background work wakes the agent.
+  - `fullyIdle: true` means that no subagent runs. `false` can be a command or a subagent, so mh then doesn't know.
+- **agy's answers:** `{"decision": "continue", "reason": "…"}` blocks, and `{"injectSteps": [{"systemMessage": {"systemMessage": "…"}}]}` adds context.
+
+### 8.2 Turns and conversations
+- **A turn starts** at `invocationNum: 0`. Later calls of a turn return at once, before mh loads the config or takes a lock, unless the user typed something in mid-turn, or the record is missing or has no open turn.
+- **No tool-use hook.** M1's `post-tool` clears `permission`, which agy never shows, and catches a missed turn start, which the next `PreInvocation` does.
+- **`USER_CANCELED` and `ERROR`** as a `Stop`'s `terminationReason` run `turn-aborted`. That's from agy's docs; no run has shown either.
+- **`/resume` and `--conversation`** fire no `SessionStart`, so `model-call` also ends the sessions that this one replaces. The conversation takes the role from the other one in its process, whose record ends as `gone`.
+- **A replaced conversation can wake up.** After `/clear`, background work of the old conversation still wakes it, in the same process. mh tells that from `/resume` by `lastUserInput`: the record keeps a SHA-256 of it (`last_input`), never the text. If the record has ended, another session of the process runs and the hash is the same, then:
+  - `model-call` changes nothing, and adds one line saying that a newer conversation coordinates the task, so start nothing, change nothing and end the turn;
+  - `stop` does nothing.
+
+  Typing the very same prompt again right after `/resume` looks like a wake-up too. Any other prompt takes the role back.
+
+### 8.3 Compaction
+`/compact` shows as a `PreInvocation` and a `Stop` with `lastUserInput: "/compact"`. It isn't a turn, so there's no event and no check. Its `Stop` sets `reload` in the record, and the next turn's start tells the coordinator to run `mh role coordinator` again. An automatic compaction hasn't been seen, so the notes also tell the agent what to do when it finds a summary in place of its conversation.
+
+### 8.4 Conversations
+- **The harness interface** (§3.3) gets `NewTaskCommand`, `ContinueCommand`, `FindTranscript` and `Condense`. The harness-neutral half of M1's transcript reader is in `internal/transcript`.
+- **Only sessions of the task's coordinator harness count** for `--continue` and `mh task transcript`. Someone can run Claude Code by hand in an agy task, and its session ID means nothing to agy.
+- **`--continue`** reopens the last active recorded conversation in which the model has replied, without a prompt. mh checks that first, because agy opens an empty conversation for an ID it doesn't know. With none, it fails and names `mh task run`.
+- **`mh task transcript`** reads `transcript_full.jsonl`, at the path the hooks recorded or else in agy's own folder. agy keeps the conversations of all folders together, so mh can't search them for the task's: without a record, only `--session` finds one. The shortened `transcript.jsonl` isn't read, since it writes tool arguments differently.
+
+### 8.5 What agy doesn't report
+- **Anything before the first prompt.** Until then, mh knows no running coordinator, also in a reopened conversation.
+- **Esc.** `status` says `working` until the next turn ends, and a set `waiting` doesn't show as `needs-you`. The next prompt surfaces the coordinator's own edits from the interrupted turn as the user's.
+- **The end of a session.** It's `stopped` if mh ended it, else `gone`, when mh next looks (M1 §9.3).
+- **Permission prompts.** They never show as `needs-you`, since `status` doesn't change for them. During the coordinator's own, it says `working`. During a subagent's, after the coordinator's turn has ended, it says what it said before, such as `waiting-on-agents` or `idle`.
 
 ## 9. Changes to M1
 
 Approved by the user on 2026-12-21, and recorded in M1 §21:
 - **Order:** items K–N land before wave 2. E waits for them, and C waits for K.
-- **C (`mh up`) and F (`task run`, `--continue`):** coordinator commands come from the task's interactive harness, through §3.3's helper, not from the `claudecode` package directly. F's `--continue` is Claude Code only; agy's comes with item O.
-- **E, F and D (hooks, sessions, transcript) are Claude Code only in M1.** A task whose coordinator runs in agy has no hooks until item O:
-  - it has no session records, so `status` shows it as `unknown` (at first "stopped"; changed by the user on 2026-12-22), and `mh task run` falls back to M0's window check;
-  - its front matter is checked whenever mh reads it, as spec §6.8 says for harnesses without hooks.
+- **C (`mh up`) and F (`task run`, `--continue`):** coordinator commands come from the task's interactive harness, through §3.3's helper, not from the `claudecode` package directly. F's `--continue` was Claude Code only until item O (§8.4).
+- **E, F and D (hooks, sessions, transcript) were Claude Code only in M1.** Item O brought them to agy (§8). Until then, a task whose coordinator ran in agy had no hooks:
+  - it had no session records, so `status` showed it as `unknown` (at first "stopped"; changed by the user on 2026-12-22), and `mh task run` fell back to M0's window check;
+  - its front matter was checked whenever mh read it, as spec §6.8 says for harnesses without hooks. That still holds for any later harness without them.
 - **H (status):** keeps the `roles` and `profile` keys that item M adds to `show --json`.
-- **I (phase prompts):** the phase sections are harness-neutral. The `Stop` reminder and the `compact` context are Claude Code only until item O.
+- **I (phase prompts):** the phase sections are harness-neutral. The `Stop` reminder works the same in agy since item O. The line after a compaction comes with the next prompt there (§8.3).
 - **M1 §1 and §5:** `task.toml` becomes schema 2 with item M, and per-task overrides are no longer deferred to M3.
 - **J (exit):** the reboot drill uses Claude Code tasks.
 
@@ -438,6 +479,10 @@ Each probe runs against the installed version on a private tmux server, as in M0
 | A7 | N | Which permission settings let `mh`, git and the repo's checks run without prompts, including anything the checks start, such as a container; whether `claude -p` gets network access and can write its own state |
 | A8 | N | Resetting context (`/clear` or its equivalent), then `/mh-new-task` resumes; `/compact` |
 | A9 | N | What a launch leaves outside the task folder, such as trust records or workspace entries in agy's config |
+| O1 | O | Which hook events fire, with which payloads, for the coordinator and subagents: tool calls, background work, Esc, `/compact`, `/clear` |
+| O2 | O | Blocking a turn end: whether `continue` works, how often, and the size limits of `reason` and `injectSteps` |
+| O3 | O | `--conversation`, an unknown ID, `/resume`, and SIGTERM |
+| O4 | O | Two agy windows at once: one process each, or a shared server; whether hooks and shell commands find the same agy process |
 
 ## 14. Risks
 
@@ -446,7 +491,8 @@ Each probe runs against the installed version on a private tmux server, as in M0
   - agy-specific code and text stay in `internal/harness/agy` and the harness notes.
 - **Subagents in a forked workspace** would commit outside mh's worktrees. The trial and probe A4 check this first, and the notes say where to work.
 - **The prompts were tuned with Claude Code,** and agy may follow them differently. The trial, the goldens and the user's review of the notes are the checks.
-- **No hooks for agy until item O.** During M1, agy-coordinated tasks without a live coordinator that mh knows of show as `unknown` in `status`, not as stopped (changed by the user on 2026-12-22), and their front matter is only checked when mh reads it.
+- **agy's hooks report less than Claude Code's** (§8.5), so `status` can be behind, mostly after Esc. If an agy update breaks the hooks, its tasks show no running coordinator and `.mh/hooks.log` says why, unless agy no longer runs them at all. Until item O, agy tasks had no hooks and read as `unknown`.
+- **A process per model call.** agy waits for the hook before each one. It took about 3 ms, and 11–13 ms at the start of a turn (§16).
 - **Ambient customizations.** The user's global agy rules and skills reach the coordinator, as `CLAUDE.md` files do for Claude Code. That's documented, not relied on.
 - **Same-harness reviews.** A profile or the config can put a task's reviewer in its coordinator's harness. `task new` notes it but allows it, since that's the fallback when only one harness is installed.
 - **Schema 2 and the installed mh.** Until the user reinstalls after item M lands, the old mh refuses tasks the new one created. The after-landing reminder covers this.
@@ -559,3 +605,41 @@ Filled in during implementation, one entry per change, naming the item and the s
   - **Traces:** the only change to agy's settings was the task folder in its trusted workspaces.
   - **A Claude Code task in the same config** shows `agy` as its reviewer in `mh config show --task`.
   - **Agent files on 1.6.3:** `agy agents` still leaves out the files that name a `gemini-…` model, as on 1.6.2 (A3).
+- **Item O (decided by the user, 2026-12-24, with the design):** these change §8's first plan:
+  - **C1:** a turn's start comes from `PreInvocation`, which fires before every model call. agy has no prompt-submit event, though §8 named one.
+  - **C2:** there's no tool-use hook (§8.2). It would have added a process per tool call and recorded nothing more.
+  - **C3:** turns that end in `USER_CANCELED` or `ERROR` run `turn-aborted`, so mh never keeps an interrupted turn going.
+  - **C4:** `--continue` and `mh task transcript` consider only sessions of the task's coordinator harness, for Claude Code tasks too (§8.4).
+  - **Without a recorded conversation, `--continue` fails** and names `mh task run`. `agy --continue` takes the folder's last conversation, which can be a review, and starts an empty one if there's none.
+  - **A reopened conversation isn't known to run until the first prompt,** since no hook fires before it. The alternative was to send `/mh-new-task`, which starts a turn that the user didn't ask for.
+- **Item O (decided by the user, 2026-12-24, after the probes):**
+  - **A1:** a turn starts at `invocationNum: 0`, not when the record has no open turn. Esc runs no hook, so the record's turn stays open after it (§8.2, §8.5).
+  - **A2:** a conversation that `/clear` replaced doesn't take the role back when its background work wakes it (§8.2).
+  - **A3:** after `/compact`, the coordinator is told to load its instructions again, and the notes no longer ask the user to run `/mh-new-task` (§8.3). This changes item N's decision about the notes.
+  - **A4:** mh starts agy with `--no-server` (§7.1). agy has had the flag since 1.6.0, by its changelog, so the minimum version didn't change.
+- **Item O:** details of §8 that the design left open:
+  - The "replaced" line comes with every model call of the wake-up, not only its first, and is left out if the newer conversation isn't the coordinator.
+  - A prompt typed in mid-turn updates `last_input`, so that a later wake-up isn't taken for `/resume`. Edits aren't surfaced then.
+  - A wake-up after `/compact` is a normal turn, though it repeats `/compact` as `lastUserInput`.
+  - `mh task transcript --session` with an ID that the task's harness doesn't find looks in Claude Code too, as before.
+- **Item O, known limit:** if `/clear` and the new conversation's first prompt come while git looks for the user's edits for the old one's wake-up, those edits reach neither conversation. `mh task diff --since <rev>` still shows them. Closing the gap would mean holding the session lock while git runs.
+- **Item O:** probes O1–O4 ran on 2026-12-24 with agy 1.6.4 on `gemini-4-neon` at low effort, in six launches (§13). Their hooks ran a recorder, not mh. The recorded payloads, with private data replaced, are the tests' fixtures. Everything below was observed unless it's marked otherwise.
+  - **O1, events:** `SessionStart` fires with a new conversation's first prompt, about 20 ms before the first `PreInvocation`, and for each subagent. `/clear` gives a new conversation ID; `/compact`, `/resume` and `--conversation` keep it and fire no `SessionStart`. Subagents fire all three events with their own `conversationId`, and with `MH_ROLE=coordinator` in the environment.
+  - **O1, the end of a turn:** `Stop` fires with `fullyIdle: false` while a command or subagent runs, and their end starts a new turn. If a subagent ends after the coordinator's last `Stop`, no further one follows. Esc fired nothing, in two tries. `/exit` and SIGTERM fire nothing either.
+  - **O1, `/clear` with work running:** the old conversation woke in the same process when its background command ended.
+  - **O2:** `continue` works 10 times per turn, and the 11th is ignored. The next `Stop` has `continuationActive: true`. 12,000 characters arrived whole in both fields. An `injectSteps` text of 60,000 was cut to about 49,000. So M1's limit of 9,000 bytes stays.
+  - **O3:** an unknown ID opens an empty conversation with a warning. SIGTERM ended agy in about 0.2 s, with exit code 0 and the terminal restored, also in mid-turn.
+  - **O4:** each window had its own process, which was the parent of its hooks and the closest non-shell ancestor of shell commands outside the sandbox. In the sandbox, a command can't see it. The hooks run outside the sandbox with the `MH_*` variables, and in `.agents/`, not the task folder. A shared server is an agy setting, off by default.
+  - **`hooks.json` is read again during a session:** an edit applied to the next turn. A session that started without the file wasn't tried.
+  - **Transcripts:** the payload names `transcript_full.jsonl`. The shortened file next to it cuts long texts and writes each tool argument as JSON in a string.
+- **Item O:** the real check ran on 2026-12-24 with agy 1.6.4 on `gemini-4-neon` at low effort, and a build of this item. It was one scratch task without real work, in three launches: `mh task new`, a second agy started by hand, and `mh task run --continue`. Everything checked worked at the first try. Each case ran once or twice, so this shows that it works, not how reliably.
+  - **The end of a turn:** invalid front matter kept the turn going once with the errors, and the agent fixed it. Told to leave it broken, its second try ended the turn. A phase change without its instructions was blocked once, with the instructions inline.
+  - **`status`** went from `working` to `idle`, and to `stopped` after `mh task stop`. With `waiting` set, a stopped task reads `needs-you`, as in M1 §11.1. At a real permission prompt it said `working`.
+  - **`--continue`** reopened the conversation with its context and the role. `mh task transcript` showed prompts, replies, a subagent dispatch and the compaction.
+  - **`--no-server`** worked alone and with `--conversation`. What it does while a shared server is on wasn't tried.
+  - **An extra session** got its notice through `SessionStart` before its first reply, and repeated it word for word.
+  - **A replaced conversation** woke after `/clear` with an instruction to edit `progress.md` and start another command. It got the "replaced" line, did neither, and ended its turn. The new one kept the role. `/resume` and a new prompt gave the role back to the old one.
+  - **After `/compact`,** the next prompt carried the reload line, together with a user edit to `task.md`, and the agent ran `mh role coordinator` first.
+  - **The cost of `model-call`,** process start included, on a Linux desktop: 11–13 ms for a turn's first call, 18 ms with a surfaced edit, and 2.4–3.1 ms for later ones. `stop` mostly took 11–21 ms, and 30 ms with a phase's instructions.
+  - **Outside Auto mode:** in the mode that agy's status line shows no name for, reached with Shift+Tab, one `run_command` call with `BypassSandbox`, which the harness notes tell the coordinator to use, was rejected as invalid. The agent repeated it without the argument, and the command ran after agy asked for permission. `mh` and git weren't tried there, and plan and accept-edits modes weren't tried at all. mh itself sets no mode; the README says to use `--mode auto`.
+  - **Not tried:** automatic compaction, an API error, and a real review.

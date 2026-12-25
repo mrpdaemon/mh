@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 )
 
 type stubHarness struct {
+	harness.Interactive    // nil: for the methods no test calls
 	prepareErr, commandErr error
 	calls                  []string
 	model                  string // the coordinator model Command saw
@@ -39,9 +41,9 @@ func (h *stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, er
 	return []string{"stub", in.Source, in.Version}, h.commandErr
 }
 
-func (h *stubHarness) ContinueCommand(_ *config.Loaded, in harness.Launch, sessions, live []string) ([]string, error) {
+func (h *stubHarness) ContinueCommand(_ *config.Loaded, in harness.Launch, earlier []harness.Conversation, live []string) ([]string, error) {
 	h.calls = append(h.calls, "continue")
-	return []string{"stub", in.Task, strings.Join(sessions, " "), strings.Join(live, " ")}, h.commandErr
+	return []string{"stub", in.Task, fmt.Sprint(earlier), strings.Join(live, " ")}, h.commandErr
 }
 
 func writeTask(t *testing.T, dir, content string) {
@@ -116,9 +118,10 @@ func TestCoordinator(t *testing.T) {
 	}
 
 	now := time.Now()
-	putSession := func(id, role string, active time.Time, ended bool) {
+	putSession := func(id, harnessName, role string, active time.Time, ended bool) {
 		t.Helper()
 		err := registry.Update(dir, id, func(r *registry.Record, _ bool) (bool, error) {
+			r.Harness, r.Transcript = harnessName, "/t/"+id
 			r.Role, r.ActivitySince, r.Started = role, active, now.Add(-2*time.Hour)
 			if ended {
 				r.End("exit", active)
@@ -129,16 +132,17 @@ func TestCoordinator(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	putSession("s-1", registry.RoleCoordinator, now.Add(-time.Hour), true)
-	putSession("s-2", registry.RoleCoordinator, now, true)
-	putSession("s-3", registry.RoleExtra, now, true)
-	putSession("s-4", "", now, false)
-	putSession("s-5", registry.RoleCoordinator, now.Add(time.Minute), false)
+	putSession("s-1", "stub", registry.RoleCoordinator, now.Add(-time.Hour), true)
+	putSession("s-2", "stub", registry.RoleCoordinator, now, true)
+	putSession("s-3", "stub", registry.RoleExtra, now, true)
+	putSession("s-4", "claude-code", "", now, false)
+	putSession("s-5", "stub", registry.RoleCoordinator, now.Add(time.Minute), false)
+	putSession("s-6", "claude-code", registry.RoleCoordinator, now.Add(time.Second), true)
 	h.calls = nil
 	cont := in
 	cont.Continue = true
 	got, err := Coordinator(ctx, l, cont, true)
-	if want := []string{"stub", "ABC-1-x", "s-2 s-1", "s-4 s-5"}; err != nil || !slices.Equal(got.AgentCommand, want) || !got.Submit ||
+	if want := []string{"stub", "ABC-1-x", "[{s-2 /t/s-2} {s-1 /t/s-1}]", "s-4 s-5"}; err != nil || !slices.Equal(got.AgentCommand, want) || !got.Submit ||
 		!slices.Equal(h.calls, []string{"continue", "prepare"}) {
 		t.Errorf("Continue: %+v, %v, calls %v; want command %q", got, err, h.calls, want)
 	}
@@ -209,5 +213,37 @@ func TestPathWarning(t *testing.T) {
 	}
 	if got := PathWarning(); got != "" {
 		t.Errorf("this mh through a symlink: %q", got)
+	}
+}
+
+func TestHarness(t *testing.T) {
+	for name := range harnesses {
+		if h, err := Harness(name); err != nil || h.Name() != name {
+			t.Errorf("%s: %v, %v", name, h, err)
+		}
+	}
+	if h, err := Harness("gone"); h != nil || err == nil || !strings.Contains(err.Error(), `"gone"`) {
+		t.Errorf("unknown harness: %v, %v", h, err)
+	}
+}
+
+func TestEarlier(t *testing.T) {
+	now := time.Now()
+	record := func(id, harness, role string, age time.Duration) *registry.Record {
+		return &registry.Record{ID: id, Harness: harness, Role: role, Transcript: "/t/" + id, ActivitySince: now.Add(-age)}
+	}
+	recs := []*registry.Record{
+		record("a-old", "agy", registry.RoleCoordinator, 3*time.Hour),
+		record("c-1", "claude-code", registry.RoleCoordinator, time.Hour),
+		record("a-extra", "agy", registry.RoleExtra, 0),
+		record("a-new", "agy", registry.RoleCoordinator, 2*time.Hour),
+		record("a-caller", "agy", registry.RoleCoordinator, 0),
+	}
+	want := []harness.Conversation{{ID: "a-new", Transcript: "/t/a-new"}, {ID: "a-old", Transcript: "/t/a-old"}}
+	if got := Earlier(recs, "agy", "", "a-caller"); !slices.Equal(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if got := Earlier(recs, "stub"); len(got) != 0 {
+		t.Errorf("another harness: %+v", got)
 	}
 }

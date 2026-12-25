@@ -274,7 +274,7 @@ func TestNotice(t *testing.T) {
 		{"ended", nil, []string{"has ended since"}, []string{"is live", "task stop"}},
 	} {
 		notice := Notice("fix-foo", tt.holder)
-		if got, want := RoleNotice("fix-foo", tt.holder), "`/mh:new-task`"; !strings.HasPrefix(got, notice) || !strings.Contains(got, want) || strings.Contains(notice, want) {
+		if got, want := RoleNotice("fix-foo", tt.holder, "/new"), "`/new`"; !strings.HasPrefix(got, notice) || !strings.Contains(got, want) || strings.Contains(notice, want) {
 			t.Errorf("%s: role notice %q", tt.name, got)
 		}
 		for _, s := range append(tt.has, "Don't coordinate this task or edit its files.", "`mh task run fix-foo`") {

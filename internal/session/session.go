@@ -63,6 +63,10 @@ type Record struct {
 	PromptTool      string `toml:"prompt_tool"` // "" when mh doesn't know who asked
 
 	RemindedPhase string `toml:"reminded_phase"`
+
+	// Only for a harness that doesn't tell a prompt from a wake-up, or announce a compaction.
+	LastInput string `toml:"last_input,omitempty"` // SHA-256 of the last prompt the user typed
+	Reload    bool   `toml:"reload,omitempty"`     // compacted, and the coordinator's next turn isn't told yet
 }
 
 // Live reports whether the session still runs. One with an unknown PID counts

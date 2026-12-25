@@ -97,10 +97,10 @@ func put(t *testing.T, dir, id, role string, pid int, activity string) {
 	}
 }
 
-func useAgy(t *testing.T, dir string) {
+func useHarness(t *testing.T, dir, name string) {
 	t.Helper()
 	err := task.Update(dir, func(f *task.File) error {
-		f.Roles.Set("coordinator", "harness", config.HarnessAgy)
+		f.Roles.Set("coordinator", "harness", name)
 		return nil
 	})
 	if err != nil {
@@ -327,15 +327,36 @@ func TestDescribeStopped(t *testing.T) {
 	}
 }
 
-func TestDescribeAgy(t *testing.T) {
+func TestDescribeUnreported(t *testing.T) {
+	t.Cleanup(config.RegisterInteractive("other", config.InteractiveHarness{}))
 	f := newFixture(t)
 	dir := f.new("t1")
-	useAgy(t, dir)
+	useHarness(t, dir, "other")
 	progress(t, dir, "phase: design\nnext: ask about retries")
-	wantAttention(t, f.describe("t1"), Unknown, "agy doesn't report its sessions to mh")
+	wantAttention(t, f.describe("t1"), Unknown, "other doesn't report its sessions to mh")
 
 	put(t, dir, "s-1", session.RoleCoordinator, sessiontest.Start(t, sessiontest.Sleep), session.Idle)
 	wantAttention(t, f.describe("t1"), Idle, "ask about retries")
+}
+
+func TestDescribeAgy(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	useHarness(t, dir, config.HarnessAgy)
+	progress(t, dir, "phase: design\nnext: ask about retries")
+	wantAttention(t, f.describe("t1"), Stopped, "never started")
+
+	pid, stop := testutil.Sleeper(t)
+	for activity, want := range map[string]string{session.Working: Working, session.Idle: Idle} {
+		put(t, dir, "s-1", session.RoleCoordinator, pid, activity)
+		if s := f.describe("t1"); s.Attention.State != want {
+			t.Errorf("%s: attention %+v, want %s", activity, s.Attention, want)
+		}
+	}
+	stop()
+	if s := f.describe("t1"); s.Attention.State != Stopped || s.Coordinator != nil {
+		t.Errorf("gone: attention %+v, coordinator %+v", s.Attention, s.Coordinator)
+	}
 }
 
 func TestDescribeInvalidFrontMatter(t *testing.T) {

@@ -173,6 +173,19 @@ func TestRoleClaims(t *testing.T) {
 	save("holder", "coordinator", self, time.Time{})
 	role("Another coordinator is live for the mh task `demo-one`", "extra", "coordinator")
 	role("<!-- mh role explorer", "extra", "explorer")
+
+	for harness, command := range map[string]string{"claude-code": "/mh:new-task", "agy": "/mh-new-task"} {
+		err := session.Update(dir, "me", func(r *session.Record, _ bool) (bool, error) {
+			r.Harness = harness
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, out, _ := run(t, "role", "coordinator"); !strings.HasSuffix(out, " ended, `"+command+"` claims the role for this session.\n") {
+			t.Errorf("%s: %s", harness, out)
+		}
+	}
 	role("<!-- mh role task-summary", "extra", "task-summary")
 
 	save("holder", "coordinator", self, time.Now())

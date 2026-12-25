@@ -162,7 +162,7 @@ and `-`, starting with a letter or digit.
   with `.mh/task.toml`.
   - **A coordinator is running:** it focuses the tmux window it runs in. If mh
     can't see one, it prints the process ID and exits 1. mh knows about running
-    coordinators from its [hooks](#claude-code-hooks), so not about agy's.
+    coordinators from its [hooks](#hooks).
   - **None is known, but the task's window is open:** it starts the coordinator
     in that window's coordinator pane if a shell is waiting there, or in a new
     pane if that one was closed. If something else runs in the pane, or an older
@@ -171,10 +171,12 @@ and `-`, starting with a letter or digit.
   - **No window:** it opens one.
   - With `--continue`, a coordinator that it starts reopens the task's last
     conversation instead of starting a new one. That's the last active
-    coordinator session that the hooks recorded and in which Claude has replied,
-    or else the newest such session in the task folder that no longer runs,
-    never a review. If there's none, it exits 1. `--continue` doesn't work for
-    agy yet.
+    coordinator session in the task's harness that the hooks recorded and in
+    which the agent has replied. Without one, Claude Code takes the newest such
+    session in the task folder that no longer runs, never a review. If there's
+    nothing to continue, it changes nothing and exits 1.
+  - After `--continue` in agy, `mh task status` shows no running coordinator
+    until you type a prompt, since agy runs no hook before that.
 - `task add-repo` does the same for one more repo of an existing task.
 - `task add-worktree` adds the parallel worktree `<repo>-<x>` on branch
   `<task branch>-<x>`, starting from the task's branch for that repo (else
@@ -192,7 +194,7 @@ and `-`, starting with a letter or digit.
   add-bar   design        -      2m    working, 2m
   fix-foo   implementing  1/3    3h    needs you, 3h: decision: retry policy (open decision 2)
   old-one   unstructured  -      -     unstructured
-  port-baz  implementing  0/2    1d    unknown (no hooks)
+  port-baz  implementing  0/2    1d    stopped, 1d
   ```
 
   - The phase is `unmanaged` for v2-style folders without `.mh/`, `unstructured`
@@ -221,8 +223,13 @@ and `-`, starting with a letter or digit.
     interrupted turn, a step being implemented, reviewed or fixed counts as one;
   - `idle`: the coordinator is, with no agent running;
   - `unknown`: mh can't tell whether a coordinator runs, because its harness has
-    no [hooks](#claude-code-hooks), as in agy, or `task.toml` can't be read;
+    no [hooks](#hooks), or `task.toml` can't be read;
   - `stopped`: no coordinator is running.
+
+  In agy, a coordinator whose turn you interrupt with Esc stays `working` until
+  its next turn ends, and doesn't show as `needs you`; one that hasn't had its
+  first prompt yet counts as not running. Its permission prompts don't show as
+  `needs you` either. agy tells mh about none of this.
 
   `--json` has the same and more: `front_matter`, `coordinator`, `sessions`,
   `runs`, `attention` (`state`, such as `needs-you`, with `summary` and `since`),
@@ -252,13 +259,18 @@ and `-`, starting with a letter or digit.
 - `task transcript` prints a condensed record of the task's last coordinator
   session: what you typed, what the agent wrote, the subagents it started and
   the messages it sent them, and its `mh agent run` commands with their exit
-  status. Only Claude Code transcripts are read, from the task's folder under
-  `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects`.
-  - The session is the last active coordinator that the
-    [hooks](#claude-code-hooks) recorded and in which Claude has replied, or
-    else the newest such session. The session the command runs in and headless
-    ones, such as reviews, are left out. `--session <id>` picks any session in
-    that folder; an unknown ID lists the ones there are.
+  status.
+  - The session is the last active coordinator in the task's harness that the
+    [hooks](#hooks) recorded and in which the agent has replied. The
+    session the command runs in is left out.
+  - **Claude Code** transcripts are in the task's folder under
+    `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects`. Without such a
+    session, mh takes the newest one there, leaving out headless ones, such as
+    reviews. `--session <id>` picks any session in that folder, or one that the
+    hooks recorded elsewhere; an unknown ID lists the ones in the folder.
+  - **agy** conversations are in `~/.gemini/antigravity-cli/brain`, those of all
+    folders together, so mh can't search them for the task's. For a conversation
+    that the hooks didn't record, use `--session <id>`.
   - Only the end of the record is printed, at most `--max-bytes` (default
     20000), not counting the header.
   - `--json` prints one object: `task`, `session`, `transcript` (the file's
@@ -270,8 +282,8 @@ and `-`, starting with a letter or digit.
 - `task stop` ends every running session of the task, and prints a line for
   each. The agent gets SIGTERM, and SIGKILL if it still runs 10 seconds later.
   Windows and files are left alone, so the agent's pane drops back to its shell.
-  - mh knows only the sessions its [hooks](#claude-code-hooks) recorded, so it
-    never stops a coordinator in agy.
+  - mh knows only the sessions its [hooks](#hooks) recorded. An agy session
+    isn't one of them before its first prompt.
   - A session whose process mh can't identify is left alone, and the command
     exits 1. Once you've checked that it no longer runs, `--force` marks it as
     ended, without a signal.
@@ -310,7 +322,7 @@ directory, else to `$MH_TASK`, which mh sets in the panes it opens. A given
 
 Each managed task has an append-only event log, `<task>/.mh/events.jsonl`: mh
 adds a line, numbered by a per-task `seq`, whenever it does something to the
-task, or a [hook](#claude-code-hooks) sees something happen in a session. Read it
+task, or a [hook](#hooks) sees something happen in a session. Read it
 with `mh task events`; agents use `--since <seq>` to see only what's new.
 [docs/events.md](docs/events.md) describes the format and every event type.
 
@@ -343,7 +355,7 @@ the facts, for a coordinator that moves on to that phase. `--phase all` prints
 everything. The phases are `outline`, `design`, `awaiting-approval`,
 `implementing`, `delivering`, `rollout` and `done`.
 
-In a Claude Code session with [mh's hooks](#claude-code-hooks),
+In a session with [mh's hooks](#hooks),
 `mh role coordinator` also makes the session the task's coordinator. If another
 one is live, it prints only a notice that says so.
 
@@ -410,11 +422,14 @@ same with `mh role task-summary` and the task's name or issue ID.
 agy is launched as
 
 ```sh
-agy [--model <model> [--effort <effort>]] [launch_args...] -i '/mh-new-task [source]'
+agy --no-server [--model <model> [--effort <effort>]] [launch_args...] -i '/mh-new-task [source]'
 ```
 
 with `harnesses.agy.launch_args`, and with files generated in the task folder
-instead of a plugin. [Coordinators in agy](#coordinators-in-agy) covers its setup.
+instead of a plugin. `--no-server` gives each window its own agy process, even if
+your agy settings share one between them: `mh task stop` ends that process.
+`mh task run --continue` puts `--conversation <id>` in place of `-i` and its
+prompt. [Coordinators in agy](#coordinators-in-agy) covers its setup.
 
 Whatever the harness, the coordinator loads its prompt by running `mh`, so `mh`
 must be on your `PATH`; mh warns when it isn't, or when it's a different binary.
@@ -468,10 +483,12 @@ marketplace named `mh`, so `/mh:new-task`, `/mh:task-summary` and the hooks belo
 work in Claude Code sessions you start yourself. Run it again after upgrading mh
 to update that copy.
 
-### Claude Code hooks
+### Hooks
 
-The plugin's hooks run `mh` when a session or a turn starts or ends, at
-permission prompts, and after tool calls. In a task's folder, they:
+In Claude Code, the plugin's hooks run `mh` when a session or a turn starts or
+ends, at permission prompts, and after tool calls. In agy, those in the task's
+`.agents/hooks.json` run it when a conversation starts, before each model call,
+and when a turn ends. In a task's folder, they:
 
 - record each session in `.mh/sessions/`: its process, its transcript, and
   whether it's working, idle or waiting for permission. For a permission prompt,
@@ -480,9 +497,10 @@ permission prompts, and after tool calls. In a task's folder, they:
 - add session starts and ends, turn ends, permission prompts, and front matter
   changes to the [event log](docs/events.md);
 - keep a task to one coordinator. A session becomes the coordinator when mh
-  launched it or when it runs `/mh:new-task`, unless another coordinator is live,
-  and stays it after `/clear` and `/compact`. While there's a live coordinator,
-  any other session is told not to coordinate the task or edit its files;
+  launched it or when it runs `/mh:new-task` (`/mh-new-task` in agy), unless
+  another coordinator is live, and stays it after `/clear` and `/compact`. While
+  there's a live coordinator, any other session is told not to coordinate the
+  task or edit its files;
 - check the front matter of `progress.md` when the coordinator ends its turn. If
   it's invalid, the turn continues once, with the errors, so that the coordinator
   can fix them. A file without front matter is fine;
@@ -490,7 +508,8 @@ permission prompts, and after tool calls. In a task's folder, they:
   without loading the new phase's, its turn continues once, with those
   instructions or the command that loads them. This needs a session that has run
   `mh role coordinator` before, as `/mh:new-task` does. After a compaction, the
-  coordinator is told to run it again;
+  coordinator is told to run it again: at once in Claude Code, and in agy at the
+  start of the turn after `/compact`;
 - snapshot `task.md`, `design.md`, `progress.md` and `notes/` into
   `<task>/.mh/history/` when the coordinator ends its turn (creating the private
   history repository on the first snapshot, without adding `.git` to the task
@@ -504,16 +523,33 @@ permission prompts, and after tool calls. In a task's folder, they:
 
 They never approve or deny anything, permission prompts included, and write only
 to the task's `.mh/`. They do nothing outside active tasks made with `mh task
-new`, or in the reviews that `mh agent run` starts. Coordinators in agy have no hooks.
+new`, or in the reviews that `mh agent run` starts.
+
+**agy reports less than Claude Code,** so for its sessions:
+
+- Nothing is recorded before the first prompt. Until then, `mh task status` shows
+  no running coordinator, also in a reopened conversation.
+- Esc runs no hook. `mh task status` says `working` until the next turn ends, and
+  doesn't show that `progress.md` waits for you. The next prompt surfaces the
+  coordinator's own edits from the interrupted turn as yours.
+- The end of a session shows only when mh next looks and finds the process gone,
+  or the window in another conversation.
+- Permission prompts aren't reported, so they never show as `needs you`.
+- An automatic compaction isn't reported, only `/compact`.
+- After `/clear`, background work of the old conversation can still wake it. It's
+  then told that the new one coordinates the task, and to end its turn. To go back
+  to it, use `/resume` and type a prompt other than the last one you typed there.
 
 A hook that fails doesn't stop the session. It writes the error to
 `<task>/.mh/hooks.log` (`hooks.log.1` has older ones), so look there if the
 hooks seem to do nothing.
 
-Claude Code loads hooks only when it starts. To give a running coordinator the
-hooks, or new ones after upgrading mh, exit it and run `mh task run`, which
-starts it again in its window; `/clear` isn't enough. The hooks were built for
-Claude Code 2.1.357.
+To give a running coordinator the hooks, or new ones after upgrading mh, exit it
+and run `mh task run`, which starts it again in its window. Claude Code loads
+hooks only when it starts, so `/clear` isn't enough, and `mh task run` also writes
+agy's `hooks.json`. Until then, `mh task status` shows no running coordinator for
+an agy session from before the hooks. The hooks were built for Claude Code 2.1.357
+and agy 1.6.4.
 
 ## Configuration
 
@@ -693,12 +729,14 @@ mh task new fix-login --repos myapp --profile agy --from ABC-12
   trust the folder, even if you already trust one above it. The coordinator
   starts once you say yes, and agy then keeps the folder in its list of trusted
   workspaces.
-- **Generated files.** Each launch checks three files in the task folder, and
+- **Generated files.** Each launch checks four files in the task folder, and
   writes them if they're missing or out of date: `.agents/agents/mh-builder.md`,
-  `.agents/agents/mh-explorer.md` and `.agents/skills/mh-new-task/SKILL.md`. Your
-  changes to them are overwritten; other files in `.agents/` are left alone.
-- **After `/clear` or `/compact`,** run `/mh-new-task` to load the coordinator's
-  prompt again. `/compact` keeps only a summary of it.
+  `.agents/agents/mh-explorer.md`, `.agents/skills/mh-new-task/SKILL.md` and
+  `.agents/hooks.json`, which has mh's [hooks](#hooks). Your changes to them are
+  overwritten; other files in `.agents/` are left alone.
+- **After `/clear`,** run `/mh-new-task` to load the coordinator's prompt again.
+  `/compact` keeps only a summary of it, so mh tells the coordinator to load it
+  at your next prompt.
 
 **What the settings allow.** The coordinator runs `mh` and git outside agy's
 sandbox, which hides mh's config and the main checkouts. In Auto mode, agy's own
@@ -715,7 +753,14 @@ coordinator and its subagents:
 `--settings` lasts for the session and adds nothing to agy's saved settings.
 Keep the `\\s+` in the patterns: with plain spaces, agy matches word by word and
 accepts anything after the last word, including a `--set` that changes what
-`mh agent run` starts. Only Auto mode has been tried.
+`mh agent run` starts.
+
+**Use `--mode auto`,** the only mode that mh's agy setup has been checked in.
+Shift+Tab also switches agy to a mode that its status line shows no name for.
+There, agy didn't accept `BypassSandbox`, the argument with which mh's notes tell
+the coordinator to run `mh` and git outside the sandbox. The command ran only
+without it, after agy asked for permission. That was one harmless command, not
+`mh` or git. Plan and accept-edits modes are untried.
 
 **What they don't do:**
 

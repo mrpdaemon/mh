@@ -23,7 +23,7 @@ type InteractiveHarness struct {
 
 var interactive = map[string]InteractiveHarness{
 	HarnessClaudeCode: {Rule: claudeSubagentModel, DefaultModel: "opus", ReportsSessions: true},
-	HarnessAgy:        {Rule: agySubagentModel},
+	HarnessAgy:        {Rule: agySubagentModel, ReportsSessions: true},
 }
 
 // IsInteractive reports whether mh can run the coordinator in the harness.

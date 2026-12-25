@@ -1,11 +1,11 @@
 # Task event log
 
 Every managed task has an append-only event log, `<task>/.mh/events.jsonl`. mh
-appends a line whenever it does something to the task, and when its Claude Code
-hooks see something happen in a session. So it can tell what happened and when
-without asking the task's agent. This document is the reference for the log's
-format. The format is versioned, and the rules below say what may change without
-a new version.
+appends a line whenever it does something to the task, and when its hooks in
+Claude Code or agy see something happen in a session. So it can tell what
+happened and when without asking the task's agent. This document is the reference
+for the log's format. The format is versioned, and the rules below say what may
+change without a new version.
 
 Agents don't read `.mh/` directly. They read the log with
 `mh task events [<task>] [--since <seq>] [--type <t>]… [--json]`.
@@ -108,37 +108,47 @@ release; they're listed so readers can rely on their names and fields.
 - **`archived`:** `original_path` is where the task folder was, and `dest`
   where it is now.
 
-The hooks run only in Claude Code sessions that have mh's plugin, so tasks with
-an agy coordinator log none of the events below. Subagents' turns and tool calls
-aren't logged, but their permission prompts are.
+The hooks run in Claude Code sessions that have mh's plugin, and in agy sessions
+in the folder of a task with an agy coordinator. Subagents' turns and tool calls
+aren't logged, but their permission prompts are. agy reports less than Claude
+Code:
+
+- a session logs nothing before its first prompt;
+- nothing tells mh that a session ended, a turn was interrupted with Esc, or the
+  agent waits for permission.
 
 - **`session.started`:** one session can log it several times.
   - `role` is the session's role once it has claimed what it can: `coordinator`;
     `extra` when another coordinator is live; or `""`.
   - `source` is Claude Code's: `startup`, `resume`, `clear` or `compact`. It's
     `""` when mh missed the real start, or had wrongly taken the session for
-    gone, and noticed at a later hook.
+    gone, and noticed at a later hook. For agy it's always `""`.
   - `transcript` is the path of the session's transcript. `pid` is the harness
     process, or 0 if mh couldn't tell, and `pane` its tmux pane, or `""`.
 - **`session.claimed`:** `role` is `coordinator`. It's logged when a session gets
   the role, and not again while it keeps it. A session gets it when it starts, if
   mh launched it, if it continues an ended coordinator session, or if it follows
   one in the same process, as after `/clear`; or later, when it runs
-  `/mh:new-task`. None of these work while another coordinator is live.
+  `/mh:new-task` (`/mh-new-task` in agy). None of these work while another
+  coordinator is live.
 - **`session.ended`:** `reason` is Claude Code's, such as `prompt_input_exit`,
   `clear`, `resume` or `other`, or one of mh's own. Those events carry the ended
   session's ID, though another session or command logged them.
   - `gone`: the process no longer runs, or has moved on to another session. `ts`
-    is when mh noticed, not when the process died.
+    is when mh noticed, not when the process died. In agy, every session that
+    `mh task stop` didn't end gets this reason. After `/clear` or `/resume`, it's
+    logged at the first prompt of the other conversation.
   - `stopped`: `mh task stop`, or `--stop` of `mh task archive` or `delete`,
     ended the session. If the harness reports the end first, its reason stands.
     `mh task stop --force` also logs it for a session whose process mh can't
     identify, which may still run.
 - **`turn.ended`:** left out when the turn is interrupted, fails with an API
   error, or goes on because the front matter is invalid or the coordinator hasn't
-  loaded the current phase's instructions.
-- **`permission.requested`:** `message` is Claude Code's text, cut to 1 KB. It
-  names neither the tool nor the agent, so `tool` is the tool of the last
+  loaded the current phase's instructions. In agy, `/compact` isn't a turn, and
+  neither is a conversation that background work wakes after `/clear` has replaced
+  it.
+- **`permission.requested`:** never logged for agy. `message` is Claude Code's
+  text, cut to 1 KB. It names neither the tool nor the agent, so `tool` is the tool of the last
   permission request, and `agent_type` the type of the subagent that made it.
   Without `agent_type`, the session itself asked; without `tool` too, mh doesn't
   know who did. Claude Code sends the message some seconds after the prompt

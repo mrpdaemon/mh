@@ -67,19 +67,25 @@ func TestContinueCommand(t *testing.T) {
 	}}
 	in := harness.Launch{Task: "t1", TaskDir: taskDir, Continue: true}
 	live := []string{"s-live"}
+	elsewhere := t.TempDir()
+	writeSession(t, elsewhere, "s-sub", 0, typed("hi"), reply())
+	one, two := harness.Conversation{ID: "s-1"}, harness.Conversation{ID: "s-2"}
+	gone, clearedOne := harness.Conversation{ID: "s-gone"}, harness.Conversation{ID: "s-cleared"}
+	sub := harness.Conversation{ID: "s-sub", Transcript: TranscriptPath(elsewhere, "s-sub")}
 	for _, tc := range []struct {
-		sessions []string
-		want     string
+		earlier []harness.Conversation
+		want    string
 	}{
-		{[]string{"s-2", "s-1"}, "s-2"},
-		{[]string{"s-gone", "s-cleared", "s-1", "s-2"}, "s-1"},
-		{[]string{"s-gone", "s-cleared"}, "s-hand"},
+		{[]harness.Conversation{two, one}, "s-2"},
+		{[]harness.Conversation{gone, clearedOne, one, two}, "s-1"},
+		{[]harness.Conversation{sub, one}, "s-1"},
+		{[]harness.Conversation{gone, clearedOne}, "s-hand"},
 		{nil, "s-hand"},
 	} {
-		got, err := Harness{}.ContinueCommand(l, in, tc.sessions, live)
+		got, err := Harness{}.ContinueCommand(l, in, tc.earlier, live)
 		want := []string{"claude", "--plugin-dir", plugin, "--model", "opus", "--effort", "high", "--permission-mode", "auto", "--resume", tc.want}
 		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("%q: %q, %v; want %q", tc.sessions, got, err, want)
+			t.Errorf("%v: %q, %v; want %q", tc.earlier, got, err, want)
 		}
 	}
 	if !slices.Equal(live, []string{"s-live"}) {
@@ -91,8 +97,51 @@ func TestContinueCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := Harness{}.ContinueCommand(l, in, []string{"s-1"}, live)
+	_, err := Harness{}.ContinueCommand(l, in, []harness.Conversation{one}, live)
 	if err == nil || !strings.HasPrefix(err.Error(), "nothing to continue: ") || !strings.Contains(err.Error(), "mh task run t1 ") {
 		t.Errorf("without a conversation: %v", err)
+	}
+}
+
+func TestFindTranscript(t *testing.T) {
+	e := testutil.Env(t)
+	taskDir := filepath.Join(e.Root, "tasks", "t1")
+	dir := filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(taskDir))
+	elsewhere := filepath.Join(e.Root, "elsewhere")
+	for _, d := range []string{dir, elsewhere} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSession(t, dir, "s-caller", 0, typed("hi"), reply())
+	writeSession(t, dir, "s-hand", time.Minute, typed("hi"), reply())
+	writeSession(t, dir, "s-cleared", 2*time.Minute, cleared()...)
+	writeSession(t, dir, "s-1", 3*time.Minute, typed("hi"), reply())
+	writeSession(t, elsewhere, "s-sub", 4*time.Minute, typed("hi"), reply())
+
+	one, sub := harness.Conversation{ID: "s-1"}, harness.Conversation{ID: "s-sub", Transcript: TranscriptPath(elsewhere, "s-sub")}
+	gone, clearedOne := harness.Conversation{ID: "s-gone"}, harness.Conversation{ID: "s-cleared"}
+	for _, tc := range []struct {
+		id      string
+		earlier []harness.Conversation
+		want    string
+	}{
+		{"", []harness.Conversation{gone, clearedOne, one, sub}, TranscriptPath(dir, "s-1")},
+		{"", []harness.Conversation{sub, one}, sub.Transcript},
+		{"", []harness.Conversation{gone, clearedOne}, TranscriptPath(dir, "s-hand")},
+		{"", nil, TranscriptPath(dir, "s-hand")},
+		{"s-cleared", []harness.Conversation{one}, TranscriptPath(dir, "s-cleared")},
+		{"s-sub", []harness.Conversation{sub}, sub.Transcript},
+		{"s-1", []harness.Conversation{one}, TranscriptPath(dir, "s-1")},
+		{"s-1", []harness.Conversation{{ID: "s-1", Transcript: filepath.Join(elsewhere, "gone.jsonl")}}, TranscriptPath(dir, "s-1")},
+		{"s-1", []harness.Conversation{{ID: "s-1", Transcript: elsewhere}}, TranscriptPath(dir, "s-1")},
+	} {
+		c, err := Harness{}.FindTranscript(taskDir, tc.id, tc.earlier, "s-caller")
+		if err != nil || c.Transcript != tc.want || c.ID+".jsonl" != filepath.Base(tc.want) {
+			t.Errorf("%q, %v: %+v, %v; want %s", tc.id, tc.earlier, c, err, tc.want)
+		}
+	}
+	if c, err := (Harness{}).FindTranscript(taskDir, "s-nope", []harness.Conversation{one}); c != nil || err == nil || !strings.Contains(err.Error(), "no session s-nope") {
+		t.Errorf("unknown ID: %+v, %v", c, err)
 	}
 }

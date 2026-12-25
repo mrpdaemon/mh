@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/mrpdaemon/mh/internal/harness/claudecode"
+	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
@@ -74,7 +76,7 @@ func newRoleCmd(version string) *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: claiming the coordinator role: %v\n", err)
 				}
 				if holder != nil {
-					_, err := fmt.Fprintln(cmd.OutOrStdout(), session.RoleNotice(d.Task.FullName, holder))
+					_, err := fmt.Fprintln(cmd.OutOrStdout(), session.RoleNotice(d.Task.FullName, holder, newTaskCommand(self)))
 					return err
 				}
 			}
@@ -100,9 +102,19 @@ func newRoleCmd(version string) *cobra.Command {
 
 func phaseValues() []string { return append(prompt.Phases(), prompt.PhaseAll) }
 
+// newTaskCommand is that of the session's harness, or Claude Code's if unknown.
+func newTaskCommand(self *session.Record) string {
+	if self != nil {
+		if h, err := launch.Harness(self.Harness); err == nil {
+			return h.NewTaskCommand()
+		}
+	}
+	return claudecode.NewTaskCommand
+}
+
 // claimRole claims the task for the session mh runs in, and returns that
 // session's record, plus the live coordinator if there's another one. Outside a
-// recorded session, such as in your own shell or in agy, it does nothing.
+// recorded session, such as in your own shell or in agy's sandbox, it does nothing.
 func claimRole(t *prompt.Task) (self, holder *session.Record, err error) {
 	p, err := procx.Harness(os.Getpid())
 	if err != nil {

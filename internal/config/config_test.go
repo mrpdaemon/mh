@@ -612,7 +612,7 @@ func TestInteractiveCapability(t *testing.T) {
 }
 
 func TestReportsSessions(t *testing.T) {
-	for name, want := range map[string]bool{"claude-code": true, "agy": false, "nope": false, "": false} {
+	for name, want := range map[string]bool{"claude-code": true, "agy": true, "nope": false, "": false} {
 		if got := config.ReportsSessions(name); got != want {
 			t.Errorf("ReportsSessions(%q) = %v, want %v", name, got, want)
 		}

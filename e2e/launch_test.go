@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -125,7 +126,7 @@ func TestTaskNewLaunchAgy(t *testing.T) {
 	if r.code != 0 || !strings.Contains(r.stdout, "coordinator started in tmux session home, window t1") || r.stderr != "" {
 		t.Fatalf("task new: %+v", r)
 	}
-	want := "ARGS [--mode] [auto] [-i] [/mh-new-task ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
+	want := "ARGS [--no-server] [--mode] [auto] [-i] [/mh-new-task ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
 	if got := waitFile(t, log, "ENV coordinator t1\n"); got != want {
 		t.Errorf("agy log = %q\nwant %q", got, want)
 	}
@@ -142,16 +143,66 @@ func TestTaskNewLaunchAgy(t *testing.T) {
 			t.Errorf("%s = %q, %v", name, b, err)
 		}
 	}
+	runAgyHooks(t, e, dir)
+
 	// The launch adds only .agents and the runner's record of the window.
 	mustMH(t, e.Root, "task", "new", "t2", "--repos", "app", "--profile", "agy", "--no-run")
 	wantFiles := append(taskFiles(t, filepath.Join(codeDir, "tasks", "t2")),
-		".mh/runner.toml", ".agents/agents/mh-builder.md", ".agents/agents/mh-explorer.md", ".agents/skills/mh-new-task/SKILL.md")
+		".mh/runner.toml", ".agents/agents/mh-builder.md", ".agents/agents/mh-explorer.md", ".agents/hooks.json", ".agents/skills/mh-new-task/SKILL.md")
 	slices.Sort(wantFiles)
 	if got := taskFiles(t, dir); !slices.Equal(got, wantFiles) {
 		t.Errorf("task folder has %q\nwant %q", got, wantFiles)
 	}
 	if exists(filepath.Join(e.DataHome, "mh", "claude-code")) {
 		t.Error("the Claude Code plugin was generated")
+	}
+}
+
+// runAgyHooks runs the commands in the task's hooks.json through sh, as agy
+// does, with recorded payloads. It works on a copy, to leave the task's files alone.
+func runAgyHooks(t *testing.T, e *testutil.Environment, dir string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, ".agents", "hooks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hooks map[string]map[string][]struct{ Type, Command string }
+	if err := json.Unmarshal(b, &hooks); err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(filepath.Dir(dir), "hooked")
+	for _, name := range []string{".mh/task.toml", ".agents/hooks.json"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(copied, name), string(b))
+	}
+	for _, name := range []string{"SessionStart-new", "PreInvocation-turn-start", "Stop-idle"} {
+		payload, err := os.ReadFile(filepath.Join("..", "internal", "hook", "testdata", "agy", name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, _, _ := strings.Cut(name, "-")
+		if len(hooks["mh"][event]) != 1 || hooks["mh"][event][0].Type != "command" {
+			t.Fatalf("hooks for %s: %+v", event, hooks["mh"][event])
+		}
+		cmd := exec.Command("sh", "-c", hooks["mh"][event][0].Command)
+		cmd.Dir = filepath.Join(copied, ".agents")
+		cmd.Env = append(os.Environ(), "MH_ROLE=coordinator", "MH_TASK_DIR="+copied)
+		cmd.Stdin = strings.NewReader(strings.ReplaceAll(string(payload), "/home/user/tasks/demo", copied))
+		if out, err := cmd.CombinedOutput(); err != nil || len(out) > 0 {
+			t.Errorf("%s: %v, printed %s", event, err, out)
+		}
+	}
+	if got, want := eventTypes(readEvents(t, copied)), []string{"session.started", "session.claimed", "turn.ended"}; !slices.Equal(got, want) {
+		t.Errorf("events %q, want %q", got, want)
+	}
+	if exists(filepath.Join(copied, ".mh", "hooks.log")) {
+		t.Error("hooks.log was written")
+	}
+	if err := os.RemoveAll(copied); err != nil {
+		t.Fatal(err)
 	}
 }
 

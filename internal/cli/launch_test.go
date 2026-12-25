@@ -144,7 +144,8 @@ func recordCoordinator(t *testing.T, dir string, pid int, pane string) {
 		t.Fatal(err)
 	}
 	err = session.Update(dir, "coord", func(r *session.Record, _ bool) (bool, error) {
-		r.Role, r.PID, r.PIDStart, r.TmuxPane = session.RoleCoordinator, pid, p.Start, pane
+		r.Harness, r.Role = config.HarnessClaudeCode, session.RoleCoordinator
+		r.PID, r.PIDStart, r.TmuxPane = pid, p.Start, pane
 		return true, nil
 	})
 	if err != nil {
@@ -288,6 +289,9 @@ func TestTaskRunLiveCoordinator(t *testing.T) {
 	waitCalls(t, log, 1)
 }
 
+// claudeConversation is a Claude Code transcript with a reply.
+const claudeConversation = `{"type":"user","entrypoint":"cli","message":{"content":"hi"}}` + "\n" + `{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}` + "\n"
+
 // TestTaskRunContinue reopens a conversation in a new window, in the open one
 // and in the foreground.
 func TestTaskRunContinue(t *testing.T) {
@@ -308,10 +312,9 @@ func TestTaskRunContinue(t *testing.T) {
 		t.Error("a window was opened without a conversation")
 	}
 
-	const conversation = `{"type":"user","entrypoint":"cli","message":{"content":"hi"}}` + "\n" + `{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}` + "\n"
 	projects := filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(dir))
-	writeTestFile(t, filepath.Join(projects, "coord.jsonl"), conversation)
-	writeTestFile(t, filepath.Join(projects, "other.jsonl"), conversation)
+	writeTestFile(t, filepath.Join(projects, "coord.jsonl"), claudeConversation)
+	writeTestFile(t, filepath.Join(projects, "other.jsonl"), claudeConversation)
 	old := time.Now().Add(-time.Hour)
 	if err := os.Chtimes(filepath.Join(projects, "coord.jsonl"), old, old); err != nil {
 		t.Fatal(err)
@@ -348,14 +351,51 @@ func TestTaskRunContinue(t *testing.T) {
 	}
 }
 
+// TestTaskRunContinueAgy reopens the last agy conversation, not the Claude Code
+// session that ran in the task after it, and brings agy's files up to date.
+func TestTaskRunContinueAgy(t *testing.T) {
+	e, tasks := taskSetup(t)
+	dir := filepath.Join(tasks, "t1")
+	var argv []string
+	foregroundExec = func(_, _ string, a, _ []string) error {
+		argv = a
+		return nil
+	}
+	t.Cleanup(func() { foregroundExec = nil })
+	testutil.StubAgent(t, "agy")
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run", "--role", "coordinator.harness=agy"); code != ExitOK {
+		t.Fatalf("task new: %s", errOut)
+	}
+	writeTestFile(t, filepath.Join(e.Home, ".gemini", "antigravity-cli", "brain", "c-1", ".system_generated", "logs", "transcript_full.jsonl"),
+		`{"type":"USER_INPUT","content":"<USER_REQUEST>\nhi\n</USER_REQUEST>"}`+"\n"+`{"type":"PLANNER_RESPONSE","content":"ok"}`+"\n")
+	writeTestFile(t, filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(dir), "coord.jsonl"), claudeConversation)
+	ended := func(id, harnessName string, active time.Time) {
+		t.Helper()
+		err := session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) {
+			r.Harness, r.Role, r.ActivitySince = harnessName, session.RoleCoordinator, active
+			r.End("gone", active)
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ended("c-1", config.HarnessAgy, time.Now().Add(-time.Hour))
+	ended("coord", config.HarnessClaudeCode, time.Now())
+	code, _, errOut := run(t, "task", "run", "--continue", "t1", "--set", "runner.kind=foreground")
+	if code != ExitOK || len(argv) < 2 || argv[0] != "agy" || !slices.Equal(argv[len(argv)-2:], []string{"--conversation", "c-1"}) || slices.Contains(argv, "-i") {
+		t.Errorf("exit %d, argv %q, stderr %q", code, argv, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".agents", "hooks.json")); err != nil {
+		t.Error(err)
+	}
+}
+
 // TestTaskRunContinueFails checks that a --continue that can't work writes nothing.
 func TestTaskRunContinueFails(t *testing.T) {
-	for harnessName, want := range map[string]string{
-		"claude-code": "mh: nothing to continue: ",
-		"agy":         "mh: mh can't continue agy conversations yet",
-	} {
+	for _, harnessName := range config.InteractiveHarnesses() {
 		t.Run(harnessName, func(t *testing.T) {
-			e, _ := taskSetup(t)
+			e, tasks := taskSetup(t)
 			foregroundExec = func(string, string, []string, []string) error {
 				t.Error("the coordinator was launched")
 				return nil
@@ -375,10 +415,18 @@ func TestTaskRunContinueFails(t *testing.T) {
 				}
 				return paths
 			}
+			if harnessName == config.HarnessAgy {
+				// Someone ran Claude Code by hand in the agy task.
+				dir := filepath.Join(tasks, "t1")
+				writeTestFile(t, filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(dir), "coord.jsonl"), claudeConversation)
+				pid, stop := testutil.Sleeper(t)
+				recordCoordinator(t, dir, pid, "")
+				stop()
+			}
 			before := files()
 			code, out, errOut := run(t, "task", "run", "--continue", "t1", "--set", "runner.kind=foreground")
-			if code != ExitFailure || out != "" || !strings.HasPrefix(errOut, want) {
-				t.Errorf("exit %d, stdout %q, stderr %q; want %q", code, out, errOut, want)
+			if code != ExitFailure || out != "" || !strings.HasPrefix(errOut, "mh: nothing to continue: ") || !strings.Contains(errOut, "mh task run t1 ") {
+				t.Errorf("exit %d, stdout %q, stderr %q", code, out, errOut)
 			}
 			if after := files(); !slices.Equal(after, before) {
 				t.Errorf("files changed:\n%q\nwant %q", after, before)
@@ -483,7 +531,10 @@ func TestInstallClaudeCode(t *testing.T) {
 }
 
 // stubHarness is a second interactive harness, run by a testutil.StubAgent called stub.
-type stubHarness struct{ prepareErr error }
+type stubHarness struct {
+	harness.Interactive // nil: for the methods no test calls
+	prepareErr          error
+}
 
 func (stubHarness) Name() string { return "stub" }
 
@@ -498,8 +549,8 @@ func (stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, error
 	return []string{"stub", "--model", l.Config.ResolveModel(l.Config.Roles.Coordinator.Model), "start " + in.Source}, nil
 }
 
-func (stubHarness) ContinueCommand(_ *config.Loaded, _ harness.Launch, sessions, _ []string) ([]string, error) {
-	return append([]string{"stub", "continue"}, sessions...), nil
+func (stubHarness) ContinueCommand(_ *config.Loaded, _ harness.Launch, earlier []harness.Conversation, _ []string) ([]string, error) {
+	return []string{"stub", "continue", fmt.Sprint(earlier)}, nil
 }
 
 func registerStub(t *testing.T, h stubHarness) {

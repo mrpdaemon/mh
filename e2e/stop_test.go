@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/session/sessiontest"
@@ -59,7 +60,7 @@ func TestCoordinatorLifecycle(t *testing.T) {
 		}
 		sessiontest.Put(t, dir, id, session.RoleCoordinator, pid)
 		err := session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) {
-			r.TmuxPane, r.Ended, r.EndReason = pane, time.Time{}, ""
+			r.Harness, r.TmuxPane, r.Ended, r.EndReason = config.HarnessClaudeCode, pane, time.Time{}, ""
 			return true, nil
 		})
 		if err != nil {

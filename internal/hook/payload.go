@@ -18,7 +18,7 @@ type payload struct {
 	Cwd              string
 	HookEventName    string
 	Source           string   // SessionStart
-	Reason           string   // SessionEnd
+	Reason           string   // SessionEnd; agy's Stop
 	Prompt           string   // UserPromptSubmit
 	StopHookActive   bool     // Stop
 	Message          string   // Notification
@@ -27,6 +27,11 @@ type payload struct {
 	AgentType        string   // set on a subagent's calls
 	ToolName         string   // PermissionRequest, PostToolUse, PostToolUseFailure
 	BackgroundTasks  taskList // Stop
+
+	// From agy only.
+	LastInput string // of the last prompt the user typed, which work that wakes the agent repeats
+	Compact   bool   // that prompt was /compact
+	MidTurn   bool   // the model call isn't the first of its turn
 }
 
 // Types of background tasks.
@@ -102,29 +107,13 @@ func (p *payload) fromOther(agent string) bool {
 	return ok && id != "" && id != agent
 }
 
-// readPayload decodes the top-level fields one by one, and keeps those before
-// the point where the input is cut off or stops being JSON.
-func readPayload(in io.Reader) payload {
-	var p payload
-	fields := map[string]any{
-		"session_id":        &p.SessionID,
-		"transcript_path":   &p.Transcript,
-		"cwd":               &p.Cwd,
-		"hook_event_name":   &p.HookEventName,
-		"source":            &p.Source,
-		"reason":            &p.Reason,
-		"prompt":            &p.Prompt,
-		"stop_hook_active":  &p.StopHookActive,
-		"message":           &p.Message,
-		"notification_type": &p.NotificationType,
-		"agent_id":          &p.AgentID,
-		"agent_type":        &p.AgentType,
-		"tool_name":         &p.ToolName,
-		"background_tasks":  &p.BackgroundTasks,
-	}
+// readFields decodes the top-level fields one by one, and keeps those before
+// the point where the input is cut off or stops being JSON. fields has a
+// pointer for each name.
+func readFields(in io.Reader, fields map[string]any) {
 	dec := json.NewDecoder(io.LimitReader(in, maxPayload))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return p
+		return
 	}
 	for dec.More() {
 		name, err := dec.Token()
@@ -139,5 +128,4 @@ func readPayload(in io.Reader) payload {
 			_ = json.Unmarshal(value, fields[s]) // a value of another type is as good as none
 		}
 	}
-	return p
 }

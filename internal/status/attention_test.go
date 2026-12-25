@@ -49,7 +49,7 @@ func TestAttention(t *testing.T) {
 		{Out: "notes/c.md", State: agentrun.StateFinished},
 		{Out: "notes/d.md", State: agentrun.StateFailed},
 	}
-	const agy = "agy doesn't report its sessions to mh"
+	const other = "other doesn't report its sessions to mh"
 
 	for _, tc := range []struct {
 		name           string
@@ -59,7 +59,7 @@ func TestAttention(t *testing.T) {
 	}{
 		// 1
 		{"ready", inputs{ready: true, front: inactive, last: last}, ReadyToArchive, "", nil},
-		{"ready beats all", inputs{ready: true, unmanaged: true, unreported: agy, front: waiting(missing), coordinator: coord(session.Permission), runs: runs},
+		{"ready beats all", inputs{ready: true, unmanaged: true, unreported: other, front: waiting(missing), coordinator: coord(session.Permission), runs: runs},
 			ReadyToArchive, "", nil},
 		// 2
 		{"unmanaged", inputs{unmanaged: true, front: none}, Unstructured, "", nil},
@@ -78,13 +78,13 @@ func TestAttention(t *testing.T) {
 		{"waiting beats agents", inputs{front: waiting(active), coordinator: withSubagents(1), runs: runs}, NeedsYou, "decision: retry policy", &since},
 		{"waiting, stopped", inputs{front: waiting(active), last: last}, NeedsYou, "decision: retry policy", &ended},
 		{"waiting, never started", inputs{front: waiting(active)}, NeedsYou, "decision: retry policy", nil},
-		{"waiting, unknown harness", inputs{front: waiting(active), unreported: agy, last: last}, NeedsYou, "decision: retry policy", nil},
+		{"waiting, unknown harness", inputs{front: waiting(active), unreported: other, last: last}, NeedsYou, "decision: retry policy", nil},
 		{"waiting, stale", inputs{front: stale, coordinator: coord(session.Idle)}, NeedsYou, "decision: retry policy", &since},
 		// 5
 		{"working", inputs{front: active, coordinator: coord(session.Working)}, Working, "step 2 in review, step 3 implementing", &since},
 		{"working beats waiting and agents", inputs{front: waiting(inactive), coordinator: coord(session.Working), runs: runs}, Working, "", &since},
 		{"working before progress.md", inputs{front: none, coordinator: coord(session.Working)}, Working, "", &since},
-		{"working in an agy task", inputs{front: inactive, unreported: agy, coordinator: coord(session.Working)}, Working, "", &since},
+		{"working without reports", inputs{front: inactive, unreported: other, coordinator: coord(session.Working)}, Working, "", &since},
 		// 6
 		{"subagent", inputs{front: inactive, coordinator: withSubagents(1)}, WaitingOnAgents, "1 subagent", &since},
 		{"run", inputs{front: inactive, coordinator: withSubagents(0), runs: runs}, WaitingOnAgents, "notes/a.md running", &since},
@@ -97,13 +97,13 @@ func TestAttention(t *testing.T) {
 		{"idle", inputs{front: inactive, coordinator: withSubagents(0), runs: runs[1:]}, Idle, "start step 3", &since},
 		{"idle, subagents unknown", inputs{front: inactive, coordinator: coord(session.Idle)}, Idle, "start step 3", &since},
 		{"idle before progress.md", inputs{front: none, coordinator: coord(session.Idle)}, Idle, "", &since},
-		{"idle in an agy task", inputs{front: inactive, unreported: agy, coordinator: coord(session.Idle)}, Idle, "start step 3", &since},
+		{"idle without reports", inputs{front: inactive, unreported: other, coordinator: coord(session.Idle)}, Idle, "start step 3", &since},
 		{"leftover step", inputs{front: front(step(2, frontmatter.StatusFixing)), coordinator: withSubagents(0)},
 			Idle, "step 2 is fixing, but no agent is running", &since},
 		{"leftover steps", inputs{front: active, coordinator: withSubagents(0)},
 			Idle, "step 2 is in review and step 3 is implementing, but no agent is running", &since},
 		// 8
-		{"unknown", inputs{front: active, unreported: agy, last: last, runs: runs}, Unknown, agy, nil},
+		{"unknown", inputs{front: active, unreported: other, last: last, runs: runs}, Unknown, other, nil},
 		// 9
 		{"stopped", inputs{front: active, last: last, runs: runs}, Stopped, "step 2 in review, step 3 implementing, notes/b.md interrupted", &ended},
 		{"never started", inputs{front: none}, Stopped, "never started", nil},

@@ -3,7 +3,6 @@ package cli
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,11 +19,13 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/harness"
-	"github.com/mrpdaemon/mh/internal/harness/claudecode"
 	"github.com/mrpdaemon/mh/internal/history"
+	"github.com/mrpdaemon/mh/internal/launch"
+	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/transcript"
 )
 
 func newTaskCmd(version string) *cobra.Command {
@@ -670,7 +671,7 @@ type transcriptJSON struct {
 	Ended      time.Time          `json:"ended,omitzero"`
 	Notice     string             `json:"notice"`
 	Omitted    int                `json:"omitted"`
-	Entries    []claudecode.Entry `json:"entries"`
+	Entries    []transcript.Entry `json:"entries"`
 }
 
 func newTaskTranscriptCmd() *cobra.Command {
@@ -682,16 +683,16 @@ func newTaskTranscriptCmd() *cobra.Command {
 		Short: "Print a condensed record of a task's earlier coordinator session",
 		Long: "Print a condensed record of a task's earlier coordinator session, oldest entry first: what the\n" +
 			"user typed, what the agent wrote, and the subagents and mh agent runs it started.\n\n" +
-			"The session is the last active coordinator that mh has a record of, else the newest interactive\n" +
-			"one Claude Code ran in the task folder, and never the calling one. --session picks any session\n" +
-			"by ID. Only Claude Code transcripts are read.",
+			"The session is the last active coordinator that mh has a record of in the task's harness. In\n" +
+			"Claude Code, it's else the newest interactive one in the task folder. The calling session is\n" +
+			"left out. --session picks any session by ID.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if maxBytes < 1 {
 				return Usagef("--max-bytes must be 1 or more")
 			}
-			if cmd.Flags().Changed("session") && (id == "" || strings.ContainsAny(id, `/\`)) {
+			if cmd.Flags().Changed("session") && (id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`)) {
 				return Usagef("--session needs a session ID")
 			}
 			l, err := loadConfig(cmd)
@@ -702,36 +703,36 @@ func newTaskTranscriptCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			s, err := findTranscript(cmd, e.Dir, id)
+			h, c, err := findTranscript(cmd, e.Dir, id)
 			if err != nil {
 				return err
 			}
-			f, err := os.Open(s.Path)
+			f, err := os.Open(c.Transcript)
 			if err != nil {
 				return err
 			}
 			defer f.Close()
-			t, err := claudecode.Condense(f)
+			t, err := h.Condense(f)
 			if err != nil {
-				return fmt.Errorf("reading %s: %w", s.Path, err)
+				return fmt.Errorf("reading %s: %w", c.Transcript, err)
 			}
 			if t.Malformed > 0 {
-				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: skipped %d malformed line(s) in %s\n", t.Malformed, s.Path)
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: skipped %d malformed line(s) in %s\n", t.Malformed, c.Transcript)
 			}
-			kept, omitted := claudecode.Tail(t.Entries, t.Started, maxBytes)
+			kept, omitted := transcript.Tail(t.Entries, t.Started, maxBytes)
 			out := cmd.OutOrStdout()
 			if asJSON {
 				enc := json.NewEncoder(out)
 				enc.SetIndent("", "  ")
 				enc.SetEscapeHTML(false)
 				return enc.Encode(transcriptJSON{
-					Task: e.FullName(), Session: s.ID, Transcript: s.Path, Started: t.Started, Ended: t.Ended,
-					Notice: transcriptNotice, Omitted: omitted, Entries: append([]claudecode.Entry{}, kept...),
+					Task: e.FullName(), Session: c.ID, Transcript: c.Transcript, Started: t.Started, Ended: t.Ended,
+					Notice: transcriptNotice, Omitted: omitted, Entries: append([]transcript.Entry{}, kept...),
 				})
 			}
-			fmt.Fprintf(out, "session %s", s.ID)
+			fmt.Fprintf(out, "session %s", c.ID)
 			if !t.Started.IsZero() {
-				fmt.Fprintf(out, ", %s to %s", t.Started.Local().Format(time.DateTime), claudecode.FormatTime(t.Ended, t.Started))
+				fmt.Fprintf(out, ", %s to %s", t.Started.Local().Format(time.DateTime), transcript.FormatTime(t.Ended, t.Started))
 			}
 			fmt.Fprintf(out, "\n%s\n", transcriptNotice)
 			switch {
@@ -744,7 +745,7 @@ func newTaskTranscriptCmd() *cobra.Command {
 				fmt.Fprintln(out, "\nno entries")
 				return nil
 			}
-			fmt.Fprint(out, "\n"+claudecode.Render(kept, t.Started))
+			fmt.Fprint(out, "\n"+transcript.Render(kept, t.Started))
 			return nil
 		},
 	}
@@ -755,30 +756,60 @@ func newTaskTranscriptCmd() *cobra.Command {
 	return cmd
 }
 
-// findTranscript picks session id if given, else the last coordinator in the
-// registry with a conversation, else the newest interactive session.
-func findTranscript(cmd *cobra.Command, taskDir, id string) (*claudecode.Session, error) {
-	projects, err := task.ClaudeProjectsDir()
-	if err != nil {
-		return nil, err
+// findTranscript picks session id if given, else the task's last coordinator
+// other than the caller, and returns the harness it ran in too.
+func findTranscript(cmd *cobra.Command, taskDir, id string) (harness.Interactive, *harness.Conversation, error) {
+	name := config.HarnessClaudeCode // also for a folder without a readable task.toml
+	if f, err := task.Load(taskDir); err == nil {
+		name = f.Roles["coordinator"]["harness"]
 	}
-	dir, caller := filepath.Join(projects, task.ClaudeSlug(taskDir)), os.Getenv("CLAUDE_CODE_SESSION_ID")
+	var earlier []harness.Conversation
+	var skip []string
 	if id != "" {
-		return claudecode.FindSession(dir, id)
+		if r, err := session.Load(taskDir, id); err == nil {
+			name, earlier = r.Harness, []harness.Conversation{{ID: r.ID, Transcript: r.Transcript}}
+		}
+	} else {
+		recs, err := session.All(taskDir)
+		if err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: reading the task's sessions: %v\n", err)
+		}
+		skip = callers(recs, name)
+		earlier = launch.Earlier(recs, name, skip...)
 	}
-	recs, err := session.All(taskDir)
+	h, c, err := findIn(name, taskDir, id, earlier, skip...)
+	if err != nil && id != "" && name != config.HarnessClaudeCode {
+		// Claude Code run by hand in the task folder has no record.
+		if h, c, err := findIn(config.HarnessClaudeCode, taskDir, id, nil); err == nil {
+			return h, c, nil
+		}
+	}
+	return h, c, err
+}
+
+func findIn(harnessName, taskDir, id string, earlier []harness.Conversation, skip ...string) (harness.Interactive, *harness.Conversation, error) {
+	h, err := launch.Harness(harnessName)
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: reading the task's sessions: %v\n", err)
+		return nil, nil, err
 	}
-	var earlier []*claudecode.Session
-	for _, r := range session.Previous(recs, caller) {
-		path := cmp.Or(r.Transcript, claudecode.TranscriptPath(dir, r.ID))
-		earlier = append(earlier, &claudecode.Session{ID: r.ID, Path: path})
+	c, err := h.FindTranscript(taskDir, id, earlier, skip...)
+	return h, c, err
+}
+
+// callers returns the IDs of the sessions mh may be running in. Only Claude
+// Code names its own in the environment, which other harnesses can inherit, so
+// those go by the process.
+func callers(recs []*session.Record, harnessName string) []string {
+	ids := []string{os.Getenv("CLAUDE_CODE_SESSION_ID")}
+	if harnessName == config.HarnessClaudeCode {
+		return ids
 	}
-	if s, err := claudecode.FirstInteractive(earlier); s != nil || err != nil {
-		return s, err
+	if p, err := procx.Harness(os.Getpid()); err == nil {
+		if r := session.ByProcess(recs, p); r != nil {
+			ids = append(ids, r.ID)
+		}
 	}
-	return claudecode.FindSession(dir, "", caller)
+	return ids
 }
 
 var diffDocCompletions = []cobra.Completion{"task", "design", "progress", "notes"}

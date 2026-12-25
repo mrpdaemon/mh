@@ -35,6 +35,27 @@ func Register(h harness.Interactive) (remove func()) {
 	return func() { delete(harnesses, name) }
 }
 
+// Harness returns the implementation of an interactive harness.
+func Harness(name string) (harness.Interactive, error) {
+	h, ok := harnesses[name]
+	if !ok {
+		return nil, fmt.Errorf("mh can't run a coordinator in harness %q", name)
+	}
+	return h, nil
+}
+
+// Earlier returns the conversations in recs of coordinators that ran in the
+// named harness, the last active first, leaving out the IDs in skip.
+func Earlier(recs []*registry.Record, name string, skip ...string) []harness.Conversation {
+	var earlier []harness.Conversation
+	for _, r := range registry.Previous(recs, "") {
+		if r.Harness == name && !slices.Contains(skip, r.ID) {
+			earlier = append(earlier, harness.Conversation{ID: r.ID, Transcript: r.Transcript})
+		}
+	}
+	return earlier
+}
+
 // Coordinator prepares the coordinator harness that the task's task.toml names
 // and returns the session to open. With submit false the command is typed but not run.
 func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submit bool) (runner.SessionSpec, error) {
@@ -68,19 +89,14 @@ func continueCommand(h harness.Interactive, l *config.Loaded, in harness.Launch)
 	if err != nil {
 		return nil, fmt.Errorf("reading the task's sessions: %w", err)
 	}
-	var earlier, live []string
+	var live []string
 	for _, r := range recs {
 		if r.Live() {
 			live = append(live, r.ID)
 		}
 	}
 	// A coordinator may have started since the caller found none.
-	for _, r := range registry.Previous(recs, "") {
-		if !slices.Contains(live, r.ID) {
-			earlier = append(earlier, r.ID)
-		}
-	}
-	return h.ContinueCommand(l, in, earlier, live)
+	return h.ContinueCommand(l, in, Earlier(recs, h.Name(), live...), live)
 }
 
 // Idle returns the same session as Coordinator, but with no command in it. It

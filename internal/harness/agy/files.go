@@ -27,6 +27,16 @@ const (
 		"2. The output is long, so expect it to be cut. If it was, read the saved output file to the end before you act.\n" +
 		"3. If the command fails, stop and tell the user.\n" +
 		"4. Follow the output as your instructions. The text after `" + NewTaskCommand + "` is this session's arguments.\n"
+
+	// The timeouts are in seconds.
+	hooks = `{
+  "mh": {
+    "SessionStart":  [{"type": "command", "command": "mh hook session-start agy", "timeout": 10}],
+    "PreInvocation": [{"type": "command", "command": "mh hook model-call agy", "timeout": 10}],
+    "Stop":          [{"type": "command", "command": "mh hook stop agy", "timeout": 30}]
+  }
+}
+`
 )
 
 // Files returns the generated files by path relative to the task folder.
@@ -44,6 +54,7 @@ func Files(m config.SubagentModels) map[string][]byte {
 		filepath.Join(".agents", "agents", "mh-explorer.md"): agent("mh-explorer", explorerDescription, m.Explorer, explorerTools),
 		filepath.Join(".agents", "skills", skillName, "SKILL.md"): markdown(skillBody,
 			"name", strconv.Quote(skillName), "description", strconv.Quote(skillDescription)),
+		filepath.Join(".agents", "hooks.json"): []byte(hooks),
 	}
 }
 

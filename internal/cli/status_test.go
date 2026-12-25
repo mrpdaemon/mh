@@ -194,7 +194,7 @@ func TestTaskList(t *testing.T) {
 	want := `TASK         PHASE         STEPS  LAST  ATTENTION
 fresh        -             -      <1m   stopped: never started
 old          unstructured  -      -     unstructured
-port         implementing  0/2    <1m   unknown (no hooks)
+port         implementing  0/2    <1m   stopped: never started
 t1           implementing  1/3    3h    needs you, 3h: decision: retry policy (open decision 2)
 v2           unmanaged     -      -     unstructured
 zz (broken)  -             -      -     unknown

@@ -15,7 +15,7 @@ import (
 // and takes any arguments.
 func newHookCmd(version string) *cobra.Command {
 	return &cobra.Command{
-		Use:                "hook <event>",
+		Use:                "hook <event> [<harness>]",
 		Short:              "Handle a harness hook: " + strings.Join(hook.Events(), ", "),
 		Hidden:             true,
 		DisableFlagParsing: true,
@@ -28,6 +28,9 @@ func newHookCmd(version string) *cobra.Command {
 			}
 			if len(args) > 0 {
 				in.Event = args[0]
+			}
+			if len(args) > 1 {
+				in.Harness = args[1]
 			}
 			hook.Run(cmd.Context(), in)
 		},
