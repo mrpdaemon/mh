@@ -104,7 +104,8 @@ release; they're listed so readers can rely on their names and fields.
   counts, from the `- Findings: <n> high, <n> medium, <n> low` line of the
   findings' `## Summary`; it's left out when there's no such line. `usage` is
   the harness's usage report, as JSON, when it gave one.
-- **`run.failed`:** `reason` is why the run failed, cut to 1 KB.
+- **`run.failed`:** `reason` is why the run failed, cut to 1 KB. It's `cancelled`
+  when a signal ended the run, and mh reports such a run as `interrupted`.
 - **`archived`:** `original_path` is where the task folder was, and `dest`
   where it is now.
 

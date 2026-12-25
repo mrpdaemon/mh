@@ -53,8 +53,8 @@ func TestRunsStates(t *testing.T) {
 	finished := func(at time.Time) events.Event {
 		return runEvent(t, at, events.RunFinished, events.RunFinishedData{Out: out, Findings: counts})
 	}
-	failed := func(at time.Time) events.Event {
-		return runEvent(t, at, events.RunFailed, events.RunFailedData{Out: out, Reason: "timed out"})
+	failed := func(at time.Time, reason string) events.Event {
+		return runEvent(t, at, events.RunFailed, events.RunFailedData{Out: out, Reason: reason})
 	}
 	record := func(at time.Time, failure string) *Record {
 		return &Record{Role: "reviewer", Out: out, Finished: at, Failure: failure}
@@ -68,8 +68,10 @@ func TestRunsStates(t *testing.T) {
 	}{
 		{"finished", []events.Event{started(ago(time.Hour), gone), finished(ago(time.Minute))}, nil,
 			RunStatus{State: StateFinished, Findings: counts, At: ago(time.Minute)}},
-		{"failed", []events.Event{started(ago(time.Hour), gone), failed(ago(time.Minute))}, nil,
+		{"failed", []events.Event{started(ago(time.Hour), gone), failed(ago(time.Minute), "timed out")}, nil,
 			RunStatus{State: StateFailed, Reason: "timed out", At: ago(time.Minute)}},
+		{"cancelled", []events.Event{started(ago(time.Hour), gone), failed(ago(time.Minute), "cancelled")}, nil,
+			RunStatus{State: StateInterrupted, Reason: "cancelled", At: ago(time.Minute)}},
 		{"running", []events.Event{started(now, live)}, nil,
 			RunStatus{State: StateRunning, At: now}},
 		{"running again", []events.Event{started(ago(time.Hour), gone), finished(ago(time.Minute)), started(now, live)},
@@ -86,6 +88,10 @@ func TestRunsStates(t *testing.T) {
 			RunStatus{State: StateFailed, Reason: "exit status 3", At: ago(time.Hour)}},
 		{"record newer than the last event", []events.Event{started(ago(time.Hour), gone)}, record(ago(time.Minute), "exit status 3"),
 			RunStatus{State: StateFailed, Reason: "exit status 3", At: ago(time.Minute)}},
+		{"only a cancelled record", nil, record(ago(time.Hour), "cancelled"),
+			RunStatus{State: StateInterrupted, Reason: "cancelled", At: ago(time.Hour)}},
+		{"cancelled record newer than the last event", []events.Event{started(ago(time.Hour), gone)}, record(ago(time.Minute), "cancelled"),
+			RunStatus{State: StateInterrupted, Reason: "cancelled", At: ago(time.Minute)}},
 		{"record of the same run", []events.Event{started(ago(time.Hour), gone), finished(ago(time.Minute))},
 			record(ago(time.Minute).Add(400*time.Microsecond), ""), RunStatus{State: StateFinished, Findings: counts, At: ago(time.Minute)}},
 		{"role from the record", []events.Event{finished(ago(time.Minute))}, record(ago(time.Minute), ""),

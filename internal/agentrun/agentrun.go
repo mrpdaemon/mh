@@ -146,7 +146,6 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 
 	switch {
 	case runErr != nil:
-		o.Failure = runErr.Error()
 		rec.ExitCode = -1
 	default:
 		rec.ExitCode = res.ExitCode
@@ -160,8 +159,8 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 		if err := r.saveSession(o.Session); err != nil {
 			o.Warnings = append(o.Warnings, "couldn't save the session: "+err.Error())
 		}
-		o.Failure = res.Failure()
 	}
+	o.Failure = failureReason(ctx.Err(), res, runErr)
 	if o.Failure == "" {
 		findings, ok := Findings(res.Output.Response)
 		if !ok {
@@ -189,6 +188,21 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 		o.Warnings = append(o.Warnings, "couldn't save the run record: "+err.Error())
 	}
 	return o, nil
+}
+
+// failureReason returns why a run failed, or "". A shutdown can end the harness before mh sees its own signal.
+func failureReason(ctxErr error, res *headless.Result, runErr error) string {
+	var reason string
+	if runErr != nil {
+		reason = runErr.Error()
+	} else {
+		reason = res.Failure()
+	}
+	timedOut := res != nil && res.TimedOut
+	if reason != "" && !timedOut && ctxErr != nil {
+		return headless.Cancelled
+	}
+	return reason
 }
 
 // logEvent appends to the task's event log; a failure is only a warning.

@@ -15,6 +15,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/harness/headless"
 	"github.com/mrpdaemon/mh/internal/procx"
 )
 
@@ -23,7 +24,7 @@ const (
 	StateRunning     = "running"
 	StateFinished    = "finished"
 	StateFailed      = "failed"
-	StateInterrupted = "interrupted" // started, never finished, and its process is gone
+	StateInterrupted = "interrupted" // ended by a signal, or started, never finished, and its process is gone
 )
 
 // RunStatus is the last known state of one findings file.
@@ -76,8 +77,7 @@ func loggedRuns(taskDir string, evs []events.Event) map[string]RunStatus {
 			state = StateRunning
 		case events.RunFinished:
 			state = StateFinished
-		case events.RunFailed:
-			state = StateFailed
+		case events.RunFailed: // its reason decides, below
 		default:
 			continue
 		}
@@ -88,6 +88,9 @@ func loggedRuns(taskDir string, evs []events.Event) map[string]RunStatus {
 		}
 		if err := json.Unmarshal(ev.Data, &d); err != nil || d.Out == "" {
 			continue // an oversized event is stored without its data
+		}
+		if ev.Type == events.RunFailed {
+			state = failedState(d.Reason)
 		}
 		name := filepath.Base(d.Out)
 		// Only run.started has the role.
@@ -102,6 +105,14 @@ func loggedRuns(taskDir string, evs []events.Event) map[string]RunStatus {
 		}
 	}
 	return last
+}
+
+// failedState is the state of a run that ended with reason.
+func failedState(reason string) string {
+	if reason == headless.Cancelled {
+		return StateInterrupted
+	}
+	return StateFailed
 }
 
 func recordedRuns(taskDir string) (runs map[string]RunStatus, warnings []string) {
@@ -128,7 +139,7 @@ func recordedRuns(taskDir string) (runs map[string]RunStatus, warnings []string)
 		// Events have milliseconds, and a run's event is logged just after this time.
 		r := RunStatus{Out: relOut(taskDir, rec.Out), Role: rec.Role, State: StateFinished, At: rec.Finished.UTC().Truncate(time.Millisecond)}
 		if rec.Failure != "" {
-			r.State, r.Reason = StateFailed, events.Truncate(rec.Failure, maxReason)
+			r.State, r.Reason = failedState(rec.Failure), events.Truncate(rec.Failure, maxReason)
 		}
 		runs[name] = r
 	}

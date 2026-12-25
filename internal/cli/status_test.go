@@ -115,12 +115,14 @@ worktrees:
 	setActivity(t, dir, session.Permission, 5*time.Minute)
 	appendEvents(t, dir, 2*time.Hour, events.RunFailed, events.RunFailedData{Out: filepath.Join(dir, "notes", "b.md"), Reason: "exit\nstatus 1"})
 	appendEvents(t, dir, 48*time.Hour, events.RunStarted, events.RunStartedData{Out: filepath.Join(dir, "notes", "c.md"), PID: 1 << 30})
+	appendEvents(t, dir, 2*time.Hour, events.RunFailed, events.RunFailedData{Out: filepath.Join(dir, "notes", "d.md"), Reason: "cancelled"})
 	_, out, _ = run(t, "task", "status", "t1")
 	for _, want := range []string{
 		"attention:    needs you, 5m: permission prompt\n",
 		"coordinator:  waiting for permission, 5m (process ",
 		"  notes/b.md              failed, 2h ago: exit status 1\n",
 		"  notes/c.md              interrupted, started 2d ago\n",
+		"  notes/d.md              interrupted, 2h ago: cancelled\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)

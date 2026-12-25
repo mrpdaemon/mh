@@ -31,6 +31,9 @@ const (
 // DefaultKillGrace is how long the process group gets between SIGTERM and SIGKILL.
 const DefaultKillGrace = 10 * time.Second
 
+// Cancelled is the failure of a run that its context ended.
+const Cancelled = "cancelled"
+
 // DebugOut receives the expanded command line when MH_DEBUG=1.
 var DebugOut io.Writer = os.Stderr
 
@@ -75,7 +78,7 @@ type Output struct {
 func (r *Result) Failure() string {
 	switch {
 	case r.Cancelled:
-		return "cancelled"
+		return Cancelled
 	case r.TimedOut:
 		return "timed out after " + r.Timeout.String()
 	case r.ExitCode != 0:

@@ -133,7 +133,7 @@ func TestAgentRunSIGTERM(t *testing.T) {
 	if b, err := os.ReadFile(out); err != nil || string(b) != "old findings\n" {
 		t.Errorf("--out is %q, %v", b, err)
 	}
-	// The run's own PID is in run.started, and a cancelled run still logs run.failed.
+	// The run's own PID is in run.started, and a cancelled run still logs run.failed, which reads as interrupted.
 	evs := readEvents(t, taskDir)
 	if got := eventTypes(evs); !slices.Equal(got, []string{"task.created", "worktree.added", "run.started", "run.failed"}) {
 		t.Fatalf("events %v", got)
@@ -141,6 +141,12 @@ func TestAgentRunSIGTERM(t *testing.T) {
 	if want := `"pid":` + strconv.Itoa(cmd.Process.Pid) + `}`; !strings.HasSuffix(string(evs[2].Data), want) ||
 		!strings.Contains(string(evs[3].Data), `"reason":"cancelled"`) {
 		t.Errorf("events %+v", evs[2:])
+	}
+	if s := mustMH(t, taskDir, "task", "status").stdout; !strings.Contains(s, "  notes/r.md  interrupted, <1m ago: cancelled\n") {
+		t.Errorf("task status:\n%s", s)
+	}
+	if s := mustMH(t, e.Root, "task", "list").stdout; !strings.Contains(s, "  stopped: never started, notes/r.md interrupted\n") {
+		t.Errorf("task list:\n%s", s)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for alive(pid) {

@@ -380,7 +380,8 @@ func stepText(st frontmatter.Step) string {
 
 func runText(r agentrun.RunStatus, now time.Time) string {
 	s := r.State + ", "
-	if r.State == agentrun.StateRunning || r.State == agentrun.StateInterrupted {
+	// A run that a signal ended has a reason, and At is its end.
+	if r.State == agentrun.StateRunning || r.State == agentrun.StateInterrupted && r.Reason == "" {
 		s += "started "
 	}
 	s += age(r.At, now) + " ago"

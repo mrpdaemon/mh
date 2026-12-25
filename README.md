@@ -387,7 +387,8 @@ the same `--out`, sending the brief as a follow-up round.
   warns `HEAD or status changed during the run in: <dirs>` if any changed. It
   also warns if `--out` itself changed during the run.
 - After `roles.<role>.timeout`, or on Ctrl-C, the harness's process group gets
-  SIGTERM, then SIGKILL 10 seconds later.
+  SIGTERM, then SIGKILL 10 seconds later. `mh task status` shows a run that
+  Ctrl-C or a shutdown ended as `interrupted`.
 - **Success:** the response from its last `## Summary` line on replaces
   `--out` (the whole response, with a warning, if there's no such line). mh
   prints `findings: <path>`, `session: <id>`, any warnings, and the

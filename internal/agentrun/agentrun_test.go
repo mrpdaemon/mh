@@ -17,6 +17,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/fakeagent"
+	"github.com/mrpdaemon/mh/internal/harness/headless"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -336,6 +337,40 @@ func TestCancel(t *testing.T) {
 	o, err := f.runCtx(ctx, `{"delay":"60s","session_id":"s-1"}`, false)
 	if err != nil || o.Failure != "cancelled" || len(o.Warnings) != 0 {
 		t.Fatalf("outcome %+v, err %v", o, err)
+	}
+	runs, warnings := Runs(f.taskDir, f.runEvents())
+	if len(runs) != 1 || runs[0].State != StateInterrupted || runs[0].Reason != "cancelled" || len(warnings) != 0 {
+		t.Errorf("runs %+v, warnings %q", runs, warnings)
+	}
+}
+
+func TestFailureReason(t *testing.T) {
+	ok := &headless.Result{Output: &headless.Output{Response: "Done.", StatusOK: true}}
+	exited := &headless.Result{ExitCode: 3}
+	unparseable := &headless.Result{ParseErr: errors.New("not JSON")}
+	timedOut := &headless.Result{ExitCode: -1, TimedOut: true, Timeout: time.Minute}
+	cancelled := &headless.Result{ExitCode: -1, Cancelled: true}
+	for _, tc := range []struct {
+		name       string
+		res        *headless.Result
+		runErr     error
+		want, over string // over is with the context over
+	}{
+		{"success", ok, nil, "", ""},
+		{"harness exit", exited, nil, "exit status 3", "cancelled"},
+		{"unparseable output", unparseable, nil, "unparseable output: not JSON", "cancelled"},
+		{"start error", nil, errors.New("no such file"), "no such file", "cancelled"},
+		{"timeout", timedOut, nil, "timed out after 1m0s", "timed out after 1m0s"},
+		{"cancelled", cancelled, nil, "cancelled", "cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := failureReason(nil, tc.res, tc.runErr); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+			if got := failureReason(context.Canceled, tc.res, tc.runErr); got != tc.over {
+				t.Errorf("with the context over: got %q, want %q", got, tc.over)
+			}
+		})
 	}
 }
 
