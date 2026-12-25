@@ -8,11 +8,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
 // psGet is macOS's Get. It has no build tag so that Linux can test it.
 func psGet(pid int) (Proc, error) {
+	// Apple's ps rejects PIDs above 99999 with an error instead of finding nothing.
+	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		return Proc{}, gone(pid)
+	}
 	// One -o per column: BSD ps reads everything after a "=" as the header.
 	cmd := exec.Command("/bin/ps", "-o", "ppid=", "-o", "stat=", "-o", "lstart=", "-o", "comm=", "-p", strconv.Itoa(pid))
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")

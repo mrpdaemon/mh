@@ -127,6 +127,14 @@ func TestZombieAndReaped(t *testing.T) {
 	}
 }
 
+func TestImpossiblePID(t *testing.T) {
+	for name, get := range map[string]func(int) (Proc, error){"Get": Get, "psGet": psGet} {
+		if _, err := get(1 << 30); !errors.Is(err, ErrGone) {
+			t.Errorf("%s: got %v, want ErrGone", name, err)
+		}
+	}
+}
+
 func TestHarnessThroughShells(t *testing.T) {
 	testutil.Env(t)
 	for name, script := range map[string]string{
