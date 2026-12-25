@@ -6,17 +6,21 @@ repo it touches, and plain files (`task.md`, `design.md`, `progress.md`,
 design, gets your approval, then drives builder subagents and an independent
 reviewer until the work is delivered.
 
-**Status:** milestone M0, the smallest `mh` that can build the rest of `mh`.
-Expect rough edges and breaking changes. The design is in
-[`docs/design/m0.md`](docs/design/m0.md).
+**Status:** milestone M1, in which `mh` tracks where every task stands and
+resumes your tasks after a reboot. Its exit check, a real reboot in the middle
+of a task, has passed, but the milestone still has open work. Expect rough edges
+and breaking changes. The design is in
+[`docs/design/m0.md`](docs/design/m0.md),
+[`docs/design/m1.md`](docs/design/m1.md) and
+[`docs/design/harnesses.md`](docs/design/harnesses.md).
 
 ## Requirements
 
 - git 2.38 or later
 - tmux 3.0 or later, for the default runner
-- [Claude Code](https://docs.claude.com/en/docs/claude-code), which runs the
-  coordinator and its subagents by default, or `agy` 1.6.2 or later (see
-  [Coordinators in agy](#coordinators-in-agy))
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) 2.1.357 or later,
+  which runs the coordinator and its subagents by default, or `agy` 1.6.2 or
+  later (see [Coordinators in agy](#coordinators-in-agy))
 - an agent CLI with a [headless adapter](#headless-harnesses) for reviews: `agy`
   by default (`roles.reviewer.harness`)
 

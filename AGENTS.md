@@ -1,8 +1,10 @@
 # Agent instructions for mh
 
 `mh` is a Go CLI plus agent prompts for running software work as tasks. The
-design for the current milestone is `docs/design/m0.md`. Read the sections your
-change touches before starting.
+design for the current milestone is `docs/design/m1.md`, with
+`docs/design/harnesses.md` for the agent harnesses. Both build on
+`docs/design/m0.md`, which the section numbers in this file refer to. Read the
+sections your change touches before starting.
 
 ## Building and testing: use `make`, never `go`
 
