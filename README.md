@@ -12,8 +12,9 @@ work itself and gets easier to set up and customize. Expect rough edges and
 breaking changes. The design is in
 [`docs/design/m0.md`](docs/design/m0.md),
 [`docs/design/m1.md`](docs/design/m1.md),
-[`docs/design/harnesses.md`](docs/design/harnesses.md) and
-[`docs/design/m2.md`](docs/design/m2.md).
+[`docs/design/harnesses.md`](docs/design/harnesses.md),
+[`docs/design/m2.md`](docs/design/m2.md) and
+[`docs/design/m3.md`](docs/design/m3.md).
 
 ## Requirements
 
