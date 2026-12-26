@@ -5,11 +5,13 @@ package landing
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -143,7 +145,244 @@ func Safe(ctx context.Context, main, rev, pushed, target string, landings []Reco
 	} else if ok {
 		return Contained, nil
 	}
+	for _, l := range landings {
+		if ok, err := inReplacedTip(ctx, main, rev, target, l); err != nil {
+			return Unique, err
+		} else if ok {
+			return Landed, nil
+		}
+	}
 	return Unique, nil
+}
+
+// inReplacedTip reports whether rev is in the history of an earlier tip of
+// landing l's branch that a later tip with the same change replaced on the way
+// to the landing, as when the branch was squashed, changed and reviewed again.
+func inReplacedTip(ctx context.Context, main, rev, target string, l Record) (bool, error) {
+	if l.Branch == "" || l.Before == "" {
+		return false, nil
+	}
+	if ok, err := knownAncestor(ctx, main, l.SHA, target, l.SHA); err != nil || !ok {
+		return false, err
+	}
+	if ok, err := gitx.CommitExists(ctx, main, l.Before); err != nil || !ok {
+		return false, err
+	}
+	tips, err := tipsBefore(ctx, main, l)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	has := make([]bool, len(tips)) // whether the tip has rev in its history
+	for i, h := range tips {
+		if has[i], err = gitx.IsAncestor(ctx, main, rev, h.id); err != nil {
+			return false, err
+		}
+		found = found || has[i]
+	}
+	if !found {
+		return false, nil
+	}
+
+	// Not against target: it has the landing, whose change would be empty.
+	hist := &history{repo: main, before: l.Before, changes: map[string]change{}}
+	landed := map[string]bool{}
+	add := func(tip string) error {
+		commits, err := gitx.Log(ctx, main, l.Before, tip)
+		for _, c := range commits {
+			landed[c.SHA] = true
+		}
+		return err
+	}
+	for _, id := range []string{l.SHA, l.Approved, l.Reviewed} {
+		if id == "" {
+			continue
+		}
+		if ok, err := gitx.CommitExists(ctx, main, id); err != nil {
+			return false, err
+		} else if !ok {
+			continue
+		}
+		if err := add(id); err != nil {
+			return false, err
+		}
+	}
+	done := make([]bool, len(tips))
+	for more := true; more; {
+		more = false
+		for i, h := range tips {
+			if done[i] {
+				continue
+			}
+			if ok, err := hist.replaced(ctx, h, tips, landed); err != nil {
+				return false, err
+			} else if !ok {
+				continue
+			}
+			done[i] = true
+			if back, err := hist.cameBack(ctx, h.id); err != nil {
+				return false, err
+			} else if back {
+				continue
+			}
+			if has[i] {
+				return true, nil
+			}
+			if err := add(h.id); err != nil {
+				return false, err
+			}
+			more = true
+		}
+	}
+	return false, nil
+}
+
+// history has the changes of commits since before, each computed once.
+type history struct {
+	repo, before string
+	changes      map[string]change
+}
+
+func (h *history) change(ctx context.Context, id string) (change, error) {
+	c, ok := h.changes[id]
+	if !ok {
+		var err error
+		if c, err = changeOf(ctx, h.repo, id, h.before); err != nil {
+			return change{}, err
+		}
+		h.changes[id] = c
+	}
+	return c, nil
+}
+
+// replaced reports whether a newer tip that landed has old's change. Only a
+// newer one: a tip that undoes a later commit has the change of an older one.
+func (h *history) replaced(ctx context.Context, old tip, tips []tip, landed map[string]bool) (bool, error) {
+	want, err := h.change(ctx, old.id)
+	if err != nil {
+		return false, err
+	}
+	for _, n := range tips {
+		if !landed[n.id] || !n.replaces(old) {
+			continue
+		}
+		if c, err := h.change(ctx, n.id); err != nil {
+			return false, err
+		} else if !c.same(want) {
+			continue
+		}
+		if ok, err := h.madeFrom(ctx, n, old, tips); err != nil || ok {
+			return ok, err
+		}
+	}
+	return false, nil
+}
+
+// madeFrom checks n, which replaces old by its own entry, if it only rebased or
+// reworded the tip before it. Then that one must be old or replace it too: after
+// going back to an older state, a rebase doesn't make it a replacement.
+func (h *history) madeFrom(ctx context.Context, n, old tip, tips []tip) (bool, error) {
+	for n.replaces(old) {
+		if n.from == old.id {
+			return true, nil
+		}
+		c, err := h.change(ctx, n.id)
+		if err != nil {
+			return false, err
+		}
+		if prev, err := h.change(ctx, n.from); err != nil || !prev.same(c) {
+			return err == nil, err
+		}
+		n = tips[slices.IndexFunc(tips, func(t tip) bool { return t.id == n.from })]
+	}
+	return false, nil
+}
+
+// cameBack reports whether tip's history already had its change, and then
+// another one, or a change that differs only by moved lines. If tip was then
+// dropped and that commit made again, the new one looks like tip's replacement.
+func (h *history) cameBack(ctx context.Context, tip string) (bool, error) {
+	want, err := h.change(ctx, tip)
+	if err != nil {
+		return false, err
+	}
+	commits, err := gitx.Log(ctx, h.repo, h.before, tip)
+	if err != nil {
+		return false, err
+	}
+	trees := map[string]string{want.base: want.tree}  // by merge base, of the commits with tip's hash
+	had, left := map[string]bool{}, map[string]bool{} // in the commit's history, or itself
+	for _, c := range commits {                       // parents first
+		ch, err := h.change(ctx, c.SHA)
+		if err != nil {
+			return false, err
+		}
+		for _, p := range c.Parents {
+			had[c.SHA] = had[c.SHA] || had[p]
+			left[c.SHA] = left[c.SHA] || left[p]
+		}
+		if ch.hash == want.hash {
+			if tree, ok := trees[ch.base]; ok && tree != ch.tree {
+				return true, nil // a comparison after a rebase can't see that a line moved
+			}
+			trees[ch.base] = ch.tree
+		}
+		if ch.same(want) {
+			had[c.SHA] = true
+		} else if had[c.SHA] {
+			left[c.SHA] = true
+		}
+	}
+	return left[tip], nil
+}
+
+// tip is a commit that a branch has pointed at.
+type tip struct {
+	id             string
+	newest, oldest int    // its entries in the reflog, where 0 is the newest
+	made           bool   // whether a commit or a rebase made it, by its oldest entry
+	from           string // the tip before its oldest entry, or ""
+}
+
+// replaces reports whether t is newer than old and made in a way that counts.
+func (t tip) replaces(old tip) bool { return t.made && t.oldest < old.newest }
+
+// madeTip matches the reflog messages that a squash or a rebase leaves. A reset
+// or a cherry-pick can bring back an older state after something was dropped.
+var madeTip = regexp.MustCompile(`^(commit( \(amend\))?|rebase \(finish\)|pull( .*)? \(finish\)): `)
+
+// tipsBefore returns the distinct tips of landing l's branch up to the landing,
+// by their newest entries, or nil if the reflog doesn't have the landing.
+func tipsBefore(ctx context.Context, main string, l Record) ([]tip, error) {
+	log, err := gitx.Reflog(ctx, main, l.Branch)
+	if err != nil {
+		return nil, err
+	}
+	first := -1
+	for i, e := range log {
+		if e.SHA == l.SHA {
+			first = i
+		}
+	}
+	if first < 0 {
+		return nil, nil
+	}
+	var tips []tip
+	index := map[string]int{}
+	log = log[first:]
+	for i, e := range log {
+		t, ok := index[e.SHA]
+		if !ok {
+			t = len(tips)
+			index[e.SHA] = t
+			tips = append(tips, tip{id: e.SHA, newest: i})
+		}
+		tips[t].oldest, tips[t].made, tips[t].from = i, madeTip.MatchString(e.Message), ""
+		if i+1 < len(log) {
+			tips[t].from = log[i+1].SHA
+		}
+	}
+	return tips, nil
 }
 
 // inLanding reports whether rev went into landing l, which must still be in
@@ -173,11 +412,44 @@ func knownAncestor(ctx context.Context, repo, a, b, id string) (bool, error) {
 	return gitx.IsAncestor(ctx, repo, a, b)
 }
 
+// change is what a commit changes since its merge base with a target.
+type change struct {
+	base, tree string
+	hash       string // of the diff's changeOnly, or "" if it's empty or there's no merge base
+}
+
+func changeOf(ctx context.Context, repo, id, target string) (change, error) {
+	base, err := gitx.MergeBase(ctx, repo, id, target)
+	if err != nil || base == "" {
+		return change{}, err
+	}
+	diff, err := gitx.Diff(ctx, repo, base, id)
+	if err != nil || diff == "" {
+		return change{}, err
+	}
+	tree, err := gitx.TreeID(ctx, repo, id)
+	if err != nil {
+		return change{}, err
+	}
+	return change{base: base, tree: tree, hash: fmt.Sprintf("%x", sha256.Sum256([]byte(changeOnly(diff))))}, nil
+}
+
+func (c change) same(o change) bool {
+	if c.hash == "" || o.hash == "" {
+		return false
+	}
+	if c.base == o.base {
+		// Stricter than comparing the hashes, which can't see a line that moved.
+		return c.tree == o.tree
+	}
+	return c.hash == o.hash
+}
+
 // SameChange reports whether commits a and b carry the same change: their diffs
 // against their merge bases with target add and remove the same lines in the
 // same files (design M2 §5.1). An empty change is only the same as itself.
 func SameChange(ctx context.Context, repo, a, b, target string) (bool, error) {
-	var ids, bases, diffs [2]string
+	var ids [2]string
 	for i, rev := range []string{a, b} {
 		var err error
 		if ids[i], err = gitx.RevParse(ctx, repo, rev); err != nil {
@@ -187,21 +459,14 @@ func SameChange(ctx context.Context, repo, a, b, target string) (bool, error) {
 	if ids[0] == ids[1] {
 		return true, nil
 	}
+	var changes [2]change
 	for i, id := range ids {
 		var err error
-		if bases[i], err = gitx.MergeBase(ctx, repo, id, target); err != nil || bases[i] == "" {
-			return false, err
-		}
-		if diffs[i], err = gitx.Diff(ctx, repo, bases[i], id); err != nil || diffs[i] == "" {
+		if changes[i], err = changeOf(ctx, repo, id, target); err != nil || changes[i].hash == "" {
 			return false, err
 		}
 	}
-	if bases[0] == bases[1] {
-		// Stricter than comparing the changes, which can't see a line that moved.
-		d, err := gitx.Diff(ctx, repo, ids[0], ids[1])
-		return err == nil && d == "", err
-	}
-	return changeOnly(diffs[0]) == changeOnly(diffs[1]), nil
+	return changes[0].same(changes[1]), nil
 }
 
 // changeOnly drops a diff's index and @@ lines, which a rebase changes. Without

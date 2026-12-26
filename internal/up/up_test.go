@@ -303,7 +303,7 @@ func TestRunWarnsOnce(t *testing.T) {
 const doneFrontMatter = "---\nphase: done\napproved: 2026-01-01\n---\n"
 
 func TestRunDone(t *testing.T) {
-	const ready = ": phase done, ready to archive"
+	const ready = ": phase done"
 	f := newFixture(t)
 	f.managed("finished", "01", config.HarnessClaudeCode)
 	f.write("tasks/finished/progress.md", doneFrontMatter)
@@ -380,7 +380,7 @@ launch_args = ["--settings", '''{"allow": "it's \s+ $HOME"}''']
 	noFiles("dry run", "finished")
 
 	_, got := f.up(l, Options{})
-	f.equal("windows", got, []string{"finished home created: " + readyToArchive, "t1 home created"})
+	f.equal("windows", got, []string{"finished home created: " + doneReason, "t1 home created"})
 	noFiles("up", "finished")
 	if _, err := os.Stat(filepath.Join(dir, ".agents", "skills", "mh-new-task", "SKILL.md")); err != nil {
 		t.Error(err)

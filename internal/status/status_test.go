@@ -187,10 +187,48 @@ func TestReadyToArchive(t *testing.T) {
 			if s.ReadyToArchive != tc.want || (s.Attention.State == ReadyToArchive) != tc.want {
 				t.Errorf("ready %v, attention %+v; want %v", s.ReadyToArchive, s.Attention, tc.want)
 			}
+			blockers := []string{}
+			if s.FrontMatter.Phase == frontmatter.PhaseDone && !tc.want {
+				blockers = append(blockers, "app: branch t1 has commits that haven't landed on origin/main")
+			}
+			if s.ArchiveBlockers == nil || !slices.Equal(s.ArchiveBlockers, blockers) {
+				t.Errorf("blockers %#v, want %q", s.ArchiveBlockers, blockers)
+			}
 			if len(s.Warnings) > 0 {
 				t.Errorf("warnings %q", s.Warnings)
 			}
 		})
+	}
+}
+
+func TestArchiveBlockers(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	wt := filepath.Join(dir, "app")
+	testutil.Commit(t, wt, "a.txt", "a\n", "A")
+	write(t, filepath.Join(wt, "dirty.txt"), "")
+	const front = "phase: done\napproved: 2026-12-18\nnext: archive it"
+	progress(t, dir, front)
+	const summary = "not ready to archive: app: uncommitted changes (and 1 more)"
+	wantAttention(t, f.describe("t1"), Stopped, summary+", never started")
+
+	put(t, dir, "s-1", session.RoleCoordinator, sessiontest.Start(t, sessiontest.Sleep), session.Idle)
+	s := f.describe("t1")
+	wantAttention(t, s, Idle, summary)
+	if want := []string{"app: uncommitted changes", "app: branch t1 has commits that haven't landed on origin/main"}; !slices.Equal(s.ArchiveBlockers, want) {
+		t.Errorf("blockers %q, want %q", s.ArchiveBlockers, want)
+	}
+
+	// A check that fails is a reason and a warning.
+	if err := os.Remove(filepath.Join(wt, "dirty.txt")); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Git(t, wt, "switch", "--quiet", "-c", "other", "origin/main")
+	write(t, filepath.Join(f.app, ".git", "refs", "heads", "t1"), strings.Repeat("1", 40)+"\n")
+	s = f.describe("t1")
+	if s.ReadyToArchive || len(s.ArchiveBlockers) != 1 || len(s.Warnings) != 1 ||
+		s.Warnings[0] != "checking whether the task has landed: "+s.ArchiveBlockers[0] {
+		t.Errorf("ready %v, blockers %q, warnings %q", s.ReadyToArchive, s.ArchiveBlockers, s.Warnings)
 	}
 }
 
@@ -501,7 +539,7 @@ func wantKeys(t *testing.T, what string, v any, keys string) {
 }
 
 func TestJSON(t *testing.T) {
-	const added = " front_matter coordinator sessions runs attention ready_to_archive last_event warnings"
+	const added = " front_matter coordinator sessions runs attention ready_to_archive archive_blockers last_event warnings"
 	f := newFixture(t)
 	dir := f.new("t1")
 	err := task.Update(dir, func(tf *task.File) error {
@@ -572,7 +610,7 @@ func TestJSON(t *testing.T) {
 		"front_matter": map[string]any{"state": "none", "stale": false, "errors": []any{}, "warnings": []any{},
 			"phase": "", "approved": "", "steps": []any{}, "waiting": nil, "next": ""},
 		"coordinator": nil, "sessions": []any{}, "runs": []any{}, "last_event": nil, "warnings": []any{},
-		"attention": map[string]any{"state": "unstructured", "summary": "", "since": nil}, "ready_to_archive": false,
+		"attention": map[string]any{"state": "unstructured", "summary": "", "since": nil}, "ready_to_archive": false, "archive_blockers": []any{},
 	}
 	for k, v := range want {
 		if !reflect.DeepEqual(m[k], v) {

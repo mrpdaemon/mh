@@ -49,6 +49,11 @@ func TestAttention(t *testing.T) {
 		{Out: "notes/c.md", State: agentrun.StateFinished},
 		{Out: "notes/d.md", State: agentrun.StateFailed},
 	}
+	blockers := []string{"app: uncommitted changes", "app-2: the worktree is missing", "app-3: the worktree is missing"}
+	const (
+		one   = "not ready to archive: app: uncommitted changes"
+		three = one + " (and 2 more)"
+	)
 	const other = "other doesn't report its sessions to mh"
 
 	for _, tc := range []struct {
@@ -107,6 +112,18 @@ func TestAttention(t *testing.T) {
 		// 9
 		{"stopped", inputs{front: active, last: last, runs: runs}, Stopped, "step 2 in review, step 3 implementing, notes/b.md interrupted", &ended},
 		{"never started", inputs{front: none}, Stopped, "never started", nil},
+		// A done task that isn't ready
+		{"not ready, idle", inputs{blockers: blockers[:1], front: inactive, coordinator: withSubagents(0)}, Idle, one, &since},
+		{"not ready, idle, several", inputs{blockers: blockers, front: inactive, coordinator: withSubagents(0)}, Idle, three, &since},
+		{"not ready, leftover step", inputs{blockers: blockers, front: front(step(2, frontmatter.StatusFixing)), coordinator: withSubagents(0)},
+			Idle, three + ", step 2 is fixing, but no agent is running", &since},
+		{"not ready, stopped", inputs{blockers: blockers[:1], front: inactive, last: last}, Stopped, one, &ended},
+		{"not ready, stopped with a step and a run", inputs{blockers: blockers, front: active, last: last, runs: runs},
+			Stopped, three + ", step 2 in review, step 3 implementing, notes/b.md interrupted", &ended},
+		{"not ready, working", inputs{blockers: blockers, front: inactive, coordinator: coord(session.Working)}, Working, "", &since},
+		{"not ready, agents", inputs{blockers: blockers, front: inactive, coordinator: withSubagents(1)}, WaitingOnAgents, "1 subagent", &since},
+		{"not ready, waiting", inputs{blockers: blockers, front: waiting(inactive), last: last}, NeedsYou, "decision: retry policy", &ended},
+		{"not ready, unknown", inputs{blockers: blockers, front: inactive, unreported: other}, Unknown, other, nil},
 		{"end not recorded", inputs{front: inactive, last: &session.Record{}}, Stopped, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

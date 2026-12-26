@@ -283,6 +283,17 @@ and `-`, starting with a letter or digit.
     no [hooks](#hooks), or `task.toml` can't be read;
   - `stopped`: no coordinator is running.
 
+  If the phase is `done` but the task isn't ready to archive, the `not ready:`
+  lines list every reason:
+
+  ```
+  attention:    stopped, 2h: not ready to archive: app: uncommitted changes (and 1 more)
+  not ready:    app: uncommitted changes
+                app-step-2: branch fix-foo-step-2 has commits that haven't landed on origin/main
+  ```
+
+  While such a task is `idle` or `stopped`, `task list` shows the first reason too.
+
   In agy, a coordinator whose turn you interrupt with Esc stays `working` until
   its next turn ends, and doesn't show as `needs you`; one that hasn't had its
   first prompt yet counts as not running. Its permission prompts don't show as
@@ -290,10 +301,11 @@ and `-`, starting with a letter or digit.
 
   `--json` has the same and more: `front_matter`, `coordinator`, `sessions`,
   `runs`, `attention` (`state`, such as `needs-you`, with `summary` and `since`),
-  `ready_to_archive`, `last_event` and `warnings`. `profile` and `roles` are left
-  out if nothing is recorded. `worktrees[].landing` is the worktree's last recorded
-  landing (`sha` and `landed`, the time), or `null`; without `--json`, it's the
-  `landed:` line.
+  `ready_to_archive`, `archive_blockers`, `last_event` and `warnings`.
+  `archive_blockers` has the reasons why a `done` task isn't ready, and is empty in
+  any other phase. `profile` and `roles` are left out if nothing is recorded.
+  `worktrees[].landing` is the worktree's last recorded landing (`sha` and
+  `landed`, the time), or `null`; without `--json`, it's the `landed:` line.
 - `task resolve` finds a task by name, issue ID, or the current directory, and
   prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
   directory point at different tasks). It exits 0 only for `found`.
@@ -418,6 +430,12 @@ and `-`, starting with a letter or digit.
       landing recorded in `.mh/landings.toml`, and that landing is still in
       `origin/<default>`. This covers step branches merged before a squash, even
       if the same lines have changed since;
+    - it's in the history of an earlier tip of such a landing's branch, and a
+      later tip with the same change replaced that one and went into the landing.
+      This covers step branches if you squash, change something, have it reviewed
+      again and then land. A commit or a rebase must have made the later tip, not
+      a `git cherry-pick`. It needs git's reflog of the landed branch, which goes
+      away with the branch, and by default drops such tips after 30 days;
     - merging it into `origin/<default>` would change nothing, as after a squash
       or rebase landed by hand.
   - A detached `HEAD` with commits that aren't safe by the same rules, and an
@@ -719,9 +737,10 @@ touches existing ones, so it's safe to run again:
    window with the task's name. The coordinator's `/mh:new-task` command
    (`/mh-new-task` in agy) is typed but not run, so pressing Enter in its pane
    resumes the task; `--resume` runs it. A task whose `progress.md` front matter
-   says `phase: done` gets no command, even with `--resume`, and is listed as
-   ready to archive. A task whose coordinator is running is skipped. So is a
-   task with the same name as a pinned window: rename the pinned window;
+   says `phase: done` gets no command, even with `--resume`, and is listed with
+   `phase done`; `mh task status` says whether it's ready to archive. A task whose
+   coordinator is running is skipped. So is a task with the same name as a pinned
+   window: rename the pinned window;
 3. one with two plain shells per `unmanaged` task folder.
 
 It prints what it created, found open, skipped or couldn't open, then, outside
@@ -945,7 +964,7 @@ The verdict says whether deleting the branch would lose work, by the rules of
 
 | Verdict | Meaning |
 |---|---|
-| `landed` | in `origin/<default>`, or in the history of what a recorded landing of any task was made from |
+| `landed` | in `origin/<default>`, or in the history of what a recorded landing of any task was made from, including tips that a squash replaced |
 | `pushed` | in `origin/<branch>`, and the remote still has that branch |
 | `contained` | merging it into `origin/<default>` would change nothing |
 | `unique` | none of these, with the number of commits that are in neither `origin/<default>` nor `origin/<branch>` |

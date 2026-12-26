@@ -45,7 +45,7 @@ func TestUp(t *testing.T) {
 	writeTestFile(t, tasks+"/done/.mh/task.toml", "schema = 2\nname = \"done\"\n[roles.coordinator]\nharness = \"claude-code\"\n")
 	writeTestFile(t, tasks+"/done/progress.md", "---\nphase: done\napproved: 2026-01-01\n---\n")
 	code, out, errOut = up("--resume")
-	if code != ExitOK || !strings.Contains(out, "\ndone    home     created: phase done, ready to archive\n") || errOut != "" {
+	if code != ExitOK || !strings.Contains(out, "\ndone    home     created: phase done\n") || errOut != "" {
 		t.Errorf("a done task: exit %d, stdout %q, stderr %q, want no PATH warning", code, out, errOut)
 	}
 	if err := os.RemoveAll(tasks + "/done"); err != nil {

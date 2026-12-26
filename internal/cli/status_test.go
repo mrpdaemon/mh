@@ -185,6 +185,28 @@ func TestTaskStatusProblems(t *testing.T) {
 	}
 }
 
+func TestTaskStatusNotReady(t *testing.T) {
+	dir, _ := statusSetup(t)
+	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: done\napproved: 2026-12-18\nnext: archive it\n---\n")
+	if _, out, _ := run(t, "task", "status", "t1"); !strings.Contains(out, "attention:    ready to archive\nphase:  ") {
+		t.Errorf("ready:\n%s", out)
+	}
+
+	writeTestFile(t, filepath.Join(dir, "app", "dirty.txt"), "")
+	testutil.Commit(t, filepath.Join(dir, "app-step-2"), "a.txt", "a\n", "A")
+	want := `attention:    idle, 3h: not ready to archive: app: uncommitted changes (and 1 more)
+not ready:    app: uncommitted changes
+              app-step-2: branch t1-step-2 has commits that haven't landed on origin/main
+phase:        done (approved 2026-12-18)
+`
+	if _, out, _ := run(t, "task", "status", "t1"); !strings.Contains(out, want) {
+		t.Errorf("not ready:\n%s\nwant:\n%s", out, want)
+	}
+	if _, out, _ := run(t, "task", "list"); !strings.Contains(out, " idle, 3h: not ready to archive: app: uncommitted changes") {
+		t.Errorf("list:\n%s", out)
+	}
+}
+
 func TestTaskList(t *testing.T) {
 	dir, _ := statusSetup(t)
 	tasks := filepath.Dir(dir)

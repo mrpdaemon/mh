@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,84 +63,99 @@ func TestDescribe(t *testing.T) {
 }
 
 func TestReadiness(t *testing.T) {
+	const t1 = "app: branch t1 has commits that haven't landed on origin/main"
 	for _, tc := range []struct {
-		name             string
-		setup            func(t *testing.T, f *fixture, dir, wt string) // wt is the app worktree, on branch t1
-		landed, pastBase bool
+		name     string
+		setup    func(t *testing.T, f *fixture, dir, wt string) // wt is the app worktree, on branch t1
+		unlanded []string
+		pastBase bool
 	}{
-		{"fresh", func(*testing.T, *fixture, string, string) {}, true, false},
+		{"fresh", func(*testing.T, *fixture, string, string) {}, nil, false},
 		{"fresh, origin moved on", func(t *testing.T, f *fixture, _, _ string) {
 			testutil.Commit(t, f.app, "other.txt", "x\n", "Someone else's")
 			testutil.Git(t, f.app, "push", "--quiet", "origin", "main")
-		}, true, false},
+		}, nil, false},
 		{"unlanded", func(t *testing.T, _ *fixture, _, wt string) {
 			testutil.Commit(t, wt, "a.txt", "a\n", "A")
-		}, false, true},
+		}, []string{t1}, true},
 		{"pushed isn't landed", func(t *testing.T, _ *fixture, _, wt string) {
 			testutil.Commit(t, wt, "a.txt", "a\n", "A")
 			testutil.Git(t, wt, "push", "--quiet", "origin", "t1")
-		}, false, true},
+		}, []string{t1}, true},
 		{"fast-forward", func(t *testing.T, _ *fixture, _, wt string) {
 			testutil.Commit(t, wt, "a.txt", "a\n", "A")
 			testutil.Git(t, wt, "push", "--quiet", "origin", "HEAD:main")
-		}, true, true},
+		}, nil, true},
 		{"squash", func(t *testing.T, f *fixture, _, wt string) {
 			testutil.Commit(t, wt, "a.txt", "a\n", "A")
 			testutil.Commit(t, wt, "a.txt", "a\nb\n", "B")
 			testutil.Commit(t, f.app, "a.txt", "a\nb\n", "A and B, squashed")
 			testutil.Git(t, f.app, "push", "--quiet", "origin", "main")
-		}, true, true},
+		}, nil, true},
 		{"squash, same lines changed again", func(t *testing.T, f *fixture, _, wt string) {
 			landSquashed(t, f, wt)
-		}, false, true},
+		}, []string{t1}, true},
 		{"recorded squash, same lines changed again", func(t *testing.T, f *fixture, dir, wt string) {
 			writeLanding(t, dir, landSquashed(t, f, wt))
-		}, true, true},
+		}, nil, true},
 		{"unreadable landings", func(t *testing.T, f *fixture, dir, wt string) {
 			landSquashed(t, f, wt)
 			writeFile(t, filepath.Join(dir, MetaDir, landing.FileName), "not toml [")
-		}, false, true},
+		}, []string{t1}, true},
 		{"landed on origin, not fetched", func(t *testing.T, f *fixture, _, wt string) {
 			testutil.Commit(t, wt, "a.txt", "a\n", "A")
 			other := testutil.Clone(t, f.appOrigin)
 			testutil.Commit(t, other, "a.txt", "a\n", "A, squashed")
 			testutil.Git(t, other, "push", "--quiet", "origin", "main")
-		}, false, true},
+		}, []string{t1}, true},
 		{"dirty", func(t *testing.T, _ *fixture, _, wt string) {
 			writeFile(t, filepath.Join(wt, "dirty.txt"), "")
-		}, false, false},
+		}, []string{"app: uncommitted changes"}, false},
 		{"missing worktree", func(t *testing.T, _ *fixture, _, wt string) {
 			if err := os.RemoveAll(wt); err != nil {
 				t.Fatal(err)
 			}
-		}, false, false},
+		}, []string{"app: the worktree is missing"}, false},
 		{"unlanded step branch", func(t *testing.T, f *fixture, dir, _ string) {
 			step := filepath.Join(dir, "app-step-2")
 			testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "t1-step-2", step, "origin/main")
 			testutil.Commit(t, step, "a.txt", "a\n", "A")
-		}, false, false},
+		}, []string{"app-step-2: branch t1-step-2 has commits that haven't landed on origin/main"}, false},
 		{"unlanded recorded branch, another checked out", func(t *testing.T, _ *fixture, _, wt string) {
 			testutil.Commit(t, wt, "a.txt", "a\n", "A")
 			testutil.Git(t, wt, "switch", "--quiet", "-c", "other", "origin/main")
-		}, false, true},
+		}, []string{t1}, true},
 		{"recorded branch gone", func(t *testing.T, _ *fixture, _, wt string) {
 			testutil.Git(t, wt, "branch", "-m", "t1", "other")
-		}, true, false},
+		}, nil, false},
 		{"detached, landed", func(t *testing.T, _ *fixture, _, wt string) {
 			testutil.Git(t, wt, "switch", "--quiet", "--detach")
-		}, true, false},
+		}, nil, false},
 		{"detached, unlanded", func(t *testing.T, _ *fixture, _, wt string) {
 			testutil.Git(t, wt, "switch", "--quiet", "--detach")
 			testutil.Commit(t, wt, "a.txt", "a\n", "A")
-		}, false, false},
+		}, []string{"app: detached HEAD has commits that haven't landed on origin/main"}, false},
 		{"tags and a branch that shadow short names", func(t *testing.T, f *fixture, _, wt string) {
 			testutil.Git(t, f.app, "tag", "t1", "main")
 			testutil.Commit(t, wt, "a.txt", "a\n", "A")
 			testutil.Git(t, wt, "branch", "origin/main", "HEAD")
-		}, false, true},
+		}, []string{t1}, true},
+		{"several problems", func(t *testing.T, f *fixture, dir, wt string) {
+			testutil.Commit(t, wt, "a.txt", "a\n", "A")
+			writeFile(t, filepath.Join(wt, "dirty.txt"), "")
+			testutil.Git(t, wt, "switch", "--quiet", "-c", "other")
+			step := filepath.Join(dir, "app-step-2")
+			testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "t1-step-2", step, "origin/main")
+			writeFile(t, filepath.Join(step, "dirty.txt"), "")
+		}, []string{"app: uncommitted changes", "app: branch other has commits that haven't landed on origin/main", t1,
+			"app-step-2: uncommitted changes"}, true},
+		{"no default branch", func(t *testing.T, f *fixture, _, wt string) {
+			writeFile(t, filepath.Join(wt, "dirty.txt"), "")
+			testutil.Git(t, f.app, "update-ref", "-d", "refs/remotes/origin/main")
+		}, []string{"app: uncommitted changes", "app: git "}, false},
 		{"broken task.toml", func(t *testing.T, _ *fixture, dir, _ string) {
 			writeFile(t, FilePath(dir), "not toml [")
-		}, false, false},
+		}, []string{"task.toml: "}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "")
@@ -148,13 +164,38 @@ func TestReadiness(t *testing.T) {
 			tc.setup(t, f, dir, filepath.Join(dir, "app"))
 			ctx := context.Background()
 			in := Describe(ctx, f.c, f.entry("t1"))
-			if got, err := Landed(ctx, in); err != nil || got != tc.landed {
-				t.Errorf("Landed = %v, %v; want %v", got, err, tc.landed)
+			got, err := Unlanded(ctx, in)
+			if err != nil || !slices.EqualFunc(got, tc.unlanded, strings.Contains) {
+				t.Errorf("Unlanded = %q, %v; want %q", got, err, tc.unlanded)
 			}
 			if got, err := PastBase(ctx, in); err != nil || got != tc.pastBase {
 				t.Errorf("PastBase = %v, %v; want %v", got, err, tc.pastBase)
 			}
 		})
+	}
+}
+
+// TestUnlandedCheckFails has a recorded branch whose commit is gone.
+func TestUnlandedCheckFails(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "t1", Repos: []string{"app", "lib"}})
+	dir := filepath.Join(f.tasks, "t1")
+	testutil.Git(t, filepath.Join(dir, "app"), "switch", "--quiet", "-c", "other")
+	writeFile(t, filepath.Join(f.app, ".git", "refs", "heads", "t1"), strings.Repeat("1", 40)+"\n")
+	writeFile(t, filepath.Join(dir, "lib", "dirty.txt"), "")
+
+	ctx := context.Background()
+	got, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("t1")))
+	if err == nil || len(got) != 2 || got[0] != err.Error() || !strings.HasPrefix(got[0], "app: ") || got[1] != "lib: uncommitted changes" {
+		t.Errorf("Unlanded = %q, %v", got, err)
+	}
+}
+
+func TestUnlandedUnknownRepo(t *testing.T) {
+	in := &Info{Worktrees: []WorktreeInfo{{Dir: "app", Exists: true, Dirty: true}}}
+	got, err := Unlanded(context.Background(), in)
+	if want := []string{"app: uncommitted changes", "app: mh can't find its repo"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("Unlanded = %q, %v; want %q", got, err, want)
 	}
 }
 
@@ -183,8 +224,8 @@ func TestReadinessWithoutWorktrees(t *testing.T) {
 	f.new(NewOptions{Name: "t1"})
 	ctx := context.Background()
 	in := Describe(ctx, f.c, f.entry("t1"))
-	if got, err := Landed(ctx, in); err != nil || got {
-		t.Errorf("Landed = %v, %v; want false", got, err)
+	if got, err := Unlanded(ctx, in); err != nil || !slices.Equal(got, []string{"the task has no worktrees"}) {
+		t.Errorf("Unlanded = %q, %v", got, err)
 	}
 	if got, err := PastBase(ctx, in); err != nil || got {
 		t.Errorf("PastBase = %v, %v; want false", got, err)

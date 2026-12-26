@@ -111,6 +111,45 @@ func RevParse(ctx context.Context, repo, ref string) (string, error) {
 	return runLine(ctx, repo, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 }
 
+// TreeID returns the ID of commit id's tree.
+func TreeID(ctx context.Context, repo, id string) (string, error) {
+	return runLine(ctx, repo, "rev-parse", "--verify", "--end-of-options", id+"^{tree}")
+}
+
+// ReflogEntry is a commit that a branch has pointed at, and the message that
+// says how it got there, such as "commit: <subject>".
+type ReflogEntry struct {
+	SHA     string
+	Message string
+}
+
+// Reflog returns the entries of a local branch's reflog, newest first, or nil
+// if the branch doesn't exist. git drops old entries.
+func Reflog(ctx context.Context, repo, branch string) ([]ReflogEntry, error) {
+	ref := "refs/heads/" + branch
+	if ok, err := refExists(ctx, repo, ref); err != nil || !ok {
+		return nil, err
+	}
+	// Not rev-list, which leaves %gs empty.
+	out, err := run(ctx, repo, "log", "-z", "--walk-reflogs", "--no-show-signature", "--no-color", "--encoding=UTF-8",
+		"--format=%H %gs", ref, "--")
+	if err != nil {
+		return nil, err
+	}
+	var entries []ReflogEntry
+	for rec := range strings.SplitSeq(out, "\x00") {
+		if rec == "" {
+			continue
+		}
+		sha, msg, ok := strings.Cut(rec, " ")
+		if !ok {
+			return nil, fmt.Errorf("parsing reflog output %q", rec)
+		}
+		entries = append(entries, ReflogEntry{SHA: sha, Message: msg})
+	}
+	return entries, nil
+}
+
 // CommitExists reports whether the repo still has commit id, which may have been pruned.
 func CommitExists(ctx context.Context, repo, id string) (bool, error) {
 	_, err := RevParse(ctx, repo, id)

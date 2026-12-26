@@ -152,58 +152,73 @@ func liveState(ctx context.Context, c *config.Config, w *WorktreeInfo) {
 	}
 }
 
-// Landed reports whether all of the task's work is in origin/<default>: every
-// worktree is there and clean, and its branches have landed. It uses local
-// refs; nothing is fetched. A task whose task.toml can't be read never has,
-// since its recorded worktrees are unknown.
-func Landed(ctx context.Context, in *Info) (bool, error) {
-	if in.Error != "" || len(in.Worktrees) == 0 {
-		return false, nil
+// Unlanded lists what keeps the task's work from having landed, in worktree
+// order. It's empty if every worktree is there and clean, and its branches are in
+// origin/<default>. A task.toml that can't be read is a reason too, since the
+// recorded worktrees are then unknown. It uses local refs; nothing is fetched.
+// err is the first check that failed, which is also among the reasons.
+func Unlanded(ctx context.Context, in *Info) (reasons []string, err error) {
+	if in.Error != "" {
+		reasons = append(reasons, in.Error)
+	} else if len(in.Worktrees) == 0 {
+		reasons = append(reasons, "the task has no worktrees")
 	}
-	for _, w := range in.Worktrees {
-		if !w.Exists || w.Dirty || w.Error != "" || w.main == "" {
-			return false, nil
+	for i := range in.Worktrees {
+		w := &in.Worktrees[i]
+		why, failed := w.unlanded(ctx, landing.ForRepo(in.landings, w.Repo))
+		for _, r := range why {
+			reasons = append(reasons, w.Dir+": "+r)
+		}
+		if failed != nil && err == nil {
+			err = fmt.Errorf("%s: %w", w.Dir, failed)
 		}
 	}
-	for _, w := range in.Worktrees {
-		if ok, err := w.landed(ctx, landing.ForRepo(in.landings, w.Repo)); err != nil || !ok {
-			return false, err
-		}
-	}
-	return true, nil
+	return reasons, err
 }
 
-func (w *WorktreeInfo) landed(ctx context.Context, landings []landing.Record) (bool, error) {
-	var revs []string
-	if w.CurrentBranch != "" {
-		revs = append(revs, "refs/heads/"+w.CurrentBranch)
-	} else {
-		head, err := gitx.Head(ctx, w.Path)
-		if err != nil {
-			return false, fmt.Errorf("%s: %w", w.Dir, err)
-		}
-		revs = append(revs, head)
+func (w *WorktreeInfo) unlanded(ctx context.Context, landings []landing.Record) (reasons []string, err error) {
+	if !w.Exists {
+		return []string{"the worktree is missing"}, nil
 	}
-	if w.Branch != "" && w.Branch != w.CurrentBranch {
-		local, _, err := gitx.BranchExists(ctx, w.main, w.Branch)
-		if err != nil {
-			return false, fmt.Errorf("%s: %w", w.Dir, err)
-		}
-		if local {
-			revs = append(revs, "refs/heads/"+w.Branch)
+	if w.Dirty {
+		reasons = append(reasons, "uncommitted changes")
+	}
+	if w.Error != "" {
+		return append(reasons, w.Error), nil
+	}
+	if w.main == "" {
+		return append(reasons, "mh can't find its repo"), nil
+	}
+	fail := func(failed error) {
+		reasons = append(reasons, failed.Error())
+		if err == nil {
+			err = failed
 		}
 	}
-	for _, rev := range revs {
+	check := func(what, rev string) {
 		// Pushed isn't landed, so Safe gets no pushed ref.
 		v, err := landing.Safe(ctx, w.main, rev, "", "refs/remotes/"+w.Upstream, landings)
 		if err != nil {
-			return false, fmt.Errorf("%s: %w", w.Dir, err)
-		}
-		if v == landing.Unique {
-			return false, nil
+			fail(err)
+		} else if v == landing.Unique {
+			reasons = append(reasons, what+" has commits that haven't landed on "+w.Upstream)
 		}
 	}
-	return true, nil
+	if w.CurrentBranch != "" {
+		check("branch "+w.CurrentBranch, "refs/heads/"+w.CurrentBranch)
+	} else if head, err := gitx.Head(ctx, w.Path); err != nil {
+		fail(err)
+	} else {
+		check("detached HEAD", head)
+	}
+	if w.Branch != "" && w.Branch != w.CurrentBranch {
+		if local, _, err := gitx.BranchExists(ctx, w.main, w.Branch); err != nil {
+			fail(err)
+		} else if local {
+			check("branch "+w.Branch, "refs/heads/"+w.Branch)
+		}
+	}
+	return reasons, err
 }
 
 // PastBase reports whether some recorded branch has commits past the base it

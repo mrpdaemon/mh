@@ -308,3 +308,471 @@ func TestSafeCancelled(t *testing.T) {
 		t.Errorf("cancelled: %v, %v", ok, err)
 	}
 }
+
+// round is a task branch, work, checked out in repo.
+type round struct {
+	*testing.T
+	repo string
+}
+
+func newRound(t *testing.T) *round {
+	t.Helper()
+	repo := setup(t)
+	testutil.Git(t, repo, "checkout", "--quiet", "-b", "work", target)
+	return &round{t, repo}
+}
+
+func (r *round) git(args ...string) string { r.Helper(); return testutil.Git(r, r.repo, args...) }
+
+// line commits another text for line 5 of base.txt.
+func (r *round) line(text string) string {
+	r.Helper()
+	base(map[int]string{5: text + "\n"})(r.T, r.repo)
+	r.git("commit", "--quiet", "-am", text)
+	return r.git("rev-parse", "HEAD")
+}
+
+// step commits text on a new branch, and merges it into work.
+func (r *round) step(branch, text string) {
+	r.Helper()
+	r.git("checkout", "--quiet", "-b", branch)
+	r.line(text)
+	r.git("checkout", "--quiet", "work")
+	r.git("merge", "--quiet", "--no-ff", "-m", "Merge "+branch, branch)
+}
+
+// file commits a new file.
+func (r *round) file(name string) string {
+	r.Helper()
+	return testutil.Commit(r, r.repo, name, name+"\n", name)
+}
+
+func (r *round) squash() string {
+	r.Helper()
+	r.git("reset", "--quiet", "--soft", target)
+	r.git("commit", "--quiet", "-m", "Squash")
+	return r.git("rev-parse", "HEAD")
+}
+
+// upstream commits an edit to origin/main, and leaves work checked out.
+func (r *round) upstream(e edit) string {
+	r.Helper()
+	commit(r.T, r.repo, []edit{e})
+	r.git("push", "--quiet", "origin", "HEAD:main")
+	r.git("checkout", "--quiet", "work")
+	return r.git("rev-parse", target)
+}
+
+// land pushes HEAD, and then changes line 5 in origin/main again.
+func (r *round) land(reviewed string) Record {
+	r.Helper()
+	sha := r.git("rev-parse", "HEAD")
+	before := r.git("rev-parse", target)
+	r.git("push", "--quiet", "origin", "HEAD:main")
+	r.upstream(base(map[int]string{5: "later\n"}))
+	return Record{Repo: "app", Branch: "work", Before: before, SHA: sha, Approved: sha, Reviewed: reviewed}
+}
+
+// TestSafeReplacedTip has a step branch, step, whose commits only an earlier tip
+// of the task branch has. The default branch changed the same line again.
+func TestSafeReplacedTip(t *testing.T) {
+	other := put("other.txt", "x\n")
+	// again changes the line after a squash, and squashes that too.
+	again := func(r *round) Record {
+		r.Helper()
+		r.squash()
+		reviewed := r.line("two")
+		r.squash()
+		return r.land(reviewed)
+	}
+	restart := func(r *round, picks ...string) {
+		r.Helper()
+		r.upstream(other)
+		r.git("reset", "--quiet", "--hard", target)
+		r.git(append([]string{"cherry-pick"}, picks...)...)
+	}
+	head := func(r *round) string { r.Helper(); return r.git("rev-parse", "HEAD") }
+	// recommit is restart with a commit of its own, which looks like a squash.
+	recommit := func(r *round, pick string) {
+		r.Helper()
+		r.upstream(other)
+		r.git("reset", "--quiet", "--hard", target)
+		r.git("cherry-pick", "--no-commit", pick)
+		r.git("commit", "--quiet", "-m", "Again")
+	}
+	// pullRebase has the second review's rounds with a git pull in between, which rebases.
+	pullRebase := func(args ...string) func(r *round) Record {
+		return func(r *round) Record {
+			r.Helper()
+			r.step("step", "one")
+			r.squash()
+			r.upstream(other)
+			r.git(args...)
+			if msg := r.git("log", "-g", "-1", "--format=%gs", "work"); !strings.HasPrefix(msg, "pull") || !strings.Contains(msg, " (finish): ") {
+				r.Fatalf("git %q logged %q", args, msg)
+			}
+			reviewed := r.line("two")
+			r.squash()
+			return r.land(reviewed)
+		}
+	}
+	// pullPicked is restart with the pick made on another branch, and then pulled.
+	pullPicked := func(r *round, pick, how, logged string) {
+		r.Helper()
+		r.upstream(other)
+		r.git("checkout", "--quiet", "-b", "picked", target)
+		r.git("cherry-pick", pick)
+		r.git("checkout", "--quiet", "work")
+		r.git("reset", "--quiet", "--hard", target)
+		r.git("pull", "--quiet", "--no-rebase", "--no-edit", how, ".", "picked")
+		if msg := r.git("log", "-g", "-1", "--format=%gs", "work"); !strings.HasPrefix(msg, "pull") || !strings.Contains(msg, logged) {
+			r.Fatalf("git pull %s logged %q", how, msg)
+		}
+	}
+	// undone squashes a step, and takes its file out again. That gives the tip the
+	// change of the commit before the step, which is no longer in its history.
+	undone := func(r *round) (before string) {
+		r.Helper()
+		before = r.line("one")
+		r.git("checkout", "--quiet", "-b", "step")
+		r.file("x.txt")
+		r.git("checkout", "--quiet", "work")
+		r.git("merge", "--quiet", "--no-ff", "-m", "Merge step", "step")
+		r.squash()
+		r.git("rm", "--quiet", "x.txt")
+		r.git("commit", "--quiet", "-m", "Remove x.txt")
+		return before
+	}
+	// more changes the line again, so that the landing has another change than its earlier tips.
+	more := func(r *round) Record {
+		r.Helper()
+		return r.land(r.line("three"))
+	}
+	moveLine := func(r *round, line int, text string) string {
+		r.Helper()
+		base(map[int]string{line: text})(r.T, r.repo)
+		r.git("commit", "--quiet", "-am", "Edit")
+		return head(r)
+	}
+	// moved has a step that only moves the line that the returned commit adds.
+	moved := func(r *round) (added string) {
+		r.Helper()
+		added = moveLine(r, 5, "le\nnew\n")
+		r.git("checkout", "--quiet", "-b", "step")
+		moveLine(r, 15, "lo\nnew\n")
+		r.git("checkout", "--quiet", "work")
+		r.git("merge", "--quiet", "--no-ff", "-m", "Merge step", "step")
+		return added
+	}
+	// landReordered lands the picks, and then y.txt changes in origin/main.
+	landReordered := func(r *round) Record {
+		r.Helper()
+		l := r.land(head(r))
+		r.upstream(put("y.txt", "later\n"))
+		return l
+	}
+	// reordered drops a step that undoes the first of two commits, and picks the second one first.
+	reordered := func(r *round) (one string) {
+		r.Helper()
+		one = r.line("one")
+		y := r.file("y.txt")
+		r.git("checkout", "--quiet", "-b", "step")
+		base(nil)(r.T, r.repo)
+		r.git("commit", "--quiet", "-am", "Undo one")
+		r.git("checkout", "--quiet", "work")
+		r.git("merge", "--quiet", "--no-ff", "-m", "Merge step", "step")
+		restart(r, y)
+		return one
+	}
+	for _, tc := range []struct {
+		name string
+		run  func(r *round) Record
+		want Verdict
+	}{
+		{"second review", func(r *round) Record {
+			r.step("step", "one")
+			return again(r)
+		}, Landed},
+		{"three rounds", func(r *round) Record {
+			r.step("step", "zero")
+			r.squash()
+			r.line("one")
+			return again(r)
+		}, Landed},
+		{"rebased between the rounds", func(r *round) Record {
+			r.step("step", "one")
+			r.squash()
+			r.upstream(other)
+			r.git("rebase", "--quiet", target)
+			reviewed := r.line("two")
+			r.squash()
+			return r.land(reviewed)
+		}, Landed},
+		{"rebased before the squash", func(r *round) Record {
+			r.step("step", "one")
+			r.upstream(other)
+			r.git("rebase", "--quiet", target)
+			return again(r)
+		}, Landed},
+		{"without a review", func(r *round) Record {
+			r.step("step", "one")
+			l := again(r)
+			l.Reviewed = ""
+			return l
+		}, Landed},
+		{"without a second squash", func(r *round) Record {
+			r.step("step", "one")
+			r.squash()
+			return r.land(r.line("two"))
+		}, Landed},
+		{"without a second squash or a review", func(r *round) Record {
+			r.step("step", "one")
+			r.squash()
+			r.line("two")
+			return r.land("")
+		}, Landed},
+		{"next to another step", func(r *round) Record {
+			r.git("checkout", "--quiet", "-b", "parallel")
+			r.file("p.txt")
+			r.git("checkout", "--quiet", "work")
+			r.step("step", "one")
+			r.git("merge", "--quiet", "--no-ff", "-m", "Merge parallel", "parallel")
+			return again(r)
+		}, Landed},
+		{"squashed with a mixed reset", func(r *round) Record {
+			r.step("step", "one")
+			r.git("reset", "--quiet", target)
+			r.git("commit", "--quiet", "-am", "Squash")
+			return again(r)
+		}, Landed},
+		{"squash amended", func(r *round) Record {
+			r.step("step", "one")
+			r.squash()
+			r.git("commit", "--quiet", "--amend", "-m", "Reworded")
+			r.line("two")
+			return r.land("")
+		}, Landed},
+		{"squashed into the first commit", func(r *round) Record {
+			first := r.line("zero")
+			r.step("step", "one")
+			r.git("reset", "--quiet", "--soft", first)
+			r.git("commit", "--quiet", "--amend", "-m", "Squash")
+			r.line("two")
+			return r.land("")
+		}, Landed},
+		{"rebased twice, without a squash", func(r *round) Record {
+			r.step("step", "one")
+			r.upstream(other)
+			r.git("rebase", "--quiet", target)
+			r.upstream(put("other.txt", "y\n"))
+			r.git("pull", "--rebase", "--quiet", "origin", "main")
+			r.line("two")
+			return r.land("")
+		}, Landed},
+		{"rebased by pull.rebase", pullRebase("-c", "pull.rebase=true", "pull"), Landed},
+		{"rebased by pull.rebase, with a branch", pullRebase("-c", "pull.rebase=true", "pull", "origin", "main"), Landed},
+		{"rebased by pull -r", pullRebase("pull", "-r"), Landed},
+		{"rebased by pull --quiet --rebase", pullRebase("pull", "--quiet", "--rebase", "origin", "main"), Landed},
+
+		{"never merged", func(r *round) Record {
+			r.git("checkout", "--quiet", "-b", "step")
+			r.line("mine")
+			r.git("checkout", "--quiet", "work")
+			r.line("one")
+			return again(r)
+		}, Unique},
+		{"commit after its merge", func(r *round) Record {
+			r.step("step", "one")
+			r.git("checkout", "--quiet", "step")
+			r.line("more")
+			r.git("checkout", "--quiet", "work")
+			return again(r)
+		}, Unique},
+		{"dropped with a reset", func(r *round) Record {
+			r.line("one")
+			r.step("step", "mine")
+			r.git("reset", "--quiet", "--hard", "HEAD~1")
+			return again(r)
+		}, Unique},
+		{"partly left out of the squash", func(r *round) Record {
+			r.git("checkout", "--quiet", "-b", "step")
+			r.file("extra.txt")
+			r.git("checkout", "--quiet", "work")
+			r.git("merge", "--quiet", "--ff-only", "step")
+			r.step("step-2", "one")
+			r.git("branch", "--force", "step", "step-2")
+			r.git("reset", "--quiet", "--soft", target)
+			r.git("rm", "--quiet", "--force", "extra.txt")
+			r.git("commit", "--quiet", "-m", "Squash without extra.txt")
+			return again(r)
+		}, Unique},
+
+		// The step undoes the line's last change, which gives it an earlier commit's.
+		{"undo after a landed series", func(r *round) Record {
+			r.line("one")
+			l := r.land(r.line("two"))
+			r.step("step", "one")
+			return l
+		}, Unique},
+		{"undo after a landed squash", func(r *round) Record {
+			r.line("one")
+			reviewed := r.line("two")
+			r.squash()
+			l := r.land(reviewed)
+			r.step("step", "one")
+			return l
+		}, Unique},
+		{"undo dropped after the landing", func(r *round) Record {
+			r.line("one")
+			l := r.land(r.line("two"))
+			r.step("step", "one")
+			r.git("reset", "--quiet", "--hard", l.SHA)
+			return l
+		}, Unique},
+		{"undo dropped before the landing", func(r *round) Record {
+			r.line("one")
+			two := r.line("two")
+			r.step("step", "one")
+			r.git("reset", "--quiet", "--hard", two)
+			return r.land(two)
+		}, Unique},
+		{"undo dropped, then rebased", func(r *round) Record {
+			r.line("one")
+			two := r.line("two")
+			r.step("step", "one")
+			r.git("reset", "--quiet", "--hard", two)
+			r.upstream(other)
+			r.git("rebase", "--quiet", target)
+			return r.land(head(r))
+		}, Unique},
+		{"undo dropped, and the series picked again", func(r *round) Record {
+			one, two := r.line("one"), r.line("two")
+			r.step("step", "one")
+			restart(r, one, two)
+			return r.land(head(r))
+		}, Unique},
+		{"undo dropped, and the first commit made again", func(r *round) Record {
+			one := r.line("one")
+			r.line("two")
+			r.step("step", "one")
+			recommit(r, one)
+			return r.land(r.line("two"))
+		}, Unique},
+		{"undone by a revert commit", func(r *round) Record {
+			r.line("one")
+			r.step("step", "mine")
+			r.git("revert", "--no-edit", "-m", "1", "HEAD")
+			return again(r)
+		}, Unique},
+		// A comparison after a rebase can't see that a line moved.
+		{"line moved, dropped, and the rest committed again", func(r *round) Record {
+			added := moved(r)
+			recommit(r, added)
+			l := r.land(head(r))
+			r.upstream(put("base.txt", "all new\n"))
+			return l
+		}, Unique},
+		{"line moved, then upstream merged, dropped, and the rest committed again", func(r *round) Record {
+			added := moved(r)
+			r.upstream(put("u1.txt", "x\n"))
+			r.git("merge", "--quiet", "--no-ff", "-m", "Merge upstream", target)
+			recommit(r, added)
+			l := r.land(head(r))
+			r.upstream(put("base.txt", "all new\n"))
+			return l
+		}, Unique},
+
+		// Going back to an earlier state isn't a replacement of the undo.
+		{"undo after a squash, dropped with a reset", func(r *round) Record {
+			one := undone(r)
+			r.git("reset", "--quiet", "--hard", one)
+			return more(r)
+		}, Unique},
+		{"undo after a squash, dropped, and the rest picked again", func(r *round) Record {
+			restart(r, undone(r))
+			return more(r)
+		}, Unique},
+		{"undo after a squash, dropped, and the rest pulled with a fast-forward", func(r *round) Record {
+			pullPicked(r, undone(r), "--ff-only", ": Fast-forward")
+			return more(r)
+		}, Unique},
+		{"undo after a squash, dropped, and the rest pulled with a merge", func(r *round) Record {
+			pullPicked(r, undone(r), "--no-ff", ": Merge made by ")
+			return more(r)
+		}, Unique},
+		{"undo dropped, and the series picked again in another order", func(r *round) Record {
+			r.git("cherry-pick", reordered(r))
+			return landReordered(r)
+		}, Unique},
+		{"undo after a squash, dropped with a reset, then rebased", func(r *round) Record {
+			one := undone(r)
+			r.git("reset", "--quiet", "--hard", one)
+			r.upstream(other)
+			r.git("rebase", "--quiet", target)
+			return more(r)
+		}, Unique},
+		{"undo after a squash, dropped with a reset, then amended", func(r *round) Record {
+			one := undone(r)
+			r.git("reset", "--quiet", "--hard", one)
+			r.git("commit", "--quiet", "--amend", "-m", "Reworded")
+			return more(r)
+		}, Unique},
+		{"undo dropped, and the series picked in another order and amended", func(r *round) Record {
+			one := reordered(r)
+			r.git("commit", "--quiet", "--amend", "-m", "Reworded")
+			r.git("cherry-pick", one)
+			return landReordered(r)
+		}, Unique},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRound(t)
+			l := tc.run(r)
+			wantVerdict(t, r.repo, "refs/heads/step", "", nil, Unique)
+			wantVerdict(t, r.repo, "refs/heads/step", "", []Record{l}, tc.want)
+		})
+	}
+}
+
+// TestSafeReplacedTipMissing takes away what the check needs, one at a time.
+func TestSafeReplacedTipMissing(t *testing.T) {
+	setup := func(t *testing.T) (*round, Record) {
+		r := newRound(t)
+		r.step("step", "one")
+		r.squash()
+		reviewed := r.line("two")
+		r.squash()
+		l := r.land(reviewed)
+		wantVerdict(t, r.repo, "refs/heads/step", "", []Record{l}, Landed)
+		return r, l
+	}
+	gone := strings.Repeat("1", 40)
+	for name, change := range map[string]func(r *round, l *Record){
+		"reflog": func(r *round, _ *Record) {
+			if err := os.Remove(filepath.Join(r.repo, ".git", "logs", "refs", "heads", "work")); err != nil {
+				r.Fatal(err)
+			}
+		},
+		"task branch": func(r *round, _ *Record) {
+			r.git("checkout", "--quiet", "--detach")
+			r.git("branch", "--quiet", "-D", "work")
+		},
+		"landing in the reflog": func(_ *round, l *Record) { l.Branch = "step" },
+		"branch":                func(_ *round, l *Record) { l.Branch = "" },
+		"before":                func(_ *round, l *Record) { l.Before = "" },
+		"before's commit":       func(_ *round, l *Record) { l.Before = gone },
+		"landing in the default branch": func(r *round, l *Record) {
+			r.git("push", "--quiet", "--force", "origin", l.Before+":main")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, l := setup(t)
+			change(r, &l)
+			wantVerdict(t, r.repo, "refs/heads/step", "", []Record{l}, Unique)
+		})
+	}
+	t.Run("reviewed commit", func(t *testing.T) {
+		r, l := setup(t)
+		l.Reviewed = gone
+		wantVerdict(t, r.repo, "refs/heads/step", "", []Record{l}, Landed)
+	})
+}

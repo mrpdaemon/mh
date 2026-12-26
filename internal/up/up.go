@@ -30,8 +30,9 @@ type Options struct {
 	Version string
 }
 
-// readyToArchive is the reason given for the window of a task in phase done.
-const readyToArchive = "phase done, ready to archive"
+// doneReason is the reason given for the window of a task in phase done. Whether
+// its work has landed isn't checked.
+const doneReason = "phase done"
 
 type Outcome string
 
@@ -108,7 +109,7 @@ func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Res
 		if err := add(w, err); err != nil {
 			return res, err
 		}
-		res.CommandTyped = res.CommandTyped || e.File != nil && w.Outcome == Created && w.Reason != readyToArchive
+		res.CommandTyped = res.CommandTyped || e.File != nil && w.Outcome == Created && w.Reason != doneReason
 	}
 	return res, nil
 }
@@ -171,7 +172,7 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 		return w.with(Skipped, "a pinned window has the same name; rename it in runner.pinned"), nil
 	}
 	if e.File != nil && phaseDone(e.Dir) {
-		w.Reason = readyToArchive
+		w.Reason = doneReason
 	}
 	h, found, err := u.r.Find(ctx, w.Name, e.Dir)
 	if err != nil {
@@ -206,7 +207,7 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 	}
 	in := harness.Launch{Task: w.Name, TaskDir: e.Dir, Version: u.o.Version}
 	var spec runner.SessionSpec
-	if w.Reason == readyToArchive {
+	if w.Reason == doneReason {
 		spec, err = launch.Idle(ctx, u.l, in)
 	} else {
 		var warnings []string

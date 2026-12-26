@@ -206,6 +206,11 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 	row("task:", "%s", s.Name)
 	row("folder:", "%s", s.Dir)
 	row("attention:", "%s", attentionText(s.Attention, now))
+	label := "not ready:"
+	for _, b := range s.ArchiveBlockers {
+		row(label, "%s", b)
+		label = ""
+	}
 	switch {
 	case fm.Approved != "":
 		row("phase:", "%s (approved %s)%s", fm.Phase, fm.Approved, stale)
@@ -241,7 +246,7 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 	if s.Profile != "" {
 		row("profile:", "%s", s.Profile)
 	}
-	label := "roles:"
+	label = "roles:"
 	for _, role := range slices.Sorted(maps.Keys(s.Roles)) {
 		for _, key := range slices.Sorted(maps.Keys(s.Roles[role])) {
 			row(label, "%s.%s=%s", role, key, s.Roles[role][key])

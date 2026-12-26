@@ -26,8 +26,10 @@ type Status struct {
 	Runs           []agentrun.RunStatus `json:"runs"`        // newest first
 	Attention      Attention            `json:"attention"`
 	ReadyToArchive bool                 `json:"ready_to_archive"`
-	LastEvent      *LastEvent           `json:"last_event"`
-	Warnings       []string             `json:"warnings"` // problems reading any of this
+	// ArchiveBlockers say why a task in phase done isn't ready to archive.
+	ArchiveBlockers []string   `json:"archive_blockers"`
+	LastEvent       *LastEvent `json:"last_event"`
+	Warnings        []string   `json:"warnings"` // problems reading any of this
 }
 
 // FrontMatter is progress.md's. When it's invalid, the values are the last
@@ -103,12 +105,12 @@ func Describe(ctx context.Context, c *config.Config, e *task.Entry) *Status {
 	}
 	s.readFrontMatter()
 
-	ready, err := readyToArchive(ctx, s.Info, &s.FrontMatter)
+	ready, blockers, err := readyToArchive(ctx, s.Info, &s.FrontMatter)
 	if err != nil {
 		s.warn("checking whether the task has landed: %v", err)
 	}
-	s.ReadyToArchive = ready
-	in.ready, in.front, in.coordinator, in.runs = ready, &s.FrontMatter, s.Coordinator, s.Runs
+	s.ReadyToArchive, s.ArchiveBlockers = ready, blockers
+	in.ready, in.blockers, in.front, in.coordinator, in.runs = ready, blockers, &s.FrontMatter, s.Coordinator, s.Runs
 	s.Attention = attention(in)
 	return s
 }
@@ -117,7 +119,8 @@ func Describe(ctx context.Context, c *config.Config, e *task.Entry) *Status {
 func Ready(ctx context.Context, c *config.Config, e *task.Entry) (bool, error) {
 	s := &Status{Info: task.Describe(ctx, c, e)}
 	s.readFrontMatter()
-	return readyToArchive(ctx, s.Info, &s.FrontMatter)
+	ready, _, err := readyToArchive(ctx, s.Info, &s.FrontMatter)
+	return ready, err
 }
 
 func (s *Status) warn(format string, args ...any) {
@@ -210,19 +213,24 @@ func (s *Status) readFrontMatter() {
 	s.FrontMatter = fm
 }
 
-// readyToArchive says whether everything has landed and nothing is left to do.
-// Without a phase to say so, not even a stale one, the task must have had
-// commits, or a fresh one would be ready.
-func readyToArchive(ctx context.Context, in *task.Info, fm *FrontMatter) (bool, error) {
-	if fm.Phase == "" {
-		// Before Landed, since it needs no git for unmanaged folders.
+// readyToArchive says whether everything has landed and nothing is left to do,
+// and in phase done, what's missing. Without a phase to say so, not even a stale
+// one, the task must have had commits, or a fresh one would be ready.
+func readyToArchive(ctx context.Context, in *task.Info, fm *FrontMatter) (ready bool, blockers []string, err error) {
+	blockers = []string{}
+	switch fm.Phase {
+	case frontmatter.PhaseDone:
+		reasons, err := task.Unlanded(ctx, in)
+		return len(reasons) == 0, append(blockers, reasons...), err
+	case "":
+		// Before Unlanded, since it needs no git for unmanaged folders.
 		if past, err := task.PastBase(ctx, in); err != nil || !past {
-			return false, err
+			return false, blockers, err
 		}
-	} else if fm.Phase != frontmatter.PhaseDone {
-		return false, nil
+		reasons, err := task.Unlanded(ctx, in)
+		return len(reasons) == 0, blockers, err
 	}
-	return task.Landed(ctx, in)
+	return false, blockers, nil
 }
 
 func texts(ps []frontmatter.Problem) []string {

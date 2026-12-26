@@ -376,6 +376,38 @@ func TestCommitExists(t *testing.T) {
 	}
 }
 
+func TestReflog(t *testing.T) {
+	_, clone := setup(t)
+	base := testutil.Git(t, clone, "rev-parse", "HEAD")
+	testutil.Git(t, clone, "checkout", "--quiet", "-b", "work")
+	testutil.Git(t, clone, "tag", "work", base+"~1")
+	dropped := testutil.Commit(t, clone, "x.txt", "x\n", "X")
+	testutil.Git(t, clone, "reset", "--quiet", "--hard", base)
+	tip := testutil.Commit(t, clone, "y.txt", "y\n", "Ý: y")
+	// Nothing here may change the output.
+	for _, kv := range [][2]string{{"log.showSignature", "true"}, {"log.decorate", "full"}, {"log.date", "iso"}, {"format.pretty", "raw"},
+		{"color.ui", "always"}, {"i18n.logOutputEncoding", "UTF-16"}} {
+		testutil.Git(t, clone, "config", kv[0], kv[1])
+	}
+	want := []gitx.ReflogEntry{{SHA: tip, Message: "commit: Ý: y"}, {SHA: base, Message: "reset: moving to " + base},
+		{SHA: dropped, Message: "commit: X"}, {SHA: base, Message: "branch: Created from HEAD"}}
+	if got, err := gitx.Reflog(ctx, clone, "work"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Reflog = %q, %v; want %q", got, err, want)
+	}
+	if got, err := gitx.Reflog(ctx, clone, "none"); err != nil || got != nil {
+		t.Errorf("without the branch: %q, %v", got, err)
+	}
+	if err := os.Remove(filepath.Join(clone, ".git", "logs", "refs", "heads", "work")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := gitx.Reflog(ctx, clone, "work"); err != nil || len(got) != 0 {
+		t.Errorf("without a reflog: %q, %v", got, err)
+	}
+	if _, err := gitx.Reflog(ctx, t.TempDir(), "work"); err == nil {
+		t.Error("no error outside a repo")
+	}
+}
+
 func TestMergeBase(t *testing.T) {
 	_, clone := setup(t)
 	base := testutil.Git(t, clone, "rev-parse", "HEAD")

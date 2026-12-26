@@ -1,3 +1,7 @@
 ## When everything is delivered
 
-When every repo has landed or every PR has merged, and the worktrees are clean, tell the user the task is ready to archive with `mh task archive {{with .Task}}{{.FullName}}{{else}}<task>{{end}}`. Never archive or delete the task yourself: that would remove the worktrees under your own session.
+When everything has landed or merged and no rollout work is left, set `phase` to `done`. If a PR merged, run `mh repo sync <repo>` to fetch it. Then run `mh task status`:
+- **If it says `ready to archive`,** tell the user so, with `mh task archive {{with .Task}}{{.FullName}}{{else}}<task>{{end}}`.
+- **Otherwise,** report the reasons under `not ready:`. Don't suggest `--force` as the fix.
+
+Never archive or delete it yourself: that would remove the worktrees under your own session.

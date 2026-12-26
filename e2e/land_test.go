@@ -251,6 +251,66 @@ func TestLandSquash(t *testing.T) {
 	}
 }
 
+// TestLandSecondReview changes the work after the first squash, so the landing
+// has none of the step branch's commits, and only the reflog knows them.
+func TestLandSecondReview(t *testing.T) {
+	for _, branch := range []string{"main", "master"} {
+		t.Run(branch, func(t *testing.T) {
+			l := newLandRepo(t, branch)
+			mustMH(t, l.taskDir, "task", "add-worktree", "app", "--name", "step")
+			step := filepath.Join(l.taskDir, "app-step")
+			testutil.Commit(t, step, "work.txt", "one\n", "Step 1")
+			testutil.Commit(t, step, "work.txt", "one\ntwo\n", "Step 2")
+			l.git("merge", "--quiet", "--no-ff", "-m", "Merge step", "t1-step")
+			l.review("final-review.md")
+			l.squash("Add work")
+			reviewed := l.commit("work.txt", "one\n2\n", "Address feedback")
+			l.review("final-review.md")
+			head := l.squash("Add work")
+			before := l.remote()
+			l.landed(before, l.land(head), head)
+			l.recorded(l.record(l.base, head, 1, head, reviewed))
+			l.upstream("work.txt", "ONE\nTWO\n")
+			testutil.Git(t, l.app, "fetch", "--quiet", "origin")
+			writeFile(t, filepath.Join(l.taskDir, "progress.md"), "---\nphase: done\napproved: 2026-12-18\n---\n")
+
+			ready := func(want bool) {
+				t.Helper()
+				var st struct {
+					Ready *bool `json:"ready_to_archive"`
+				}
+				if err := json.Unmarshal([]byte(mustMH(t, l.root, "task", "status", "t1", "--json").stdout), &st); err != nil {
+					t.Fatal(err)
+				}
+				if st.Ready == nil || *st.Ready != want {
+					t.Errorf("ready_to_archive isn't %v", want)
+				}
+			}
+			ready(true)
+
+			// Another step's work never landed.
+			extra := filepath.Join(l.taskDir, "app-extra")
+			testutil.Git(t, l.app, "worktree", "add", "--quiet", "--no-track", "-b", "t1-extra", extra, l.base)
+			testutil.Commit(t, extra, "work.txt", "extra\n", "Extra")
+			ready(false)
+			if r := mh(t, l.root, nil, "task", "archive", "t1"); r.code != 1 || !strings.Contains(r.stderr, "app-extra: branch t1-extra has commits") ||
+				strings.Contains(r.stderr, "t1-step") || !exists(step) || !branchExists(t, l.app, "t1-step") {
+				t.Fatalf("archive with unlanded work: %+v", r)
+			}
+			testutil.Git(t, l.app, "worktree", "remove", extra)
+			testutil.Git(t, l.app, "branch", "--quiet", "-D", "t1-extra")
+
+			ready(true)
+			if r := mh(t, l.root, nil, "task", "archive", "t1"); r.code != 0 || r.stderr != "" {
+				t.Fatalf("archive: %+v", r)
+			}
+			if branchExists(t, l.app, "t1") || branchExists(t, l.app, "t1-step") {
+				t.Error("archive kept a branch")
+			}
+		})
+	}
+}
+
 // TestLandRebase lands two commits after the default branch moved, with the
 // approval and the review of the old ones, and then lands again.
 func TestLandRebase(t *testing.T) {

@@ -31,6 +31,7 @@ type Attention struct {
 
 type inputs struct {
 	ready       bool
+	blockers    []string // why a task in phase done isn't ready
 	unmanaged   bool
 	unreported  string // see the function
 	front       *FrontMatter
@@ -43,6 +44,7 @@ type inputs struct {
 func attention(in inputs) Attention {
 	c, waiting := in.coordinator, in.front.Waiting
 	steps := activeSteps(in.front.Steps, " ")
+	blocked := notReady(in.blockers)
 	switch {
 	case in.ready:
 		return Attention{State: ReadyToArchive}
@@ -67,7 +69,11 @@ func attention(in inputs) Attention {
 			return Attention{WaitingOnAgents, join(steps, running), c.Since}
 		}
 		if len(steps) > 0 {
-			return Attention{Idle, strings.Join(activeSteps(in.front.Steps, " is "), " and ") + ", but no agent is running", c.Since}
+			leftover := strings.Join(activeSteps(in.front.Steps, " is "), " and ") + ", but no agent is running"
+			return Attention{Idle, join(blocked, []string{leftover}), c.Since}
+		}
+		if len(blocked) > 0 {
+			return Attention{Idle, join(blocked), c.Since}
 		}
 		return Attention{Idle, in.front.Next, c.Since}
 	case in.unreported != "":
@@ -77,7 +83,7 @@ func attention(in inputs) Attention {
 	if in.last == nil {
 		never = []string{"never started"}
 	}
-	return Attention{Stopped, join(steps, never, runsIn(in.runs, agentrun.StateInterrupted)), in.inactiveSince()}
+	return Attention{Stopped, join(blocked, steps, never, runsIn(in.runs, agentrun.StateInterrupted)), in.inactiveSince()}
 }
 
 // inactiveSince is when the coordinator last went idle or ended, or nil when
@@ -90,6 +96,18 @@ func (in *inputs) inactiveSince() *time.Time {
 		return nil
 	}
 	return known(in.last.Ended)
+}
+
+// notReady sums up the blockers, or returns nil without any.
+func notReady(blockers []string) []string {
+	if len(blockers) == 0 {
+		return nil
+	}
+	s := "not ready to archive: " + blockers[0]
+	if n := len(blockers) - 1; n > 0 {
+		s += fmt.Sprintf(" (and %d more)", n)
+	}
+	return []string{s}
 }
 
 func promptSummary(p *Prompt) string {
