@@ -23,6 +23,8 @@ import (
 const settingsFile = ".claude/settings.json"
 
 // Read-only commands. `mh agent run` isn't one: with --set it could start any program.
+// They're allowed at launch, not in settings.json: Claude Code asks whether to
+// trust each folder that has allow rules, even below a trusted one.
 var allowed = []gates.Command{
 	{"mh", "role"},
 	{"mh", "task", "status"},
@@ -35,15 +37,14 @@ var allowed = []gates.Command{
 func Settings(gatesPushes bool) ([]byte, error) {
 	var s struct {
 		Permissions struct {
-			Ask   []string `json:"ask"`
-			Allow []string `json:"allow"`
+			Ask []string `json:"ask"`
 		} `json:"permissions"`
 	}
 	ask := gates.Always
 	if gatesPushes {
 		ask = slices.Concat(ask, gates.Pushes)
 	}
-	s.Permissions.Ask, s.Permissions.Allow = rules(ask), rules(allowed)
+	s.Permissions.Ask = rules(ask)
 	b, err := json.MarshalIndent(s, "", "  ")
 	return append(b, '\n'), err
 }

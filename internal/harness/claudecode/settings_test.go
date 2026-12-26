@@ -26,13 +26,6 @@ const (
       "Bash(mh task archive *)",
       "Bash(mh task delete *)",
       "Bash(mh cleanup delete *)"` + pushRules + `
-    ],
-    "allow": [
-      "Bash(mh role *)",
-      "Bash(mh task status *)",
-      "Bash(mh task preview *)",
-      "Bash(mh task diff *)",
-      "Bash(mh task transcript *)"
     ]
   }
 }
@@ -195,6 +188,14 @@ func TestWriteTaskFilesSettings(t *testing.T) {
 		if got := readFrom(t, path); got != string(want) || len(res.Warnings) != 0 {
 			t.Errorf("%q: warnings %q, settings.json:\n%s", tt.repos, res.Warnings, got)
 		}
+	}
+
+	// A file from an mh that also put the read-only commands there.
+	old := strings.Replace(wantSettings, "\n    ]\n", "\n    ],\n    \"allow\": [\n      \"Bash(mh role *)\"\n    ]\n", 1)
+	writeTo(t, path, old)
+	writeTo(t, generatedPath(dir), "[files]\n\""+settingsFile+"\" = \""+hash([]byte(old))+"\"\n")
+	if res := run("m"); len(res.Warnings) != 0 || readFrom(t, path) != wantSettings {
+		t.Errorf("an older mh's file: warnings %q, settings.json:\n%s", res.Warnings, readFrom(t, path))
 	}
 
 	writeTo(t, path, "mine")

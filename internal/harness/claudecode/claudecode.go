@@ -220,8 +220,10 @@ func LaunchCommand(c *config.Config, pluginDir, source string) []string {
 	return append(baseCommand(c, pluginDir), harness.InitialPrompt(NewTaskCommand, source))
 }
 
+// baseCommand ends with --plugin-dir, which takes one value. --allowedTools, or
+// launch_args that end in a flag like it, would swallow a prompt right after them.
 func baseCommand(c *config.Config, pluginDir string) []string {
-	argv := []string{"claude", "--plugin-dir", pluginDir}
+	argv := []string{"claude"}
 	role := c.Roles.Coordinator
 	if m := c.ResolveModel(role.Model); m != "" {
 		argv = append(argv, "--model", m)
@@ -232,7 +234,8 @@ func baseCommand(c *config.Config, pluginDir string) []string {
 	if h := c.Harnesses[config.HarnessClaudeCode]; h != nil {
 		argv = append(argv, h.LaunchArgs...)
 	}
-	return argv
+	argv = append(append(argv, "--allowedTools"), rules(allowed)...)
+	return append(argv, "--plugin-dir", pluginDir)
 }
 
 // Install regenerates the plugin and validates it with `claude plugin

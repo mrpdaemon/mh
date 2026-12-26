@@ -28,7 +28,7 @@ func TestHarness(t *testing.T) {
 		t.Errorf("plugin.json = %s, %v", b, err)
 	}
 	got, err := Harness{}.Command(l, in)
-	if want := []string{"claude", "--plugin-dir", dir, "/mh:new-task ABC-12"}; err != nil || !slices.Equal(got, want) {
+	if want := slices.Concat([]string{"claude"}, lastArgs(dir), []string{"/mh:new-task ABC-12"}); err != nil || !slices.Equal(got, want) {
 		t.Errorf("Command = %q, %v; want %q", got, err, want)
 	}
 
@@ -83,7 +83,7 @@ func TestContinueCommand(t *testing.T) {
 		{nil, "s-hand"},
 	} {
 		got, err := Harness{}.ContinueCommand(l, in, tc.earlier, live)
-		want := []string{"claude", "--plugin-dir", plugin, "--model", "opus", "--effort", "high", "--permission-mode", "auto", "--resume", tc.want}
+		want := slices.Concat([]string{"claude", "--model", "opus", "--effort", "high", "--permission-mode", "auto"}, lastArgs(plugin), []string{"--resume", tc.want})
 		if err != nil || !slices.Equal(got, want) {
 			t.Errorf("%v: %q, %v; want %q", tc.earlier, got, err, want)
 		}

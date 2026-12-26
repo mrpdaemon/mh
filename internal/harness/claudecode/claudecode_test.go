@@ -17,30 +17,38 @@ import (
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
+// lastArgs is how the options end, right before the initial prompt or --resume.
+func lastArgs(pluginDir string) []string {
+	return []string{"--allowedTools", "Bash(mh role *)", "Bash(mh task status *)", "Bash(mh task preview *)",
+		"Bash(mh task diff *)", "Bash(mh task transcript *)", "--plugin-dir", pluginDir}
+}
+
 func TestLaunchCommand(t *testing.T) {
-	c := &config.Config{
-		Models: map[string]string{"strongest": "claude-opus-5-5"},
-		Roles:  config.Roles{Coordinator: config.Role{Harness: "claude-code", Model: "strongest", Effort: "high"}},
-		Harnesses: map[string]*config.Harness{
-			"claude-code": {LaunchArgs: []string{"--permission-mode", "auto"}},
-		},
-	}
-	got := LaunchCommand(c, "/data/plugin", "  ABC-12 it's\turgent\n")
-	want := []string{"claude", "--plugin-dir", "/data/plugin", "--model", "claude-opus-5-5", "--effort", "high",
-		"--permission-mode", "auto", "/mh:new-task ABC-12 it's urgent"}
-	if !slices.Equal(got, want) {
-		t.Errorf("LaunchCommand = %q\nwant %q", got, want)
-	}
-	c.Roles.Coordinator.Effort = ""
-	c.Harnesses = nil
-	got = LaunchCommand(c, "/p", "")
-	if want := []string{"claude", "--plugin-dir", "/p", "--model", "claude-opus-5-5", "/mh:new-task"}; !slices.Equal(got, want) {
-		t.Errorf("LaunchCommand without effort = %q", got)
-	}
-	c.Models["strongest"] = ""
-	got = LaunchCommand(c, "/p", "")
-	if want := []string{"claude", "--plugin-dir", "/p", "/mh:new-task"}; !slices.Equal(got, want) {
-		t.Errorf("LaunchCommand without a model = %q", got)
+	for _, tt := range []struct {
+		name, model, effort string
+		launchArgs          []string
+		source              string
+		first               []string // before lastArgs
+		prompt              string
+	}{
+		{"everything", "claude-opus-5-5", "high", []string{"--permission-mode", "auto"}, "  ABC-12 it's\turgent\n",
+			[]string{"--model", "claude-opus-5-5", "--effort", "high", "--permission-mode", "auto"}, "/mh:new-task ABC-12 it's urgent"},
+		{"the user's own rules", "claude-opus-5-5", "", []string{"--allowedTools", "Bash(git log *)"}, "ABC-12",
+			[]string{"--model", "claude-opus-5-5", "--allowedTools", "Bash(git log *)"}, "/mh:new-task ABC-12"},
+		{"no effort", "claude-opus-5-5", "", nil, "", []string{"--model", "claude-opus-5-5"}, "/mh:new-task"},
+		{"no model", "", "", nil, "", nil, "/mh:new-task"},
+	} {
+		c := &config.Config{
+			Models: map[string]string{"strongest": tt.model},
+			Roles:  config.Roles{Coordinator: config.Role{Harness: "claude-code", Model: "strongest", Effort: tt.effort}},
+		}
+		if tt.launchArgs != nil {
+			c.Harnesses = map[string]*config.Harness{"claude-code": {LaunchArgs: tt.launchArgs}}
+		}
+		got := LaunchCommand(c, "/data/plugin", tt.source)
+		if want := slices.Concat([]string{"claude"}, tt.first, lastArgs("/data/plugin"), []string{tt.prompt}); !slices.Equal(got, want) {
+			t.Errorf("%s: %q\nwant %q", tt.name, got, want)
+		}
 	}
 }
 

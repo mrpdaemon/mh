@@ -35,6 +35,9 @@ func waitCalls(t *testing.T, log string, n int) string {
 	return ""
 }
 
+// allowArgs is how the stub claude logs the rules for mh's read-only commands.
+const allowArgs = "[--allowedTools] [Bash(mh role *)] [Bash(mh task status *)] [Bash(mh task preview *)] [Bash(mh task diff *)] [Bash(mh task transcript *)]"
+
 func TestTaskNewAndRunTmux(t *testing.T) {
 	e, tasks := taskSetup(t)
 	sock := testutil.Tmux(t)
@@ -49,7 +52,7 @@ func TestTaskNewAndRunTmux(t *testing.T) {
 		t.Fatalf("task new: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	got := waitCalls(t, log, 1)
-	want := "ARGS [--plugin-dir] [" + plugin + "] [--model] [opus] [--effort] [high] [/mh:new-task ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
+	want := "ARGS [--model] [opus] [--effort] [high] " + allowArgs + " [--plugin-dir] [" + plugin + "] [/mh:new-task ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
 	if got != want {
 		t.Errorf("launch log = %q\nwant %q", got, want)
 	}
@@ -323,7 +326,7 @@ func TestTaskRunContinue(t *testing.T) {
 	recordCoordinator(t, dir, pid, "")
 	stop()
 
-	args := "[--plugin-dir] [" + plugin + "] [--model] [opus] [--effort] [high] [--resume] [coord]"
+	args := "[--model] [opus] [--effort] [high] " + allowArgs + " [--plugin-dir] [" + plugin + "] [--resume] [coord]"
 	want := "ARGS " + args + "\nPWD " + dir + "\nENV coordinator t1\n"
 	for i, where := range []string{"new window", "open window"} {
 		code, out, errOut := run(t, taskRun...)
