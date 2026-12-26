@@ -6,10 +6,11 @@ repo it touches, and plain files (`task.md`, `design.md`, `progress.md`,
 design, gets your approval, then drives builder subagents and an independent
 reviewer until the work is delivered.
 
-**Status:** milestone M1 is done: `mh` tracks where every task stands and
-resumes your tasks after a reboot. Milestone M2 is next, in which `mh` lands
-work itself and gets easier to set up and customize. Expect rough edges and
-breaking changes. The design is in
+**Status:** milestones M1 and M2 are done: `mh` tracks where every task stands,
+resumes your tasks after a reboot, lands work itself, and can be set up, checked
+and customized with its own commands and files. Milestone M3 is next, which adds
+pull requests, reviews of other people's PRs, and releases. Expect rough edges
+and breaking changes. The design is in
 [`docs/design/m0.md`](docs/design/m0.md),
 [`docs/design/m1.md`](docs/design/m1.md),
 [`docs/design/harnesses.md`](docs/design/harnesses.md),
