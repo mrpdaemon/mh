@@ -63,6 +63,7 @@ const claudeFlags = " [--tools] [Bash,Read,Grep,Glob] [--permission-mode] [dontA
 
 func TestClaudeReview(t *testing.T) {
 	f := newClaudeFixture(t)
+	testutil.SetSSHVars(t)
 	t.Setenv("MH_ROLE", "coordinator")
 	o, args, stdin := f.review("claude-success.json", false)
 	if o.Failure != "" || len(o.Warnings) != 0 || o.Session != claudeSession {
@@ -74,6 +75,7 @@ func TestClaudeReview(t *testing.T) {
 	if log := read(t, f.log); !strings.Contains(log, "\nENV reviewer ") {
 		t.Errorf("MH_ROLE isn't the run's role:\n%s", log)
 	}
+	testutil.CheckSSHVars(t, "claude", read(t, f.log+".env"), true)
 	if stdin != read(t, f.paths().Prompt) || !strings.HasPrefix(stdin, "<!-- mh role reviewer, mh 1.2.3-test -->") ||
 		!strings.HasSuffix(stdin, "\n\nReview commit abc in app/.\n") {
 		t.Errorf("prompt on stdin:\n%s", stdin)

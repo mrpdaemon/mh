@@ -33,7 +33,7 @@ func (r *Runner) Open(_ context.Context, s runner.SessionSpec) (runner.Handle, e
 	if err != nil {
 		return runner.Handle{}, err
 	}
-	env := runner.Environ(os.Environ(), s.Env, s.AgentEnv)
+	env := runner.Environ(runner.Unset(os.Environ(), s.AgentUnset), s.Env, s.AgentEnv)
 	if os.Getenv("MH_DEBUG") == "1" && r.DebugOut != nil {
 		fmt.Fprintln(r.DebugOut, "+ "+runner.Quote(s.AgentCommand))
 	}

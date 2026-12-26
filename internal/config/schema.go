@@ -134,10 +134,12 @@ func (r Runner) TaskSession(project string) string {
 
 // Harness configures an agent CLI. LaunchArgs is for interactive harnesses (see
 // IsInteractive); a Headless table lets mh agent run drive it (design §13.1).
-// Kind is optional, and only KindHeadless is valid.
+// UnsetEnv names variables that mh removes from the harness's environment, in
+// both cases. Kind is optional, and only KindHeadless is valid.
 type Harness struct {
 	Kind       string    `toml:"kind"`
 	LaunchArgs []string  `toml:"launch_args"`
+	UnsetEnv   []string  `toml:"unset_env"`
 	Headless   *Headless `toml:"headless"`
 }
 

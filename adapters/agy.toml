@@ -1,3 +1,7 @@
+[harnesses.agy]
+# With any of these set, agy ignores a login in the system keyring.
+unset_env = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+
 [harnesses.agy.headless]
 # -p takes the prompt as its value, so it must come last.
 argv = ["agy", "--output-format", "json", "@model", "@effort", "--dangerously-skip-permissions", "@resume", "-p", "{prompt}"]

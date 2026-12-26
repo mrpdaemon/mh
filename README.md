@@ -697,12 +697,17 @@ URL or free-text request.
 agy is launched as
 
 ```sh
-agy --no-server [--model <model> [--effort <effort>]] [launch_args...] -i '/mh-new-task [source]'
+env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY \
+    agy --no-server [--model <model> [--effort <effort>]] [launch_args...] -i '/mh-new-task [source]'
 ```
 
 with `harnesses.agy.launch_args`, and with files generated in the task folder
-instead of a plugin. `--no-server` gives each window its own agy process, even if
-your agy settings share one between them: `mh task stop` ends that process.
+instead of a plugin. The `env -u` part comes from `harnesses.agy.unset_env`, and
+is there so that agy finds [its login](#agys-login-and-ssh). In tmux, it's part
+of the typed command, so the pane's shell keeps the variables, and a shell alias
+or function named `agy` isn't used. The foreground runner removes the variables
+itself. `--no-server` gives each window its own agy process, even if your agy
+settings share one between them: `mh task stop` ends that process.
 `mh task run --continue` puts `--conversation <id>` in place of `-i` and its
 prompt. [Coordinators in agy](#coordinators-in-agy) covers its setup.
 
@@ -1196,7 +1201,13 @@ launch_args = []                     # extra claude arguments; interactive harne
 
 [harnesses.agy]
 launch_args = []                     # extra agy arguments
+unset_env   = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]   # default; see below
 ```
+
+`unset_env` names variables that mh removes from a harness's environment when it
+starts a coordinator or a review in it. Any harness can have it, but only agy has
+a default, for [its login](#agys-login-and-ssh). Your list replaces the built-in
+one, and `[]` removes nothing. Names that start with `MH_` aren't allowed.
 
 Builders and explorers run as subagents of the coordinator's harness, so that
 harness decides which models they can use. With `claude-code` they must be
@@ -1288,6 +1299,12 @@ mh task new fix-login --repos myapp --profile agy --from ABC-12
   trust the folder, even if you already trust one above it. The coordinator
   starts once you say yes, and agy then keeps the folder in its list of trusted
   workspaces.
+- **agy doesn't see that it runs over SSH,** since mh removes the SSH variables so
+  that agy uses [its keyring login](#agys-login-and-ssh). What agy starts, such as
+  its shell commands and reviews, doesn't get them either. If you really work over
+  SSH, a login in agy may try to open a browser on the remote machine, and copying
+  may go to that machine's clipboard. That's inferred from agy's changelog, not
+  tested. `unset_env = []` keeps the variables.
 - **Generated files.** mh keeps four files in the task folder up to date: the two
   [subagent definitions](#subagent-definitions), `.agents/agents/mh-builder.md` and
   `.agents/agents/mh-explorer.md`, plus `.agents/skills/mh-new-task/SKILL.md` and
@@ -1395,6 +1412,32 @@ shell command can still write files. For agy, add `command(…)` deny rules if y
 need that blocked too.
 An `argv` override replaces the whole built-in list, so later changes to the
 built-in agy argv won't reach it.
+
+#### agy's login and SSH
+
+When `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` is set, agy skips the system
+keyring and looks for its login in a file,
+`~/.gemini/antigravity-cli/antigravity-oauth-token`. If your login is only in the
+keyring, agy then asks you to log in, and a review fails after about a minute,
+since nobody can answer. The variables are often stale: tmux copies
+`SSH_CONNECTION` into a session when you attach to it over SSH, and panes opened
+later keep it.
+
+So mh removes the three variables from agy's environment, for reviews and for
+coordinators, whatever the runner. Only agy and what it starts lose them: your
+shells and other harnesses keep them. agy keeps `SSH_AUTH_SOCK`, so git over SSH
+still works.
+
+If your login is in the file:
+
+- Without a reachable keyring, agy falls back to the file by itself.
+- `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` in the environment makes agy skip the
+  keyring. mh passes it on.
+- `unset_env = []` under `[harnesses.agy]` keeps the SSH variables.
+
+This is how agy 1.6.4 chose where to look. Two things are untested: loading a real
+login from the file, and what agy does when the keyring works but has no login
+while the file has one. If agy asks you to log in then, try one of the last two.
 
 ### Where things live
 

@@ -80,7 +80,20 @@ func agentPane(s runner.SessionSpec) Pane {
 		env = map[string]string{}
 	}
 	maps.Copy(env, s.AgentEnv)
-	return Pane{Env: env, Keys: runner.Quote(s.AgentCommand), Submit: s.Submit}
+	return Pane{Env: env, Keys: runner.Quote(withoutEnv(s.AgentCommand, s.AgentUnset)), Submit: s.Submit}
+}
+
+// withoutEnv prefixes argv with env(1): tmux can't remove a variable from a
+// pane, and the pane's shell should keep it.
+func withoutEnv(argv, unset []string) []string {
+	if len(argv) == 0 || len(unset) == 0 {
+		return argv
+	}
+	prefixed := []string{"env"}
+	for _, name := range unset {
+		prefixed = append(prefixed, "-u", name)
+	}
+	return append(prefixed, argv...)
 }
 
 func (r *Runner) Relaunch(ctx context.Context, h runner.Handle, taskDir string, build func() (runner.SessionSpec, error)) (runner.Relaunched, error) {
@@ -567,10 +580,7 @@ func (r *Runner) run(ctx context.Context, args ...string) (string, error) {
 		}
 	}
 	cmd := exec.CommandContext(ctx, "tmux", argv...)
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains(taskVars, name)
-	})
+	cmd.Env = runner.Unset(os.Environ(), taskVars)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

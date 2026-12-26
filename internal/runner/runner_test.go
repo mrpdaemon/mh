@@ -34,6 +34,13 @@ func TestEnviron(t *testing.T) {
 	if !slices.Equal(env, want) {
 		t.Errorf("Environ = %v, want %v", env, want)
 	}
+	base := []string{"AB=1", "A=2=3", "B=", "C"}
+	if got := Unset(base, []string{"A", "B", "C", "D"}); !slices.Equal(got, []string{"AB=1"}) || base[1] != "A=2=3" {
+		t.Errorf("Unset = %q, base %q", got, base)
+	}
+	if got := Unset(base, nil); !slices.Equal(got, base) {
+		t.Errorf("Unset nothing = %q", got)
+	}
 	if got := strings.Join(EnvArgs(map[string]string{"B": "2", "A": "1"}), " "); got != "-e A=1 -e B=2" {
 		t.Errorf("EnvArgs = %q", got)
 	}

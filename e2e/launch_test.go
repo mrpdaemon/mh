@@ -129,6 +129,7 @@ func TestTaskNewLaunchAgy(t *testing.T) {
 	e := testutil.Env(t)
 	sock := testutil.Tmux(t)
 	log := testutil.StubAgent(t, "agy")
+	testutil.SetSSHVars(t)
 	t.Setenv("PATH", filepath.Dir(mhBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	codeDir := filepath.Join(e.Root, "code")
 	app := testutil.Clone(t, testutil.Origin(t))
@@ -152,7 +153,8 @@ func TestTaskNewLaunchAgy(t *testing.T) {
 	if err != nil || !strings.Contains(string(env), "MH_TASK_DIR="+dir+"\n") {
 		t.Errorf("agent pane env: %v\n%s", err, env)
 	}
-	checkShellPane(t, e, sock, dir)
+	testutil.CheckSSHVars(t, "agy", string(env), false)
+	testutil.CheckSSHVars(t, "shell pane", checkShellPane(t, e, sock, dir), true)
 
 	for name, model := range map[string]string{"mh-builder": "flash", "mh-explorer": "inherit"} {
 		b, err := os.ReadFile(filepath.Join(dir, ".agents", "agents", name+".md"))
@@ -261,7 +263,7 @@ func taskFiles(t *testing.T, dir string) []string {
 
 // checkShellPane checks that window t1's shell pane is in the task folder and
 // gets the task's variables, but not MH_ROLE.
-func checkShellPane(t *testing.T, e *testutil.Environment, sock, dir string) {
+func checkShellPane(t *testing.T, e *testutil.Environment, sock, dir string) (env string) {
 	t.Helper()
 	panes, err := exec.Command("tmux", "-L", sock, "list-panes", "-t", "=home:t1", "-F", "#{pane_index}\t#{pane_id}\t#{pane_current_path}").Output()
 	lines := strings.Split(strings.TrimSpace(string(panes)), "\n")
@@ -277,11 +279,12 @@ func checkShellPane(t *testing.T, e *testutil.Environment, sock, dir string) {
 		"{ env; echo END; } > "+envFile+"\n").Run(); err != nil {
 		t.Fatal(err)
 	}
-	env := waitFile(t, envFile, "END\n")
+	env = waitFile(t, envFile, "END\n")
 	if !strings.Contains(env, "MH_TASK=t1\n") || !strings.Contains(env, "MH_TASK_DIR="+dir+"\n") || strings.Contains(env, "MH_ROLE=") {
 		t.Errorf("shell pane env:\n%s", env)
 	}
 	if shell[2] != dir {
 		t.Errorf("shell pane cwd = %s, want %s", shell[2], dir)
 	}
+	return env
 }

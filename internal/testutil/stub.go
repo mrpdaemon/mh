@@ -8,7 +8,7 @@ import (
 
 // stubAgent logs each call's arguments (each in brackets), working directory and MH_ROLE/MH_TASK
 // to $STUB_LOG and its environment to $STUB_LOG.env, and answers the `claude plugin` queries mh
-// makes. For `claude -p` it saves stdin to $STUB_LOG.stdin, prints the file $STUB_RESULT and exits
+// makes. For a headless run (-p) it saves stdin to $STUB_LOG.stdin, prints the file $STUB_RESULT and exits
 // with $STUB_EXIT. With $STUB_STAY set, any other call adds its PID and tmux pane to that file and
 // keeps running.
 const stubAgent = `#!/bin/sh
@@ -18,7 +18,7 @@ case "$*" in
 "plugin marketplace list --json") echo "${STUB_MARKETPLACES:-[]}" ;;
 "plugin list --json") echo "${STUB_PLUGINS:-[]}" ;;
 "plugin validate "*) [ -n "$STUB_VALIDATE_FAIL" ] && { echo "invalid manifest" >&2; exit 1; } ;;
-"-p "*) cat > "$STUB_LOG.stdin"; cat "$STUB_RESULT" || exit 99; exit "${STUB_EXIT:-0}" ;;
+"-p "* | *" -p "*) cat > "$STUB_LOG.stdin"; cat "$STUB_RESULT" || exit 99; exit "${STUB_EXIT:-0}" ;;
 esac
 [ -z "$STUB_STAY" ] && exit 0
 echo "$$ $TMUX_PANE" >> "$STUB_STAY"

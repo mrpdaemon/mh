@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -409,5 +410,27 @@ func TestDebugElidesPrompt(t *testing.T) {
 	}
 	if got := buf.String(); got != "+ 'true' '--prompt=<prompt, 100 bytes>'\n" {
 		t.Errorf("debug line %q", got)
+	}
+}
+
+func TestUnsetEnv(t *testing.T) {
+	testutil.Env(t)
+	testutil.SetSSHVars(t)
+	t.Setenv("CONTROL", "kept")
+	h := textAdapter(ViaStdin, "env")
+	for _, unset := range [][]string{nil, testutil.SSHVars} {
+		res, err := Run(context.Background(), h, Invocation{UnsetEnv: unset})
+		if err != nil || res.Failure() != "" {
+			t.Fatalf("unset %q: %v, %+v", unset, err, res)
+		}
+		env := string(res.Stdout)
+		testutil.CheckSSHVars(t, fmt.Sprintf("unset %q", unset), env, unset == nil)
+		if !strings.Contains(env, "CONTROL=kept\n") {
+			t.Errorf("unset %q: CONTROL is missing", unset)
+		}
+	}
+	res, err := Run(context.Background(), h, Invocation{UnsetEnv: []string{"CONTROL"}, Env: []string{"CONTROL=added"}})
+	if err != nil || !strings.Contains(string(res.Stdout), "CONTROL=added\n") {
+		t.Errorf("Env doesn't win over UnsetEnv: %v", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/runner"
@@ -19,10 +20,12 @@ func TestOpen(t *testing.T) {
 	}}
 	testutil.Env(t)
 	t.Setenv("MH_ROLE", "stale")
+	testutil.SetSSHVars(t)
 	_, err := r.Open(context.Background(), runner.SessionSpec{
 		Task: "t1", TaskDir: "/tasks/t1",
 		Env:          map[string]string{"MH_TASK": "t1"},
 		AgentEnv:     map[string]string{"MH_ROLE": "coordinator"},
+		AgentUnset:   testutil.SSHVars,
 		AgentCommand: []string{"sh", "-c", "true"},
 	})
 	if err != nil {
@@ -35,6 +38,7 @@ func TestOpen(t *testing.T) {
 	if !slices.Contains(env, "MH_ROLE=coordinator") || !slices.Contains(env, "MH_TASK=t1") || slices.Contains(env, "MH_ROLE=stale") {
 		t.Errorf("env = %v", env)
 	}
+	testutil.CheckSSHVars(t, "agent", strings.Join(env, "\n"), false)
 	if _, ok, _ := r.Find(context.Background(), "t1", "/tasks/t1"); ok {
 		t.Error("Find found something")
 	}

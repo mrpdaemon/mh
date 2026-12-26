@@ -18,6 +18,7 @@ import (
 
 var (
 	repoName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	envName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	templateVar = regexp.MustCompile(`\{([^{}]*)\}`)
 	// argVar matches engine placeholders plus near-misses like {Model}; other braces, e.g. JSON, are literal.
 	argVar = regexp.MustCompile(`\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}`)
@@ -220,6 +221,13 @@ func (v *validator) harnesses() {
 	for _, name := range sortedKeys(v.l.Config.Harnesses) {
 		h := v.l.Config.Harnesses[name]
 		key := func(k ...string) string { return KeyPath(append([]string{"harnesses", name}, k...)...) }
+		for _, e := range h.UnsetEnv {
+			if !envName.MatchString(e) {
+				v.errorf(key("unset_env"), "%q is not a variable name", e)
+			} else if strings.HasPrefix(e, "MH_") {
+				v.errorf(key("unset_env"), "%s can't be removed; mh needs its own variables", e)
+			}
+		}
 		if h.Kind != "" && h.Kind != KindHeadless {
 			v.errorf(key("kind"), "%q must be %q", h.Kind, KindHeadless)
 			continue

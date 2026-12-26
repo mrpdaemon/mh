@@ -590,6 +590,54 @@ func TestRelaunchReusesPane(t *testing.T) {
 	}
 }
 
+// TestAgentUnset covers every way to start the agent command. Only that command
+// loses the variables, not the shells around it.
+func TestAgentUnset(t *testing.T) {
+	e := testutil.Env(t)
+	testutil.SetSSHVars(t)
+	r := &Runner{Socket: testutil.Tmux(t)}
+	s := spec("t1", taskDir(t, e.Root, "t1"), "")
+	s.AgentUnset = testutil.SSHVars
+	command := s.AgentCommand
+	s.AgentCommand = nil
+	if p := agentPane(s); p.Keys != "" {
+		t.Errorf("without a command, the agent pane gets %q", p.Keys)
+	}
+	s.AgentCommand = command
+
+	const dump = `env > "$1.tmp" && mv "$1.tmp" "$1"`
+	agentRuns := func(name string, start func()) {
+		t.Helper()
+		out := filepath.Join(e.Root, name)
+		s.AgentCommand = []string{"sh", "-c", dump, "sh", out}
+		start()
+		testutil.CheckSSHVars(t, name, waitFile(t, out), false)
+	}
+	shellKeeps := func(name, pane string) {
+		t.Helper()
+		waitShell(t, r.Socket, pane)
+		out := filepath.Join(e.Root, name)
+		tmuxOut(t, r.Socket, "send-keys", "-t", pane, runner.Quote([]string{"set", "--", out})+"; "+dump, "Enter")
+		testutil.CheckSSHVars(t, name, waitFile(t, out), true)
+		// mv can outlive the rename, and a relaunch would find the pane busy.
+		waitShell(t, r.Socket, pane)
+	}
+
+	var h runner.Handle
+	agentRuns("new-window", func() {
+		var err error
+		if h, err = r.Open(context.Background(), s); err != nil {
+			t.Fatal(err)
+		}
+	})
+	panes := panesOf(t, r.Socket, h)
+	shellKeeps("shell-pane", panes[0])
+	shellKeeps("agent-pane-shell", panes[1])
+	agentRuns("reused-pane", func() { relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReused}) })
+	tmuxOut(t, r.Socket, "kill-pane", "-t", panes[1])
+	agentRuns("replaced-pane", func() { relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReplaced}) })
+}
+
 func TestRelaunchClearsTypedCommand(t *testing.T) {
 	e := testutil.Env(t)
 	r := &Runner{Socket: testutil.Tmux(t)}

@@ -32,6 +32,8 @@ type SessionSpec struct {
 	Session string
 	// Env goes to every pane (MH_TASK, MH_TASK_DIR); AgentEnv only to the agent pane (MH_ROLE).
 	Env, AgentEnv map[string]string
+	// AgentUnset names variables removed from the agent command's environment only.
+	AgentUnset []string
 	// AgentCommand is the argv; the runner shell-quotes it when typing.
 	AgentCommand []string
 	// Submit false types the command without pressing Enter (used by `mh up` in M1).
@@ -103,6 +105,17 @@ func Environ(base []string, envs ...map[string]string) []string {
 	}
 	for _, k := range slices.Sorted(maps.Keys(set)) {
 		env = append(env, k+"="+set[k])
+	}
+	return env
+}
+
+// Unset returns base without the named variables.
+func Unset(base, names []string) []string {
+	env := make([]string, 0, len(base))
+	for _, kv := range base {
+		if k, _, _ := strings.Cut(kv, "="); !slices.Contains(names, k) {
+			env = append(env, kv)
+		}
 	}
 	return env
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/fsx"
+	"github.com/mrpdaemon/mh/internal/runner"
 )
 
 // Prompt delivery modes.
@@ -44,7 +45,8 @@ type Invocation struct {
 	PromptFile             string // where file mode writes the prompt
 	MH                     string // {mh}; defaults to the running executable
 	Dir                    string
-	Env                    []string // added to the inherited environment
+	UnsetEnv               []string // names removed from the inherited environment
+	Env                    []string // added after that
 	Timeout                time.Duration
 	KillGrace              time.Duration // defaults to DefaultKillGrace
 	Stdout, Stderr         io.Writer     // copies of the output, e.g. the run's .json and .log files; written concurrently, so not one shared writer
@@ -218,7 +220,7 @@ func Run(ctx context.Context, h *config.Headless, inv Invocation) (*Result, erro
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = inv.Dir
-	cmd.Env = append(os.Environ(), inv.Env...)
+	cmd.Env = append(runner.Unset(os.Environ(), inv.UnsetEnv), inv.Env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout, cmd.Stderr = outW, errW
 	if h.PromptVia == ViaStdin {

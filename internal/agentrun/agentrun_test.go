@@ -617,3 +617,28 @@ func TestFindingsAndSummary(t *testing.T) {
 		}
 	}
 }
+
+// TestAgyReview runs the built-in agy adapter with a stub agy.
+func TestAgyReview(t *testing.T) {
+	f := newFixture(t, "")
+	log := testutil.StubAgent(t, "agy")
+	testutil.SetSSHVars(t)
+	result := filepath.Join(f.root, "result.json")
+	write(t, result, `{"response":"## Summary\n- Findings: none","conversation_id":"c-1","status":"SUCCESS"}`)
+	t.Setenv("STUB_RESULT", result)
+	for _, c := range []struct {
+		set  string
+		want bool
+	}{{"", false}, {";harnesses.agy.unset_env=[]", true}} {
+		f.set("roles.reviewer.harness=agy" + c.set)
+		o := f.mustRun("{}", false)
+		if o.Failure != "" || o.Session != "c-1" {
+			t.Fatalf("%q: outcome %+v", c.set, o)
+		}
+		env := read(t, log+".env")
+		testutil.CheckSSHVars(t, "agy"+c.set, env, c.want)
+		if !strings.Contains(env, "MH_ROLE=reviewer\n") {
+			t.Errorf("%q: MH_ROLE isn't the run's role", c.set)
+		}
+	}
+}

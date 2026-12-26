@@ -107,6 +107,7 @@ type run struct {
 	brief, out, taskDir   string
 	harnessName           string
 	adapter               *config.Headless
+	unsetEnv              []string
 	model, effort         string
 	timeout               time.Duration
 	paths                 Paths
@@ -266,6 +267,7 @@ func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) 
 	if r.harnessName, r.adapter, err = roleHarness(c, req.Role); err != nil {
 		return nil, err
 	}
+	r.unsetEnv = c.Harnesses[r.harnessName].UnsetEnv
 	role := c.Roles.Reviewer
 	r.model, r.effort = c.ResolveModel(role.Model), role.Effort
 	// Load validates the reviewer's timeout as positive; an empty one would mean none.
@@ -386,7 +388,8 @@ func (r *run) invoke(ctx context.Context) (*headless.Result, error) {
 	env := append([]string{"MH_ROLE=" + r.req.Role}, r.req.Env...)
 	return headless.Run(ctx, r.adapter, headless.Invocation{
 		Prompt: r.promptText, Model: r.model, Effort: r.effort, Session: r.session,
-		PromptFile: r.paths.Prompt, MH: r.req.MH, Dir: r.taskDir, Env: env,
+		PromptFile: r.paths.Prompt, MH: r.req.MH, Dir: r.taskDir,
+		UnsetEnv: r.unsetEnv, Env: env,
 		Timeout: r.timeout, KillGrace: r.req.KillGrace, Stdout: stdout, Stderr: stderr,
 	})
 }

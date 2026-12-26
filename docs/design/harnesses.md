@@ -138,7 +138,7 @@ usage    = "usage"
 - **One JSON object.** Verbose output is an array of messages, which the engine can't read, so the adapter turns off a `verbose` setting.
 - **Failure detection.** A failed run can report `subtype: success` with `is_error: true` (probe C1), but every such run exited 1, and the engine checks the exit code first. So the output schema gains no `failed` path.
 - **The prompt goes through stdin,** so there's no argument size limit.
-- **Nested runs.** `claude -p` works when started from inside a Claude Code session, and so does resuming it (probe C4), so the engine leaves the harness's environment alone.
+- **Nested runs.** `claude -p` works when started from inside a Claude Code session, and so does resuming it (probe C4), so the engine leaves its environment alone. It only removes the variables in a harness's `unset_env` (§10), which `claude-code` has none of by default.
 - The reviewer gets no harness notes, as with agy.
 - **README:** using Claude Code as the reviewer, for one task (§6) or in the config.
 
@@ -275,6 +275,7 @@ model   = "opus"
 - The runner and panes are as for Claude Code:
   - `MH_TASK` and `MH_TASK_DIR` in both panes;
   - `MH_ROLE=coordinator` in the agent pane.
+- **The variables in `harnesses.agy.unset_env` (§10) are removed for agy only.** In tmux, the typed command starts with `env -u <name> …`: `tmux -e` can't remove a variable, and has no effect on a pane that's already open. The pane's shell keeps them, and it works in any shell. The foreground runner leaves them out of the environment it execs with.
 
 ### 7.2 Per-task agy files
 agy has no `--plugin-dir`. A global plugin would carry one set of models for every task and go stale after each landing (M1 decision 11). So mh writes agy's customizations into the task folder, where agy reads them as the workspace's own:
@@ -414,6 +415,7 @@ Approved by the user on 2026-12-21, and recorded in M1 §21:
 ```toml
 [harnesses.agy]
 launch_args = []                   # e.g. a permission mode (§7.1)
+unset_env   = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]   # built in; any harness can have it
 
 [harnesses.claude-code.headless]   # built in (§4)
 
@@ -430,6 +432,8 @@ effort  = "…"
 | `mh task run` | launches the recorded coordinator harness (§6.4) |
 | `mh config show --task <task>` | includes the task layer (§6.2) |
 | `mh agent run`, `mh role` | use the task's roles (§6.2) |
+
+`unset_env` lists the variables that mh removes wherever it starts the harness, for reviews and coordinators. A user's list replaces the built-in one, and `[]` removes nothing. Only agy has a default. Names starting with `MH_` are rejected, since mh's hooks need them.
 
 The README-sync rule applies to every item.
 
@@ -648,3 +652,14 @@ Filled in during implementation, one entry per change, naming the item and the s
   - **The cost of `model-call`,** process start included, on a Linux desktop: 11–13 ms for a turn's first call, 18 ms with a surfaced edit, and 2.4–3.1 ms for later ones. `stop` mostly took 11–21 ms, and 30 ms with a phase's instructions.
   - **Outside Auto mode:** in the mode that agy's status line shows no name for, reached with Shift+Tab, one `run_command` call with `BypassSandbox`, which the harness notes tell the coordinator to use, was rejected as invalid. The agent repeated it without the argument, and the command ran after agy asked for permission. `mh` and git weren't tried there, and plan and accept-edits modes weren't tried at all. mh itself sets no mode; the README says to use `--mode auto`.
   - **Not tried:** automatic compaction, an API error, and a real review.
+- **MAR-82 (decided by the user, 2026-12-25): mh removes the SSH variables from agy's environment** (§4, §7.1, §10). mh used to pass its environment on unchanged. With an SSH variable set, often a stale one from tmux, agy skipped the keyring that had its login, and reviews failed after 60 seconds at a login prompt that nobody could answer.
+  - **Coordinators too,** not only reviews. For one that's really used over SSH, agy's login may then try to open a browser on the remote machine, and copying may go to that machine's clipboard. That's inferred from agy's changelog, not tested.
+  - **A config key,** not a fixed list in the code, so that a later agy with other SSH checks doesn't need a new mh. `SSH_AUTH_SOCK` isn't in the list, so git over SSH keeps working.
+  - **What agy starts inherits its environment,** so reviews started by an agy coordinator don't get the variables either, whichever harness they run in.
+  - **A shell alias or function named `agy`** is bypassed in the tmux pane, because `env` runs the program on `PATH`.
+- **MAR-82, probes:** run on 2026-12-25 with agy 1.6.4 and `agy login --status`, which starts no login. All but the last ran in a throwaway `HOME` with an unreachable keyring.
+  - **No SSH variable:** agy tries the keyring. When it's unreachable, it logs `falling back to file`. The file is `~/.gemini/antigravity-cli/antigravity-oauth-token`.
+  - **Any one of `SSH_CONNECTION`, `SSH_CLIENT` and `SSH_TTY`** makes it skip the keyring. An empty `SSH_CONNECTION` counts as unset.
+  - **`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`** makes it skip the keyring too; `0` or empty counts as unset. mh passes it on, for logins that are in the file.
+  - **With a real login in the keyring,** agy was signed in with the SSH variables empty, and `not signed in` with `SSH_CONNECTION` set.
+  - **Not tried:** loading a real login from the file, and a keyring that works but has no login while the file has one. For the second, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` and `unset_env = []` are the ways out.

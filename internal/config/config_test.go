@@ -87,6 +87,11 @@ func TestDefaults(t *testing.T) {
 	if agy := c.Harnesses["agy"].Headless; agy.MaxArgBytes != 100000 || agy.Argv[len(agy.Argv)-2] != "-p" {
 		t.Errorf("agy = %+v", agy)
 	}
+	for name, want := range map[string][]string{"agy": {"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"}, "claude-code": nil, "fake": nil} {
+		if got := c.Harnesses[name].UnsetEnv; !slices.Equal(got, want) {
+			t.Errorf("%s: unset_env = %q, want %q", name, got, want)
+		}
+	}
 	if r := c.Runner; r.Layout != "per-project" || r.HomeSession != "home" || r.Session != "mh" || len(r.Pinned) != 0 {
 		t.Errorf("runner = %+v", r)
 	}
@@ -653,6 +658,10 @@ func TestValidation(t *testing.T) {
 		{[]string{"harnesses.claude-code.headless.prompt_via=arg"}, `harnesses.claude-code.headless.argv (from default): prompt_via "arg" needs {prompt} in argv`},
 		{[]string{"roles.builder.model="}, `roles.builder.model (from --set): "" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…`},
 		{[]string{"harnesses.fake.launch_args=[\"x\"]"}, "harnesses.fake.launch_args (from --set): only applies to interactive harnesses (agy, claude-code)"},
+		{[]string{`harnesses.agy.unset_env=["A=B"]`}, `harnesses.agy.unset_env (from --set): "A=B" is not a variable name`},
+		{[]string{`harnesses.agy.unset_env=["OK", ""]`}, `harnesses.agy.unset_env (from --set): "" is not a variable name`},
+		{[]string{`harnesses.claude-code.unset_env=["MH_ROLE"]`}, "harnesses.claude-code.unset_env (from --set): MH_ROLE can't be removed"},
+		{[]string{`harnesses.x.unset_env=["1A"]`}, `harnesses.x.unset_env (from --set): "1A" is not a variable name`},
 		{[]string{"harnesses.agy.headless.prompt_via=pipe"}, "prompt_via"},
 		{[]string{"harnesses.fake.headless.prompt_via=file"}, "needs {prompt_file} in argv"},
 		{[]string{`harnesses.agy.headless.argv=["agy", "@nope", "{prompt}"]`}, "group @nope is not defined"},
@@ -707,6 +716,19 @@ format = "text"
 	}
 	if (&config.Harness{}).IsHeadless() || l.Config.Harnesses["nope"].IsHeadless() {
 		t.Error("a harness without a headless table is headless")
+	}
+}
+
+func TestUnsetEnv(t *testing.T) {
+	setup(t, map[string]string{"config.toml": "[harnesses.agy]\nunset_env = [\"_A1\"]\n"})
+	if got := mustLoad(t).Config.Harnesses["agy"]; !slices.Equal(got.UnsetEnv, []string{"_A1"}) || !got.IsHeadless() {
+		t.Errorf("override: %+v", got)
+	}
+	l := mustLoad(t, "harnesses.agy.unset_env=[]", `harnesses.claude-code.unset_env=["X"]`, `harnesses.fake.unset_env=["Y"]`)
+	for name, want := range map[string][]string{"agy": nil, "claude-code": {"X"}, "fake": {"Y"}} {
+		if got := l.Config.Harnesses[name].UnsetEnv; !slices.Equal(got, want) {
+			t.Errorf("%s: unset_env = %q, want %q", name, got, want)
+		}
 	}
 }
 

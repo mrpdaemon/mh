@@ -148,11 +148,15 @@ func session(ctx context.Context, l *config.Loaded, in harness.Launch) (*config.
 	if l, err = task.Config(ctx, l, in.TaskDir, f); err != nil {
 		return nil, runner.SessionSpec{}, err
 	}
+	var unset []string
+	if h := l.Config.Harnesses[l.Config.Roles.Coordinator.Harness]; h != nil {
+		unset = h.UnsetEnv
+	}
 	return l, runner.SessionSpec{
 		Task: in.Task, TaskDir: in.TaskDir,
 		Session:  l.Config.Runner.TaskSession(f.Project),
 		Env:      map[string]string{"MH_TASK": in.Task, "MH_TASK_DIR": in.TaskDir},
-		AgentEnv: map[string]string{"MH_ROLE": "coordinator"},
+		AgentEnv: map[string]string{"MH_ROLE": "coordinator"}, AgentUnset: unset,
 	}, nil
 }
 

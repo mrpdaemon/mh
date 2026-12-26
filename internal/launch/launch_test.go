@@ -211,6 +211,34 @@ func TestCoordinator(t *testing.T) {
 	}
 }
 
+func TestAgentUnset(t *testing.T) {
+	testutil.Env(t)
+	testutil.StubClaude(t)
+	ctx := context.Background()
+	for _, c := range []struct {
+		harness string
+		sets    []string
+		want    []string
+	}{
+		{"agy", nil, testutil.SSHVars},
+		{"agy", []string{"harnesses.agy.unset_env=[]"}, nil},
+		{"claude-code", nil, nil},
+		{"claude-code", []string{`harnesses.claude-code.unset_env=["X"]`}, []string{"X"}},
+	} {
+		// The config's coordinator is claude-code; the task's roles win.
+		l, err := config.Load(ctx, config.Options{Sets: c.sets})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+c.harness+"\"\n")
+		got, _, err := Coordinator(ctx, l, harness.Launch{Task: "x", TaskDir: dir}, true)
+		if err != nil || !slices.Equal(got.AgentUnset, c.want) {
+			t.Errorf("%s %q: AgentUnset = %q, %v; want %q", c.harness, c.sets, got.AgentUnset, err, c.want)
+		}
+	}
+}
+
 func TestHarnessesMatchConfig(t *testing.T) {
 	if got, want := slices.Sorted(maps.Keys(harnesses)), config.InteractiveHarnesses(); !slices.Equal(got, want) {
 		t.Errorf("launch has %v, config has %v", got, want)
