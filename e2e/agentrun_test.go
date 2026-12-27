@@ -42,6 +42,73 @@ func TestAgentRun(t *testing.T) {
 	}
 }
 
+// TestAgentRunService runs reviews that need a service, with the real binary as
+// the one that becomes the service.
+func TestAgentRunService(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	app := testutil.Clone(t, testutil.Origin(t))
+	pidFile, up := filepath.Join(e.Root, "service.pid"), filepath.Join(e.Root, "up")
+	config := func(ready string) {
+		writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
+			"[runner]\nkind = \"terminal\"\n[roles.reviewer]\nharness = \"fake\"\n[harnesses.fake]\nneeds = [\"stub\"]\n"+
+			"[services.stub]\ncheck = \"test -e "+up+"\"\nstart = \"echo $$ > "+pidFile+"; "+ready+"exec sleep 100\"\n")
+	}
+	config("")
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
+	taskDir := filepath.Join(tasks, "t1")
+	writeFile(t, filepath.Join(taskDir, "notes", "b.md"), "Review it.\n")
+	review := []string{"agent", "run", "reviewer", "--brief", "notes/b.md", "--out", "notes/r.md"}
+
+	// The service never gets ready, and a signal ends the wait.
+	var stderr bytes.Buffer
+	cmd := exec.Command(mhBin, review...)
+	cmd.Dir, cmd.Stderr = taskDir, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+	service := waitPID(t, pidFile)
+	if s := mustMH(t, taskDir, "task", "status").stdout; !strings.Contains(s, "  notes/r.md  waiting for stub, started <1m ago\n") {
+		t.Errorf("task status:\n%s", s)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("mh didn't exit after SIGTERM")
+	}
+	if s := stderr.String(); cmd.ProcessState.ExitCode() != 1 || !strings.HasPrefix(s, "mh: starting stub; its output is in ") ||
+		!strings.HasSuffix(s, "\nREVIEW FAILED: cancelled\n") {
+		t.Errorf("exit %d, stderr %q", cmd.ProcessState.ExitCode(), s)
+	}
+	if s := mustMH(t, taskDir, "task", "status").stdout; !strings.Contains(s, "  notes/r.md  interrupted, <1m ago: cancelled\n") {
+		t.Errorf("task status:\n%s", s)
+	}
+	_ = syscall.Kill(service, syscall.SIGKILL)
+	waitGone(t, service) // or the next run takes it for a service that's still loading
+	if err := os.Remove(pidFile); err != nil {
+		t.Fatal(err)
+	}
+
+	// The service is down beforehand and gets ready.
+	config("sleep 1; touch " + up + "; ")
+	r := mh(t, taskDir, nil, review...)
+	waitPID(t, pidFile)
+	if r.code != 0 || !strings.HasPrefix(r.stdout, "findings: "+filepath.Join(taskDir, "notes", "r.md")+"\nsession: fake-session\n") ||
+		!strings.Contains(r.stderr, "\nmh: stub is up after ") {
+		t.Errorf("agent run: %+v", r)
+	}
+	if got := eventTypes(readEvents(t, taskDir)); !slices.Equal(got, []string{"task.created", "worktree.added",
+		"run.waiting", "run.failed", "run.waiting", "run.started", "run.finished"}) {
+		t.Errorf("events %v", got)
+	}
+}
+
 // TestTaskProfile creates a task with a profile and reviews it with the profile's reviewer.
 func TestTaskProfile(t *testing.T) {
 	e := testutil.Env(t)
@@ -148,13 +215,7 @@ func TestAgentRunSIGTERM(t *testing.T) {
 	if s := mustMH(t, e.Root, "task", "list").stdout; !strings.Contains(s, "  stopped: never started, notes/r.md interrupted\n") {
 		t.Errorf("task list:\n%s", s)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for alive(pid) {
-		if time.Now().After(deadline) {
-			t.Fatalf("child %d survived", pid)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	waitGone(t, pid)
 }
 
 // waitPID waits for the fake agent to write its child's PID, and kills the child at cleanup.
@@ -172,6 +233,16 @@ func waitPID(t *testing.T, path string) int {
 			t.Fatal("the fake agent never started its child")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// waitGone waits for a process that was told to end.
+func waitGone(t *testing.T, pid int) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); alive(pid); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("process %d is still running", pid)
+		}
 	}
 }
 

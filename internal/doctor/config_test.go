@@ -132,6 +132,34 @@ other = "self"
 	if len(got) != 3 || got[1] != `warn models.quick: "fast" is an alias too, for "sonnet", but mh resolves only one: it uses "fast" as the model [set models.quick to the name of a model]` {
 		t.Errorf("config: %q", got)
 	}
+
+	setup(t, "[models]\nfast = {id = \"sonnet\"}\nquick = {id = \"fast\"}\n")
+	if got, want := line(t, run(), "config", "models.quick.id"), `warn models.quick.id: "fast" is an alias too, for "sonnet", but mh resolves only one: it uses "fast" as the model [set models.quick.id to the name of a model]`; got != want {
+		t.Errorf("alias table: %s\nwant %s", got, want)
+	}
+}
+
+func TestAliasesOfAliasesWithNeeds(t *testing.T) {
+	const services = "[services.a]\ncheck = \"true\"\n[services.b]\ncheck = \"true\"\n[models]\n"
+	const one = " is an alias too, but mh resolves only one: it uses "
+	for _, tt := range []struct{ name, models, want string }{
+		{"default alias", `opus = {id = "opus", needs = ["b", "a"]}`,
+			`warn models.strongest: "opus"` + one + `"opus" as the model, without the services that the alias needs: b, a [set models.strongest.id to "opus", and models.strongest.needs to ["b", "a"]]`},
+		{"table", "m = {id = \"m\", needs = [\"a\", \"b\"]}\nx = {id = \"m\", needs = [\"b\"]}",
+			`warn models.x.id: "m"` + one + `"m" as the model, without the services that the alias needs: a [set models.x.id to "m", and models.x.needs to ["b", "a"]]`},
+		{"other model", "m = {id = \"n\", needs = [\"a\"]}\nx = \"m\"",
+			`warn models.x: "m" is an alias too, for "n", but mh resolves only one: it uses "m" as the model, without the services that the alias needs: a [set models.x.id to the name of a model, and models.x.needs to ["a"]]`},
+		{"other model, table", "m = {id = \"n\", needs = [\"a\"]}\nx = {id = \"m\"}",
+			`warn models.x.id: "m" is an alias too, for "n", but mh resolves only one: it uses "m" as the model, without the services that the alias needs: a [set models.x.id to the name of a model, and models.x.needs to ["a"]]`},
+		{"same needs", "m = {id = \"m\", needs = [\"a\"]}\nx = {id = \"m\", needs = [\"b\", \"a\"]}", "ok aliases: none names another alias"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setup(t, services+tt.models+"\n")
+			if got := in(run(), "config"); len(got) != 3 || got[1] != tt.want {
+				t.Errorf("config: %q\nwant %q", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestTaskRepos(t *testing.T) {

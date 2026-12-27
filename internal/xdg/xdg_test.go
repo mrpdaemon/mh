@@ -16,6 +16,7 @@ func TestDirs(t *testing.T) {
 	}{
 		"config": {xdg.ConfigDir, filepath.Join(e.ConfigHome, "mh")},
 		"data":   {xdg.DataDir, filepath.Join(e.DataHome, "mh")},
+		"state":  {xdg.StateDir, filepath.Join(e.StateHome, "mh")},
 	} {
 		if got, err := c.fn(); err != nil || got != c.want {
 			t.Errorf("%s = %q, %v; want %q", name, got, err, c.want)
@@ -29,6 +30,11 @@ func TestDirs(t *testing.T) {
 	}
 	if got, _ := xdg.DataDir(); got != filepath.Join(e.Home, ".local", "share", "mh") {
 		t.Errorf("data fallback = %q", got)
+	}
+
+	t.Setenv("XDG_STATE_HOME", "")
+	if got, _ := xdg.StateDir(); got != filepath.Join(e.Home, ".local", "state", "mh") {
+		t.Errorf("state fallback = %q", got)
 	}
 
 	t.Setenv("HOME", "")

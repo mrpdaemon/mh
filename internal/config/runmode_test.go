@@ -225,6 +225,9 @@ func TestRunModeErrors(t *testing.T) {
 		{"an alias", "[roles.builder]\nmodel = \"cheap\"\n[models]\ncheap = \"haiku\"\n", "", []string{"models.cheap=g"},
 			`roles.builder: can't be a subagent, since its model "g"` + claudeModel,
 			`roles.builder.model = "cheap" from FILE; models.cheap = "g" from --set; roles.coordinator.harness = "claude-code" from default`},
+		{"an alias table in a profile", "[models.\"my.model\"]\nid = \"g\"\n", "[profiles.p.roles.builder]\nmodel = \"my.model\"\n", nil,
+			`profiles.p: the builder can't be a subagent, since its model "g"` + claudeModel,
+			`roles.builder.model = "my.model" from profile p; models."my.model".id = "g" from FILE; roles.coordinator.harness = "claude-code" from default`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			registerOther(t)
@@ -281,4 +284,8 @@ func TestDescribeRole(t *testing.T) {
 	agy := withTask(t, l, overrides{"coordinator": {"harness": "agy"}})
 	check(agy, "explorer", "agy, the coordinator's model, "+subagent)
 	check(agy, "reviewer", "agy, its default model, effort high, "+noReviewer)
+
+	tables := mustLoad(t, "models.local.id=haiku", "roles.explorer.model=local", "models.own.id=", "roles.reviewer.model=own")
+	check(tables, "explorer", "claude-code, model haiku (alias local), "+subagent)
+	check(tables, "reviewer", "agy, its default model (alias own), effort high, "+other)
 }

@@ -42,6 +42,7 @@ const (
 	StepChanged         = "step.changed"
 	WaitingSet          = "waiting.set"
 	WaitingCleared      = "waiting.cleared"
+	RunWaiting          = "run.waiting"
 	RunStarted          = "run.started"
 	RunFinished         = "run.finished"
 	RunFailed           = "run.failed"

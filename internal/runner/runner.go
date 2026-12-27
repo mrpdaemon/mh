@@ -36,6 +36,9 @@ type SessionSpec struct {
 	Env, AgentEnv map[string]string
 	// AgentUnset names variables removed from the agent command's environment only.
 	AgentUnset []string
+	// Services have to be up before the agent command runs. The tmux runner types
+	// mh service start in front of it; for the terminal runner, the caller starts them.
+	Services []string
 	// AgentCommand is the argv; the runner shell-quotes it when typing.
 	AgentCommand []string
 	// Submit false types the command without pressing Enter (used by `mh up` in M1).
@@ -69,6 +72,10 @@ const (
 	// PaneUnknown: mh doesn't know which of the window's panes is the agent's.
 	PaneUnknown RelaunchOutcome = "unknown"
 )
+
+// TaskVars tie a process to a task. Anything that outlives the task, such as a
+// tmux server or a service, runs without them.
+var TaskVars = []string{"MH_TASK", "MH_TASK_DIR", "MH_ROLE"}
 
 // Quote renders argv as a POSIX shell command line. Elements made only of safe
 // characters stay bare; everything else is single-quoted. "=" counts as unsafe

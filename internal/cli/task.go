@@ -355,7 +355,11 @@ func newTaskRunCmd(version string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return startCoordinator(cmd, l, harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: version, Continue: cont}, here)
+			err = startCoordinator(cmd, l, harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: version, Continue: cont}, here)
+			if _, ok := errors.AsType[*serviceError](err); ok {
+				return errors.Join(err, tryAgain(e.FullName(), taskRunCommand(e.FullName(), cont, here)))
+			}
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&cont, "continue", false, "if the coordinator isn't running, reopen its last conversation instead of starting a new one")

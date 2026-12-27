@@ -149,8 +149,9 @@ func (l *Loaded) roleFault(role string) (ke *KeyError, pending bool) {
 			break // a reviewer's model is optional
 		}
 		if _, err := ch.Rule(model); err != nil {
+			alias := c.AliasKey(r.Model)
 			return fault(fmt.Sprintf("can't be a subagent, since its model %q %v", model, err),
-				setting(r.Model, "roles", role, "model"), setting(model, "models", r.Model), own, runAs, coordinators), false
+				setting(r.Model, "roles", role, "model"), Setting{alias, model, l.Sources[alias]}, own, runAs, coordinators), false
 		}
 	}
 	if mode.Pending == "" {
@@ -178,6 +179,8 @@ func (l *Loaded) DescribeRole(role string) string {
 		if resolved != r.Model {
 			model += " (alias " + r.Model + ")"
 		}
+	} else if l.Config.Models[r.Model].table { // it can still have needs
+		model += " (alias " + r.Model + ")"
 	}
 	parts := []string{l.Config.RoleHarness(role), model}
 	if r.Effort != "" {

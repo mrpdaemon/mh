@@ -152,6 +152,9 @@ func withResets(layers, sets []layer) []layer {
 func keepsReviewerAlias(below, from []layer) bool {
 	model, _ := lookup(below, "roles", roleReviewer, "model")
 	alias, _ := lookup(from, "models", roleReviewer)
+	if _, ok := alias.(map[string]any); ok { // needs alone don't choose a model
+		alias, _ = lookup(from, "models", roleReviewer, "id")
+	}
 	return model == roleReviewer && alias != nil
 }
 

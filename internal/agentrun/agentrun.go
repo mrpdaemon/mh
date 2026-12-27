@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/harness/headless"
 	"github.com/mrpdaemon/mh/internal/prompt"
+	"github.com/mrpdaemon/mh/internal/service"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -38,12 +40,18 @@ type Request struct {
 	Role, Brief, Out string
 	Resume           bool
 	Cwd, Version     string
+	// Progress, if set, gets a line for each step of a wait for a service.
+	Progress func(line string)
+	// Debug receives tmux command lines when MH_DEBUG=1.
+	Debug io.Writer
 
-	// For tests: the {mh} binary, extra harness environment, and the
-	// SIGTERM-to-SIGKILL grace period. Zero values use the engine's defaults.
-	MH        string
-	Env       []string
-	KillGrace time.Duration
+	// For tests: the {mh} binary, extra harness environment, the
+	// SIGTERM-to-SIGKILL grace period, and how often a wait for a service looks
+	// again. Zero values use the defaults.
+	MH              string
+	Env             []string
+	KillGrace       time.Duration
+	ServiceInterval time.Duration
 }
 
 // Outcome is what a run that started produced. Failure is "" on success.
@@ -53,8 +61,9 @@ type Outcome struct {
 	Warnings []string
 	Summary  string // the findings' ## Summary section, on success
 	Failure  string
-	Log      string   // the harness's stderr log
-	LogTail  []string // its last lines, ANSI codes stripped, on failure
+	Service  string   // the service that the run failed on, if its harness never started because of one
+	Log      string   // the harness's stderr log, or "" if the run ended before the harness's turn
+	LogTail  []string // the last lines of Log or of Service's output, ANSI codes stripped, on failure
 }
 
 // Paths are a run's state files in <task>/.mh/runs/, keyed by the findings file name.
@@ -108,6 +117,8 @@ type run struct {
 	harnessName           string
 	adapter               *config.Headless
 	unsetEnv              []string
+	config                *config.Config // with the task's roles
+	needs                 []string       // services
 	model, effort         string
 	timeout               time.Duration
 	paths                 Paths
@@ -116,9 +127,10 @@ type run struct {
 	briefText, promptText string
 }
 
-// Run validates the request, runs the harness and writes the findings. It
-// returns an error when the run couldn't start: bad arguments, config or
-// state. A run that started returns an Outcome, failed or not.
+// Run validates the request, waits for the services it needs, runs the harness
+// and writes the findings. It returns an error when the run couldn't start: bad
+// arguments, config or state. Otherwise it returns an Outcome, failed or not,
+// also if a service failed.
 func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 	r, err := validate(ctx, l, req)
 	if err != nil {
@@ -137,8 +149,22 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 		}
 	}
 
+	release, waitErr := r.waitForServices(ctx, o)
+	defer release()
+
 	rec := &Record{Role: req.Role, Harness: r.harnessName, Model: r.model, Effort: r.effort,
 		Resume: req.Resume, Brief: r.brief, Out: r.out, Started: time.Now().UTC()}
+	if waitErr != nil {
+		rec.Finished, rec.Duration, rec.ExitCode = rec.Started, "0s", -1
+		o.Failure = failureReason(ctx.Err(), nil, waitErr)
+		o.Log = "" // an earlier run's
+		var se *service.Error
+		if errors.As(waitErr, &se) {
+			o.Service, o.LogTail = se.Service, se.Output
+		}
+		r.finish(o, rec)
+		return o, nil
+	}
 	before, outBefore := snapshot(ctx, r.taskDir), fileState(r.out)
 	rec.Worktrees = before.heads()
 	r.logEvent(o, events.RunStarted, events.RunStartedData{Role: req.Role, Harness: r.harnessName, Model: r.model,
@@ -182,6 +208,42 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 			o.Summary = Summary(findings)
 		}
 	}
+	if o.Failure != "" {
+		o.LogTail = fsx.TailFile(r.paths.Log, 15)
+	}
+	r.finish(o, rec)
+	return o, nil
+}
+
+// waitForServices takes a place in each service that the run needs and brings
+// them up. The places are the run's until release, which is never nil.
+func (r *run) waitForServices(ctx context.Context, o *Outcome) (release func(), err error) {
+	release = func() {}
+	if len(r.needs) == 0 {
+		return release, nil
+	}
+	m, err := service.New(r.config, r.req.Debug)
+	if err != nil {
+		return release, err
+	}
+	m.Progress, m.Interval = r.req.Progress, r.req.ServiceInterval
+	waiting := func(name, reason string) {
+		r.logEvent(o, events.RunWaiting, events.RunWaitingData{Role: r.req.Role, Out: r.out, Service: name, Reason: reason, PID: os.Getpid()})
+	}
+	places, err := m.Acquire(ctx, r.needs, func(name string) { waiting(name, events.WaitPlace) })
+	if err != nil {
+		return release, err
+	}
+	for _, name := range r.needs {
+		if err := m.Up(ctx, name, func() { waiting(name, events.WaitStart) }); err != nil {
+			return places, err
+		}
+	}
+	return places, nil
+}
+
+// finish logs how the run ended and saves its record.
+func (r *run) finish(o *Outcome, rec *Record) {
 	if o.Failure == "" {
 		d := events.RunFinishedData{Out: r.out, Session: o.Session, DurationS: int64(rec.Finished.Sub(rec.Started) / time.Second),
 			Findings: findingCounts(o.Summary)}
@@ -190,14 +252,12 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 		}
 		r.logEvent(o, events.RunFinished, d)
 	} else {
-		o.LogTail = logTail(r.paths.Log, 15)
 		r.logEvent(o, events.RunFailed, events.RunFailedData{Out: r.out, Reason: events.Truncate(o.Failure, maxReason), Session: o.Session})
 	}
 	rec.Session, rec.Failure, rec.Warnings = o.Session, o.Failure, o.Warnings
 	if err := writeRecord(r.paths.Record, rec); err != nil {
 		o.Warnings = append(o.Warnings, "couldn't save the run record: "+err.Error())
 	}
-	return o, nil
 }
 
 // failureReason returns why a run failed, or "". A shutdown can end the harness before mh sees its own signal.
@@ -270,6 +330,7 @@ func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) 
 	r.unsetEnv = c.Harnesses[r.harnessName].UnsetEnv
 	role := c.Roles.Reviewer
 	r.model, r.effort = c.ResolveModel(role.Model), role.Effort
+	r.config, r.needs = c, c.Needs(r.harnessName, role.Model)
 	// Load validates the reviewer's timeout as positive; an empty one would mean none.
 	if role.Timeout != "" {
 		if r.timeout, err = time.ParseDuration(role.Timeout); err != nil {

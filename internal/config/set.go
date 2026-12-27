@@ -65,6 +65,9 @@ func Set(ctx context.Context, path []string, raw, file string) (SetResult, error
 			byHand = "edit it by hand"
 		}
 		text, err = setKey(text, path, res.Value.TOML())
+		if errors.Is(err, errIsTable) { // only a model alias can be a table or a value
+			return unchanged(fmt.Errorf("%s is a table in %s; set %s instead", key, target, KeyPath(append(slices.Clone(path), "id")...)))
+		}
 		if err != nil {
 			return unchanged(fmt.Errorf("can't set %s in %s: %w; %s", key, target, err, byHand))
 		}
@@ -87,8 +90,17 @@ func Set(ctx context.Context, path []string, raw, file string) (SetResult, error
 		res.Changed, res.Warnings = true, candidate.Warnings
 	}
 	for _, kv := range envSets() {
-		if p, _, err := splitSet(kv); err == nil && slices.Equal(p, path) {
+		p, _, err := splitSet(kv)
+		if err != nil {
+			continue
+		}
+		if slices.Equal(p, path) {
 			res.Warnings = append(res.Warnings, Warning{Key: key, Text: fmt.Sprintf("%s also sets %s and overrides %s", SourceEnv, key, target)})
+			break
+		}
+		// The string form of a model alias replaces the table form, and the other way round.
+		if path[0] == "models" && (hasPrefix(p, path) || len(p) > 1 && hasPrefix(path, p)) {
+			res.Warnings = append(res.Warnings, Warning{Key: key, Text: fmt.Sprintf("%s sets %s, which overrides %s in %s", SourceEnv, KeyPath(p...), key, target)})
 			break
 		}
 	}
@@ -131,10 +143,11 @@ func (l *Loaded) setTarget(path []string, file string) (string, error) {
 			return "", fmt.Errorf("no config file defines a repo named %q; register it with mh repo add", path[1])
 		}
 	}
-	setBy := "" // the last file that sets the key
+	setBy := ""        // the last file that sets the key, or replaces a table it's in
+	var setAs []string // what that file sets: the key or that table
 	for _, ly := range l.files {
-		if _, ok := lookupKey(ly.data, path); ok && ly.source != SourceDefault {
-			setBy = ly.source
+		if p := setPath(ly.data, path); p != nil && ly.source != SourceDefault {
+			setBy, setAs = ly.source, p
 		}
 	}
 	if file == "" {
@@ -160,6 +173,10 @@ func (l *Loaded) setTarget(path []string, file string) (string, error) {
 	}
 	// config.toml comes first, then config.d in file-name order.
 	if setBy != "" && setBy != l.ConfigFile && (target == l.ConfigFile || setBy > target) {
+		if len(setAs) < len(path) {
+			return "", fmt.Errorf("%s sets %s to a value that isn't a table, which would override %s in %s; change it there",
+				setBy, KeyPath(setAs...), KeyPath(path...), target)
+		}
 		return "", fmt.Errorf("%s also sets %s and would override %s; set it there", setBy, KeyPath(path...), target)
 	}
 	return target, nil
@@ -172,6 +189,21 @@ func lookupKey(m map[string]any, path []string) (any, bool) {
 	}
 	v, ok := m[path[len(path)-1]]
 	return v, ok
+}
+
+// setPath returns path if m sets it, or the part of path where m has something
+// other than a table, such as a model alias that's a string, or nil.
+func setPath(m map[string]any, path []string) []string {
+	for i, seg := range path {
+		v, ok := m[seg]
+		if !ok {
+			return nil
+		}
+		if m, ok = v.(map[string]any); !ok {
+			return path[:i+1]
+		}
+	}
+	return path
 }
 
 // insertKey sets the value at path, adding tables as needed. It returns false if

@@ -25,9 +25,11 @@ func newInitCmd(version string) *cobra.Command {
 			}
 			// What doctor finds doesn't change the exit code: the config is written, and the rest may come later.
 			fmt.Fprint(out, "\nChecking the setup:\n\n")
-			return doctor.Write(out, doctor.Run(cmd.Context(), doctor.Options{
-				Version: version, Config: config.Options{FilesOnly: true}, ManagedDir: managedDir,
-			}))
+			findings, err := runDoctor(cmd, version, config.Options{FilesOnly: true})
+			if err != nil {
+				return err
+			}
+			return doctor.Write(out, findings)
 		},
 	}
 	cmd.Flags().BoolVar(&o.Yes, "yes", false, "take the defaults without asking, and register no repos")

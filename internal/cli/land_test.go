@@ -135,6 +135,8 @@ func TestTaskPreview(t *testing.T) {
 	pid, _ := testutil.Sleeper(t)
 	appendEvents(t, dir, 0, events.RunStarted, events.RunStartedData{Role: "reviewer", Out: finalOut, PID: pid})
 	previewed("final-review.md, running, started <1m ago\n", "covered")
+	appendEvents(t, dir, 0, events.RunWaiting, events.RunWaitingData{Role: "reviewer", Out: finalOut, Service: "llama", Reason: events.WaitStart, PID: pid})
+	previewed("final-review.md, waiting for llama, started <1m ago\n", "covered")
 	appendEvents(t, dir, 0, events.RunFailed, events.RunFailedData{Out: finalOut, Reason: "exit status 1"})
 	previewed("final-review.md, failed, <1m ago: exit status 1\n", "covered")
 

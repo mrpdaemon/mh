@@ -19,7 +19,7 @@ import (
 func TestCommand(t *testing.T) {
 	const source = "  ABC-12 it's\t\"urgent\"\n"
 	const prompt = `/mh-new-task ABC-12 it's "urgent"`
-	models := map[string]string{"strongest": "gemini-x", "unset": ""}
+	models := map[string]config.Model{"strongest": {ID: "gemini-x"}, "unset": {}}
 	args := map[string]*config.Harness{"agy": {LaunchArgs: []string{"--mode", "auto"}}}
 	for _, c := range []struct {
 		name          string
@@ -298,7 +298,7 @@ func TestContinueCommand(t *testing.T) {
 	recorded := writeTranscript(t, filepath.Join(e.Root, "elsewhere", transcriptName), typed("hi"), reply("ok"))
 
 	configured := &config.Config{
-		Models:    map[string]string{"strongest": "gemini-x"},
+		Models:    map[string]config.Model{"strongest": {ID: "gemini-x"}},
 		Roles:     config.Roles{Coordinator: config.CoordinatorRole{Harness: "agy", Model: "strongest", Effort: "high"}},
 		Harnesses: map[string]*config.Harness{"agy": {LaunchArgs: []string{"--mode", "auto"}}},
 	}

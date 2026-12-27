@@ -67,9 +67,43 @@ type SubagentModels struct{ Builder, Explorer string }
 // ResolveModel returns the model an alias names, or m itself if it isn't an alias.
 func (c *Config) ResolveModel(m string) string {
 	if v, ok := c.Models[m]; ok {
-		return v
+		return v.ID
 	}
 	return m
+}
+
+// AliasKey returns the dotted key that holds the model an alias names, which
+// depends on how the alias is written.
+func (c *Config) AliasKey(alias string) string {
+	if c.Models[alias].table {
+		return KeyPath("models", alias, "id")
+	}
+	return KeyPath("models", alias)
+}
+
+// Needs returns the names of the services that a harness and a model as
+// configured, so maybe an alias, need: sorted, each once.
+func (c *Config) Needs(harness, model string) []string {
+	needs := slices.Clone(c.Models[model].Needs)
+	if h := c.Harnesses[harness]; h != nil {
+		needs = append(needs, h.Needs...)
+	}
+	slices.Sort(needs)
+	return slices.Compact(needs)
+}
+
+// CoordinatorNeeds is Needs for the coordinator and the roles that run as its
+// subagents. For a role that's a process, mh agent run starts the services.
+func (l *Loaded) CoordinatorNeeds() []string {
+	c := l.Config
+	var needs []string
+	for _, role := range RoleNames {
+		if role == roleCoordinator || l.RunMode(role).As == RunSubagent {
+			needs = append(needs, c.Needs(c.RoleHarness(role), c.Role(role).Model)...)
+		}
+	}
+	slices.Sort(needs)
+	return slices.Compact(needs)
 }
 
 type layer struct {
@@ -294,7 +328,22 @@ func (l *Loaded) parseFile(source, text string) (layer, error) {
 	if _, err := toml.Decode(text, &data); err != nil {
 		return layer{}, fmt.Errorf("%s: %w", source, err)
 	}
+	l.warnUnknownAliasKeys(source, data)
 	return layer{source: source, data: data}, nil
+}
+
+// warnUnknownAliasKeys covers what the metadata can't: the TOML library takes
+// every key below an Unmarshaler such as Model for decoded.
+func (l *Loaded) warnUnknownAliasKeys(source string, data map[string]any) {
+	models, _ := data["models"].(map[string]any)
+	for _, alias := range sortedKeys(models) {
+		t, _ := models[alias].(map[string]any)
+		for _, k := range sortedKeys(t) {
+			if _, ok := fieldByTag(reflect.TypeFor[Model](), k); !ok {
+				l.warnUnknownKey(source, KeyPath("models", alias, k))
+			}
+		}
+	}
 }
 
 func (l *Loaded) warnUnknown(source string, md toml.MetaData) {
@@ -394,7 +443,7 @@ func parseValue(raw string) (any, error) {
 
 // schemaType returns the Go type a dotted key decodes into. known is false
 // when the schema lacks the key; err is set when the key goes through a value
-// that isn't a table.
+// that isn't a table. A model alias counts as a string, though it can be a table.
 func schemaType(path []string) (t reflect.Type, known bool, err error) {
 	t = reflect.TypeFor[Config]()
 	for i, seg := range path {
@@ -417,12 +466,15 @@ func schemaType(path []string) (t reflect.Type, known bool, err error) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
+	if t == reflect.TypeFor[Model]() {
+		t = reflect.TypeFor[string]()
+	}
 	return t, true, nil
 }
 
 func fieldByTag(t reflect.Type, name string) (reflect.StructField, bool) {
 	for i := range t.NumField() {
-		if f := t.Field(i); tomlName(f) == name {
+		if f := t.Field(i); f.IsExported() && tomlName(f) == name {
 			return f, true
 		}
 	}
@@ -479,7 +531,8 @@ func (l *Loaded) clearSources(key string) {
 }
 
 // fillDefaults adds defaults that depend on other values: hooks_dir and
-// roles_dir, the per-repo defaults, and max_arg_bytes for headless harnesses.
+// roles_dir, the per-repo and per-service defaults, and max_arg_bytes for
+// headless harnesses.
 func (l *Loaded) fillDefaults(merged map[string]any) {
 	set := func(m map[string]any, path []string, v any) {
 		if _, ok := m[path[len(path)-1]]; !ok {
@@ -520,6 +573,14 @@ func (l *Loaded) fillDefaults(merged map[string]any) {
 		set(r, p("slow_init"), false)
 		set(r, p("scoping"), true)
 		set(r, p("branch_template"), "")
+	}
+
+	services, _ := merged["services"].(map[string]any)
+	for name, v := range services {
+		if s, ok := v.(map[string]any); ok {
+			set(s, []string{"services", name, "ready_timeout"}, "2m")
+			set(s, []string{"services", name, "max_parallel"}, int64(1))
+		}
 	}
 
 	harnesses, _ := merged["harnesses"].(map[string]any)

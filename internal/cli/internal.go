@@ -4,6 +4,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/fakeagent"
+	"github.com/mrpdaemon/mh/internal/service"
 )
 
 // ExitError ends a command with a specific exit code and no message.
@@ -30,6 +31,11 @@ func newInternalCmd() *cobra.Command {
 		},
 	}
 	fake.Flags().StringVar(&session, "session", "", "session to resume")
-	cmd.AddCommand(fake)
+	cmd.AddCommand(fake, &cobra.Command{
+		Use:   "run-service <file>",
+		Short: "Become a service, with the start command that mh service start wrote to <file>",
+		Args:  cobra.ExactArgs(1),
+		RunE:  func(_ *cobra.Command, args []string) error { return service.RunProcess(args[0]) },
+	})
 	return cmd
 }

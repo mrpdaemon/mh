@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -48,6 +49,17 @@ func (e *noTerminalError) Error() string {
 	return "not started: there's no terminal here. In a terminal, run:\n  " + e.command
 }
 
+// serviceError means that the coordinator wasn't started in the current terminal,
+// since a service that it needs isn't up.
+type serviceError struct{ error }
+
+func (e *serviceError) Unwrap() error { return e.error }
+
+// tryAgain is what mh adds to a service's error where a coordinator would have started.
+func tryAgain(name, command string) error {
+	return fmt.Errorf("the coordinator of %s wasn't started; to try again: %s", name, command)
+}
+
 func taskRunCommand(name string, cont, here bool) string {
 	argv := []string{"mh", "task", "run"}
 	if cont {
@@ -64,30 +76,49 @@ func taskRunCommand(name string, cont, here bool) string {
 // else in a new window, and focuses it. With here or the terminal runner, it
 // starts one in the current terminal instead.
 func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, here bool) error {
+	var warned []string // a launch that waits for services builds twice
 	build := func() (runner.SessionSpec, error) {
 		spec, warnings, err := launch.Coordinator(cmd.Context(), l, in, true)
 		for _, w := range warnings {
-			fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
+			if !slices.Contains(warned, w) {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
+			}
 		}
+		warned = append(warned, warnings...)
 		return spec, err
 	}
 	if here || l.Config.Runner.InTerminal() {
-		return startInTerminal(cmd, l.Config, in, here, build)
+		blocked := func() (bool, error) {
+			err := checkTerminal(cmd, l.Config, in, here)
+			return err != nil, err
+		}
+		if stop, err := blocked(); stop {
+			return err
+		}
+		return execCoordinator(cmd, l.Config, build, blocked)
 	}
 	r := newTmuxRunner(cmd, l.Config)
-	recs, err := session.List(in.TaskDir, in.Task)
-	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: checking the task's sessions: %v\n", err)
+	focusLive := func() (bool, error) {
+		recs, err := session.List(in.TaskDir, in.Task)
+		if err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: checking the task's sessions: %v\n", err)
+		}
+		if c := session.Coordinator(recs); c != nil {
+			return true, focusCoordinator(cmd, r, in.Task, c)
+		}
+		return false, nil
 	}
-	if c := session.Coordinator(recs); c != nil {
-		return focusCoordinator(cmd, r, in.Task, c)
+	if live, err := focusLive(); live {
+		return err
 	}
 	h, open, err := r.Find(cmd.Context(), in.Task, in.TaskDir)
 	if err != nil {
 		return fmt.Errorf("%s runner: %w", r.Name(), err)
 	}
 	if open {
-		return relaunchCoordinator(cmd, r, h, in.Task, in.TaskDir, build)
+		return relaunchCoordinator(cmd, r, h, in.Task, in.TaskDir, build, func() error {
+			return execCoordinator(cmd, l.Config, build, focusLive)
+		})
 	}
 	spec, err := build()
 	if err != nil {
@@ -102,9 +133,9 @@ func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, h
 	return r.Focus(cmd.Context(), h)
 }
 
-// startInTerminal starts the coordinator in the current terminal, unless one is
-// live or may be.
-func startInTerminal(cmd *cobra.Command, c *config.Config, in harness.Launch, here bool, build func() (runner.SessionSpec, error)) error {
+// checkTerminal returns why the coordinator can't start in the current terminal:
+// there's none, or a coordinator is live or may be.
+func checkTerminal(cmd *cobra.Command, c *config.Config, in harness.Launch, here bool) error {
 	terminal := atTerminal(cmd)
 	var recs []*session.Record
 	var err error
@@ -140,7 +171,7 @@ func startInTerminal(cmd *cobra.Command, c *config.Config, in harness.Launch, he
 			return refusedError(fmt.Sprintf("nothing was started: %s is running in the coordinator's pane; mh task run %s goes to it", printable(command), in.Task))
 		}
 	}
-	return execCoordinator(cmd, build)
+	return nil
 }
 
 // warnTmux reports a failed lookup of the task's window, unless tmux isn't
@@ -151,13 +182,27 @@ func warnTmux(cmd *cobra.Command, err error) {
 	}
 }
 
-// execCoordinator replaces mh with the coordinator, so it only returns on failure.
-func execCoordinator(cmd *cobra.Command, build func() (runner.SessionSpec, error)) error {
+// execCoordinator replaces mh with the coordinator, once the services it needs
+// are up. The caller has made sure that nothing is in the way. blocked checks that
+// again after the wait, and reports it if so.
+func execCoordinator(cmd *cobra.Command, c *config.Config, build func() (runner.SessionSpec, error), blocked func() (bool, error)) error {
 	spec, err := build()
 	if err != nil {
 		return err
 	}
 	warnPath(cmd)
+	if len(spec.Services) > 0 {
+		if err := startServices(cmd, c, spec.Services); err != nil {
+			return &serviceError{err}
+		}
+		if stop, err := blocked(); stop {
+			return err
+		}
+		// The last conversation and the generated files may have changed too.
+		if spec, err = build(); err != nil {
+			return err
+		}
+	}
 	r := newTerminalRunner(cmd)
 	if _, err := r.Open(cmd.Context(), spec); err != nil {
 		return fmt.Errorf("%s runner: %w", r.Name(), err)
@@ -180,7 +225,8 @@ func focusCoordinator(cmd *cobra.Command, r runner.Runner, name string, c *sessi
 // relaunchCoordinator starts the coordinator in its open window h, or only
 // focuses h when the agent pane isn't free. It calls build, which loads the
 // task's config and writes the harness's files, only to start the coordinator.
-func relaunchCoordinator(cmd *cobra.Command, r runner.Runner, h runner.Handle, name, dir string, build func() (runner.SessionSpec, error)) error {
+// If mh itself runs in the agent pane, execHere starts it there.
+func relaunchCoordinator(cmd *cobra.Command, r runner.Runner, h runner.Handle, name, dir string, build func() (runner.SessionSpec, error), execHere func() error) error {
 	var buildErr error
 	res, err := r.Relaunch(cmd.Context(), h, dir, func() (s runner.SessionSpec, err error) {
 		s, buildErr = build()
@@ -201,7 +247,7 @@ func relaunchCoordinator(cmd *cobra.Command, r runner.Runner, h runner.Handle, n
 	case runner.PaneOwn:
 		// Without a terminal, an agent that mh has no record of probably ran mh as a tool call.
 		if atTerminal(cmd) {
-			return execCoordinator(cmd, build)
+			return execHere()
 		}
 		why = "mh itself runs in the coordinator's pane, without a terminal"
 	case runner.PaneBusy:

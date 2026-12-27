@@ -1,5 +1,6 @@
 // Package doctor checks mh's setup and reports what's wrong (design M2 §11).
-// It writes nothing and uses no network.
+// It writes nothing and uses no network itself. A service's check is a command
+// from the user's config, which may use it.
 package doctor
 
 import (
@@ -55,6 +56,7 @@ var groups = []group{
 	{name: "config", check: (*checker).checkConfig},
 	{name: "tools", check: (*checker).checkTools},
 	{name: "roles", needsConfig: true, check: (*checker).checkRoles},
+	{name: "services", needsConfig: true, check: (*checker).checkServices},
 	{name: "hooks", check: (*checker).checkHooks},
 	{name: "prompts", needsConfig: true, check: (*checker).checkPrompts},
 	{name: "repos", needsConfig: true, check: (*checker).checkRepos},

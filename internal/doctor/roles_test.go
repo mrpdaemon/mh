@@ -120,6 +120,11 @@ reviewer = { harness = "claude-code", model = "gemini-4-neon" }
 	if got, want := fix("profile p"), "correct models.fast in ~/.config/mh/config.d/models.toml and profiles.p.roles.reviewer.model with mh config edit, unless Claude Code takes it]"; got != want {
 		t.Errorf("profile: %s\nwant %s", got, want)
 	}
+
+	write(t, more, "[models]\nstrongest = {id = \"gpt-9\"}\nfast = \"gpt-9-mini\"\n")
+	if got, want := fix("coordinator"), "correct models.strongest.id in ~/.config/mh/config.d/models.toml, unless Claude Code takes it]"; got != want {
+		t.Errorf("alias table: %s\nwant %s", got, want)
+	}
 }
 
 func TestProfileRepeatsNoUnknownModel(t *testing.T) {
@@ -271,6 +276,20 @@ func TestInvalidRoleKeys(t *testing.T) {
 	if got := in(agy, "config"); len(got) < 2 || !strings.HasPrefix(got[0], `fail roles.builder: can't be a subagent, since its model "opus" isn't a model agy subagents take; `) ||
 		!strings.HasSuffix(got[0], `; roles.coordinator.harness = "agy" from --set) [change roles.coordinator.harness in --set]`) {
 		t.Errorf("config: %q", got)
+	}
+}
+
+// An error about a subagent's model names the key that holds it, for both forms of an alias.
+func TestSubagentModelFromAnAlias(t *testing.T) {
+	for alias, key := range map[string]string{`"gpt-9"`: "models.local", `{ id = "gpt-9" }`: "models.local.id"} {
+		setup(t, "[models]\nlocal = "+alias+"\n[roles.builder]\nmodel = \"local\"\n")
+		got := line(t, run(), "config", "roles.builder")
+		if want := "; " + key + ` = "gpt-9" from `; !strings.Contains(got, want) {
+			t.Errorf("%s: %s\nlacks %s", alias, got, want)
+		}
+		if want := " [change roles.builder.model with mh config edit or " + key + " with mh config edit]"; !strings.HasSuffix(got, want) {
+			t.Errorf("%s: %s\nwant …%s", alias, got, want)
+		}
 	}
 }
 

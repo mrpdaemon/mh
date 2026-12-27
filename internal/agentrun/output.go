@@ -3,7 +3,6 @@ package agentrun
 import (
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,8 +13,6 @@ import (
 var (
 	summaryLine = regexp.MustCompile(`^## Summary\s*$`)
 	countsLine  = regexp.MustCompile(`(?m)^- Findings: (\d+) high, (\d+) medium, (\d+) low\s*$`)
-	// CSI and OSC sequences, then any other two-byte escape.
-	ansi = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]`)
 )
 
 // Findings returns the response from its last "## Summary" line on, ending
@@ -69,26 +66,6 @@ func findingCounts(summary string) *events.Findings {
 	return &events.Findings{High: n[0], Medium: n[1], Low: n[2]}
 }
 
-// logTail returns the last n lines of the log at path, with ANSI codes stripped.
-func logTail(path string, n int) []string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	text := strings.TrimRight(ansi.ReplaceAllString(string(b), ""), "\n")
-	if text == "" {
-		return nil
-	}
-	lines := strings.Split(text, "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	for i, l := range lines {
-		lines[i] = strings.TrimRight(l, "\r")
-	}
-	return lines
-}
-
 // PrintSuccess writes the success report (design §13.3 step 10).
 func PrintSuccess(w io.Writer, o *Outcome) {
 	session := o.Session
@@ -102,12 +79,20 @@ func PrintSuccess(w io.Writer, o *Outcome) {
 	}
 }
 
-// PrintFailure writes the failure report: the reason, any warnings, and the log's tail.
+// PrintFailure writes the failure report: the reason, any warnings, and the tail of the log or of the service's output.
 func PrintFailure(w io.Writer, o *Outcome) {
 	fmt.Fprintf(w, "REVIEW FAILED: %s\n", o.Failure)
 	printWarnings(w, o)
 	if o.Session != "" {
 		fmt.Fprintf(w, "session: %s\n", o.Session)
+	}
+	if o.Log == "" {
+		// The reason says where a service's output is.
+		if len(o.LogTail) > 0 {
+			fmt.Fprintf(w, "last %d lines of %s's output:\n", len(o.LogTail), o.Service)
+			printTail(w, o)
+		}
+		return
 	}
 	fmt.Fprintf(w, "log: %s\n", o.Log)
 	if len(o.LogTail) == 0 {
@@ -115,6 +100,10 @@ func PrintFailure(w io.Writer, o *Outcome) {
 		return
 	}
 	fmt.Fprintf(w, "last %d log lines:\n", len(o.LogTail))
+	printTail(w, o)
+}
+
+func printTail(w io.Writer, o *Outcome) {
 	for _, l := range o.LogTail {
 		fmt.Fprintf(w, "  %s\n", l)
 	}

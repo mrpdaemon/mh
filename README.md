@@ -126,8 +126,9 @@ mh doctor [--json]                           # check the setup, and say how to f
   - It changes nothing and exits 1 if the key is unknown, no config file defines
     its repo (`mh repo add` registers one), a later file would override the new
     value, or the config files would be invalid. It also can't change a value
-    that spans several lines, or keys in inline tables and `[[runner.pinned]]`.
-    Use `config edit` for those, and to change keys that are only valid together.
+    that spans several lines, an inline table, or keys in inline tables and
+    `[[runner.pinned]]`. Use `config edit` for those, and to change keys that are
+    only valid together.
   - If `MH_SET` sets the key too, it warns that the new value has no effect yet.
 - `config edit` runs `$VISUAL`, or else `$EDITOR`, which may have arguments, such
   as `code --wait`. Afterwards it checks the config files, without `MH_SET` and
@@ -293,8 +294,9 @@ and `-`, starting with a letter or digit.
     Code doesn't report the denial;
   - `working`: the coordinator is;
   - `waiting on agents`: the coordinator is idle, while a review or one of its
-    subagents runs. If mh doesn't know about the subagents, as after an
-    interrupted turn, a step being implemented, reviewed or fixed counts as one;
+    subagents runs, or a review waits for a [service](#services). If mh doesn't
+    know about the subagents, as after an interrupted turn, a step being
+    implemented, reviewed or fixed counts as one;
   - `idle`: the coordinator is, with no agent running;
   - `unknown`: mh can't tell whether a coordinator runs, because its harness has
     no [hooks](#hooks), or `task.toml` can't be read;
@@ -311,6 +313,9 @@ and `-`, starting with a letter or digit.
 
   While such a task is `idle` or `stopped`, `task list` shows the first reason too.
 
+  A run that waits for a [service](#services) shows as `waiting for llama`, with
+  when it began to wait, until its harness starts.
+
   In agy, a coordinator whose turn you interrupt with Esc stays `working` until
   its next turn ends, and doesn't show as `needs you`; one that hasn't had its
   first prompt yet counts as not running. Its permission prompts don't show as
@@ -320,7 +325,9 @@ and `-`, starting with a letter or digit.
   `runs`, `attention` (`state`, such as `needs-you`, with `summary` and `since`),
   `ready_to_archive`, `archive_blockers`, `last_event` and `warnings`.
   `archive_blockers` has the reasons why a `done` task isn't ready, and is empty in
-  any other phase. `profile` and `roles` are left out if nothing is recorded.
+  any other phase. The `state` of a run is `waiting`, `running`, `finished`,
+  `failed` or `interrupted`, and a waiting one has the name of the `service`.
+  `profile` and `roles` are left out if nothing is recorded.
   `worktrees[].landing` is the worktree's last recorded landing (`sha` and
   `landed`, the time), or `null`; without `--json`, it's the `landed:` line.
 - `task resolve` finds a task by name, issue ID, or the current directory, and
@@ -660,6 +667,11 @@ run sends the role's prompt and then the brief. `--resume` continues the session
 saved by the last run for the same `--out`, sending the brief as a follow-up
 round.
 
+- If the reviewer's model or harness [needs services](#services), mh first takes a
+  place in each and starts those that aren't up. The run waits while all
+  `max_parallel` places of a service are taken, and keeps its own until it has
+  ended. What mh waits for goes to stderr, and `mh task status` shows it. The wait
+  doesn't count towards `roles.<role>.timeout`.
 - mh records every worktree's HEAD and status before and after the run, and
   warns `HEAD or status changed during the run in: <dirs>` if any changed. It
   also warns if `--out` itself changed during the run.
@@ -668,11 +680,13 @@ round.
   [Configuration](#configuration)) needs the task's last final review to have
   finished, and to cover the commit to land, unless `mh task land` gets
   `--unreviewed`. It covers the HEAD that the worktree had when the review
-  started, if there were no uncommitted changes, and the same change after a
-  squash or a clean rebase. `mh task preview` shows whether it does.
+  started, after any wait for a service, if there were no uncommitted changes, and
+  the same change after a squash or a clean rebase. `mh task preview` shows whether
+  it does.
 - After `roles.<role>.timeout`, or on Ctrl-C, the harness's process group gets
-  SIGTERM, then SIGKILL 10 seconds later. `mh task status` shows a run that
-  Ctrl-C or a shutdown ended as `interrupted`.
+  SIGTERM, then SIGKILL 10 seconds later. Ctrl-C also ends a wait for a service,
+  and the service keeps running if mh has started it. `mh task status` shows a run
+  that Ctrl-C or a shutdown ended as `interrupted`.
 - **Success:** the response from its last `## Summary` line on replaces
   `--out` (the whole response, with a warning, if there's no such line). mh
   prints `findings: <path>`, `session: <id>`, any warnings, and the
@@ -684,6 +698,9 @@ round.
   non-zero exit, the reason is `exit status N`. With JSON output, the first line
   of the response follows, cut to 200 characters, since that's where a harness
   such as Claude Code says what went wrong.
+- **If a service can't be used,** the run fails in the same way before its harness
+  starts. Instead of the log, mh prints the last 15 lines of the service's output,
+  and the reason says where the rest is.
 - State lives in `<task>/.mh/runs/<out-name>.*`: `.session`, the harness's
   stdout (`.json`) and stderr (`.log`), the prompt sent (`.prompt.md`), and a
   record of the run (`.toml`). A fresh run that started but reported no
@@ -752,6 +769,8 @@ The runner (`runner.kind`) decides where the session runs:
   [current terminal](#the-current-terminal), in place of `mh`. It doesn't need
   tmux. Its old name, `foreground`, still works, but `mh doctor` warns about it.
 
+If the coordinator needs [services](#services), mh starts them first.
+
 ```sh
 mh up [--resume] [--dry-run]
 ```
@@ -816,6 +835,12 @@ terminal runner does the same every time.
 - **With the tmux runner,** `--here` also refuses if something other than a shell
   runs in the coordinator's pane of the task's window, since that may be a
   coordinator that mh doesn't know of. An idle window stays as it is.
+- **If the coordinator needs [services](#services),** mh starts them once none of the
+  above applies, and waits here until they're up. If one can't start, or you press
+  Ctrl-C, the coordinator doesn't start, and mh prints the command to try again.
+  Nor does it if another one has started in the meantime. mh knows of that one only
+  once its session has started, so two that wait for the same service can both start.
+  `runner.kind` decides where a service runs, also with `--here`.
 
 The other commands treat such a coordinator like any other: `mh task status` shows
 it, `mh task stop` ends it, and if it runs inside tmux, a later `mh task run` with
@@ -900,6 +925,87 @@ that is still as mh last wrote it. If you changed the file, or it was yours to b
 with, mh leaves it alone and warns each time that its rules may be missing or out of
 date. To get mh's version back, delete the file. If you want none of its rules, keep
 a `settings.json` of your own.
+
+### Services
+
+```sh
+mh service list [--json]     # each service: whether it's up, and whether mh started it
+mh service start <name>...   # start the ones that aren't up, and wait until they're ready
+mh service stop <name>       # end one that mh started
+```
+
+A service is something that has to run before a model or a harness can work, such
+as a local model server. The [config](#configuration) says how to check it, how to
+start it, and what needs it. This is llama.cpp's server, with a model that needs it:
+
+```toml
+[services.llama]
+check         = "curl -sSf http://127.0.0.1:8080/health"
+start         = "llama-server --model ~/models/<file>.gguf --port 8080 --parallel 1"
+ready_timeout = "3m"
+max_parallel  = 1                    # as many as --parallel
+
+[models]
+local = { id = "<provider>/<model>", needs = ["llama"] }
+```
+
+And vLLM's, which takes several requests at once:
+
+```toml
+[services.vllm]
+check         = "curl -sSf http://127.0.0.1:8000/health"
+start         = "vllm serve <org>/<model> --host 127.0.0.1 --port 8000"
+ready_timeout = "15m"
+max_parallel  = 4
+
+[models]
+coder = { id = "<provider>/<model>", needs = ["vllm"] }
+```
+
+**Before a harness starts,** mh runs the `check` of each service that it needs, and
+starts those that aren't up:
+
+- **`check`** exits 0 once the service is ready, and has 5 seconds for that. It should
+  pass only when the model is loaded, or the first request fails. Both examples do
+  that: `llama-server` answers `/health` with an error while it loads the model, and
+  `vllm serve` doesn't answer at all.
+- **`start`** has to stay in the foreground, since mh takes the end of its process for
+  the end of the service. So leave out options such as `docker run -d`, and use
+  `llama-server`, not `llama serve`, which hands the model to a server in the
+  background.
+- **A service runs in a tmux window of its own,** named after it, in the session for
+  standalone tasks. With the terminal runner, it runs in the background, with its
+  output in a [log file](#where-things-live). Both commands run in your home folder.
+  With the tmux runner, a service can't start if tmux doesn't work, not even with
+  `--here`; `mh service start <name> --set runner.kind=terminal` starts it in the
+  background.
+- **If it isn't ready** after `ready_timeout`, or ends before that, the harness doesn't
+  start, and mh shows the service's last lines of output. After a timeout the service
+  keeps running, and the next start waits for it again instead of starting another.
+- **A service without `start`** is yours to start. mh only says that it's down.
+
+For a coordinator, that covers its own needs and those of the roles that run as its
+[subagents](#how-roles-run). A role that runs as a separate process isn't part of
+that: `mh agent run` starts the services that it needs. The command in the
+coordinator's tmux window begins with `mh service start <name>... &&`, so you see the
+wait there, and `mh task new` doesn't wait. Ctrl-C ends the wait, and the coordinator
+then doesn't start; `mh task run` tries again. That command reads your config files,
+not the `--set` or `MH_SET` of the `mh` that opened the window. In the
+[current terminal](#the-current-terminal), mh itself waits before it starts the
+coordinator.
+
+**`max_parallel`** is how many `mh agent run` processes may use a service at once. Each
+takes a place for its whole run, and the next one waits until a place is free.
+Coordinators and their subagents don't count, since mh doesn't see their requests.
+They can use the service at the same time as those runs.
+
+**mh never stops a service by itself,** since it can't know who else uses it.
+`mh service stop` ends one that mh started, also while it's still starting; whatever
+waits for it then fails. It refuses to end one that you started.
+
+**One model at a time:** if two roles use different models on a server that holds only
+one, it swaps them at each handoff, for example from the coordinator to the reviewer
+and back. Each swap costs the time to load a model.
 
 ### Hooks
 
@@ -1115,8 +1221,9 @@ restored.
 mh doctor [--json]
 ```
 
-Checks mh's setup and says how to fix what's wrong. It changes nothing, uses no
-network, and exits 1 if a check fails, or 0 if there are only warnings.
+Checks mh's setup and says how to fix what's wrong. It changes nothing, and exits 1
+if a check fails, or 0 if there are only warnings. It uses no network itself, but
+runs the `check` of each [service](#services), which is your own command.
 
 ```
 config
@@ -1144,9 +1251,10 @@ tools
 
 | Group | Checks |
 |---|---|
-| `config` | the config files, `MH_SET` and `--set` are valid; no unknown keys; no model alias that names another alias, since mh resolves only one; every repo that an active task uses is registered |
+| `config` | the config files, `MH_SET` and `--set` are valid; no unknown keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered |
 | `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH` |
 | `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks). A role that mh can't run that way yet is a failure, or a warning if a profile makes it so. It also warns about `permissions`, which has no effect yet, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's |
+| `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
 | `prompts` | for each role, which [customizations](#customizing-prompts) apply. It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
 | `repos` | each checkout exists, is a main checkout and has an `origin`; its default branch is known, and exists as `origin/<default>` |
@@ -1212,6 +1320,7 @@ review_marker = "[agent driven review on behalf of <you> - human review to follo
 [models]                             # aliases; roles take an alias or a model ID
 strongest = "opus"                   # default
 reviewer  = ""                       # default: the reviewer harness's own model
+local     = { id = "<provider>/<model>", needs = ["llama"] }   # a table, for a model that needs services
 
 [branch]
 standalone_template = "{task}"       # default; may use {task} and {name}
@@ -1276,12 +1385,37 @@ launch_args = []                     # extra claude arguments; interactive harne
 [harnesses.agy]
 launch_args = []                     # extra agy arguments
 unset_env   = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]   # default; see below
+needs       = []                     # services that this harness always needs; any harness can have it
+
+[services.llama]                     # something that models or harnesses need running; none by default
+check         = "curl -sSf http://127.0.0.1:8080/health"    # required; exits 0 if the service is ready
+start         = "~/bin/start-llama.sh"   # runs it in the foreground; empty (default): you start it yourself
+ready_timeout = "2m"                 # default; how long it may take to get ready
+max_parallel  = 1                    # default; how many processes may use it at once; 0: no limit
 ```
 
 `unset_env` names variables that mh removes from a harness's environment when it
 starts a coordinator or a review in it. Any harness can have it, but only agy has
 a default, for [its login](#agys-login-and-ssh). Your list replaces the built-in
 one, and `[]` removes nothing. Names that start with `MH_` aren't allowed.
+
+A **service** is something that has to run before a model or a harness can work,
+such as a local model server. mh knows nothing about any particular server: the
+config has shell commands to check and to start it. [Services](#services) has examples
+and says when mh runs them.
+
+- **`needs`** lists services by name. A role needs those of its harness and those of
+  its model.
+- **A model alias is a string, or a table** with `id` and `needs`. `mh config set
+  models.<alias>.id` changes the model of a table, but not of an inline one such as
+  `local` above, which needs `mh config edit`. An empty `id` is the harness's own
+  model, as with an empty string.
+- **Only an alias can have needs.** A role that names the model ID itself gets none,
+  and an alias that names another one doesn't get that one's needs.
+- **When layers mix the two forms,** a string replaces the whole table, needs included,
+  and a table replaces the string, so it must have an `id`. Two tables merge.
+- A `needs` that names an unknown service is an error, also for an alias or a harness
+  that nothing uses. Service names can have letters, digits, `_` and `-`.
 
 **A model doesn't carry over to another harness.** If a config file changes the
 harness that a role runs in, the models from the layers below it are reset to the
@@ -1292,8 +1426,10 @@ that came from `models.strongest`: to use an alias in the new harness, set
 `roles.<role>.model` in the same file or a later one. The exception is
 `models.reviewer`: if the reviewer's model is still that alias, one set in the same
 file as the reviewer's harness, in a later one, or with `MH_SET` or `--set`, is
-kept. `MH_SET` and `--set` themselves don't reset anything. `mh config show` gives
-a reset model the source `default for <harness>`.
+kept. If it's a table, that one has to set the `id`. `MH_SET` and `--set` themselves
+don't reset anything. `mh config show` gives a reset model the source
+`default for <harness>`. The `needs` of an alias that a role no longer uses don't
+count for the role.
 
 ### How roles run
 
@@ -1563,10 +1699,12 @@ while the file has one. If agy asks you to log in then, try one of the last two.
 | Generated subagent definitions for Claude Code | `<task>/.claude/agents/`, for tasks with a Claude Code coordinator |
 | Generated [gate rules](#gate-rules) for Claude Code | `<task>/.claude/settings.json`, for tasks with a Claude Code coordinator |
 | Generated agy files, subagent definitions and gate rules included | `<task>/.agents/`, for tasks with an agy coordinator |
+| State of [services](#services) | `~/.local/state/mh/services/<name>/`: the process that mh started, locks, and the `log` of a service without a tmux window |
 | Tasks | `{tasks_dir}/<name>/`, archived under `{tasks_dir}/.archived-tasks/` |
 | mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `history/`, `hooks.log`, init logs, `landings.toml`, `archive.toml` |
 
-`$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` move the first two, on macOS as well.
+`$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` move the first two, and `$XDG_STATE_HOME`
+the state of services, on macOS as well.
 
 ## License
 

@@ -64,6 +64,9 @@ func TestFinalReview(t *testing.T) {
 	started := func(at time.Time, name string, pid int) events.Event {
 		return runEvent(t, at, events.RunStarted, events.RunStartedData{Role: "reviewer", Out: out(name), PID: pid})
 	}
+	waiting := func(at time.Time, name string, pid int) events.Event {
+		return runEvent(t, at, events.RunWaiting, events.RunWaitingData{Role: "reviewer", Out: out(name), Service: "llama", Reason: events.WaitPlace, PID: pid})
+	}
 	finished := func(at time.Time, name string) events.Event {
 		return runEvent(t, at, events.RunFinished, events.RunFinishedData{Out: out(name)})
 	}
@@ -100,6 +103,10 @@ func TestFinalReview(t *testing.T) {
 			final, StateFinished, true, true},
 		{"running", []events.Event{started(ago(60), final, gone), finished(ago(50), final), started(now, final, live)},
 			[]Record{record(ago(50), final, "")}, final, StateRunning, false, false},
+		{"waiting", []events.Event{started(ago(60), final, gone), finished(ago(50), final), waiting(now, final, live)},
+			[]Record{record(ago(50), final, "")}, final, StateWaiting, false, false},
+		{"failed while waiting, with a stale record", []events.Event{started(ago(60), final, gone), finished(ago(50), final), waiting(ago(40), final, gone), failed(ago(30), final, "llama ended")},
+			[]Record{record(ago(50), final, "")}, final, StateFailed, false, false},
 		{"another file running", []events.Event{started(ago(60), final, gone), finished(ago(50), final), started(now, second, live)},
 			[]Record{record(ago(50), final, "")}, second, StateRunning, false, false},
 		{"failed", []events.Event{started(ago(60), final, gone), failed(ago(50), final, "timed out")},

@@ -57,7 +57,7 @@ func attention(in inputs) Attention {
 	case c != nil && c.Activity == session.Working:
 		return Attention{Working, join(steps), c.Since}
 	case c != nil:
-		running := runsIn(in.runs, agentrun.StateRunning)
+		running := runsIn(in.runs, agentrun.RunStatus.Active)
 		agents := len(running) > 0
 		if c.Subagents == nil {
 			agents = agents || len(steps) > 0
@@ -83,7 +83,7 @@ func attention(in inputs) Attention {
 	if in.last == nil {
 		never = []string{"never started"}
 	}
-	return Attention{Stopped, join(blocked, steps, never, runsIn(in.runs, agentrun.StateInterrupted)), in.inactiveSince()}
+	return Attention{Stopped, join(blocked, steps, never, runsIn(in.runs, interrupted)), in.inactiveSince()}
 }
 
 // inactiveSince is when the coordinator last went idle or ended, or nil when
@@ -131,12 +131,14 @@ func activeSteps(steps []frontmatter.Step, verb string) []string {
 	return out
 }
 
-// runsIn describes the runs in state, as in "notes/review.md running".
-func runsIn(runs []agentrun.RunStatus, state string) []string {
+func interrupted(r agentrun.RunStatus) bool { return r.State == agentrun.StateInterrupted }
+
+// runsIn describes the runs that match, as in "notes/review.md running".
+func runsIn(runs []agentrun.RunStatus, match func(agentrun.RunStatus) bool) []string {
 	var out []string
 	for _, r := range runs {
-		if r.State == state {
-			out = append(out, r.Out+" "+state)
+		if match(r) {
+			out = append(out, r.Out+" "+r.Activity())
 		}
 	}
 	return out

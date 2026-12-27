@@ -49,6 +49,9 @@ func TestRunsStates(t *testing.T) {
 	started := func(at time.Time, pid int) events.Event {
 		return runEvent(t, at, events.RunStarted, events.RunStartedData{Role: "reviewer", Out: out, PID: pid})
 	}
+	waiting := func(at time.Time, reason string, pid int) events.Event {
+		return runEvent(t, at, events.RunWaiting, events.RunWaitingData{Role: "reviewer", Out: out, Service: "llama", Reason: reason, PID: pid})
+	}
 	counts := &events.Findings{High: 1, Low: 2}
 	finished := func(at time.Time) events.Event {
 		return runEvent(t, at, events.RunFinished, events.RunFinishedData{Out: out, Findings: counts})
@@ -76,6 +79,14 @@ func TestRunsStates(t *testing.T) {
 			RunStatus{State: StateRunning, At: now}},
 		{"running again", []events.Event{started(ago(time.Hour), gone), finished(ago(time.Minute)), started(now, live)},
 			record(ago(time.Minute), ""), RunStatus{State: StateRunning, At: now}},
+		{"waiting", []events.Event{started(ago(time.Hour), gone), finished(ago(time.Minute)), waiting(now, "place", live)},
+			record(ago(time.Minute), ""), RunStatus{State: StateWaiting, Service: "llama", At: now}},
+		{"waited", []events.Event{waiting(ago(time.Minute), "place", live), waiting(ago(time.Second), "start", live), started(now, live)}, nil,
+			RunStatus{State: StateRunning, At: now}},
+		{"interrupted while waiting", []events.Event{waiting(now, "start", gone)}, nil,
+			RunStatus{State: StateInterrupted, At: now}},
+		{"failed without a start", []events.Event{failed(ago(time.Minute), "llama isn't running")}, record(ago(time.Minute), "llama isn't running"),
+			RunStatus{State: StateFailed, Reason: "llama isn't running", At: ago(time.Minute)}},
 		{"interrupted", []events.Event{started(now, gone)}, nil,
 			RunStatus{State: StateInterrupted, At: now}},
 		{"reused PID", []events.Event{started(ago(time.Hour), live)}, nil,

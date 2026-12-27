@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,13 +19,19 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/fakeagent"
 	"github.com/mrpdaemon/mh/internal/harness/headless"
+	"github.com/mrpdaemon/mh/internal/service"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
 // The test binary stands in for mh when the fake adapter runs it as
-// `{mh} internal fake-agent [--session S]`.
+// `{mh} internal fake-agent [--session S]`, and when a service starts as
+// `mh internal run-service <file>`.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "internal" && os.Args[2] == "run-service" {
+		fmt.Fprintln(os.Stderr, "mh:", service.RunProcess(os.Args[3]))
+		os.Exit(1)
+	}
 	if os.Getenv("MH_TEST_FAKEAGENT") == "1" {
 		args := os.Args[1:]
 		if len(args) < 2 || args[0] != "internal" || args[1] != "fake-agent" {
@@ -99,7 +106,7 @@ func (f *fixture) runCtx(ctx context.Context, script string, resume bool) (*Outc
 	write(f.t, scriptFile, script)
 	return Run(ctx, f.l, Request{
 		Role: "reviewer", Brief: "notes/brief.md", Out: "notes/review.md", Resume: resume,
-		Cwd: f.taskDir, Version: "1.2.3-test", KillGrace: time.Second,
+		Cwd: f.taskDir, Version: "1.2.3-test", KillGrace: time.Second, ServiceInterval: interval,
 		Env: []string{"MH_TEST_FAKEAGENT=1", "MH_FAKE_SCRIPT=" + scriptFile, "MH_FAKE_RECORD=" + f.record},
 	})
 }

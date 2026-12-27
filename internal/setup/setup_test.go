@@ -245,6 +245,7 @@ func TestCoordinatorThatDoesntFit(t *testing.T) {
 		model    = "[roles.builder]\nmodel = \"haiku\"\n"
 		subagent = "[roles.reviewer]\nharness = \"claude-code\"\nrun_as = \"subagent\"\n"
 		stays    = "none of the harnesses on PATH that can run the coordinator fits the config files; it stays claude-code, which isn't on PATH"
+		alias    = "[services.a]\ncheck = \"true\"\n[models]\nlocal = { id = \"haiku\", needs = [\"a\"] }\n[roles.builder]\nmodel = \"local\"\n"
 		noModel  = `left out agy: roles.builder: can't be a subagent, since its model "haiku" isn't a model agy subagents take`
 	)
 	for _, tc := range []struct {
@@ -257,6 +258,7 @@ func TestCoordinatorThatDoesntFit(t *testing.T) {
 		{"only agy", model, []string{"agy"}, 6, false, []string{noModel, `roles.builder.model = "haiku" from `, stays}},
 		{"only agy, reviewer as a subagent", subagent, []string{"agy"}, 5, false, []string{"left out agy: roles.reviewer: can't be a subagent", stays}},
 		{"both", model, []string{"claude", "agy"}, 7, true, []string{noModel}},
+		{"both, alias table", alias, []string{"claude", "agy"}, 7, true, []string{noModel, `roles.builder.model = "local" from `, `models.local.id = "haiku" from `}},
 		{"none", model, nil, 6, true, []string{noModel, "is on PATH (agy, claude)"}},
 	} {
 		for _, yes := range []bool{true, false} {

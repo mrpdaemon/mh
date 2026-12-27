@@ -1,10 +1,15 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 )
+
+// errIsTable is wrapped by setKey's error if the key is a table with its own
+// header or dotted keys, which a value can't replace.
+var errIsTable = errors.New("is a table")
 
 // setKey sets the key at path, which has at least two segments, to value, a
 // TOML value on one line. text must be valid TOML; everything else in it stays
@@ -22,6 +27,9 @@ func setKey(text string, path []string, value string) (string, error) {
 	var after *statement // the last one that defines parent or a key in it
 	for i := range stmts {
 		s := &stmts[i]
+		if hasPrefix(s.path, path) && (s.kind == stmtTable || len(s.path) > len(path)) {
+			return "", fmt.Errorf("%s %w", KeyPath(path...), errIsTable)
+		}
 		switch {
 		case s.kind == stmtArray:
 			if hasPrefix(path, s.path) {
@@ -32,11 +40,17 @@ func setKey(text string, path []string, value string) (string, error) {
 				after = s
 			}
 		case slices.Equal(s.path, path):
+			if text[s.valueStart] == '{' { // it may have keys that value would drop
+				return "", fmt.Errorf("%s is an inline table", KeyPath(path...))
+			}
 			if strings.Contains(text[s.valueStart:s.valueEnd], "\n") {
 				return "", fmt.Errorf("the value of %s spans several lines", KeyPath(path...))
 			}
 			return text[:s.valueStart] + value + text[s.valueEnd:], nil
 		case hasPrefix(path, s.path):
+			if text[s.valueStart] != '{' {
+				return "", fmt.Errorf("%s isn't a table", KeyPath(s.path...))
+			}
 			return "", fmt.Errorf("%s is an inline table", KeyPath(s.path...))
 		case hasPrefix(s.path, parent) && len(s.table) <= len(parent):
 			after = s

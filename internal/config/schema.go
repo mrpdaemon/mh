@@ -4,6 +4,7 @@ package config
 
 import (
 	_ "embed"
+	"errors"
 
 	"github.com/BurntSushi/toml"
 )
@@ -27,7 +28,7 @@ func Default(path ...string) string {
 type Config struct {
 	Paths     Paths               `toml:"paths"`
 	Identity  Identity            `toml:"identity"`
-	Models    map[string]string   `toml:"models"`
+	Models    map[string]Model    `toml:"models"`
 	Branch    Branch              `toml:"branch"`
 	Repos     map[string]*Repo    `toml:"repos"`
 	Roles     Roles               `toml:"roles"`
@@ -35,6 +36,8 @@ type Config struct {
 	Tracker   Tracker             `toml:"tracker"`
 	Runner    Runner              `toml:"runner"`
 	Harnesses map[string]*Harness `toml:"harnesses"`
+	// Services is left out of what mh prints when there are none.
+	Services map[string]*Service `toml:"services,omitempty"`
 }
 
 type Paths struct {
@@ -48,6 +51,54 @@ type Identity struct {
 	DisplayName  string `toml:"display_name"`
 	GithubOwner  string `toml:"github_owner"`
 	ReviewMarker string `toml:"review_marker"`
+}
+
+// Model is what an alias stands for. In a file it's a string, or a table if it
+// needs services.
+type Model struct {
+	ID    string   `toml:"id"`
+	Needs []string `toml:"needs"`
+	table bool     // written as a table
+}
+
+// UnmarshalTOML takes both forms. Validation reports a table without an ID.
+func (m *Model) UnmarshalTOML(v any) error {
+	switch v := v.(type) {
+	case string:
+		*m = Model{ID: v}
+		return nil
+	case map[string]any:
+		*m = Model{table: true}
+		if id, ok := v["id"]; ok {
+			if m.ID, ok = id.(string); !ok {
+				return errors.New("id must be a string")
+			}
+		}
+		if needs, ok := v["needs"]; ok {
+			items, ok := needs.([]any)
+			for _, item := range items {
+				var name string
+				if name, ok = item.(string); !ok {
+					break
+				}
+				m.Needs = append(m.Needs, name)
+			}
+			if !ok {
+				return errors.New("needs must be an array of strings")
+			}
+		}
+		return nil
+	}
+	return errors.New("a model alias must be a string, or a table with id and needs")
+}
+
+// Service is something that models or harnesses need running, such as a local
+// model server. Check and Start are shell commands.
+type Service struct {
+	Check        string `toml:"check"`
+	Start        string `toml:"start"`
+	ReadyTimeout string `toml:"ready_timeout"`
+	MaxParallel  int    `toml:"max_parallel"` // 0 means no limit
 }
 
 type Branch struct {
@@ -143,11 +194,12 @@ func (r Runner) TaskSession(project string) string {
 // Harness configures an agent CLI. LaunchArgs is for interactive harnesses (see
 // IsInteractive); a Headless table lets mh agent run drive it (design §13.1).
 // UnsetEnv names variables that mh removes from the harness's environment, in
-// both cases. Kind is optional, and only KindHeadless is valid.
+// both cases. Needs names services. Kind is optional, and only KindHeadless is valid.
 type Harness struct {
 	Kind       string    `toml:"kind"`
 	LaunchArgs []string  `toml:"launch_args"`
 	UnsetEnv   []string  `toml:"unset_env"`
+	Needs      []string  `toml:"needs"`
 	Headless   *Headless `toml:"headless"`
 }
 

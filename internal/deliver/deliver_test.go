@@ -263,6 +263,10 @@ func TestProblems(t *testing.T) {
 			pid, _ := testutil.Sleeper(f)
 			f.event(events.RunStarted, events.RunStartedData{Role: "reviewer", Out: filepath.Join(f.taskDir, "notes", "final-review.md"), PID: pid})
 		}, []string{CheckFinalReview}, "still running"},
+		{"review waiting", func(f *fixture) {
+			pid, _ := testutil.Sleeper(f)
+			f.event(events.RunWaiting, events.RunWaitingData{Role: "reviewer", Out: filepath.Join(f.taskDir, "notes", "final-review.md"), Service: "llama", Reason: events.WaitPlace, PID: pid})
+		}, []string{CheckFinalReview}, "final-review.md is still waiting for llama; wait for it"},
 		{"review failed", func(f *fixture) { f.review("final-review-2.md", "exit status 1", nil) }, []string{CheckFinalReview}, "didn't finish (failed)"},
 		{"review without heads", func(f *fixture) { f.review("final-review.md", "", nil) }, []string{CheckFinalReview}, "doesn't know which commit"},
 		{"review of another worktree", func(f *fixture) {

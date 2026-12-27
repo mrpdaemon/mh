@@ -55,11 +55,14 @@ func FinalReview(taskDir string, evs []events.Event) (*Review, error) {
 	return nil, nil
 }
 
-// lastStarted is when the last logged run for the findings file name started, or zero.
+// lastStarted is when the last logged run for the findings file name started, or began to wait, or zero.
 func lastStarted(evs []events.Event, name string) time.Time {
 	for i := len(evs) - 1; i >= 0; i-- {
-		var d events.RunStartedData
-		if evs[i].Type == events.RunStarted && json.Unmarshal(evs[i].Data, &d) == nil && filepath.Base(d.Out) == name {
+		if evs[i].Type != events.RunStarted && evs[i].Type != events.RunWaiting {
+			continue
+		}
+		var d struct{ Out string }
+		if json.Unmarshal(evs[i].Data, &d) == nil && filepath.Base(d.Out) == name {
 			return evs[i].TS.Time
 		}
 	}

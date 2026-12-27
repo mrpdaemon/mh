@@ -75,7 +75,7 @@ func (c *checker) roleProblems(l *config.Loaded, role string) []problem {
 	if model := l.Config.ResolveModel(r.Model); process && !config.KnownModel(harness, model) {
 		key := config.KeyPath("roles", role, "model")
 		if model != r.Model {
-			key = config.KeyPath("models", r.Model)
+			key = l.Config.AliasKey(r.Model)
 		}
 		found = append(found, problem{Warn, fmt.Sprintf("%q is neither an alias nor a Claude model that mh knows", model),
 			"correct %s, unless Claude Code takes it", c.setting(key, l.Sources[key]), ""})

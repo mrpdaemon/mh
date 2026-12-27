@@ -39,7 +39,7 @@ func TestLaunchCommand(t *testing.T) {
 		{"no model", "", "", nil, "", nil, "/mh:new-task"},
 	} {
 		c := &config.Config{
-			Models: map[string]string{"strongest": tt.model},
+			Models: map[string]config.Model{"strongest": {ID: tt.model}},
 			Roles:  config.Roles{Coordinator: config.CoordinatorRole{Harness: "claude-code", Model: "strongest", Effort: tt.effort}},
 		}
 		if tt.launchArgs != nil {

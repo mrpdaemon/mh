@@ -1,4 +1,4 @@
-// Package xdg locates mh's config and data folders. Linux and macOS both use
+// Package xdg locates mh's config, data and state folders. Linux and macOS both use
 // the XDG layout (design §6).
 package xdg
 
@@ -26,6 +26,11 @@ func ConfigDir() (string, error) {
 // DataDir returns mh's data folder: $XDG_DATA_HOME/mh, or ~/.local/share/mh.
 func DataDir() (string, error) {
 	return dir("XDG_DATA_HOME", filepath.Join(".local", "share"))
+}
+
+// StateDir returns mh's state folder: $XDG_STATE_HOME/mh, or ~/.local/state/mh.
+func StateDir() (string, error) {
+	return dir("XDG_STATE_HOME", filepath.Join(".local", "state"))
 }
 
 func dir(env, fallback string) (string, error) {

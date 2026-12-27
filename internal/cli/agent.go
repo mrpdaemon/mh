@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"slices"
@@ -27,8 +28,9 @@ func newAgentCmd(version string) *cobra.Command {
 		Long: `Run a role through its headless harness, from the task folder, with the
 role's prompt and the brief. Only the reviewer runs this way. The response from its last
 "## Summary" line on is written to --out, which must be in the notes/ folder
-of a task made with mh task new. --resume continues the session of the last
-run for the same --out.`,
+of a task made with mh task new. Services that its model or harness needs are
+started first, and the run waits while all places in one are taken. --resume
+continues the session of the last run for the same --out.`,
 		Args:      cobra.ExactArgs(1),
 		ValidArgs: prompt.Roles,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -65,6 +67,8 @@ run for the same --out.`,
 			defer stop()
 			o, err := agentrun.Run(ctx, l, agentrun.Request{
 				Role: role, Brief: brief, Out: out, Resume: resume, Cwd: cwd, Version: version,
+				Progress: func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), "mh: "+line) },
+				Debug:    cmd.ErrOrStderr(),
 			})
 			if err != nil {
 				return err

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/xdg"
@@ -92,18 +93,33 @@ func (c *checker) where(source string) string {
 	return "in the config files" // a default for a profile's harness
 }
 
-// checkAliases looks for aliases of aliases, since ResolveModel resolves only once.
+// checkAliases looks for aliases of aliases, since ResolveModel and Needs resolve
+// only once. One that gets the right model and needs anyway is fine.
 func (c *checker) checkAliases() {
 	models := c.l.Config.Models
 	clean := true
 	for _, name := range sortedKeys(models) {
-		value := models[name]
-		if next, ok := models[value]; ok && next != value {
-			clean = false
-			key := config.KeyPath("models", name)
-			c.warn(key, fmt.Sprintf("set %s to the name of a model", key),
-				"%q is an alias too, for %q, but mh resolves only one: it uses %q as the model", value, next, value)
+		value, needs := models[name].ID, models[name].Needs
+		next, ok := models[value]
+		lost := slices.DeleteFunc(slices.Clone(next.Needs), func(s string) bool { return slices.Contains(needs, s) })
+		if !ok || next.ID == value && len(lost) == 0 {
+			continue
 		}
+		clean = false
+		key := c.l.Config.AliasKey(name)
+		other, model, without := "", "the name of a model", ""
+		if next.ID == value {
+			model = fmt.Sprintf("%q", value)
+		} else {
+			other = fmt.Sprintf(", for %q", next.ID)
+		}
+		fix := fmt.Sprintf("set %s to %s", key, model)
+		if len(lost) > 0 {
+			without = ", without the services that the alias needs: " + strings.Join(lost, ", ")
+			fix = fmt.Sprintf("set %s to %s, and %s to %s", config.KeyPath("models", name, "id"), model,
+				config.KeyPath("models", name, "needs"), config.Value{Value: slices.Concat(needs, lost)}.TOML())
+		}
+		c.warn(key, fix, "%q is an alias too%s, but mh resolves only one: it uses %q as the model%s", value, other, value, without)
 	}
 	if clean {
 		c.ok("aliases", "none names another alias")

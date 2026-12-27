@@ -145,6 +145,17 @@ func TestCoordinator(t *testing.T) {
 		}
 	}
 
+	needs, err := config.Load(ctx, config.Options{Sets: []string{
+		"services.s1.check=true", "services.s2.check=true", "services.unused.check=true",
+		"models.local.id=sonnet", `models.local.needs=["s2"]`, "roles.explorer.model=local", `harnesses.stub.needs=["s1"]`,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := Coordinator(ctx, needs, in, true); err != nil || !slices.Equal(got.Services, []string{"s1", "s2"}) {
+		t.Errorf("services %q, %v", got.Services, err)
+	}
+
 	now := time.Now()
 	putSession := func(id, harnessName, role string, active time.Time, ended bool) {
 		t.Helper()
@@ -266,6 +277,45 @@ func TestRolesThatMhCantRunYet(t *testing.T) {
 		if err := start(); err != nil {
 			t.Errorf("%s, once mh can run them: %v", name, err)
 		}
+	}
+}
+
+// A launch starts what the coordinator and its subagents need, but not what a
+// role that's a process does.
+func TestServicesByRunMode(t *testing.T) {
+	testutil.Env(t)
+	ctx := context.Background()
+	t.Cleanup(Register(&stubHarness{}))
+	t.Cleanup(config.RegisterInteractive("stub", config.InteractiveHarness{
+		Rule:      func(m string) (string, error) { return m, nil },
+		Subagents: true,
+	}))
+	dir := t.TempDir()
+	in := harness.Launch{Task: "x", TaskDir: dir}
+	services := func(roles string) []string {
+		t.Helper()
+		writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\n"+roles)
+		l, err := config.Load(ctx, config.Options{Sets: []string{
+			"services.s1.check=true", "services.s2.check=true", "services.fake.check=true", `harnesses.fake.needs=["fake"]`,
+			"models.m1.id=one", `models.m1.needs=["s1"]`, "models.m2.id=two", `models.m2.needs=["s2"]`,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, _, err := Coordinator(ctx, l, in, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return spec.Services
+	}
+	const reviewer = "[roles.explorer]\nmodel = \"m1\"\n[roles.reviewer]\nharness = \"fake\"\nmodel = \"m2\"\n"
+	if got := services(reviewer); !slices.Equal(got, []string{"s1"}) {
+		t.Errorf("an explorer as a subagent and a reviewer as a process: %q", got)
+	}
+	t.Cleanup(config.AllowPending())
+	const builder = "[roles.builder]\nharness = \"fake\"\nmodel = \"m1\"\n[roles.reviewer]\nharness = \"\"\nmodel = \"m2\"\n"
+	if got := services(builder); !slices.Equal(got, []string{"s2"}) {
+		t.Errorf("a builder as a process and a reviewer as a subagent: %q", got)
 	}
 }
 

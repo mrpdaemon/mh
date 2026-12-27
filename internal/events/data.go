@@ -101,6 +101,21 @@ func (d FrontmatterInvalidData) MarshalJSON() ([]byte, error) {
 	return marshal(plain(d))
 }
 
+// Reasons of run.waiting.
+const (
+	WaitPlace = "place" // all of the service's max_parallel places are taken
+	WaitStart = "start" // the service isn't up yet
+)
+
+// RunWaitingData is run.waiting's data. PID is the mh agent run process's own.
+type RunWaitingData struct {
+	Role    string `json:"role"`
+	Out     string `json:"out"`
+	Service string `json:"service"`
+	Reason  string `json:"reason"`
+	PID     int    `json:"pid"`
+}
+
 // RunStartedData is run.started's data. PID is the mh agent run process's own.
 type RunStartedData struct {
 	Role    string `json:"role"`

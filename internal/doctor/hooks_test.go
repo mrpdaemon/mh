@@ -36,7 +36,7 @@ func panes(t *testing.T, bin, task, command string) {
 	t.Helper()
 	script(t, bin, "tmux", fmt.Sprintf(`case "$*" in
 -V) echo tmux 3.4 ;;
-*list-windows*) printf 'home\t@1\t%%s\n' '%s' ;;
+*list-windows*) printf 'home\t@1\t\t%%s\n' '%s' ;;
 *list-panes*) printf 'home\t@1\t%%%%2\t0\t0\t%%s\t/\n' '%s' ;;
 *) exit 1 ;;
 esac`, task, command))

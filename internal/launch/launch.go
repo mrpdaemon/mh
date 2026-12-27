@@ -168,6 +168,7 @@ func session(ctx context.Context, l *config.Loaded, in harness.Launch) (*config.
 		Stacked:  l.Config.Runner.Split == config.SplitStacked,
 		Env:      map[string]string{"MH_TASK": in.Task, "MH_TASK_DIR": in.TaskDir},
 		AgentEnv: map[string]string{"MH_ROLE": "coordinator"}, AgentUnset: unset,
+		Services: l.CoordinatorNeeds(),
 	}, nil
 }
 

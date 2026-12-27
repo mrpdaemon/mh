@@ -49,6 +49,7 @@ func TestAttention(t *testing.T) {
 		{Out: "notes/c.md", State: agentrun.StateFinished},
 		{Out: "notes/d.md", State: agentrun.StateFailed},
 	}
+	waits := []agentrun.RunStatus{{Out: "notes/e.md", State: agentrun.StateWaiting, Service: "llama"}}
 	blockers := []string{"app: uncommitted changes", "app-2: the worktree is missing", "app-3: the worktree is missing"}
 	const (
 		one   = "not ready to archive: app: uncommitted changes"
@@ -94,6 +95,9 @@ func TestAttention(t *testing.T) {
 		{"subagent", inputs{front: inactive, coordinator: withSubagents(1)}, WaitingOnAgents, "1 subagent", &since},
 		{"run", inputs{front: inactive, coordinator: withSubagents(0), runs: runs}, WaitingOnAgents, "notes/a.md running", &since},
 		{"run, subagents unknown", inputs{front: inactive, coordinator: coord(session.Idle), runs: runs}, WaitingOnAgents, "notes/a.md running", &since},
+		{"waiting run", inputs{front: inactive, coordinator: withSubagents(0), runs: waits}, WaitingOnAgents, "notes/e.md waiting for llama", &since},
+		{"waiting and running", inputs{front: inactive, coordinator: withSubagents(0), runs: append(waits, runs...)},
+			WaitingOnAgents, "notes/e.md waiting for llama, notes/a.md running", &since},
 		{"steps, run and subagents", inputs{front: active, coordinator: withSubagents(2), runs: runs},
 			WaitingOnAgents, "step 2 in review, step 3 implementing, notes/a.md running, 2 subagents", &since},
 		{"steps, subagents unknown", inputs{front: active, coordinator: coord(session.Idle)},

@@ -21,6 +21,7 @@ import (
 
 // Run states.
 const (
+	StateWaiting     = "waiting" // for a service, before the harness starts
 	StateRunning     = "running"
 	StateFinished    = "finished"
 	StateFailed      = "failed"
@@ -32,9 +33,21 @@ type RunStatus struct {
 	Out      string           `json:"out"` // relative to the task folder when inside it
 	Role     string           `json:"role"`
 	State    string           `json:"state"`
-	Findings *events.Findings `json:"findings"` // nil when unknown
+	Service  string           `json:"service,omitempty"` // what a waiting run waits for
+	Findings *events.Findings `json:"findings"`          // nil when unknown
 	Reason   string           `json:"reason,omitempty"`
 	At       time.Time        `json:"at"`
+}
+
+// Active reports whether the run hasn't ended.
+func (r RunStatus) Active() bool { return r.State == StateRunning || r.State == StateWaiting }
+
+// Activity is the state in words, as in "waiting for <service>".
+func (r RunStatus) Activity() string {
+	if r.State == StateWaiting {
+		return "waiting for " + r.Service
+	}
+	return r.State
 }
 
 // Runs returns the last state of each findings file, newest first, from the
@@ -73,6 +86,8 @@ func loggedRuns(taskDir string, evs []events.Event) map[string]RunStatus {
 	for _, ev := range evs {
 		var state string
 		switch ev.Type {
+		case events.RunWaiting:
+			state = StateWaiting
 		case events.RunStarted:
 			state = StateRunning
 		case events.RunFinished:
@@ -82,25 +97,28 @@ func loggedRuns(taskDir string, evs []events.Event) map[string]RunStatus {
 			continue
 		}
 		var d struct {
-			Out, Role, Reason string
-			PID               int
-			Findings          *events.Findings
+			Out, Role, Service, Reason string
+			PID                        int
+			Findings                   *events.Findings
 		}
 		if err := json.Unmarshal(ev.Data, &d); err != nil || d.Out == "" {
 			continue // an oversized event is stored without its data
 		}
-		if ev.Type == events.RunFailed {
+		switch ev.Type {
+		case events.RunFailed:
 			state = failedState(d.Reason)
+		case events.RunWaiting:
+			d.Reason = "" // why it waits, not why it failed
 		}
 		name := filepath.Base(d.Out)
-		// Only run.started has the role.
+		// Only run.waiting and run.started have the role.
 		role := cmp.Or(d.Role, last[name].Role)
-		last[name] = RunStatus{Out: relOut(taskDir, d.Out), Role: role, State: state, Findings: d.Findings, Reason: d.Reason, At: ev.TS.Time}
+		last[name] = RunStatus{Out: relOut(taskDir, d.Out), Role: role, State: state, Service: d.Service, Findings: d.Findings, Reason: d.Reason, At: ev.TS.Time}
 		pids[name] = d.PID
 	}
 	for name, r := range last {
-		if r.State == StateRunning && !procx.RunningSince(pids[name], r.At) {
-			r.State = StateInterrupted
+		if r.Active() && !procx.RunningSince(pids[name], r.At) {
+			r.State, r.Service = StateInterrupted, ""
 			last[name] = r
 		}
 	}

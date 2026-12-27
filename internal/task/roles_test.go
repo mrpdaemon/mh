@@ -462,6 +462,11 @@ func TestNewDescribesChangedRoles(t *testing.T) {
 		{},
 		{set: "roles.reviewer.model=m1"}, // the config's, as far as the task goes
 		{given: config.RoleOverrides{"builder": {"model": "strongest"}, "reviewer": {"harness": "agy"}}},
+		{set: `services.s.check=true;models.own.id=;models.own.needs=["s"];models.local.id=haiku`,
+			given: config.RoleOverrides{"builder": {"model": "local"}, "reviewer": {"model": "own"}}, want: []RoleLine{
+				{"builder", "claude-code, model haiku (alias local)" + asSubagent},
+				{"reviewer", "agy, its default model (alias own), effort high" + asProcess},
+			}},
 		{profile: "quick", want: []RoleLine{
 			{"coordinator", "claude-code, model sonnet, effort high"},
 			{"reviewer", "agy, its default model, effort low" + asProcess},

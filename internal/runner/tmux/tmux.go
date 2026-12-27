@@ -43,10 +43,6 @@ type state struct {
 
 func (r *Runner) Name() string { return "tmux" }
 
-// taskVars are dropped from tmux's own environment, or a server that mh starts
-// from a coordinator's shell would pass them to every window.
-var taskVars = []string{"MH_TASK", "MH_TASK_DIR", "MH_ROLE"}
-
 // Inside reports whether mh runs inside tmux. With a test socket, $TMUX names
 // another server, so tests set TMUX themselves when they want this path.
 func Inside() bool { return os.Getenv("TMUX") != "" }
@@ -82,7 +78,11 @@ func agentPane(s runner.SessionSpec) Pane {
 		env = map[string]string{}
 	}
 	maps.Copy(env, s.AgentEnv)
-	return Pane{Env: env, Keys: runner.Quote(withoutEnv(s.AgentCommand, s.AgentUnset)), Submit: s.Submit}
+	keys := runner.Quote(withoutEnv(s.AgentCommand, s.AgentUnset))
+	if keys != "" && len(s.Services) > 0 {
+		keys = runner.Quote(append([]string{"mh", "service", "start"}, s.Services...)) + " && " + keys
+	}
+	return Pane{Env: env, Keys: keys, Submit: s.Submit}
 }
 
 // withoutEnv prefixes argv with env(1): tmux can't remove a variable from a
@@ -330,9 +330,10 @@ func (r *Runner) ensureSession(ctx context.Context, session, dir string) (string
 
 type win struct{ session, id, name string }
 
-// windows lists every session's windows, or none when no server is running.
+// windows lists every session's windows, or none when no server is running. It
+// leaves out services' windows, whose names can be the same as a task's.
 func (r *Runner) windows(ctx context.Context) ([]win, error) {
-	out, err := r.run(ctx, "list-windows", "-a", "-F", "#{session_name}\t#{window_id}\t#{window_name}")
+	out, err := r.run(ctx, "list-windows", "-a", "-F", "#{session_name}\t#{window_id}\t#{"+serviceOption+"}\t#{window_name}")
 	if err != nil {
 		if noServer(err) {
 			return nil, nil
@@ -341,9 +342,9 @@ func (r *Runner) windows(ctx context.Context) ([]win, error) {
 	}
 	var wins []win
 	for line := range strings.SplitSeq(out, "\n") {
-		if f := strings.SplitN(line, "\t", 3); len(f) == 3 {
+		if f := strings.SplitN(line, "\t", 4); len(f) == 4 && f[2] == "" {
 			// tmux stores a backslash in a name as two.
-			wins = append(wins, win{f[0], f[1], strings.ReplaceAll(f[2], `\\`, `\`)})
+			wins = append(wins, win{f[0], f[1], strings.ReplaceAll(f[3], `\\`, `\`)})
 		}
 	}
 	return wins, nil
@@ -592,7 +593,8 @@ func (r *Runner) run(ctx context.Context, args ...string) (string, error) {
 		}
 	}
 	cmd := exec.CommandContext(ctx, "tmux", argv...)
-	cmd.Env = runner.Unset(os.Environ(), taskVars)
+	// Or a server that mh starts from a coordinator's shell would pass them to every window.
+	cmd.Env = runner.Unset(os.Environ(), runner.TaskVars)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

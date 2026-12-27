@@ -18,6 +18,7 @@ import (
 
 var (
 	repoName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	serviceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`) // names a folder and a tmux window
 	envName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	templateVar = regexp.MustCompile(`\{([^{}]*)\}`)
 	// argVar matches engine placeholders plus near-misses like {Model}; other braces, e.g. JSON, are literal.
@@ -168,6 +169,7 @@ func (l *Loaded) validate(ctx context.Context) []error {
 
 	v.runner()
 	v.harnesses()
+	v.services()
 	v.roles()
 	v.repos(ctx)
 	return v.errs
@@ -302,6 +304,45 @@ func (v *validator) roleErrorf(role, key, format string, a ...any) {
 		role = "" // it's a profile's
 	}
 	v.errs = append(v.errs, &KeyError{Key: v.prefix + key, Source: v.source(key), Message: fmt.Sprintf(format, a...), Role: role})
+}
+
+// services checks [services] and everything that needs one.
+func (v *validator) services() {
+	c := v.l.Config
+	for _, name := range sortedKeys(c.Services) {
+		s := c.Services[name]
+		key := func(k string) string { return KeyPath("services", name, k) }
+		if !serviceName.MatchString(name) {
+			v.errorf(KeyPath("services", name), "invalid service name; use letters, digits, '_' and '-'")
+		}
+		if strings.TrimSpace(s.Check) == "" {
+			v.errorf(key("check"), "must not be empty")
+		}
+		if d, err := time.ParseDuration(s.ReadyTimeout); err != nil || d <= 0 {
+			v.errorf(key("ready_timeout"), "%q is not a positive duration such as 2m", s.ReadyTimeout)
+		}
+		if s.MaxParallel < 0 {
+			v.errorf(key("max_parallel"), "%d must not be negative; 0 means no limit", s.MaxParallel)
+		}
+	}
+
+	needs := func(key string, names []string) {
+		for _, name := range names {
+			if c.Services[name] == nil {
+				v.errorf(key, "no service named %q", name)
+			}
+		}
+	}
+	for _, alias := range sortedKeys(c.Models) {
+		// An empty ID is the harness's own model, as with an empty string.
+		if key := KeyPath("models", alias, "id"); c.Models[alias].table && v.l.Sources[key] == "" {
+			v.errorf(key, "must be set when the alias is a table")
+		}
+		needs(KeyPath("models", alias, "needs"), c.Models[alias].Needs)
+	}
+	for _, name := range sortedKeys(c.Harnesses) {
+		needs(KeyPath("harnesses", name, "needs"), c.Harnesses[name].Needs)
+	}
 }
 
 func (v *validator) roles() {

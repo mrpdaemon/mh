@@ -403,6 +403,127 @@ func TestConfigSet(t *testing.T) {
 	}
 }
 
+func TestConfigSetServicesAndAliases(t *testing.T) {
+	const head = "[models]\nlocal = \"p/m\"\n"
+	c := newConfigSet(t, map[string]string{"config.toml": head})
+	c.refuses(t, ExitFailure, "models.local isn't a table; use mh config edit (nothing was changed)", "models.local.needs", `["stub"]`)
+	c.refuses(t, ExitFailure, `harnesses.agy.needs (from `+c.path("config.toml")+`): no service named "stub"`, "harnesses.agy.needs", `["stub"]`)
+	c.refuses(t, ExitFailure, "models.strongest.id (from default): must be set", "models.strongest.needs", "[]")
+	c.refuses(t, ExitFailure, "services.stub is a table; set its keys instead", "services.stub", "x")
+	c.refuses(t, ExitFailure, "unknown key models.local.need", "models.local.need", "[]")
+
+	text := head + "\n[services.stub]\ncheck = \"true\"\n"
+	c.set(t, "config.toml", text, `services.stub.check = "true"`, "services.stub.check", "true")
+	text += "max_parallel = 0\n"
+	c.set(t, "config.toml", text, "services.stub.max_parallel = 0", "services.stub.max_parallel", "0")
+	text += "\n[harnesses.agy]\nneeds = [\"stub\"]\n"
+	c.set(t, "config.toml", text, `harnesses.agy.needs = ["stub"]`, "harnesses.agy.needs", `["stub"]`)
+	text += "\n[models.coder]\nid = \"p/c\"\n"
+	c.set(t, "config.toml", text, `models.coder.id = "p/c"`, "models.coder.id", "p/c")
+	text += "needs = [\"stub\"]\n"
+	c.set(t, "config.toml", text, `models.coder.needs = ["stub"]`, "models.coder.needs", `["stub"]`)
+	text = strings.Replace(text, `"p/m"`, `"p/n"`, 1)
+	c.set(t, "config.toml", text, `models.local = "p/n"`, "models.local", "p/n")
+
+	for key, want := range map[string]string{"models.local": "p/n", "models.coder.id": "p/c", "models.coder.needs": `["stub"]`} {
+		if code, out, errOut := run(t, "config", "get", key); code != ExitOK || out != want+"\n" {
+			t.Errorf("get %s: exit %d, stdout %q, stderr %q", key, code, out, errOut)
+		}
+	}
+	if code, _, errOut := run(t, "config", "get", "models.coder"); code != ExitFailure || !strings.Contains(errOut, "models.coder is a table; see mh config list models.coder") {
+		t.Errorf("get models.coder: exit %d, stderr %q", code, errOut)
+	}
+}
+
+func TestConfigSetAliasTable(t *testing.T) {
+	const services = "[services.a]\ncheck = \"true\"\n"
+	for _, text := range []string{
+		"[models.m]\nid = \"one\"\nneeds = [\"a\"]\n",
+		"[models]\nm.id = \"one\"\nm.needs = [\"a\"]\n",
+		"models.m.id = \"one\"\n",
+	} {
+		c := newConfigSet(t, map[string]string{"config.toml": text + services})
+		c.refuses(t, ExitFailure, "models.m is a table in "+c.path("config.toml")+"; set models.m.id instead (nothing was changed)", "models.m", "two")
+		c.set(t, "config.toml", strings.Replace(text, "one", "two", 1)+services, `models.m.id = "two"`, "models.m.id", "two")
+	}
+	c := newConfigSet(t, map[string]string{"config.toml": "[models]\nm = {id = \"one\", needs = [\"a\"]} # why\n" + services})
+	for _, key := range []string{"models.m", "models.m.id"} {
+		c.refuses(t, ExitFailure, "can't set "+key+" in "+c.path("config.toml")+": models.m is an inline table; use mh config edit (nothing was changed)", key, "two")
+	}
+}
+
+// A string replaces an alias table from an earlier file, and the other way round.
+func TestConfigSetAliasForms(t *testing.T) {
+	const (
+		services = "[services.a]\ncheck = \"true\"\n"
+		str      = "[models]\nm = \"two\"\n"
+		inline   = "[models]\nm = {id = \"two\"}\n"
+		header   = "[models.m]\nid = \"two\"\n"
+	)
+	effective := func(t *testing.T, key, want string) {
+		t.Helper()
+		if code, out, errOut := run(t, "config", "get", key); code != ExitOK || out != want+"\n" {
+			t.Errorf("get %s: exit %d, stdout %q, stderr %q", key, code, out, errOut)
+		}
+	}
+
+	t.Run("table below a string", func(t *testing.T) {
+		config := "[models.m]\nid = \"one\"\nneeds = [\"a\"]\n" + services
+		c := newConfigSet(t, map[string]string{"config.toml": config, "config.d/m.toml": str})
+		for _, kv := range [][]string{{"models.m.id", "three"}, {"models.m.needs", "[]"}} {
+			c.refuses(t, ExitFailure, "can't set "+kv[0]+" in "+c.path("config.d/m.toml")+": models.m isn't a table; edit it by hand", kv...)
+			for _, file := range []string{"config.toml", "config.d/a.toml"} {
+				c.refuses(t, ExitFailure, c.path("config.d/m.toml")+" sets models.m to a value that isn't a table, which would override "+
+					kv[0]+" in "+c.path(file)+"; change it there (nothing was changed)", append(kv, "--file", file)...)
+			}
+		}
+		c.refuses(t, ExitFailure, "models.m isn't a table", "models.m.id", "three", "--file", "config.d/m.toml")
+		c.set(t, "config.d/z.toml", "[models.m]\nid = \"three\"\n", `models.m.id = "three"`, "models.m.id", "three", "--file", "config.d/z.toml")
+		effective(t, "models.m.id", "three")
+	})
+	t.Run("nothing below a string", func(t *testing.T) {
+		c := newConfigSet(t, map[string]string{"config.d/m.toml": str})
+		c.refuses(t, ExitFailure, "models.m isn't a table", "models.m.id", "three")
+		c.refuses(t, ExitFailure, "would override models.m.id", "models.m.id", "three", "--file", "config.toml")
+	})
+	t.Run("string below an inline table", func(t *testing.T) {
+		c := newConfigSet(t, map[string]string{"config.toml": strings.Replace(str, "two", "one", 1), "config.d/m.toml": inline})
+		c.refuses(t, ExitFailure, c.path("config.d/m.toml")+" also sets models.m and would override "+c.path("config.toml"), "models.m", "three", "--file", "config.toml")
+		c.refuses(t, ExitFailure, "models.m is an inline table; edit it by hand (nothing was changed)", "models.m", "three")
+		effective(t, "models.m.id", "two")
+	})
+	t.Run("string below a table", func(t *testing.T) {
+		c := newConfigSet(t, map[string]string{"config.toml": strings.Replace(str, "two", "one", 1), "config.d/m.toml": header})
+		c.refuses(t, ExitFailure, "models.m is a table in "+c.path("config.d/m.toml")+"; set models.m.id instead", "models.m", "three")
+		c.refuses(t, ExitFailure, "also sets models.m and would override", "models.m", "three", "--file", "config.toml")
+		c.set(t, "config.d/m.toml", strings.Replace(header, "two", "three", 1), `models.m.id = "three"`, "models.m.id", "three")
+		effective(t, "models.m.id", "three")
+	})
+	t.Run("tables that merge", func(t *testing.T) {
+		c := newConfigSet(t, map[string]string{"config.toml": header + services, "config.d/m.toml": "[models.m]\nneeds = [\"a\"]\n"})
+		c.set(t, "config.toml", strings.Replace(header, "two", "three", 1)+services, `models.m.id = "three"`, "models.m.id", "three")
+		effective(t, "models.m.id", "three")
+	})
+	t.Run("MH_SET", func(t *testing.T) {
+		for _, tt := range []struct{ text, env, key, want string }{
+			{header, "models.m=env", "models.m.id", "MH_SET sets models.m, which overrides models.m.id in "},
+			{str, "models.m.id=env", "models.m", "MH_SET sets models.m.id, which overrides models.m in "},
+			{header, "models.m.needs=[]", "models.m.id", ""},
+			{header, "models.mm=env", "models.m.id", ""},
+		} {
+			c := newConfigSet(t, map[string]string{"config.toml": tt.text})
+			t.Setenv("MH_SET", tt.env)
+			code, _, errOut := run(t, "config", "set", tt.key, "three")
+			if tt.want != "" {
+				tt.want = "mh: warning: " + tt.want + c.path("config.toml") + "\n"
+			}
+			if code != ExitOK || errOut != tt.want {
+				t.Errorf("%s: exit %d, stderr %q, want %q", tt.env, code, errOut, tt.want)
+			}
+		}
+	})
+}
+
 func TestConfigSetRefuses(t *testing.T) {
 	c := newConfigSet(t, map[string]string{
 		"config.toml":        "models = {fast = \"haiku\"}\n[repos.a]\ninit = [\n  \"make\",\n]\n[[runner.pinned]]\nname = \"x\"\n",

@@ -66,6 +66,7 @@ release; they're listed so readers can rely on their names and fields.
 | `task.created` | `source`, `issues`, `playbook` | `mh task new`, when it creates the task |
 | `worktree.added` | `dir`, `repo`, `branch`, `base` (optional), `base_sha` (optional), `outcome` | `mh task new`, `add-repo`, `add-worktree` |
 | `issues.added` | `ids` | `mh task add-issue`, and `mh task new` when re-run with new issues |
+| `run.waiting` | `role`, `out`, `service`, `reason`, `pid` | `mh agent run`, when it starts to wait for a service that the run needs |
 | `run.started` | `role`, `harness`, `model`, `brief`, `out`, `resume`, `pid` | `mh agent run`, just before the harness starts |
 | `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `usage` (optional) | `mh agent run`, when the run succeeds |
 | `run.failed` | `out`, `reason`, `session` | `mh agent run`, when the run fails |
@@ -94,19 +95,28 @@ release; they're listed so readers can rely on their names and fields.
   is `ready` (a new worktree), `reused` (an existing branch checked out) or
   `adopted` (an existing worktree recorded as is, which has no base).
 - **`issues.added`:** `ids` are the newly added issue IDs, in order.
+- **`run.waiting`:** the run waits for a service of the config before its harness
+  starts. `role`, `out` and `pid` are as in `run.started`, and `service` is the
+  service's name. `reason` is `place` when as many processes use the service as
+  its `max_parallel` allows, or `start` when it isn't up yet. A run can log
+  several: for each service, one of each reason at most. A run that doesn't have
+  to wait logs none.
 - **`run.started`:** `role`, `harness` and `model` say what runs; `brief` and
   `out` are the brief and findings paths; `resume` is `true` when the run
   resumes its earlier session. `pid` is the process ID of `mh agent run` itself,
   which lives exactly as long as the run. A run that fails validation logs
-  nothing. A run that logged `run.started` ends with `run.finished` or
-  `run.failed`, unless mh itself dies.
+  nothing. A run that logged `run.waiting` or `run.started` ends with
+  `run.finished` or `run.failed`, unless mh itself dies.
 - **`run.finished`:** `session` is the harness session, and `duration_s` the
   run's length in whole seconds. `findings` holds `high`, `medium` and `low`
   counts, from the `- Findings: <n> high, <n> medium, <n> low` line of the
   findings' `## Summary`; it's left out when there's no such line. `usage` is
   the harness's usage report, as JSON, when it gave one.
 - **`run.failed`:** `reason` is why the run failed, cut to 1 KB. It's `cancelled`
-  when a signal ended the run, and mh reports such a run as `interrupted`.
+  when a signal ended the run, and mh reports such a run as `interrupted`. If a
+  service that the run needs can't be used, or the signal came during the wait for
+  one, there's no `run.started` before it, and `session` is `""`. There may be no
+  `run.waiting` either, as when a service has no start command.
 - **`landed`:** the landing's entry in `.mh/landings.toml`, which is the source of
   truth; its time is the event's `ts`. `worktree` is relative to the task folder,
   and `branch` is `""` for a detached HEAD. `sha` is the commit that was pushed,

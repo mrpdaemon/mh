@@ -24,12 +24,17 @@ func tree(v reflect.Value, path []string) node {
 		v = v.Elem()
 	}
 	n := node{path: path}
+	if m, ok := v.Interface().(Model); ok && !m.table {
+		n.value = m.ID
+		return n
+	}
 	switch v.Kind() {
 	case reflect.Struct:
 		n.table = true
 		for i := range v.NumField() {
 			if f := v.Type().Field(i); tomlName(f) != "" && tomlName(f) != "-" {
-				if fv := v.Field(i); fv.Kind() != reflect.Pointer || !fv.IsNil() {
+				fv := v.Field(i)
+				if omit := fv.Kind() == reflect.Pointer || strings.HasSuffix(f.Tag.Get("toml"), ",omitempty"); !omit || !fv.IsZero() {
 					n.children = append(n.children, tree(fv, append(slices.Clone(path), tomlName(f))))
 				}
 			}

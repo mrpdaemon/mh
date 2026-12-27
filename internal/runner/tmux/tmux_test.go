@@ -685,6 +685,62 @@ func TestAgentUnset(t *testing.T) {
 	agentRuns("replaced-pane", func() { relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReplaced}) })
 }
 
+// TestAgentServices covers every way to start the agent command when it needs services.
+func TestAgentServices(t *testing.T) {
+	s := runner.SessionSpec{Services: []string{"a", "b"}}
+	if p := agentPane(s); p.Keys != "" {
+		t.Errorf("without a command, the agent pane gets %q", p.Keys)
+	}
+	s.AgentCommand, s.AgentUnset = []string{"agent", "it's"}, []string{"X"}
+	if p := agentPane(s); p.Keys != `mh service start a b && env -u X agent 'it'\''s'` {
+		t.Errorf("keys = %s", p.Keys)
+	}
+	s.Services = nil
+	if p := agentPane(s); p.Keys != `env -u X agent 'it'\''s'` {
+		t.Errorf("keys without services = %s", p.Keys)
+	}
+
+	e := testutil.Env(t)
+	bin := t.TempDir()
+	calls, code := filepath.Join(e.Root, "calls"), filepath.Join(e.Root, "code")
+	write := func(path, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(bin, "mh"), "#!/bin/sh\necho \"$* in $PWD\" >> '"+calls+"'\nexit $(cat '"+code+"')\n", 0o755)
+	write(code, "0", 0o644)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r := &Runner{Socket: testutil.Tmux(t)}
+	h, s, agent, out := relaunchable(t, r, e.Root)
+	s.Services = []string{"a", "b"}
+	started := "service start a b in " + s.TaskDir + "\n"
+	ran := "coordinator|" + s.TaskDir + "\n"
+
+	tmuxOut(t, r.Socket, "send-keys", "-t", agent, "cd "+e.Home, "Enter")
+	waitPane(t, r.Socket, agent, "#{pane_current_path}", e.Home)
+	relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReused})
+	if got, want := waitFile(t, out)+waitFile(t, calls), ran+started; got != want {
+		t.Errorf("reused pane: %q, want %q", got, want)
+	}
+
+	waitShell(t, r.Socket, agent)
+	write(code, "1", 0o644)
+	if err := os.Remove(calls); err != nil {
+		t.Fatal(err)
+	}
+	tmuxOut(t, r.Socket, "kill-pane", "-t", agent)
+	relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReplaced})
+	waitFile(t, calls)
+	agent = panesOf(t, r.Socket, h)[1]
+	tmuxOut(t, r.Socket, "send-keys", "-t", agent, "echo end > "+runner.Quote([]string{code + ".end"}), "Enter")
+	waitFile(t, code+".end")
+	if got := waitFile(t, out); got != ran {
+		t.Errorf("the agent ran without its services: %q", got)
+	}
+}
+
 func TestRelaunchClearsTypedCommand(t *testing.T) {
 	e := testutil.Env(t)
 	r := &Runner{Socket: testutil.Tmux(t)}

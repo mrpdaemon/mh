@@ -125,6 +125,8 @@ worktrees:
 	appendEvents(t, dir, 2*time.Hour, events.RunFailed, events.RunFailedData{Out: filepath.Join(dir, "notes", "b.md"), Reason: "exit\nstatus 1"})
 	appendEvents(t, dir, 48*time.Hour, events.RunStarted, events.RunStartedData{Out: filepath.Join(dir, "notes", "c.md"), PID: 1 << 30})
 	appendEvents(t, dir, 2*time.Hour, events.RunFailed, events.RunFailedData{Out: filepath.Join(dir, "notes", "d.md"), Reason: "cancelled"})
+	waiting, _ := testutil.Sleeper(t)
+	appendEvents(t, dir, 0, events.RunWaiting, events.RunWaitingData{Role: "reviewer", Out: filepath.Join(dir, "notes", "e.md"), Service: "llama", Reason: events.WaitPlace, PID: waiting})
 	_, out, _ = run(t, "task", "status", "t1")
 	for _, want := range []string{
 		"attention:    needs you, 5m: permission prompt\n",
@@ -132,6 +134,7 @@ worktrees:
 		"  notes/b.md              failed, 2h ago: exit status 1\n",
 		"  notes/c.md              interrupted, started 2d ago\n",
 		"  notes/d.md              interrupted, 2h ago: cancelled\n",
+		"  notes/e.md              waiting for llama, started <1m ago\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
