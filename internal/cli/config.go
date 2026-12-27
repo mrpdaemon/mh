@@ -161,6 +161,9 @@ func newConfigListCmd() *cobra.Command {
 					fmt.Fprintf(cmd.OutOrStdout(), "%s = %s  # %s\n", v.Key(), v.TOML(), v.Source)
 				}
 			}
+			if r := config.Renamed(prefix); r != nil {
+				return errors.Join(err, r)
+			}
 			if !found {
 				return errors.Join(err, fmt.Errorf("nothing is set at %s", config.KeyPath(prefix...)))
 			}

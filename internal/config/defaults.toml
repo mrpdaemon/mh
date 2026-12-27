@@ -45,6 +45,8 @@ url_template = ""
 
 [runner]
 kind = "tmux"
+
+[runner.tmux]
 layout = "per-project"
 home_session = "home"
 session = "mh"

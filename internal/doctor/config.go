@@ -47,7 +47,11 @@ func (c *checker) checkFiles() {
 	for _, w := range c.l.Warnings {
 		if !c.isRepoPath(w.Key) {
 			clean = false
-			c.warn(w.Key, "correct or remove it", "%s", w.Text)
+			fix := "correct or remove it"
+			if w.Renamed {
+				fix = "rename or remove it"
+			}
+			c.warn(w.Key, fix, "%s", w.Text)
 		}
 	}
 	if c.l.Config.Runner.Kind == config.RunnerForeground {

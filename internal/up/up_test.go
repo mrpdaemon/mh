@@ -137,17 +137,17 @@ func TestRun(t *testing.T) {
 				f.unmanaged("v2")
 				envOut := filepath.Join(f.e.Root, "env")
 				l := f.load(fmt.Sprintf(`
-[[runner.pinned]]
+[[runner.tmux.pinned]]
 name = "notes"
 dir = %q
 panes = ["", "echo \"$PWD ${MH_TASK-unset}\" > %s"]
-[[runner.pinned]]
+[[runner.tmux.pinned]]
 name = "mail"
 dir = %q
 session = "misc"
 panes = [""]
-`, f.e.Home, envOut, f.e.Home), "runner.layout="+layout)
-				s := l.Config.Runner.TaskSession("")
+`, f.e.Home, envOut, f.e.Home), "runner.tmux.layout="+layout)
+				s := l.Config.Runner.Tmux.TaskSession("")
 
 				res, got := f.up(l, Options{})
 				f.equal("first run", got, []string{"notes " + s + " created", "mail misc created",
@@ -215,7 +215,7 @@ func TestRunStacked(t *testing.T) {
 	f.managed("finished", "02", config.HarnessClaudeCode)
 	f.write("tasks/finished/progress.md", doneFrontMatter)
 	f.unmanaged("v2")
-	l := f.load(fmt.Sprintf("[[runner.pinned]]\nname = \"notes\"\ndir = %q\n", f.e.Home), "runner.split=stacked")
+	l := f.load(fmt.Sprintf("[[runner.tmux.pinned]]\nname = \"notes\"\ndir = %q\n", f.e.Home), "runner.tmux.split=stacked")
 	_, got := f.up(l, Options{})
 	f.equal("windows", got, []string{"notes home created", "active home created", "finished home created: phase done", "v2 home created"})
 	const sideBySide, stacked = "first\nright", "first\nbelow"
@@ -442,7 +442,7 @@ func TestRunOpenElsewhere(t *testing.T) {
 	for _, name := range []string{"v2", "notes"} {
 		f.tmux("new-window", "-d", "-t", "=other:", "-n", name)
 	}
-	l := f.load(fmt.Sprintf("[[runner.pinned]]\nname = \"notes\"\ndir = %q\n", f.e.Home))
+	l := f.load(fmt.Sprintf("[[runner.tmux.pinned]]\nname = \"notes\"\ndir = %q\n", f.e.Home))
 	// Unlike a task, a pinned window only counts in its own session.
 	_, got := f.up(l, Options{})
 	f.equal("windows", got, []string{"notes home created", "t1 other open", "v2 other open"})
@@ -464,7 +464,7 @@ func TestRunAttach(t *testing.T) {
 			f.tmux("new-session", "-d", "-s", "other", "-n", "w")
 			conf := ""
 			for _, p := range c.pins {
-				conf += fmt.Sprintf("[[runner.pinned]]\nname = \"%s\"\nsession = %q\ndir = %q\n", p.name, p.session, filepath.Join(f.e.Home, p.dir))
+				conf += fmt.Sprintf("[[runner.tmux.pinned]]\nname = \"%s\"\nsession = %q\ndir = %q\n", p.name, p.session, filepath.Join(f.e.Home, p.dir))
 			}
 			if res, got := f.up(f.load(conf), Options{}); res.Attach != c.want {
 				t.Errorf("Attach = %q, want %q; windows %q", res.Attach, c.want, got)
@@ -485,11 +485,11 @@ func TestRunSkipsAndFailures(t *testing.T) {
 	file := filepath.Join(f.e.Root, "file")
 	conf := ""
 	for _, p := range [][2]string{{"missing", file + "-gone"}, {"file", file}, {"same", f.e.Home}, {"same-v2", file}, {unopenable, f.e.Home}} {
-		conf += fmt.Sprintf("[[runner.pinned]]\nname = \"%s\"\ndir = %q\n", p[0], p[1])
+		conf += fmt.Sprintf("[[runner.tmux.pinned]]\nname = \"%s\"\ndir = %q\n", p[0], p[1])
 	}
 	l := f.load(conf)
 
-	const rename = "skipped: a pinned window has the same name; rename it in runner.pinned"
+	const rename = "skipped: a pinned window has the same name; rename it in runner.tmux.pinned"
 	check := func(o Options, made, unopened string) {
 		t.Helper()
 		_, got := f.up(l, o)
@@ -548,7 +548,7 @@ func TestTerminalRunner(t *testing.T) {
 	f := &fixture{T: t, e: e, tasks: filepath.Join(e.Root, "tasks"), r: &tmux.Runner{Socket: "mh-test-unused"}}
 	check := func(kind, want string) {
 		t.Helper()
-		pin := `runner.pinned=[{name = "pinned", dir = "/"}]`
+		pin := `runner.tmux.pinned=[{name = "pinned", dir = "/"}]`
 		res, err := Run(context.Background(), f.load("", "runner.kind="+kind, pin), f.r, Options{})
 		if want = "mh up opens tmux windows, but runner.kind is \"" + kind + "\". " + want; res != nil || err == nil || err.Error() != want {
 			t.Errorf("%s: %+v, %v\nwant %s", kind, res, err, want)

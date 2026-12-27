@@ -124,7 +124,7 @@ func TestCoordinator(t *testing.T) {
 
 	writeTask(t, dir, "schema = 2\nname = \"x\"\nproject = \"p\"\n[roles.coordinator]\nharness = \"stub\"\n")
 	for layout, want := range map[string]string{config.LayoutPerProject: "p", config.LayoutSingle: "mh"} {
-		l, err := config.Load(ctx, config.Options{Sets: []string{"runner.layout=" + layout}})
+		l, err := config.Load(ctx, config.Options{Sets: []string{"runner.tmux.layout=" + layout}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func TestCoordinator(t *testing.T) {
 		}
 	}
 	for split, want := range map[string]bool{config.SplitSideBySide: false, config.SplitStacked: true} {
-		l, err := config.Load(ctx, config.Options{Sets: []string{"runner.split=" + split}})
+		l, err := config.Load(ctx, config.Options{Sets: []string{"runner.tmux.split=" + split}})
 		if err != nil {
 			t.Fatal(err)
 		}

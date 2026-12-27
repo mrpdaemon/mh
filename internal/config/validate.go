@@ -61,8 +61,9 @@ type Setting struct{ Key, Value, Source string }
 
 // Warning is a problem with one key that doesn't make the config invalid.
 type Warning struct {
-	Key  string // as in KeyError
-	Text string // the whole warning, key or repo included
+	Key     string // as in KeyError
+	Text    string // the whole warning, key or repo included
+	Renamed bool   // Key is the old name of a key
 }
 
 func (w Warning) String() string { return w.Text }
@@ -186,29 +187,30 @@ func (v *validator) paths() {
 
 func (v *validator) runner() {
 	r := &v.l.Config.Runner
+	t := &r.Tmux
 	if r.Kind != RunnerForeground {
 		v.oneOf("runner.kind", r.Kind, RunnerTmux, RunnerTerminal)
 	}
-	v.oneOf("runner.layout", r.Layout, LayoutPerProject, LayoutSingle)
-	v.oneOf("runner.split", r.Split, SplitSideBySide, SplitStacked)
+	v.oneOf("runner.tmux.layout", t.Layout, LayoutPerProject, LayoutSingle)
+	v.oneOf("runner.tmux.split", t.Split, SplitSideBySide, SplitStacked)
 	if r.Kind == RunnerTmux {
-		if r.Layout == LayoutSingle && r.Session == "" {
-			v.errorf("runner.session", "must not be empty")
+		if t.Layout == LayoutSingle && t.Session == "" {
+			v.errorf("runner.tmux.session", "must not be empty")
 		}
-		if r.Layout == LayoutPerProject && r.HomeSession == "" {
-			v.errorf("runner.home_session", "must not be empty")
+		if t.Layout == LayoutPerProject && t.HomeSession == "" {
+			v.errorf("runner.tmux.home_session", "must not be empty")
 		}
 	}
-	v.sessionName("runner.home_session", r.HomeSession)
-	v.sessionName("runner.session", r.Session)
+	v.sessionName("runner.tmux.home_session", t.HomeSession)
+	v.sessionName("runner.tmux.session", t.Session)
 
 	type window struct{ session, name string }
 	seen := map[window]string{}
-	for i := range r.Pinned {
-		p := &r.Pinned[i]
-		entry := fmt.Sprintf("runner.pinned[%d]", i)
+	for i := range t.Pinned {
+		p := &t.Pinned[i]
+		entry := fmt.Sprintf("runner.tmux.pinned[%d]", i)
 		if p.Session == "" {
-			p.Session = r.TaskSession("")
+			p.Session = t.TaskSession("")
 		} else {
 			v.sessionName(entry+".session", p.Session)
 		}

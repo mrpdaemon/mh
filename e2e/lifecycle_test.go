@@ -19,7 +19,7 @@ func runnerConfig(t *testing.T) string {
 	if !testutil.HaveTmux() {
 		return "[runner]\nkind = \"terminal\"\n"
 	}
-	return "[runner]\ntmux_socket = \"" + testutil.Tmux(t) + "\"\n"
+	return "[runner.tmux]\nsocket = \"" + testutil.Tmux(t) + "\"\n"
 }
 
 func branchExists(t *testing.T, repo, branch string) bool {

@@ -96,6 +96,16 @@ func TestOldRunnerName(t *testing.T) {
 	wantIn(t, run(), "config", append([]string{warning + "in MH_SET]"}, rest...)...)
 }
 
+func TestRenamedKeys(t *testing.T) {
+	e, _ := setup(t, "[runner]\nsplit = \"stacked\"\n[[runner.pinned]]\nname = \"a\"\n")
+	wantIn(t, run("runner.layout=single"), "config",
+		"warn runner.split: "+e.ConfigFile+": runner.split is now runner.tmux.split; the old name has no effect [rename or remove it]",
+		"warn runner.pinned: "+e.ConfigFile+": runner.pinned is now runner.tmux.pinned; the old name has no effect [rename or remove it]",
+		"warn runner.layout: --set: runner.layout is now runner.tmux.layout; the old name has no effect [rename or remove it]",
+		"ok aliases: none names another alias",
+		"ok task repos: no active tasks")
+}
+
 func TestConfigHasAnInvalidProfile(t *testing.T) {
 	e, _ := setup(t, "[profiles.p.roles.coordinator]\nharness = \"nope\"\n[profiles.q.roles.explorer]\nmodel = \"flash\"\n")
 	findings := run()

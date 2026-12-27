@@ -14,7 +14,7 @@ path = "no" \""""""
 github_owner = '''
 [repos.a]
 it's''''
-[runner]
+[runner.tmux]
 pinned = [ # ] "
   {name = "x]", panes = ["[repos.a]", 'a"']},
 [ ]
@@ -60,7 +60,7 @@ path = "old"
 
 		{"header-like lines", tricky, "repos.a.path", strings.Replace(tricky, `"old"`, "NEW", 1)},
 		{"add after header-like lines", tricky, "repos.a.label", tricky + "label = NEW\n"},
-		{"add between header-like lines", tricky, "runner.kind", strings.Replace(tricky, "[ ]\n]\n", "[ ]\n]\nkind = NEW\n", 1)},
+		{"add between header-like lines", tricky, "runner.tmux.split", strings.Replace(tricky, "[ ]\n]\n", "[ ]\n]\nsplit = NEW\n", 1)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			path, err := SplitKey(tt.key)

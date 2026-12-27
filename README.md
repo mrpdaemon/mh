@@ -127,8 +127,8 @@ mh doctor [--json]                           # check the setup, and say how to f
     its repo (`mh repo add` registers one), a later file would override the new
     value, or the config files would be invalid. It also can't change a value
     that spans several lines, an inline table, or keys in inline tables and
-    `[[runner.pinned]]`. Use `config edit` for those, and to change keys that are
-    only valid together.
+    `[[runner.tmux.pinned]]`. Use `config edit` for those, and to change keys that
+    are only valid together.
   - If `MH_SET` sets the key too, it warns that the new value has no effect yet.
 - `config edit` runs `$VISUAL`, or else `$EDITOR`, which may have arguments, such
   as `code --wait`. Afterwards it checks the config files, without `MH_SET` and
@@ -755,16 +755,16 @@ The runner (`runner.kind`) decides where the session runs:
 
 - **tmux** (the default) opens a window named after the task, with the task
   folder as working directory and two panes: a shell and the coordinator. With
-  `runner.split = "side-by-side"` (the default) the shell is on the left and the
-  coordinator on the right; with `"stacked"`, the coordinator is on top and the
+  `runner.tmux.split = "side-by-side"` (the default) the shell is on the left and
+  the coordinator on the right; with `"stacked"`, the coordinator is on top and the
   shell below. A change applies to windows and coordinator panes opened from then
   on. Pinned windows are always side by side. Both panes get `MH_TASK` and
   `MH_TASK_DIR`, and the coordinator pane also `MH_ROLE=coordinator`. With
-  `runner.layout = "per-project"` (the default) the window goes into the session
-  `runner.home_session`; with `"single"`, into `runner.session`. mh creates the
-  session if needed and appends the window. Inside tmux it then switches to the
-  window; outside, it prints the `tmux attach` command. The window and the
-  coordinator's pane are recorded in `.mh/runner.toml`.
+  `runner.tmux.layout = "per-project"` (the default) the window goes into the
+  session `runner.tmux.home_session`; with `"single"`, into `runner.tmux.session`.
+  mh creates the session if needed and appends the window. Inside tmux it then
+  switches to the window; outside, it prints the `tmux attach` command. The window
+  and the coordinator's pane are recorded in `.mh/runner.toml`.
 - **terminal** runs the coordinator in the
   [current terminal](#the-current-terminal), in place of `mh`. It doesn't need
   tmux. Its old name, `foreground`, still works, but `mh doctor` warns about it.
@@ -778,8 +778,8 @@ mh up [--resume] [--dry-run]
 Opens the tmux windows that are missing, for example after a reboot, and never
 touches existing ones, so it's safe to run again:
 
-1. the windows in `[[runner.pinned]]` (see [Configuration](#configuration)), in
-   config order, each running its `panes` commands. One counts as open if its
+1. the windows in `[[runner.tmux.pinned]]` (see [Configuration](#configuration)),
+   in config order, each running its `panes` commands. One counts as open if its
    session has a window with its name, and is skipped if its `dir` isn't an
    existing folder;
 2. one window per active task, oldest first, unless a session already has a
@@ -791,7 +791,7 @@ touches existing ones, so it's safe to run again:
    coordinator is running is skipped. So is a task with the same name as a pinned
    window: rename the pinned window;
 3. one with two plain shells per `unmanaged` task folder, split like the others
-   (`runner.split`).
+   (`runner.tmux.split`).
 
 It prints what it created, found open, skipped or couldn't open, then, outside
 tmux, the `tmux attach` command. It exits 1 if anything failed. `--dry-run` only
@@ -1251,7 +1251,7 @@ tools
 
 | Group | Checks |
 |---|---|
-| `config` | the config files, `MH_SET` and `--set` are valid; no unknown keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered |
+| `config` | the config files, `MH_SET` and `--set` are valid; no unknown or renamed keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered |
 | `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH` |
 | `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks). A role that mh can't run that way yet is a failure, or a warning if a profile makes it so. It also warns about `permissions`, which has no effect yet, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
@@ -1302,8 +1302,10 @@ tools
 says which layer a value comes from.
 
 Tables merge key by key; strings, numbers and arrays replace. Unknown keys
-print a warning. For `MH_SET` and `--set`, string keys take the text as is and
-other keys take a TOML value, e.g. `--set 'repos.mh.init=["make"]'`.
+print a warning. So do keys that mh has renamed: the old name has no effect, and
+the warning gives the new one. For `MH_SET` and `--set`, string keys take the
+text as is and other keys take a TOML value, e.g.
+`--set 'repos.mh.init=["make"]'`.
 
 ```toml
 [paths]
@@ -1367,13 +1369,15 @@ id_pattern   = "[A-Z][A-Z0-9]+-[0-9]+"
 url_template = ""                    # e.g. "https://linear.app/<ws>/issue/{id}"
 
 [runner]
-kind         = "tmux"                # tmux | terminal
+kind = "tmux"                        # tmux | terminal
+
+[runner.tmux]                        # only for the tmux runner
 layout       = "per-project"         # per-project | single
 home_session = "home"                # per-project: standalone tasks and pinned windows
 session      = "mh"                  # single: tasks and pinned windows
 split        = "side-by-side"        # side-by-side | stacked (coordinator above the shell)
 
-[[runner.pinned]]                    # a window that isn't a task's; none by default
+[[runner.tmux.pinned]]               # a window that isn't a task's; none by default
 name    = "dotfiles"
 dir     = "~/src/dotfiles"           # may use {code_dir}
 session = "home"                     # default: the layout's session for standalone tasks

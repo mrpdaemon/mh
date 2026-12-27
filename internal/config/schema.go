@@ -157,18 +157,23 @@ type Tracker struct {
 }
 
 type Runner struct {
-	Kind        string   `toml:"kind"`
+	Kind string     `toml:"kind"`
+	Tmux TmuxRunner `toml:"tmux"`
+}
+
+// InTerminal reports whether coordinators run in the current terminal, not in tmux windows.
+func (r Runner) InTerminal() bool { return r.Kind == RunnerTerminal || r.Kind == RunnerForeground }
+
+// TmuxRunner configures the windows that mh opens in tmux.
+type TmuxRunner struct {
 	Layout      string   `toml:"layout"`
 	HomeSession string   `toml:"home_session"`
 	Session     string   `toml:"session"`
 	Split       string   `toml:"split"`
 	Pinned      []Pinned `toml:"pinned"`
-	// TmuxSocket adds -L <socket> to every tmux call. Internal, for tests.
-	TmuxSocket string `toml:"tmux_socket"`
+	// Socket adds -L <socket> to every tmux call. Internal, for tests.
+	Socket string `toml:"socket"`
 }
-
-// InTerminal reports whether coordinators run in the current terminal, not in tmux windows.
-func (r Runner) InTerminal() bool { return r.Kind == RunnerTerminal || r.Kind == RunnerForeground }
 
 // Pinned is a tmux window that isn't a task's. Each pane entry is a command to
 // run in that pane, or empty for a plain shell.
@@ -181,12 +186,12 @@ type Pinned struct {
 
 // TaskSession returns the tmux session for a project's windows, or for windows
 // without a project when project is empty.
-func (r Runner) TaskSession(project string) string {
+func (t TmuxRunner) TaskSession(project string) string {
 	switch {
-	case r.Layout == LayoutSingle:
-		return r.Session
+	case t.Layout == LayoutSingle:
+		return t.Session
 	case project == "":
-		return r.HomeSession
+		return t.HomeSession
 	}
 	return project
 }
@@ -227,13 +232,13 @@ const (
 	RunnerForeground = "foreground" // the old name of RunnerTerminal
 )
 
-// Values of runner.layout.
+// Values of runner.tmux.layout.
 const (
 	LayoutPerProject = "per-project"
 	LayoutSingle     = "single"
 )
 
-// Values of runner.split.
+// Values of runner.tmux.split.
 const (
 	SplitSideBySide = "side-by-side"
 	SplitStacked    = "stacked"

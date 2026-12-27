@@ -33,7 +33,7 @@ func newTerminalRunner(cmd *cobra.Command) *terminal.Runner {
 }
 
 func newTmuxRunner(cmd *cobra.Command, c *config.Config) *tmux.Runner {
-	return &tmux.Runner{Socket: c.Runner.TmuxSocket, Out: cmd.OutOrStdout(), DebugOut: cmd.ErrOrStderr()}
+	return &tmux.Runner{Socket: c.Runner.Tmux.Socket, Out: cmd.OutOrStdout(), DebugOut: cmd.ErrOrStderr()}
 }
 
 // refusedError says why mh starts no coordinator and what the user can do about

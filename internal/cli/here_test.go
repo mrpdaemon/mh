@@ -188,7 +188,7 @@ func TestHereLiveInWindow(t *testing.T) {
 		{stop, []string{"--set", "runner.kind=terminal"}},
 		{stop, []string{"--here", "--set", "runner.kind=terminal"}},
 	} {
-		args := append([]string{"task", "run", "t1", "--set", "runner.tmux_socket=" + sock}, tt.args...)
+		args := append([]string{"task", "run", "t1", "--set", "runner.tmux.socket=" + sock}, tt.args...)
 		if code, out, errOut := run(t, args...); code != ExitFailure || out != "" || errOut != tt.want || *execs != 0 {
 			t.Errorf("%q: exit %d, stdout %q, stderr %q, %d launches", tt.args, code, out, errOut, *execs)
 		}
@@ -201,7 +201,7 @@ func TestHereAgentPane(t *testing.T) {
 	sock := testutil.Tmux(t)
 	log := testutil.StubClaude(t)
 	execs := countExecs(t)
-	set := []string{"--set", "runner.tmux_socket=" + sock}
+	set := []string{"--set", "runner.tmux.socket=" + sock}
 	dir := filepath.Join(tasks, "t1")
 	if code, _, errOut := run(t, append([]string{"task", "new", "t1", "--repos", "app"}, set...)...); code != ExitOK {
 		t.Fatalf("task new: %s", errOut)
@@ -302,7 +302,7 @@ func TestStartWithPendingRole(t *testing.T) {
 		t.Fatalf("task new: %s", errOut)
 	}
 	const refused = "roles.builder: mh can't run the builder as a separate process yet (roles.builder.run_as = \"process\" from --set)\n"
-	set := []string{"--set", "runner.tmux_socket=" + sock, "--set", "roles.builder.run_as=process"}
+	set := []string{"--set", "runner.tmux.socket=" + sock, "--set", "roles.builder.run_as=process"}
 	for _, tt := range []struct {
 		terminal bool
 		flags    []string
@@ -376,7 +376,7 @@ func TestHereServices(t *testing.T) {
 		t.Fatalf("task new: %s", errOut)
 	}
 	const inTmux, needsA = "--set=runner.kind=tmux", `--set=harnesses.claude-code.needs=["a"]`
-	socket := "--set=runner.tmux_socket=" + sock
+	socket := "--set=runner.tmux.socket=" + sock
 	state := filepath.Join(e.StateHome, "mh")
 	nothing := func(what string) {
 		t.Helper()
@@ -457,7 +457,7 @@ func TestOwnPaneServices(t *testing.T) {
 	pidFile := stubServices(t, e)
 	execs := countExecs(t)
 	setTerminal(t, true)
-	set := []string{"--set=runner.kind=tmux", "--set=runner.tmux_socket=" + sock}
+	set := []string{"--set=runner.kind=tmux", "--set=runner.tmux.socket=" + sock}
 	if code, _, errOut := run(t, append([]string{"task", "new", "t1", "--repos", "app"}, set...)...); code != ExitOK {
 		t.Fatalf("task new: %s", errOut)
 	}
@@ -494,7 +494,7 @@ func TestChangesDuringWait(t *testing.T) {
 	sock := testutil.Tmux(t)
 	log := testutil.StubClaude(t)
 	stubServices(t, e)
-	socket := "--set=runner.tmux_socket=" + sock
+	socket := "--set=runner.tmux.socket=" + sock
 	dir := filepath.Join(tasks, "t1")
 	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--set=runner.kind=tmux", socket); code != ExitOK {
 		t.Fatalf("task new: %s", errOut)

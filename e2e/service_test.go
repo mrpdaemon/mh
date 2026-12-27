@@ -22,7 +22,7 @@ func TestCoordinatorServices(t *testing.T) {
 	file := func(name string) string { return filepath.Join(e.Root, name) }
 	// The service gets ready once the file "go" exists, and its check needs the file up.
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+file("tasks")+"\"\n[repos.app]\npath = \""+app+"\"\n"+
-		"[runner]\ntmux_socket = \""+sock+"\"\n[models]\nstrongest = { id = \"opus\", needs = [\"llama\"] }\n"+
+		"[runner.tmux]\nsocket = \""+sock+"\"\n[models]\nstrongest = { id = \"opus\", needs = [\"llama\"] }\n"+
 		"[services.llama]\ncheck = 'read -r pid < \""+file("up")+"\" && kill -0 \"$pid\"'\n"+
 		"start = 'echo loading; until test -f \""+file("go")+"\"; do sleep 0.05; done; echo $$ > \""+file("up")+"\"; exec sleep 1000'\n")
 	tmux := func(args ...string) string {

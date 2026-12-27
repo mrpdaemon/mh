@@ -94,12 +94,12 @@ func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Res
 			return err
 		}
 		res.Windows = append(res.Windows, w)
-		if (w.Outcome == Created || w.Outcome == Open) && (res.Attach == "" || w.Session == rc.TaskSession("")) {
+		if (w.Outcome == Created || w.Outcome == Open) && (res.Attach == "" || w.Session == rc.Tmux.TaskSession("")) {
 			res.Attach = w.Session
 		}
 		return nil
 	}
-	for _, p := range rc.Pinned {
+	for _, p := range rc.Tmux.Pinned {
 		if err := add(u.pinned(ctx, p)); err != nil {
 			return res, err
 		}
@@ -188,10 +188,10 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 	if e.File != nil {
 		project = e.File.Project
 	}
-	w.Session = rc.TaskSession(project)
+	w.Session = rc.Tmux.TaskSession(project)
 	// Find searches every session, so it would take the pinned window for the task's.
-	if slices.ContainsFunc(rc.Pinned, func(p config.Pinned) bool { return p.Name == w.Name }) {
-		return w.with(Skipped, "a pinned window has the same name; rename it in runner.pinned"), nil
+	if slices.ContainsFunc(rc.Tmux.Pinned, func(p config.Pinned) bool { return p.Name == w.Name }) {
+		return w.with(Skipped, "a pinned window has the same name; rename it in runner.tmux.pinned"), nil
 	}
 	if e.File != nil && phaseDone(e.Dir) {
 		w.Reason = doneReason
@@ -211,7 +211,7 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 		}
 		return w.created(u.r.OpenWindow(ctx, tmux.WindowSpec{
 			Session: w.Session, Name: w.Name, Dir: e.Dir, Panes: []tmux.Pane{{}, {}},
-			Stacked: rc.Split == config.SplitStacked,
+			Stacked: rc.Tmux.Split == config.SplitStacked,
 		})), nil
 	}
 	recs, err := u.sessions(e.Dir, w.Name)

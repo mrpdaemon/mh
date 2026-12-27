@@ -22,7 +22,7 @@ func TestConfigShow(t *testing.T) {
 	}
 	t.Setenv("MH_SET", "runner.kind=foreground")
 
-	code, out, errOut := run(t, "config", "show", "--set", "runner.session=s1")
+	code, out, errOut := run(t, "config", "show", "--set", "runner.tmux.session=s1")
 	if code != ExitOK {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
@@ -138,24 +138,24 @@ func TestConfigShowErrors(t *testing.T) {
 func TestConfigGet(t *testing.T) {
 	e := testutil.Env(t)
 	writeTestFile(t, e.ConfigFile, "[repos.\"my.repo\"]\npath = \"/nonexistent/r\"\ninit = [\"make\", \"echo \\\"hi\\\"\"]\n")
-	t.Setenv("MH_SET", "runner.session=from env")
+	t.Setenv("MH_SET", "runner.tmux.session=from env")
 
 	for _, tt := range []struct{ key, value, source string }{
 		{"runner.kind", "tmux", "default"},
-		{"runner.session", "from env", "MH_SET"},
-		{"runner.home_session", "flag", "--set"},
+		{"runner.tmux.session", "from env", "MH_SET"},
+		{"runner.tmux.home_session", "flag", "--set"},
 		{`repos."my.repo".path`, "/nonexistent/r", e.ConfigFile},
 		{`repos.'my.repo'.init`, `["make", "echo \"hi\""]`, e.ConfigFile},
 		{`repos."my.repo".scoping`, "true", "default"},
 		{"harnesses.agy.headless.max_arg_bytes", "100000", "default"},
-		{"runner.pinned", "[]", "default"},
+		{"runner.tmux.pinned", "[]", "default"},
 		{"roles.builder.harness", "", "default"}, // config show leaves it out
 	} {
-		code, out, errOut := run(t, "config", "get", tt.key, "--set", "runner.home_session=flag")
+		code, out, errOut := run(t, "config", "get", tt.key, "--set", "runner.tmux.home_session=flag")
 		if code != ExitOK || out != tt.value+"\n" {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", tt.key, code, out, errOut)
 		}
-		code, out, _ = run(t, "config", "get", "--source", tt.key, "--set", "runner.home_session=flag")
+		code, out, _ = run(t, "config", "get", "--source", tt.key, "--set", "runner.tmux.home_session=flag")
 		if want := tt.value + "  # " + tt.source + "\n"; code != ExitOK || out != want {
 			t.Errorf("--source %s: exit %d, stdout %q, want %q", tt.key, code, out, want)
 		}
@@ -235,7 +235,7 @@ repos.a.branch_template = ""  # default
 }
 
 func TestConfigEdit(t *testing.T) {
-	const valid, invalid, broken = "[runner]\nsession = \"new\"\n", "[runner]\nkind = \"screen\"\n", "[runner\n"
+	const valid, invalid, broken = "[runner.tmux]\nsession = \"new\"\n", "[runner]\nkind = \"screen\"\n", "[runner\n"
 	e := testutil.Env(t)
 	// The editor replaces the file with its first argument, if that isn't empty.
 	editor := filepath.Join(e.Root, "my editor")
@@ -366,10 +366,10 @@ func (c configSet) refuses(t *testing.T, wantCode int, want string, args ...stri
 }
 
 func TestConfigSet(t *testing.T) {
-	c := newConfigSet(t, map[string]string{"config.toml": "# mine\n[runner]\nsession = \"a\" # why\n"})
-	c.set(t, "config.toml", "# mine\n[runner]\nsession = \"b c\" # why\n", `runner.session = "b c"`, "runner.session", " b c ")
-	text := "# mine\n[runner]\nsession = \"b c\" # why\nlayout = \"single\"\n"
-	c.set(t, "config.toml", text, `runner.layout = "single"`, "runner.layout", "single")
+	c := newConfigSet(t, map[string]string{"config.toml": "# mine\n[runner.tmux]\nsession = \"a\" # why\n"})
+	c.set(t, "config.toml", "# mine\n[runner.tmux]\nsession = \"b c\" # why\n", `runner.tmux.session = "b c"`, "runner.tmux.session", " b c ")
+	text := "# mine\n[runner.tmux]\nsession = \"b c\" # why\nlayout = \"single\"\n"
+	c.set(t, "config.toml", text, `runner.tmux.layout = "single"`, "runner.tmux.layout", "single")
 	text += "\n[identity]\ndisplay_name = \"123\"\n"
 	c.set(t, "config.toml", text, `identity.display_name = "123"`, "identity.display_name", "123")
 	text += "\n[models]\n\"a=b\" = \"say \\\"hi\\\"\\nagain\"\n"
@@ -380,10 +380,10 @@ func TestConfigSet(t *testing.T) {
 	c.set(t, "config.toml", text, `repos."my.app".init = ["make", "x"]`, `repos.'my.app'.init`, "[\n'make', # first\n'x',\n]")
 	text += "slow_init = true\n"
 	c.set(t, "config.toml", text, `repos."my.app".slow_init = true`, `repos."my.app".slow_init`, "true")
-	c.files["config.toml"] = strings.Replace(text, "[runner]\nsession = \"b c\" # why\nlayout = \"single\"\n",
-		"[runner]\nsession = \"b c\" # why\nlayout = \"single\"\npinned = [{dir = \"/\", name = \"x\", panes = [\"\", \"top\"]}]\n", 1)
-	c.set(t, "config.toml", c.files["config.toml"], `runner.pinned = [{dir = "/", name = "x", panes = ["", "top"]}]`,
-		"runner.pinned", `[{panes = ["", "top"], name = "x", dir = "/"}]`)
+	c.files["config.toml"] = strings.Replace(text, "[runner.tmux]\nsession = \"b c\" # why\nlayout = \"single\"\n",
+		"[runner.tmux]\nsession = \"b c\" # why\nlayout = \"single\"\npinned = [{dir = \"/\", name = \"x\", panes = [\"\", \"top\"]}]\n", 1)
+	c.set(t, "config.toml", c.files["config.toml"], `runner.tmux.pinned = [{dir = "/", name = "x", panes = ["", "top"]}]`,
+		"runner.tmux.pinned", `[{panes = ["", "top"], name = "x", dir = "/"}]`)
 
 	code, out, errOut := run(t, "config", "set", `repos."my.app".slow_init`, "true")
 	if code != ExitOK || out != `repos."my.app".slow_init is already true in `+c.path("config.toml")+"\n" || errOut != "" {
@@ -526,14 +526,14 @@ func TestConfigSetAliasForms(t *testing.T) {
 
 func TestConfigSetRefuses(t *testing.T) {
 	c := newConfigSet(t, map[string]string{
-		"config.toml":        "models = {fast = \"haiku\"}\n[repos.a]\ninit = [\n  \"make\",\n]\n[[runner.pinned]]\nname = \"x\"\n",
+		"config.toml":        "models = {fast = \"haiku\"}\n[repos.a]\ninit = [\n  \"make\",\n]\n[[runner.tmux.pinned]]\nname = \"x\"\n",
 		"config.d/more.toml": "[repos.b]\ninit = [\n]\n",
 	})
 	for _, tt := range []struct{ key, value, want string }{
 		{"runner.knd", "x", "unknown key runner.knd"},
 		{"bogus", "x", "unknown key bogus"},
 		{"runner.kind.x", "x", "unknown key runner.kind.x: runner.kind is not a table"},
-		{"runner.pinned", "[{name = \"y\", bogus = 1}]", "unknown key runner.pinned.bogus"},
+		{"runner.tmux.pinned", "[{name = \"y\", bogus = 1}]", "unknown key runner.tmux.pinned.bogus"},
 		{"runner", "x", "runner is a table; set its keys instead"},
 		{"repos.a", "{}", "repos.a is a table; set its keys instead"},
 		{"repos.a.slow_init", "maybe", `repos.a.slow_init: "maybe" is not a valid boolean`},
@@ -541,7 +541,7 @@ func TestConfigSetRefuses(t *testing.T) {
 		{"repos.a.init", "[]", "the value of repos.a.init spans several lines; use mh config edit"},
 		{"repos.b.init", `["x"]`, "the value of repos.b.init spans several lines; edit it by hand"},
 		{"models.fast", "opus", "models is an inline table; use mh config edit"},
-		{"runner.pinned", "[]", "[[runner.pinned]] is an array of tables; use mh config edit"},
+		{"runner.tmux.pinned", "[]", "[[runner.tmux.pinned]] is an array of tables; use mh config edit"},
 		{"tracker.kind", "jira", "the config is invalid:\ntracker.kind (from " + c.path("config.toml") + "): \"jira\""},
 		{"roles.builder.model", "flash", "To change several keys at once, use mh config edit"},
 		{"repos.a.path", "relative", "must be an absolute path"},
@@ -558,31 +558,57 @@ func TestConfigSetRefuses(t *testing.T) {
 	c.refuses(t, ExitFailure, c.path("config.d/more.toml")+": ", "runner.kind", "tmux")
 }
 
+func TestConfigRenamedKeys(t *testing.T) {
+	c := newConfigSet(t, map[string]string{"config.toml": "[runner]\nkind = \"terminal\"\n"})
+	for _, tt := range []struct{ key, want string }{
+		{"runner.layout", "runner.layout is now runner.tmux.layout"},
+		{"runner.home_session", "runner.home_session is now runner.tmux.home_session"},
+		{"runner.session", "runner.session is now runner.tmux.session"},
+		{"runner.split", "runner.split is now runner.tmux.split"},
+		{"runner.pinned", "runner.pinned is now runner.tmux.pinned"},
+		{"runner.pinned.name", "runner.pinned is now runner.tmux.pinned"},
+		{"runner.tmux_socket", "runner.tmux_socket is now runner.tmux.socket"},
+	} {
+		c.refuses(t, ExitFailure, "mh: "+tt.want+"\n", tt.key, "x")
+		for _, cmd := range []string{"get", "list"} {
+			if code, out, errOut := run(t, "config", cmd, tt.key); code != ExitFailure || out != "" || errOut != "mh: "+tt.want+"\n" {
+				t.Errorf("%s %s: exit %d, stdout %q, stderr %q", cmd, tt.key, code, out, errOut)
+			}
+		}
+	}
+}
+
 func TestConfigSetFixesInvalidConfig(t *testing.T) {
 	c := newConfigSet(t, map[string]string{"config.toml": "[runner]\nkind = \"screen\"\n"})
-	c.refuses(t, ExitFailure, "runner.kind", "runner.session", "x")
+	c.refuses(t, ExitFailure, "runner.kind", "runner.tmux.session", "x")
 	c.set(t, "config.toml", "[runner]\nkind = \"tmux\"\n", `runner.kind = "tmux"`, "runner.kind", "tmux")
 }
 
 func TestConfigSetFile(t *testing.T) {
 	c := newConfigSet(t, map[string]string{
-		"config.toml":     "[runner]\nsession = \"main\"\nkind = \"tmux\"\n",
-		"config.d/a.toml": "[runner]\nsession = \"a\"\n",
-		"config.d/c.toml": "[runner]\nsession = \"c\"\n",
+		"config.toml":     "[runner]\nkind = \"tmux\"\n[runner.tmux]\nsession = \"main\"\n",
+		"config.d/a.toml": "[runner.tmux]\nsession = \"a\"\n",
+		"config.d/c.toml": "[runner.tmux]\nsession = \"c\"\n",
 	})
-	c.set(t, "config.d/c.toml", "[runner]\nsession = \"c2\"\n", `runner.session = "c2"`, "runner.session", "c2")
-	c.set(t, "config.toml", "[runner]\nsession = \"main\"\nkind = \"terminal\"\n", `runner.kind = "terminal"`, "runner.kind", "terminal")
-	c.set(t, "config.d/c.toml", "[runner]\nsession = \"c3\"\n", `runner.session = "c3"`, "runner.session", "c3", "--file", "config.d/c.toml")
-	c.set(t, "config.d/a.toml", "[runner]\nsession = \"a\"\nkind = \"tmux\"\n", `runner.kind = "tmux"`, "runner.kind", "tmux", "--file", "./config.d/a.toml")
-	c.set(t, "config.d/d.toml", "[runner]\nsession = \"d\"\n", `runner.session = "d"`, "runner.session", "d", "--file", c.path("config.d/d.toml"))
+	c.set(t, "config.d/c.toml", "[runner.tmux]\nsession = \"c2\"\n", `runner.tmux.session = "c2"`, "runner.tmux.session", "c2")
+	c.set(t, "config.toml", "[runner]\nkind = \"terminal\"\n[runner.tmux]\nsession = \"main\"\n", `runner.kind = "terminal"`, "runner.kind", "terminal")
+	c.set(t, "config.d/c.toml", "[runner.tmux]\nsession = \"c3\"\n", `runner.tmux.session = "c3"`, "runner.tmux.session", "c3", "--file", "config.d/c.toml")
+	c.set(t, "config.d/a.toml", "[runner.tmux]\nsession = \"a\"\n\n[runner]\nkind = \"tmux\"\n", `runner.kind = "tmux"`, "runner.kind", "tmux", "--file", "./config.d/a.toml")
+	c.set(t, "config.d/d.toml", "[runner.tmux]\nsession = \"d\"\n", `runner.tmux.session = "d"`, "runner.tmux.session", "d", "--file", c.path("config.d/d.toml"))
 
-	later := c.path("config.d/d.toml") + " also sets runner.session and would override "
-	c.refuses(t, ExitFailure, later+c.path("config.toml"), "runner.session", "x", "--file", "config.toml")
-	c.refuses(t, ExitFailure, later+c.path("config.d/c.toml"), "runner.session", "x", "--file", "config.d/c.toml")
-	c.refuses(t, ExitFailure, later+c.path("config.d/b.toml"), "runner.session", "x", "--file", "config.d/b.toml")
+	later := c.path("config.d/d.toml") + " also sets runner.tmux.session and would override "
+	c.refuses(t, ExitFailure, later+c.path("config.toml"), "runner.tmux.session", "x", "--file", "config.toml")
+	c.refuses(t, ExitFailure, later+c.path("config.d/c.toml"), "runner.tmux.session", "x", "--file", "config.d/c.toml")
+	c.refuses(t, ExitFailure, later+c.path("config.d/b.toml"), "runner.tmux.session", "x", "--file", "config.d/b.toml")
 	for _, f := range []string{"other.toml", "config.d/x.txt", "config.d/sub/x.toml", "config.d", "../config.toml", "/nonexistent/x.toml", "~/x.toml"} {
-		c.refuses(t, ExitUsage, "isn't a config file mh reads", "runner.session", "x", "--file", f)
+		c.refuses(t, ExitUsage, "isn't a config file mh reads", "runner.tmux.session", "x", "--file", f)
 	}
+}
+
+func TestConfigSetAddsRunnerTmux(t *testing.T) {
+	c := newConfigSet(t, map[string]string{"config.toml": "[runner]\nkind = \"tmux\" # mine\n"})
+	c.set(t, "config.toml", "[runner]\nkind = \"tmux\" # mine\n\n[runner.tmux]\nsplit = \"stacked\"\n",
+		`runner.tmux.split = "stacked"`, "runner.tmux.split", "stacked")
 }
 
 func TestConfigSetNewFolder(t *testing.T) {
@@ -592,21 +618,21 @@ func TestConfigSetNewFolder(t *testing.T) {
 	if err := os.RemoveAll(c.dir); err != nil {
 		t.Fatal(err)
 	}
-	c.set(t, "config.toml", "[runner]\nsession = \"x\"\n", `runner.session = "x"`, "runner.session", "x")
+	c.set(t, "config.toml", "[runner.tmux]\nsession = \"x\"\n", `runner.tmux.session = "x"`, "runner.tmux.session", "x")
 	rel, err := filepath.Rel(e.Home, c.dir)
 	if err != nil || strings.HasPrefix(rel, "..") {
 		t.Skipf("the config folder isn't in HOME: %s", c.dir)
 	}
-	c.set(t, "config.d/a.toml", "[runner]\nsession = \"y\"\n", `runner.session = "y"`, "runner.session", "y", "--file", "~/"+rel+"/config.d/a.toml")
+	c.set(t, "config.d/a.toml", "[runner.tmux]\nsession = \"y\"\n", `runner.tmux.session = "y"`, "runner.tmux.session", "y", "--file", "~/"+rel+"/config.d/a.toml")
 }
 
 func TestConfigSetEnv(t *testing.T) {
 	c := newConfigSet(t, nil)
-	t.Setenv("MH_SET", "tracker.kind=jira; broken; runner.session=env; runner . session=env2")
-	const text = "[runner]\nsession = \"x\"\n"
-	warning := "mh: warning: MH_SET also sets runner.session and overrides " + c.path("config.toml") + "\n"
-	for _, printed := range []string{"set runner.session = \"x\"", "runner.session is already \"x\""} {
-		code, out, errOut := run(t, "config", "set", "runner.session", "x")
+	t.Setenv("MH_SET", "tracker.kind=jira; broken; runner.tmux.session=env; runner . tmux . session=env2")
+	const text = "[runner.tmux]\nsession = \"x\"\n"
+	warning := "mh: warning: MH_SET also sets runner.tmux.session and overrides " + c.path("config.toml") + "\n"
+	for _, printed := range []string{"set runner.tmux.session = \"x\"", "runner.tmux.session is already \"x\""} {
+		code, out, errOut := run(t, "config", "set", "runner.tmux.session", "x")
 		if code != ExitOK || out != printed+" in "+c.path("config.toml")+"\n" || errOut != warning {
 			t.Errorf("exit %d, stdout %q, stderr %q", code, out, errOut)
 		}
@@ -650,13 +676,13 @@ func TestConfigSetUnregisteredRepo(t *testing.T) {
 func TestConfigSetSymlink(t *testing.T) {
 	c := newConfigSet(t, nil)
 	real := filepath.Join(t.TempDir(), "dotfiles.toml")
-	if err := os.WriteFile(real, []byte("[runner]\nsession = \"a\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(real, []byte("[runner.tmux]\nsession = \"a\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := errors.Join(os.Remove(c.path("config.toml")), os.Symlink(real, c.path("config.toml"))); err != nil {
 		t.Fatal(err)
 	}
-	c.set(t, "config.toml", "[runner]\nsession = \"b\"\n", `runner.session = "b"`, "runner.session", "b")
+	c.set(t, "config.toml", "[runner.tmux]\nsession = \"b\"\n", `runner.tmux.session = "b"`, "runner.tmux.session", "b")
 	if target, err := os.Readlink(c.path("config.toml")); err != nil || target != real {
 		t.Errorf("the link is now %q, %v", target, err)
 	}

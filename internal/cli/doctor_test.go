@@ -30,6 +30,11 @@ func TestDoctor(t *testing.T) {
 		t.Errorf("only warnings: exit %d, stderr %q\n%s", code, errOut, out)
 	}
 
+	code, out, errOut = run(t, "doctor", "--set", terminal, "--set", "runner.split=stacked")
+	if code != ExitOK || errOut != "" || !strings.Contains(out, "\n  warn  runner.split ") || !strings.Contains(out, " fix: rename or remove it\n") {
+		t.Errorf("a renamed key: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+
 	code, out, errOut = run(t, "doctor", "--json", "--set", terminal, "--set", "tracker.kind=jira")
 	var findings []map[string]string
 	if err := json.Unmarshal([]byte(out), &findings); err != nil {

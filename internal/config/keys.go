@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -69,6 +70,32 @@ func SplitKey(key string) ([]string, error) {
 		}
 		rest = strings.TrimSpace(rest[1:])
 	}
+}
+
+// renamedKeys maps old keys to new ones. The old ones are never read.
+var renamedKeys = map[string]string{
+	"runner.layout":       "runner.tmux.layout",
+	"runner.home_session": "runner.tmux.home_session",
+	"runner.session":      "runner.tmux.session",
+	"runner.split":        "runner.tmux.split",
+	"runner.pinned":       "runner.tmux.pinned",
+	"runner.tmux_socket":  "runner.tmux.socket",
+}
+
+// RenamedError is about a key that was renamed.
+type RenamedError struct{ Old, New string }
+
+func (e *RenamedError) Error() string { return fmt.Sprintf("%s is now %s", e.Old, e.New) }
+
+// Renamed returns the renamed key that path is or lies below, or nil.
+func Renamed(path []string) *RenamedError {
+	for i := range path {
+		old := KeyPath(path[:i+1]...)
+		if now, ok := renamedKeys[old]; ok {
+			return &RenamedError{Old: old, New: now}
+		}
+	}
+	return nil
 }
 
 // closingQuote returns the index of the quote ending the basic string at s[0].

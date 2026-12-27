@@ -19,7 +19,7 @@ func newUpCmd(version string) *cobra.Command {
 		Use:   "up",
 		Short: "Open the missing tmux windows: pinned ones and one per active task",
 		Long: `Open the tmux windows that are missing, for example after a reboot: the
-windows in runner.pinned, then one per active task, with the coordinator's
+windows in runner.tmux.pinned, then one per active task, with the coordinator's
 command typed but not run. Tasks in phase done get no command, and tasks whose
 coordinator is running are skipped. Existing windows are left alone.
 

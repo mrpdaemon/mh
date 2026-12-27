@@ -340,7 +340,7 @@ func (l *Loaded) warnUnknownAliasKeys(source string, data map[string]any) {
 		t, _ := models[alias].(map[string]any)
 		for _, k := range sortedKeys(t) {
 			if _, ok := fieldByTag(reflect.TypeFor[Model](), k); !ok {
-				l.warnUnknownKey(source, KeyPath("models", alias, k))
+				l.warnUnknownKey(source, []string{"models", alias, k})
 			}
 		}
 	}
@@ -348,11 +348,20 @@ func (l *Loaded) warnUnknownAliasKeys(source string, data map[string]any) {
 
 func (l *Loaded) warnUnknown(source string, md toml.MetaData) {
 	for _, k := range md.Undecoded() {
-		l.warnUnknownKey(source, KeyPath(k...))
+		l.warnUnknownKey(source, k)
 	}
 }
 
-func (l *Loaded) warnUnknownKey(source, key string) {
+func (l *Loaded) warnUnknownKey(source string, path []string) {
+	if r := Renamed(path); r != nil {
+		w := Warning{Key: r.Old, Text: fmt.Sprintf("%s: %v; the old name has no effect", source, r), Renamed: true}
+		// The TOML library reports a [[table]] once per entry and once per key in it.
+		if !slices.Contains(l.Warnings, w) {
+			l.Warnings = append(l.Warnings, w)
+		}
+		return
+	}
+	key := KeyPath(path...)
 	l.Warnings = append(l.Warnings, Warning{Key: key, Text: fmt.Sprintf("%s: unknown key %s", source, key)})
 }
 
@@ -372,7 +381,7 @@ func (l *Loaded) parseSet(source, kv string) (layer, error) {
 	}
 	switch {
 	case !known:
-		l.warnUnknownKey(source, name)
+		l.warnUnknownKey(source, path)
 		if value, err = parseValue(raw); err != nil {
 			value = raw
 		}

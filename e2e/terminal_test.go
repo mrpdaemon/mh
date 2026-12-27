@@ -153,7 +153,7 @@ func TestStartInTerminal(t *testing.T) {
 			log := testutil.StubClaude(t)
 			pids := filepath.Join(e.Root, "pids")
 			t.Setenv("STUB_STAY", pids)
-			tasks := terminalSetup(t, e, "tmux_socket = \""+sock+"\"")
+			tasks := terminalSetup(t, e, "tmux.socket = \""+sock+"\"")
 			p := openPane(t, sock, tt.insideTmux)
 			wantPane := ""
 			if tt.insideTmux {
@@ -197,7 +197,7 @@ func TestTmuxRunnerTerminal(t *testing.T) {
 	e := testutil.Env(t)
 	sock := testutil.Tmux(t)
 	log := testutil.StubClaude(t)
-	terminalSetup(t, e, "tmux_socket = \""+sock+"\"")
+	terminalSetup(t, e, "tmux.socket = \""+sock+"\"")
 	p := openPane(t, sock, false)
 	for name, run := range map[string]func(command string) (string, int){
 		"with": func(command string) (string, int) { return p.run(t, "mh "+command) },
@@ -258,7 +258,7 @@ func TestTerminalOfHarness(t *testing.T) {
 	e := testutil.Env(t)
 	sock := testutil.Tmux(t)
 	log := testutil.StubClaude(t)
-	tasks := terminalSetup(t, e, "tmux_socket = \""+sock+"\"")
+	tasks := terminalSetup(t, e, "tmux.socket = \""+sock+"\"")
 	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app")
 	first := waitFile(t, log, "ENV coordinator t1\n")
 	agent := &pane{sock: sock, id: tmuxOut(t, sock, "display-message", "-p", "-t", "=home:t1.1", "#{pane_id}")}
@@ -310,7 +310,7 @@ func TestTerminalOfHarness(t *testing.T) {
 func TestHereLifecycle(t *testing.T) {
 	e := testutil.Env(t)
 	sock := testutil.Tmux(t)
-	tasks := terminalSetup(t, e, "tmux_socket = \""+sock+"\"")
+	tasks := terminalSetup(t, e, "tmux.socket = \""+sock+"\"")
 	dir := filepath.Join(tasks, "t1")
 	bin := t.TempDir()
 	harnessBinary(t, bin, "claude")

@@ -71,7 +71,7 @@ func newFixture(t *testing.T, launcher string, s config.Service) *fixture {
 	c := &config.Config{Services: map[string]*config.Service{"a": &s}}
 	if launcher == "tmux" {
 		f.socket = testutil.Tmux(t)
-		c.Runner = config.Runner{Kind: "tmux", TmuxSocket: f.socket, HomeSession: "home"}
+		c.Runner = config.Runner{Kind: "tmux", Tmux: config.TmuxRunner{Socket: f.socket, HomeSession: "home"}}
 	}
 	if s.Check == "" {
 		s.Check = check
@@ -673,10 +673,10 @@ func TestNew(t *testing.T) {
 		runner  config.Runner
 		session string // empty: in the background
 	}{
-		{config.Runner{Kind: config.RunnerTmux, Layout: config.LayoutSingle, Session: "mh"}, "mh"},
-		{config.Runner{Kind: config.RunnerTmux, Session: "mh", HomeSession: "home"}, "home"},
-		{config.Runner{Kind: config.RunnerTerminal, Session: "mh", HomeSession: "home"}, ""},
-		{config.Runner{Kind: config.RunnerForeground, Session: "mh", HomeSession: "home"}, ""},
+		{config.Runner{Kind: config.RunnerTmux, Tmux: config.TmuxRunner{Layout: config.LayoutSingle, Session: "mh"}}, "mh"},
+		{config.Runner{Kind: config.RunnerTmux, Tmux: config.TmuxRunner{Session: "mh", HomeSession: "home"}}, "home"},
+		{config.Runner{Kind: config.RunnerTerminal, Tmux: config.TmuxRunner{Session: "mh", HomeSession: "home"}}, ""},
+		{config.Runner{Kind: config.RunnerForeground, Tmux: config.TmuxRunner{Session: "mh", HomeSession: "home"}}, ""},
 	} {
 		m, err := New(&config.Config{Runner: tt.runner}, nil)
 		if err != nil {

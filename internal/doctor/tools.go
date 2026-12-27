@@ -46,8 +46,8 @@ func (c *checker) checkTools(ctx context.Context) {
 	}
 	if r := c.l.Config.Runner; r.Kind == config.RunnerTmux {
 		t := tool{command: "tmux", min: minimumFor("tmux"), neededBy: "the tmux runner", instead: `set runner.kind to "terminal"`}
-		if r.TmuxSocket != "" {
-			t.args = []string{"-L", r.TmuxSocket}
+		if r.Tmux.Socket != "" {
+			t.args = []string{"-L", r.Tmux.Socket}
 		}
 		c.add(checkTool(ctx, t))
 	}

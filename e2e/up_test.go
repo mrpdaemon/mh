@@ -25,8 +25,8 @@ func TestUp(t *testing.T) {
 	tasks := filepath.Join(e.Root, "tasks")
 	pinned := filepath.Join(e.Root, "pinned")
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
-		"[runner]\ntmux_socket = \""+sock+"\"\n"+
-		"[[runner.pinned]]\nname = \"notes\"\ndir = \""+e.Home+"\"\npanes = [\"echo ran >> "+pinned+"\", \"\"]\n")
+		"[runner.tmux]\nsocket = \""+sock+"\"\n"+
+		"[[runner.tmux.pinned]]\nname = \"notes\"\ndir = \""+e.Home+"\"\npanes = [\"echo ran >> "+pinned+"\", \"\"]\n")
 	tmux := func(args ...string) string {
 		t.Helper()
 		out, err := exec.Command("tmux", append([]string{"-L", sock}, args...)...).CombinedOutput()

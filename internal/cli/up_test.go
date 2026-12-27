@@ -15,7 +15,7 @@ func TestUp(t *testing.T) {
 	testutil.StubClaude(t)
 	up := func(args ...string) (int, string, string) {
 		t.Helper()
-		return run(t, append([]string{"up", "--set", "runner.tmux_socket=" + sock}, args...)...)
+		return run(t, append([]string{"up", "--set", "runner.tmux.socket=" + sock}, args...)...)
 	}
 	if code, out, errOut := up(); code != ExitOK || out != "nothing to open: no pinned windows, and no tasks in "+tasks+"\n" || errOut != "" {
 		t.Errorf("without targets: exit %d, stdout %q, stderr %q", code, out, errOut)
@@ -25,7 +25,7 @@ func TestUp(t *testing.T) {
 			t.Fatalf("task new: %s", errOut)
 		}
 	}
-	pin := []string{"--set", `runner.pinned=[{name="notes", dir="` + e.Home + `"}]`}
+	pin := []string{"--set", `runner.tmux.pinned=[{name="notes", dir="` + e.Home + `"}]`}
 	attach := "attach with: tmux -L " + sock + " attach -t home\n"
 
 	code, out, errOut := up(append(pin, "--dry-run")...)
@@ -66,7 +66,7 @@ func TestUp(t *testing.T) {
 	testutil.Unsetenv(t, "TMUX")
 	// The NUL makes opening d e fail before tmux runs, whatever its version.
 	code, out, errOut = up("--set", "paths.tasks_dir="+tasks+"-none", "--set",
-		`runner.pinned=[{name="a\tb\nc", dir="`+e.Home+`-gone"}, {name="d\u0000e", dir="`+e.Home+`"}]`)
+		`runner.tmux.pinned=[{name="a\tb\nc", dir="`+e.Home+`-gone"}, {name="d\u0000e", dir="`+e.Home+`"}]`)
 	if code != ExitFailure || !strings.HasPrefix(out, "WINDOW  SESSION  STATUS\na b c   home     skipped: "+e.Home+"-gone does not exist\nd e     home     FAILED: ") ||
 		!strings.HasSuffix(out, "\ncreated 0, already open 0, skipped 1, failed 1\n") || strings.ContainsAny(out, "\t\x00") || strings.Count(out, "\n") != 4 ||
 		!strings.HasSuffix(errOut, "\nmh: failed: d e\n") {
@@ -100,7 +100,7 @@ func TestUpSweepWarning(t *testing.T) {
 	if err := os.Mkdir(lock, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := run(t, "up", "--set", "runner.tmux_socket="+sock)
+	code, out, errOut := run(t, "up", "--set", "runner.tmux.socket="+sock)
 	if code != ExitOK || !strings.Contains(out, "created 1,") || !strings.Contains(errOut, "mh: warning: checking the sessions of t1: ") {
 		t.Errorf("up: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}

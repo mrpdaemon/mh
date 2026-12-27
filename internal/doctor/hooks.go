@@ -139,7 +139,7 @@ func (c *checker) checkSessions(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, tmuxTimeout)
 	defer cancel()
-	windows := &tmux.Runner{Socket: r.TmuxSocket, DebugOut: gitx.DebugOut}
+	windows := &tmux.Runner{Socket: r.Tmux.Socket, DebugOut: gitx.DebugOut}
 	checked, clean := false, true
 	for _, e := range c.tasks {
 		if e.File == nil {

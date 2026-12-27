@@ -26,7 +26,7 @@ import (
 const StateFile = ".mh/runner.toml"
 
 type Runner struct {
-	// Socket adds -L <socket> to every call (runner.tmux_socket, for tests).
+	// Socket adds -L <socket> to every call (runner.tmux.socket, for tests).
 	Socket string
 	// Out receives the attach hint from Focus outside tmux.
 	Out io.Writer

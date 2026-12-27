@@ -46,7 +46,7 @@ func TestTools(t *testing.T) {
 		{"tools not in use", "runner.kind = \"terminal\"\nroles.reviewer.harness = \"claude-code\"\n", map[string]string{"tmux": "", "agy": ""}, []string{
 			"ok git: 2.40.1 (needs 2.38)", "ok claude: 2.1.400 (needs 2.1.357)",
 		}},
-		{"mh itself and a private socket", "runner.tmux_socket = \"s\"\nroles.reviewer.harness = \"fake\"\n", map[string]string{"tmux": `[ "$*" = "-L s -V" ] && echo tmux 3.1`}, []string{
+		{"mh itself and a private socket", "runner.tmux.socket = \"s\"\nroles.reviewer.harness = \"fake\"\n", map[string]string{"tmux": `[ "$*" = "-L s -V" ] && echo tmux 3.1`}, []string{
 			"ok git: 2.40.1 (needs 2.38)", "ok tmux: 3.1 (needs 3.0)", "ok claude: 2.1.400 (needs 2.1.357)",
 		}},
 	} {

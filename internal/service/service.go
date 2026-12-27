@@ -60,7 +60,7 @@ func New(c *config.Config, debug io.Writer) (*Manager, error) {
 	}
 	m := &Manager{Services: c.Services, Dir: filepath.Join(state, "services"), Launcher: Background{}}
 	if c.Runner.Kind == config.RunnerTmux {
-		m.Launcher = &Tmux{Runner: &tmux.Runner{Socket: c.Runner.TmuxSocket, DebugOut: debug}, Session: c.Runner.TaskSession("")}
+		m.Launcher = &Tmux{Runner: &tmux.Runner{Socket: c.Runner.Tmux.Socket, DebugOut: debug}, Session: c.Runner.Tmux.TaskSession("")}
 	}
 	return m, nil
 }

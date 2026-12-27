@@ -42,7 +42,7 @@ func TestTaskNewAndRunTmux(t *testing.T) {
 	e, tasks := taskSetup(t)
 	sock := testutil.Tmux(t)
 	log := testutil.StubClaude(t)
-	set := []string{"--set", "runner.tmux_socket=" + sock}
+	set := []string{"--set", "runner.tmux.socket=" + sock}
 	dir := filepath.Join(tasks, "t1")
 	plugin := filepath.Join(e.DataHome, "mh", "claude-code", "plugin")
 
@@ -186,7 +186,7 @@ func TestTaskRunOpenWindowBroken(t *testing.T) {
 			e, tasks := taskSetup(t)
 			sock := testutil.Tmux(t)
 			log := testutil.StubClaude(t)
-			set := []string{"--set", "runner.tmux_socket=" + sock}
+			set := []string{"--set", "runner.tmux.socket=" + sock}
 			if code, _, errOut := run(t, append([]string{"task", "new", "t1", "--repos", "app"}, set...)...); code != ExitOK {
 				t.Fatalf("task new: %s", errOut)
 			}
@@ -241,7 +241,7 @@ func TestTaskRunLiveCoordinator(t *testing.T) {
 	_, tasks := taskSetup(t)
 	sock := testutil.Tmux(t)
 	log := testutil.StubClaude(t)
-	set := []string{"--set", "runner.tmux_socket=" + sock}
+	set := []string{"--set", "runner.tmux.socket=" + sock}
 	dir := filepath.Join(tasks, "t1")
 	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
 		t.Fatalf("task new: %s", errOut)
@@ -303,7 +303,7 @@ func TestTaskRunContinue(t *testing.T) {
 	log := testutil.StubClaude(t)
 	dir := filepath.Join(tasks, "t1")
 	plugin := filepath.Join(e.DataHome, "mh", "claude-code", "plugin")
-	taskRun := []string{"task", "run", "--continue", "t1", "--set", "runner.tmux_socket=" + sock}
+	taskRun := []string{"task", "run", "--continue", "t1", "--set", "runner.tmux.socket=" + sock}
 	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
 		t.Fatalf("task new: %s", errOut)
 	}
@@ -454,8 +454,8 @@ func TestTaskSessionLayouts(t *testing.T) {
 				if inside {
 					testutil.InsideTmux(t, sock, "work")
 				}
-				set := []string{"--set", "runner.tmux_socket=" + sock, "--set", "runner.layout=" + c.layout,
-					"--set", "runner.home_session=tasks", "--set", "runner.session=all"}
+				set := []string{"--set", "runner.tmux.socket=" + sock, "--set", "runner.tmux.layout=" + c.layout,
+					"--set", "runner.tmux.home_session=tasks", "--set", "runner.tmux.session=all"}
 				client := func(want string) {
 					t.Helper()
 					if inside {
@@ -590,7 +590,7 @@ func TestStubHarnessTmux(t *testing.T) {
 	registerStub(t, stubHarness{})
 	sock := testutil.Tmux(t)
 	log := testutil.StubAgent(t, "stub")
-	set := []string{"--set", "runner.tmux_socket=" + sock}
+	set := []string{"--set", "runner.tmux.socket=" + sock}
 	dir := filepath.Join(tasks, "t1")
 
 	code, out, errOut := run(t, append([]string{"task", "new", "t1", "--repos", "app", "--from", "ABC-1 it's; urgent",

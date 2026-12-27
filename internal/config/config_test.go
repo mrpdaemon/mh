@@ -98,7 +98,7 @@ func TestDefaults(t *testing.T) {
 			t.Errorf("%s: unset_env = %q, want %q", name, got, want)
 		}
 	}
-	if r := c.Runner; r.Layout != "per-project" || r.HomeSession != "home" || r.Session != "mh" || r.Split != "side-by-side" || len(r.Pinned) != 0 {
+	if r := c.Runner.Tmux; r.Layout != "per-project" || r.HomeSession != "home" || r.Session != "mh" || r.Split != "side-by-side" || len(r.Pinned) != 0 {
 		t.Errorf("runner = %+v", r)
 	}
 	if c.Runner.Kind != "tmux" || c.Tracker.Kind != "none" || c.Branch.StandaloneTemplate != "{task}" {
@@ -119,6 +119,7 @@ func TestLayering(t *testing.T) {
 code_dir = "/code"
 [runner]
 kind = "foreground"
+[runner.tmux]
 session = "from-config"
 [identity]
 display_name = "config"
@@ -143,8 +144,8 @@ delivery = "pr"
 `,
 		"config.d/notes.txt": "not toml",
 	})
-	t.Setenv("MH_SET", "runner.session=env; tracker.kind=linear ;")
-	l := mustLoad(t, "runner.session=flag")
+	t.Setenv("MH_SET", "runner.tmux.session=env; tracker.kind=linear ;")
+	l := mustLoad(t, "runner.tmux.session=flag")
 	c := l.Config
 	dir := filepath.Dir(e.ConfigFile)
 
@@ -154,7 +155,7 @@ delivery = "pr"
 	if c.Identity != (config.Identity{DisplayName: "config", GithubOwner: "10-a", ReviewMarker: "20-b"}) {
 		t.Errorf("identity = %+v", c.Identity)
 	}
-	if c.Runner.Session != "flag" || c.Runner.Kind != "foreground" || c.Tracker.Kind != "linear" {
+	if c.Runner.Tmux.Session != "flag" || c.Runner.Kind != "foreground" || c.Tracker.Kind != "linear" {
 		t.Errorf("runner = %+v, tracker = %+v", c.Runner, c.Tracker)
 	}
 	a := c.Repos["a"]
@@ -166,7 +167,7 @@ delivery = "pr"
 		"paths.tasks_dir":             config.SourceDefault,
 		"identity.github_owner":       filepath.Join(dir, "config.d", "10-a.toml"),
 		"identity.review_marker":      filepath.Join(dir, "config.d", "20-b.toml"),
-		"runner.session":              config.SourceFlag,
+		"runner.tmux.session":         config.SourceFlag,
 		"tracker.kind":                config.SourceEnv,
 		"repos.a.init":                filepath.Join(dir, "config.d", "10-a.toml"),
 		"repos.a.path":                config.SourceDefault,
@@ -274,6 +275,58 @@ timeout = "1h"
 	}
 }
 
+// renamed has each old key with a value it once took.
+var renamed = []struct{ old, now, value string }{
+	{"runner.layout", "runner.tmux.layout", `"single"`},
+	{"runner.home_session", "runner.tmux.home_session", `"old"`},
+	{"runner.session", "runner.tmux.session", `"old"`},
+	{"runner.split", "runner.tmux.split", `"stacked"`},
+	{"runner.pinned", "runner.tmux.pinned", `[{name = "a", dir = "/"}, {name = "b", dir = "/"}]`},
+	{"runner.tmux_socket", "runner.tmux.socket", `"mh-test-old"`},
+}
+
+func TestRenamedKeysWarn(t *testing.T) {
+	setup(t, nil)
+	defaults := mustLoad(t).Config
+	for _, tt := range renamed {
+		check := func(source string, sets ...string) {
+			t.Helper()
+			l := mustLoad(t, sets...)
+			want := []config.Warning{{Key: tt.old, Text: source + ": " + tt.old + " is now " + tt.now + "; the old name has no effect", Renamed: true}}
+			if !slices.Equal(l.Warnings, want) {
+				t.Errorf("warnings = %+v\nwant %+v", l.Warnings, want)
+			}
+			if !reflect.DeepEqual(l.Config.Runner, defaults.Runner) {
+				t.Errorf("%s in %s has an effect: %+v", tt.old, source, l.Config.Runner)
+			}
+		}
+		t.Run(tt.old, func(t *testing.T) {
+			e := setup(t, map[string]string{"config.toml": tt.old + " = " + tt.value + "\n"})
+			check(e.ConfigFile)
+			setup(t, nil)
+			check("--set", tt.old+"="+tt.value)
+			t.Setenv("MH_SET", tt.old+"="+tt.value)
+			check("MH_SET")
+		})
+	}
+}
+
+func TestRenamedKeysWarnOncePerSource(t *testing.T) {
+	const pinned = "[[runner.pinned]]\nname = \"a\"\ndir = \"/\"\n[[runner.pinned]]\nname = \"b\"\ndir = \"/\"\npanes = [\"\"]\n"
+	e := setup(t, map[string]string{"config.toml": pinned, "config.d/more.toml": pinned})
+	l := mustLoad(t, "runner.pinned.name=c", "runner.splitt=stacked")
+	const text = ": runner.pinned is now runner.tmux.pinned; the old name has no effect"
+	want := []config.Warning{
+		{Key: "runner.pinned", Text: e.ConfigFile + text, Renamed: true},
+		{Key: "runner.pinned", Text: filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "more.toml") + text, Renamed: true},
+		{Key: "runner.pinned", Text: "--set" + text, Renamed: true},
+		{Key: "runner.splitt", Text: "--set: unknown key runner.splitt"},
+	}
+	if !slices.Equal(l.Warnings, want) {
+		t.Errorf("warnings = %+v\nwant %+v", l.Warnings, want)
+	}
+}
+
 func TestParseErrorsNameTheFile(t *testing.T) {
 	e := setup(t, map[string]string{"config.d/bad.toml": "[runner]\nkind = 3\n"})
 	loadErr(t, filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "bad.toml"))
@@ -287,7 +340,7 @@ func TestMHConfig(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(alt, "config.d"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(alt, "mh.toml"), []byte("[runner]\nsession = \"alt\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(alt, "mh.toml"), []byte("[runner.tmux]\nsession = \"alt\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(alt, "config.d", "x.toml"), []byte("[tracker]\nkind = \"linear\"\n"), 0o644); err != nil {
@@ -295,7 +348,7 @@ func TestMHConfig(t *testing.T) {
 	}
 	t.Setenv("MH_CONFIG", filepath.Join(alt, "mh.toml"))
 	l := mustLoad(t)
-	if l.Config.Runner.Session != "alt" || l.Config.Tracker.Kind != "linear" {
+	if l.Config.Runner.Tmux.Session != "alt" || l.Config.Tracker.Kind != "linear" {
 		t.Errorf("runner = %+v, tracker = %+v", l.Config.Runner, l.Config.Tracker)
 	}
 	if l.ReposFile != filepath.Join(alt, "config.d", "repos.toml") || l.Config.Paths.HooksDir != filepath.Join(alt, "hooks") {
@@ -318,8 +371,8 @@ func TestMHConfig(t *testing.T) {
 
 func TestReplace(t *testing.T) {
 	e := setup(t, map[string]string{
-		"config.toml":       "[runner]\nsession = \"disk\"\n",
-		"config.d/b.toml":   "[runner]\nhome_session = \"b\"\n",
+		"config.toml":       "[runner.tmux]\nsession = \"disk\"\n",
+		"config.d/b.toml":   "[runner.tmux]\nhome_session = \"b\"\n",
 		"config.d/bad.toml": "[runner\n",
 	})
 	dropin := func(name string) string { return filepath.Join(filepath.Dir(e.ConfigFile), "config.d", name) }
@@ -328,17 +381,17 @@ func TestReplace(t *testing.T) {
 	}
 
 	l, err := load(map[string]string{
-		e.ConfigFile:       "[runner]\nsession = \"new\"\nhome_session = \"new\"\n",
-		dropin("a.toml"):   "[runner]\nhome_session = \"a\"\nlayout = \"single\"\n",
+		e.ConfigFile:       "[runner.tmux]\nsession = \"new\"\nhome_session = \"new\"\n",
+		dropin("a.toml"):   "[runner.tmux]\nhome_session = \"a\"\nlayout = \"single\"\n",
 		dropin("bad.toml"): "",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := l.Config.Runner; r.Session != "new" || r.HomeSession != "b" || r.Layout != "single" {
+	if r := l.Config.Runner.Tmux; r.Session != "new" || r.HomeSession != "b" || r.Layout != "single" {
 		t.Errorf("runner = %+v", r)
 	}
-	if got := l.Sources["runner.layout"]; got != dropin("a.toml") {
+	if got := l.Sources["runner.tmux.layout"]; got != dropin("a.toml") {
 		t.Errorf("source of a new file's key = %q", got)
 	}
 	if exists(dropin("a.toml")) {
@@ -359,8 +412,8 @@ func TestReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.Unsetenv(t, "MH_CONFIG")
-	l, err = load(map[string]string{e.ConfigFile: "[runner]\nsession = \"new\"\nhome_session = \"new\"\n", dropin("bad.toml"): ""})
-	if err != nil || l.Config.Runner.Session != "new" || l.Config.Runner.HomeSession != "b" {
+	l, err = load(map[string]string{e.ConfigFile: "[runner.tmux]\nsession = \"new\"\nhome_session = \"new\"\n", dropin("bad.toml"): ""})
+	if err != nil || l.Config.Runner.Tmux.Session != "new" || l.Config.Runner.Tmux.HomeSession != "b" {
 		t.Errorf("new config.toml: %v", err)
 	}
 }
@@ -398,15 +451,15 @@ func TestFilesAndAllowMissing(t *testing.T) {
 	if err != nil || l.ConfigFile != missing {
 		t.Errorf("AllowMissing: %v", err)
 	}
-	l, err = config.Load(ctx, config.Options{AllowMissing: true, Replace: map[string]string{missing: "[runner]\nsession = \"new\"\n"}})
-	if err != nil || l.Config.Runner.Session != "new" {
+	l, err = config.Load(ctx, config.Options{AllowMissing: true, Replace: map[string]string{missing: "[runner.tmux]\nsession = \"new\"\n"}})
+	if err != nil || l.Config.Runner.Tmux.Session != "new" {
 		t.Errorf("AllowMissing with Replace: %v", err)
 	}
 }
 
 func TestValues(t *testing.T) {
 	e := setup(t, map[string]string{"config.toml": "[repos.\"my.repo\"]\npath = \"/nonexistent/r\"\n"})
-	l := mustLoad(t, "runner.session=flag")
+	l := mustLoad(t, "runner.tmux.session=flag")
 	var keys []string
 	byKey := map[string]config.Value{}
 	for _, v := range l.Values() {
@@ -417,7 +470,7 @@ func TestValues(t *testing.T) {
 		t.Errorf("not in schema order: %v", keys)
 	}
 	for key, want := range map[string][2]string{
-		"runner.session":            {`"flag"`, config.SourceFlag},
+		"runner.tmux.session":       {`"flag"`, config.SourceFlag},
 		`repos."my.repo".path`:      {`"/nonexistent/r"`, e.ConfigFile},
 		`repos."my.repo".slow_init`: {"false", config.SourceDefault},
 	} {
@@ -431,7 +484,7 @@ func TestValues(t *testing.T) {
 }
 
 func TestTaskSession(t *testing.T) {
-	r := config.Runner{Layout: config.LayoutPerProject, HomeSession: "home", Session: "mh"}
+	r := config.TmuxRunner{Layout: config.LayoutPerProject, HomeSession: "home", Session: "mh"}
 	if a, b := r.TaskSession(""), r.TaskSession("proj"); a != "home" || b != "proj" {
 		t.Errorf("per-project: %q, %q", a, b)
 	}
@@ -442,43 +495,43 @@ func TestTaskSession(t *testing.T) {
 }
 
 func TestPinned(t *testing.T) {
-	const second = "[[runner.pinned]]\nname = \"b\"\ndir = \"{code_dir}/b\"\nsession = \"other\"\npanes = [\"make watch\"]\nshape = 1\n"
+	const second = "[[runner.tmux.pinned]]\nname = \"b\"\ndir = \"{code_dir}/b\"\nsession = \"other\"\npanes = [\"make watch\"]\nshape = 1\n"
 	e := setup(t, map[string]string{
-		"config.toml":          "[paths]\ncode_dir = \"/nonexistent\"\n[[runner.pinned]]\nname = \"replaced\"\ndir = \"/\"\n",
-		"config.d/pinned.toml": "[[runner.pinned]]\nname = \"a\"\ndir = \"~\"\n" + second,
+		"config.toml":          "[paths]\ncode_dir = \"/nonexistent\"\n[[runner.tmux.pinned]]\nname = \"replaced\"\ndir = \"/\"\n",
+		"config.d/pinned.toml": "[[runner.tmux.pinned]]\nname = \"a\"\ndir = \"~\"\n" + second,
 	})
 	l := mustLoad(t)
 	want := []config.Pinned{
 		{Name: "a", Dir: e.Home, Session: "home", Panes: []string{"", ""}},
 		{Name: "b", Dir: "/nonexistent/b", Session: "other", Panes: []string{"make watch"}},
 	}
-	if !reflect.DeepEqual(l.Config.Runner.Pinned, want) {
-		t.Errorf("pinned = %+v, want %+v", l.Config.Runner.Pinned, want)
+	if !reflect.DeepEqual(l.Config.Runner.Tmux.Pinned, want) {
+		t.Errorf("pinned = %+v, want %+v", l.Config.Runner.Tmux.Pinned, want)
 	}
 	file := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "pinned.toml")
-	if got := l.Sources["runner.pinned"]; got != file {
+	if got := l.Sources["runner.tmux.pinned"]; got != file {
 		t.Errorf("source = %q, want %q", got, file)
 	}
-	for _, w := range []string{"runner.pinned[1].dir: /nonexistent/b does not exist", file + ": unknown key runner.pinned.shape"} {
+	for _, w := range []string{"runner.tmux.pinned[1].dir: /nonexistent/b does not exist", file + ": unknown key runner.tmux.pinned.shape"} {
 		if !hasWarning(l, w) {
 			t.Errorf("missing warning %q in %v", w, l.Warnings)
 		}
 	}
-	if hasWarning(l, "runner.pinned[0]") {
+	if hasWarning(l, "runner.tmux.pinned[0]") {
 		t.Errorf("warnings: %v", l.Warnings)
 	}
 
-	l = mustLoad(t, "runner.layout=single", `runner.pinned=[{name = "s", dir = "/", panes = [], shape = 1}, {name = "s", dir = "/", session = "x"}]`)
+	l = mustLoad(t, "runner.tmux.layout=single", `runner.tmux.pinned=[{name = "s", dir = "/", panes = [], shape = 1}, {name = "s", dir = "/", session = "x"}]`)
 	want = []config.Pinned{
 		{Name: "s", Dir: "/", Session: "mh", Panes: []string{"", ""}},
 		{Name: "s", Dir: "/", Session: "x", Panes: []string{"", ""}},
 	}
-	if !reflect.DeepEqual(l.Config.Runner.Pinned, want) || !hasWarning(l, "--set: unknown key runner.pinned.shape") {
-		t.Errorf("--set: pinned = %+v, warnings %v", l.Config.Runner.Pinned, l.Warnings)
+	if !reflect.DeepEqual(l.Config.Runner.Tmux.Pinned, want) || !hasWarning(l, "--set: unknown key runner.tmux.pinned.shape") {
+		t.Errorf("--set: pinned = %+v, warnings %v", l.Config.Runner.Tmux.Pinned, l.Warnings)
 	}
 
 	for _, kind := range []string{"terminal", "foreground"} {
-		l = mustLoad(t, "runner.kind="+kind, "runner.home_session=", "runner.session=", "runner.pinned=[]")
+		l = mustLoad(t, "runner.kind="+kind, "runner.tmux.home_session=", "runner.tmux.session=", "runner.tmux.pinned=[]")
 		if r := l.Config.Runner; r.Kind != kind || !r.InTerminal() {
 			t.Errorf("%s: kind %q, in the terminal %v", kind, r.Kind, r.InTerminal())
 		}
@@ -486,12 +539,12 @@ func TestPinned(t *testing.T) {
 	if mustLoad(t).Config.Runner.InTerminal() {
 		t.Error("tmux runs in the terminal")
 	}
-	mustLoad(t, "runner.layout=per-project", "runner.session=")
-	mustLoad(t, "runner.layout=single", "runner.home_session=")
+	mustLoad(t, "runner.tmux.layout=per-project", "runner.tmux.session=")
+	mustLoad(t, "runner.tmux.layout=single", "runner.tmux.home_session=")
 }
 
 func TestShowPinned(t *testing.T) {
-	e := setup(t, map[string]string{"config.toml": "[[runner.pinned]]\nname = \"a\"\ndir = \"/\"\npanes = [\"echo \\\"hi\\\"\", \"\"]\n[[runner.pinned]]\nname = \"b\"\ndir = \"/\"\n"})
+	e := setup(t, map[string]string{"config.toml": "[[runner.tmux.pinned]]\nname = \"a\"\ndir = \"/\"\npanes = [\"echo \\\"hi\\\"\", \"\"]\n[[runner.tmux.pinned]]\nname = \"b\"\ndir = \"/\"\n"})
 	show := func(l *config.Loaded) string {
 		t.Helper()
 		var b bytes.Buffer
@@ -510,7 +563,7 @@ func TestShowPinned(t *testing.T) {
 	if err := tomlDecode(out, &parsed); err != nil || !reflect.DeepEqual(parsed.Runner, l.Config.Runner) {
 		t.Errorf("round trip: %v, %+v", err, parsed.Runner)
 	}
-	if got := mustLoad(t, "runner.pinned="+value).Config.Runner.Pinned; !reflect.DeepEqual(got, l.Config.Runner.Pinned) {
+	if got := mustLoad(t, "runner.tmux.pinned="+value).Config.Runner.Tmux.Pinned; !reflect.DeepEqual(got, l.Config.Runner.Tmux.Pinned) {
 		t.Errorf("--set with the printed value: %+v", got)
 	}
 
@@ -521,7 +574,9 @@ func TestShowPinned(t *testing.T) {
 	var j struct {
 		Config struct {
 			Runner struct {
-				Pinned []map[string]any `json:"pinned"`
+				Tmux struct {
+					Pinned []map[string]any `json:"pinned"`
+				} `json:"tmux"`
 			} `json:"runner"`
 		} `json:"config"`
 		Sources map[string]string `json:"sources"`
@@ -530,11 +585,11 @@ func TestShowPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{"name": "b", "dir": "/", "session": "home", "panes": []any{"", ""}}
-	if p := j.Config.Runner.Pinned; len(p) != 2 || !reflect.DeepEqual(p[1], want) || j.Sources["runner.pinned"] != e.ConfigFile {
+	if p := j.Config.Runner.Tmux.Pinned; len(p) != 2 || !reflect.DeepEqual(p[1], want) || j.Sources["runner.tmux.pinned"] != e.ConfigFile {
 		t.Errorf("json = %s", b.String())
 	}
 
-	if out := show(mustLoad(t, "runner.pinned=[]")); !strings.Contains(out, "pinned = []  # --set\n") {
+	if out := show(mustLoad(t, "runner.tmux.pinned=[]")); !strings.Contains(out, "pinned = []  # --set\n") {
 		t.Errorf("empty list:\n%s", out)
 	}
 }
@@ -579,10 +634,10 @@ func TestSetTyping(t *testing.T) {
 		{"repos.r.init=make", "not a valid array of strings"},
 		{"repos.r.init=[1]", "not a valid array of strings"},
 		{"harnesses.agy.headless.max_arg_bytes=lots", "not a valid integer"},
-		{`runner.pinned=["x"]`, "not a valid array of tables"},
-		{`runner.pinned=[{name = 1}]`, "not a valid array of tables"},
-		{`runner.pinned={name = "x"}`, "not a valid array of tables"},
-		{"runner.pinned.name=x", "runner.pinned is not a table"},
+		{`runner.tmux.pinned=["x"]`, "not a valid array of tables"},
+		{`runner.tmux.pinned=[{name = 1}]`, "not a valid array of tables"},
+		{`runner.tmux.pinned={name = "x"}`, "not a valid array of tables"},
+		{"runner.tmux.pinned.name=x", "runner.tmux.pinned is not a table"},
 		{"runner=x", "is a table"},
 		{"repos.r=x", "is a table"},
 		{"runner..kind=x", "invalid key"},
@@ -622,7 +677,7 @@ func TestValidation(t *testing.T) {
 	setup(t, nil)
 	mustLoad(t, "roles.builder.model=claude-sonnet-5-5", "models.strongest=claude-opus-5-5")
 	mustLoad(t, "roles.reviewer.harness=claude-code")
-	mustLoad(t, "runner.split=stacked")
+	mustLoad(t, "runner.tmux.split=stacked")
 	// Braces around anything but a lowercase name are literal in argv, so inline JSON works.
 	mustLoad(t, `harnesses.agy.headless.argv=["agy", "--settings", '{"permissions":{"deny":["write_file(*)"]}}', "@ro", "-p", "{prompt}"]`,
 		`harnesses.agy.headless.groups.ro=["--settings", '{"x":{"y":1}}', "{model}"]`)
@@ -641,20 +696,20 @@ func TestValidation(t *testing.T) {
 		{[]string{"tracker.url_template=https://x/{issue}"}, "unknown variable {issue}"},
 		{[]string{"tracker.url_template=https://x/issues"}, "must contain {id}"},
 		{[]string{"runner.kind=screen"}, "runner.kind"},
-		{[]string{"runner.layout=single", "runner.session="}, "runner.session (from --set): must not be empty"},
-		{[]string{"runner.layout=grid"}, `runner.layout (from --set): "grid" must be one of per-project, single`},
-		{[]string{"runner.split=vertical"}, `runner.split (from --set): "vertical" must be one of side-by-side, stacked`},
-		{[]string{"runner.split="}, `runner.split (from --set): "" must be one of side-by-side, stacked`},
-		{[]string{"runner.home_session="}, "runner.home_session (from --set): must not be empty"},
-		{[]string{"runner.home_session=a.b"}, `runner.home_session (from --set): "a.b" must not contain ':' or '.'`},
-		{[]string{"runner.session=a:b"}, `runner.session (from --set): "a:b" must not contain`},
-		{[]string{`runner.pinned=[{name="a", dir="/"}, {name="b"}]`}, "runner.pinned[1].dir (from --set): must not be empty"},
-		{[]string{`runner.pinned=[{dir="/"}]`}, "runner.pinned[0].name (from --set): must not be empty"},
-		{[]string{`runner.pinned=[{name="a", dir="src"}]`}, "runner.pinned[0].dir (from --set): \"src\" must be an absolute path"},
-		{[]string{`runner.pinned=[{name="a", dir="{home}"}]`}, "unknown variable {home}"},
-		{[]string{`runner.pinned=[{name="a", dir="/", session="x.y"}]`}, `runner.pinned[0].session (from --set): "x.y" must not contain`},
-		{[]string{`runner.pinned=[{name="a", dir="/"}, {name="a", dir="/", session="home"}]`},
-			`runner.pinned[1].name (from --set): runner.pinned[0] is also named "a" in session "home"`},
+		{[]string{"runner.tmux.layout=single", "runner.tmux.session="}, "runner.tmux.session (from --set): must not be empty"},
+		{[]string{"runner.tmux.layout=grid"}, `runner.tmux.layout (from --set): "grid" must be one of per-project, single`},
+		{[]string{"runner.tmux.split=vertical"}, `runner.tmux.split (from --set): "vertical" must be one of side-by-side, stacked`},
+		{[]string{"runner.tmux.split="}, `runner.tmux.split (from --set): "" must be one of side-by-side, stacked`},
+		{[]string{"runner.tmux.home_session="}, "runner.tmux.home_session (from --set): must not be empty"},
+		{[]string{"runner.tmux.home_session=a.b"}, `runner.tmux.home_session (from --set): "a.b" must not contain ':' or '.'`},
+		{[]string{"runner.tmux.session=a:b"}, `runner.tmux.session (from --set): "a:b" must not contain`},
+		{[]string{`runner.tmux.pinned=[{name="a", dir="/"}, {name="b"}]`}, "runner.tmux.pinned[1].dir (from --set): must not be empty"},
+		{[]string{`runner.tmux.pinned=[{dir="/"}]`}, "runner.tmux.pinned[0].name (from --set): must not be empty"},
+		{[]string{`runner.tmux.pinned=[{name="a", dir="src"}]`}, "runner.tmux.pinned[0].dir (from --set): \"src\" must be an absolute path"},
+		{[]string{`runner.tmux.pinned=[{name="a", dir="{home}"}]`}, "unknown variable {home}"},
+		{[]string{`runner.tmux.pinned=[{name="a", dir="/", session="x.y"}]`}, `runner.tmux.pinned[0].session (from --set): "x.y" must not contain`},
+		{[]string{`runner.tmux.pinned=[{name="a", dir="/"}, {name="a", dir="/", session="home"}]`},
+			`runner.tmux.pinned[1].name (from --set): runner.tmux.pinned[0] is also named "a" in session "home"`},
 		{[]string{"branch.standalone_template={project}/{task}"}, "unknown variable {project}"},
 		{[]string{"branch.standalone_template="}, "must not be empty"},
 		{[]string{"branch.template={proj}/{task}"}, "unknown variable {proj}"},
@@ -867,7 +922,7 @@ func TestDefinitionModels(t *testing.T) {
 
 func TestShow(t *testing.T) {
 	e := setup(t, map[string]string{"config.toml": "[tracker]\nkind = \"linear\"\n[repos.r]\npath = \"/nonexistent/r\"\n"})
-	l := mustLoad(t, "runner.session=flag")
+	l := mustLoad(t, "runner.tmux.session=flag")
 
 	var b bytes.Buffer
 	if err := l.WriteTOML(&b); err != nil {
@@ -907,7 +962,7 @@ func TestShow(t *testing.T) {
 	if err := json.Unmarshal(b.Bytes(), &j); err != nil {
 		t.Fatal(err)
 	}
-	if j.Config["tracker"]["kind"] != "linear" || j.Sources["tracker.kind"] != e.ConfigFile || j.Sources["runner.session"] != "--set" {
+	if j.Config["tracker"]["kind"] != "linear" || j.Sources["tracker.kind"] != e.ConfigFile || j.Sources["runner.tmux.session"] != "--set" {
 		t.Errorf("json = %s", b.String())
 	}
 	if _, ok := j.Config["roles"]["coordinator"].(map[string]any)["timeout"]; ok {
@@ -992,6 +1047,7 @@ func TestKeyErrorsAndWarnings(t *testing.T) {
 bogus = 1
 [runner]
 kind = "screen"
+[runner.tmux]
 pinned = [{name = "a", dir = "/nonexistent/a"}]
 [repos."my.app"]
 path = "relative"
@@ -1025,7 +1081,7 @@ harness = "nope"
 	}
 	if want := []config.Warning{
 		{Key: "bogus", Text: e.ConfigFile + ": unknown key bogus"},
-		{Key: "runner.pinned[0].dir", Text: "runner.pinned[0].dir: /nonexistent/a does not exist"},
+		{Key: "runner.tmux.pinned[0].dir", Text: "runner.tmux.pinned[0].dir: /nonexistent/a does not exist"},
 		{Key: "repos.gone.path", Text: "repo gone: /nonexistent/gone does not exist"},
 	}; !slices.Equal(l.Warnings, want) {
 		t.Errorf("warnings = %+v", l.Warnings)

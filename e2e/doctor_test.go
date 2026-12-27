@@ -25,7 +25,7 @@ func TestDoctor(t *testing.T) {
 	t.Setenv("PATH", strings.Join([]string{bin, filepath.Dir(mhBin), os.Getenv("PATH")}, string(os.PathListSeparator)))
 	app := testutil.Clone(t, testutil.Origin(t))
 	tasks := filepath.Join(e.Root, "tasks")
-	base := "[paths]\ntasks_dir = \"" + tasks + "\"\n[runner]\ntmux_socket = \"" + sock + "\"\n" +
+	base := "[paths]\ntasks_dir = \"" + tasks + "\"\n[runner.tmux]\nsocket = \"" + sock + "\"\n" +
 		"[roles]\ncoordinator = { harness = \"agy\", model = \"\" }\nbuilder = { model = \"\" }\nexplorer = { model = \"\" }\n"
 	writeFile(t, e.ConfigFile, base+"[repos.app]\npath = \""+app+"\"\n")
 

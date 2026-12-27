@@ -94,6 +94,9 @@ func (l *Loaded) Values() []Value {
 
 // Get returns the value of one key, also when WriteTOML leaves it out.
 func (l *Loaded) Get(path []string) (Value, error) {
+	if r := Renamed(path); r != nil {
+		return Value{}, r
+	}
 	key := KeyPath(path...)
 	if _, known, err := schemaType(path); err != nil {
 		return Value{}, fmt.Errorf("unknown key %s: %w", key, err)

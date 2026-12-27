@@ -24,7 +24,7 @@ func TestTaskNewLaunch(t *testing.T) {
 	codeDir := filepath.Join(e.Root, "code")
 	app := testutil.Clone(t, testutil.Origin(t))
 	writeFile(t, e.ConfigFile, "[paths]\ncode_dir = \""+codeDir+"\"\n[repos.app]\npath = \""+app+"\"\n"+
-		"[runner]\ntmux_socket = \""+sock+"\"\n")
+		"[runner.tmux]\nsocket = \""+sock+"\"\n")
 	dir := filepath.Join(codeDir, "tasks", "t1")
 
 	r := mh(t, e.Root, nil, "task", "new", "t1", "--repos", "app", "--from", "ABC-1 it's; urgent")
@@ -79,7 +79,7 @@ func TestTaskNewStacked(t *testing.T) {
 	app := testutil.Clone(t, testutil.Origin(t))
 	tasks := filepath.Join(e.Root, "tasks")
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
-		"[runner]\ntmux_socket = \""+sock+"\"\nsplit = \"stacked\"\n")
+		"[runner.tmux]\nsocket = \""+sock+"\"\nsplit = \"stacked\"\n")
 	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app")
 	waitFile(t, log, "ENV coordinator t1\n")
 
@@ -104,7 +104,7 @@ func TestTaskRunInOwnPane(t *testing.T) {
 	app := testutil.Clone(t, testutil.Origin(t))
 	tasks := filepath.Join(e.Root, "tasks")
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
-		"[runner]\ntmux_socket = \""+sock+"\"\n")
+		"[runner.tmux]\nsocket = \""+sock+"\"\n")
 	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app")
 	first := waitFile(t, log, "ENV coordinator t1\n")
 	agent := "=home:t1.1"
@@ -157,7 +157,7 @@ func TestTaskNewLaunchAgy(t *testing.T) {
 	codeDir := filepath.Join(e.Root, "code")
 	app := testutil.Clone(t, testutil.Origin(t))
 	writeFile(t, e.ConfigFile, "[paths]\ncode_dir = \""+codeDir+"\"\n[repos.app]\npath = \""+app+"\"\n"+
-		"[runner]\ntmux_socket = \""+sock+"\"\n"+
+		"[runner.tmux]\nsocket = \""+sock+"\"\n"+
 		"[harnesses.agy]\nlaunch_args = [\"--mode\", \"auto\"]\n"+
 		"[profiles.agy.roles.coordinator]\nharness = \"agy\"\n"+
 		"[profiles.agy.roles.builder]\nmodel = \"flash\"\n"+

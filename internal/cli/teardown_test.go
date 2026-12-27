@@ -15,7 +15,7 @@ import (
 func TestTaskArchiveDelete(t *testing.T) {
 	_, tasks := taskSetup(t)
 	sock := testutil.Tmux(t)
-	set := []string{"--set", "runner.tmux_socket=" + sock}
+	set := []string{"--set", "runner.tmux.socket=" + sock}
 	for _, name := range []string{"t1", "t2", "t3"} {
 		if code, _, errOut := run(t, "task", "new", name, "--repos", "app", "--no-run"); code != ExitOK {
 			t.Fatalf("task new %s: %s", name, errOut)

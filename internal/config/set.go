@@ -110,6 +110,9 @@ func Set(ctx context.Context, path []string, raw, file string) (SetResult, error
 // newValue reads raw as the value of a known key, as the TOML library decodes
 // it from a file.
 func newValue(path []string, raw string) (any, error) {
+	if r := Renamed(path); r != nil {
+		return nil, r
+	}
 	key := KeyPath(path...)
 	t, known, err := schemaType(path)
 	switch {

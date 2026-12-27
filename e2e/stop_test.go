@@ -28,7 +28,7 @@ func TestCoordinatorLifecycle(t *testing.T) {
 	t.Setenv("STUB_STAY", pids)
 	t.Setenv("PATH", filepath.Dir(mhBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	tasks := filepath.Join(e.Root, "tasks")
-	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[runner]\ntmux_socket = \""+sock+"\"\n")
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[runner.tmux]\nsocket = \""+sock+"\"\n")
 	mustMH(t, e.Root, "repo", "add", testutil.Clone(t, testutil.Origin(t)), "--name", "app")
 	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
 	dir := filepath.Join(tasks, "t1")
