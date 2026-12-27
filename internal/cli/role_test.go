@@ -128,6 +128,51 @@ func TestRole(t *testing.T) {
 	}
 }
 
+func TestRoleRunMode(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
+	for name, runAs := range map[string]string{"subagents": "subagent", "processes": "process"} {
+		writeTestFile(t, task.FilePath(filepath.Join(tasks, name)), "schema = 2\nname = \""+name+"\"\n"+
+			"[roles.coordinator]\nharness = \"claude-code\"\n[roles.builder]\nrun_as = \""+runAs+"\"\n[roles.explorer]\nrun_as = \""+runAs+"\"\n")
+	}
+	t.Chdir(e.Root)
+
+	const noAgents = "Don't start any agents of your own"
+	inProcess := []string{noAgents, "Nobody can answer during this run", "as your final response"}
+	check := func(process bool, texts []string, wantErr string, args ...string) {
+		t.Helper()
+		code, out, errOut := run(t, append([]string{"role"}, args...)...)
+		if code != ExitOK || errOut != wantErr {
+			t.Errorf("%q: exit %d, stderr %q, want %q", args, code, errOut, wantErr)
+		}
+		for _, text := range texts {
+			if strings.Contains(out, text) != process {
+				t.Errorf("%q: %q is in the prompt: %v, want %v", args, text, !process, process)
+			}
+		}
+	}
+	for _, role := range []string{"builder", "explorer"} {
+		runAs := "roles." + role + ".run_as="
+		check(false, inProcess, "", role)
+		check(true, inProcess, "", role, "--set", runAs+"process")
+		check(false, inProcess, "", role, "--task", "subagents")
+		check(true, inProcess, "", role, "--task", "subagents", "--set", runAs+"process")
+		check(true, inProcess, "", role, "--task", "processes")
+		check(false, inProcess, "", role, "--task", "processes", "--set", runAs+"subagent")
+
+		code, out, errOut := run(t, "role", role, "--task", "processes", "--set", "roles."+role+".harness=agy", "--set", runAs+"subagent")
+		if code != ExitFailure || out != "" || !strings.Contains(errOut, "invalid config") || !strings.Contains(errOut, "can't be a subagent") {
+			t.Errorf("%s can't be a subagent: exit %d, stderr %q\n%s", role, code, errOut, out)
+		}
+	}
+
+	check(true, []string{noAgents}, "", "reviewer")
+	check(true, []string{noAgents}, "", "reviewer", "--task", "subagents")
+	check(true, []string{noAgents}, "mh: warning: roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = \"subagent\" from --set)\n",
+		"reviewer", "--set", "roles.reviewer.harness=", "--set", "roles.reviewer.run_as=subagent")
+}
+
 func TestRoleCustomized(t *testing.T) {
 	e := testutil.Env(t)
 	t.Chdir(e.Root)

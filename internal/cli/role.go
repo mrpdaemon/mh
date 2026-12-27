@@ -24,8 +24,14 @@ func newRoleCmd(version string) *cobra.Command {
 	var step int
 	var sections bool
 	cmd := &cobra.Command{
-		Use:       "role <role>",
-		Short:     "Print the prompt for a role: " + strings.Join(prompt.Roles, ", "),
+		Use:   "role <role>",
+		Short: "Print the prompt for a role: " + strings.Join(prompt.Roles, ", "),
+		Long: `Print the prompt for a role: ` + strings.Join(prompt.Roles, ", ") + `.
+
+The prompts of the builder, explorer and reviewer are for how the role runs, as
+a subagent or a separate process, in the task or, without one, in your config.
+--set roles.<role>.run_as=process or =subagent prints the other version, if the
+role can run that way.`,
 		Args:      cobra.ExactArgs(1),
 		ValidArgs: prompt.Roles,
 		RunE: func(cmd *cobra.Command, args []string) error {

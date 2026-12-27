@@ -582,10 +582,22 @@ directory. A `--task` that matches no task, several tasks, or a folder mh
 doesn't manage is an error. So is a `$MH_TASK` that matches no task, which can
 mean that a sandbox hides mh's config. Other problems with `$MH_TASK` or the
 current directory print a warning, and the prompt prints without a task.
-`--step` is for the builder and explorer. mh prints those two roles' prompts for
-debugging: the coordinator's subagents get theirs from
-[generated definitions](#subagent-definitions), and separate processes get
-theirs from `mh agent run`.
+`--step` is for the builder and explorer.
+
+For the builder, explorer and reviewer, `mh role` prints the version for
+[how the role runs](#how-roles-run) in the task, or in your config without a
+task. For a separate process, that's what `mh agent run` sends before the brief.
+For a subagent, it's what the [generated definition](#subagent-definitions)
+holds, plus the list of worktrees. `--set roles.<role>.run_as=process` or
+`=subagent` prints the other version if the role can run that way, and is a
+config error if it can't. The reviewer always gets the version for a process,
+since mh can't run it as a subagent yet. In the coordinator's harness,
+`run_as = "subagent"` adds a warning; in another one, as by default, it's a
+config error.
+
+mh checks `--set` against your config before it applies the task's roles. If
+your config has the role or the coordinator in another harness than the task, set
+that harness too, and the models it needs.
 
 The coordinator gets its instructions phase by phase, which keeps its context
 small. By default it gets a core that's the same in every phase, plus the
@@ -959,10 +971,11 @@ definition can't name; if a role later becomes a process, an older definition
 stays in place, unused, and `mh doctor` ignores it. Each definition holds the
 role's full prompt for the task, [your customizations](#customizing-prompts)
 included, and the model from `roles.builder` or `roles.explorer`, and in Claude
-Code its `effort`, if set. It's what `mh role <role>` prints, without the
-worktrees, which can change during a session; the coordinator's brief names the
-one to use. In Claude Code, the builder can't start subagents, and the explorer
-also has no file-editing tools. Both keep your MCP servers and skills.
+Code its `effort`, if set. It's what `mh role <role>` prints while the role runs
+as a subagent, without the worktrees, which can change during a session; the
+coordinator's brief names the one to use. In Claude Code, the builder can't start
+subagents, and the explorer also has no file-editing tools. Both keep your MCP
+servers and skills.
 
 mh writes the definitions if they're missing or out of date: at each launch, and
 when the coordinator runs `mh role coordinator`, as `/mh:new-task` does. Your

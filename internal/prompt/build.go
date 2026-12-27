@@ -3,6 +3,7 @@ package prompt
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
@@ -18,7 +19,7 @@ type Request struct {
 	Phase         string // --phase, for the coordinator: print only this phase, or PhaseAll
 	Definition    bool   // for a generated subagent definition
 	HasRoles      bool   // the config already has the task's roles, so don't take them from task.toml
-	Process       bool   // for an agent that mh agent run starts
+	Process       bool   // for a separate process, whatever the role's run mode
 	TaskDir       string // a known task folder, e.g. from mh agent run's --out
 	Task          string // --task: a name or issue ID that must match one managed task
 	EnvTask       string // $MH_TASK: like Task, but only matching no task is an error
@@ -26,7 +27,8 @@ type Request struct {
 }
 
 // Build finds the task and returns the template data, with the task's roles
-// and customizations applied, plus warnings for the user. RoleFindTaskRepos is
+// and customizations applied, plus warnings for the user. Unless the request
+// says otherwise, the prompt is for how the role runs. RoleFindTaskRepos is
 // task-independent and skips task resolution, while still loading
 // customizations. Problems with TaskDir or Task, an EnvTask that matches no
 // task, a task.toml that's broken or doesn't fit the config, and customizations
@@ -102,6 +104,14 @@ func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, e
 	}
 	d := NewData(ctx, l, in)
 	d.Definition, d.Process = r.Definition, r.Process
+	if !r.Process && !r.Definition && slices.ContainsFunc(d.Agents(), func(a Agent) bool { return a.Role == r.Role }) {
+		// A role whose run mode is pending can still only run as a process.
+		pending := l.PendingError(r.Role)
+		d.Process = pending != nil || l.RunMode(r.Role).As == config.RunProcess
+		if pending != nil {
+			warnings = append(warnings, pending.Error())
+		}
+	}
 	if d.Layers, err = LoadLayers(l.Config.Paths.RolesDir, r.Role); err != nil {
 		return nil, nil, err
 	}

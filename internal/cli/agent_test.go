@@ -97,3 +97,47 @@ func TestAgentRun(t *testing.T) {
 		t.Errorf("builder: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }
+
+// TestRolePrintsWhatAgentRunSends compares mh role with the prompt that reaches the harness.
+func TestRolePrintsWhatAgentRunSends(t *testing.T) {
+	e, tasks := taskSetup(t)
+	t.Setenv("MH_TEST_AS_MH", "1")
+	t.Setenv("MH_SET", "roles.builder.harness=fake;roles.explorer.harness=fake;roles.reviewer.harness=fake")
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
+		t.Fatalf("new: %s", errOut)
+	}
+	writeTestFile(t, filepath.Join(filepath.Dir(e.ConfigFile), "roles", "_all.d", "house.md"), "House rules.\n")
+	writeTestFile(t, filepath.Join(tasks, "t1", "notes", "b.md"), "Do it.\n")
+	script, record := filepath.Join(e.Root, "script.json"), filepath.Join(e.Root, "prompt.txt")
+	writeTestFile(t, script, `{"response":"Done.\n\n## Summary\n- Findings: 0 high, 0 medium, 0 low"}`)
+	t.Setenv("MH_FAKE_SCRIPT", script)
+	t.Setenv("MH_FAKE_RECORD", record)
+
+	for _, tt := range []struct {
+		role           string
+		roleArgs, args []string
+	}{
+		{"builder", []string{"--step", "3"}, []string{"--step", "3", "--worktree", "app"}},
+		{"builder", nil, []string{"--worktree", "app"}},
+		{"explorer", nil, nil},
+		{"reviewer", nil, nil},
+	} {
+		code, printed, errOut := run(t, append([]string{"role", tt.role, "--task", "t1"}, tt.roleArgs...)...)
+		if code != ExitOK || errOut != "" {
+			t.Fatalf("role %s: exit %d, stderr %q", tt.role, code, errOut)
+		}
+		t.Chdir(filepath.Join(tasks, "t1"))
+		args := append([]string{"agent", "run", tt.role, "--brief", "notes/b.md", "--out", "notes/" + tt.role + ".md"}, tt.args...)
+		if code, _, errOut := run(t, args...); code != ExitOK {
+			t.Fatalf("%q: exit %d, stderr %q", args, code, errOut)
+		}
+		sent, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _, ok := strings.Cut(string(sent), "\n\n## Brief\n"); !ok || got != printed {
+			t.Errorf("mh role %s %q printed\n%s\nbut %q sent\n%s", tt.role, tt.roleArgs, printed, args, sent)
+		}
+		t.Chdir(e.Root)
+	}
+}

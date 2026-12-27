@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -177,5 +178,96 @@ func TestBuild(t *testing.T) {
 	}
 	if _, _, err = build(Request{Role: RoleReviewer, TaskDir: e.Root}); err == nil {
 		t.Error("TaskDir accepted a folder that isn't a task")
+	}
+}
+
+// TestBuildRunMode checks that a prompt is for how its role runs, as the task's
+// roles say or, without a task, the config.
+func TestBuildRunMode(t *testing.T) {
+	e := testutil.Env(t)
+	ctx := context.Background()
+	tasks := filepath.Join(e.Root, "tasks")
+	dir := filepath.Join(tasks, "t1")
+	paths := "[paths]\ntasks_dir = \"" + tasks + "\"\n"
+	writeFile(t, e.ConfigFile, paths)
+	load := func(roles string) *config.Loaded {
+		t.Helper()
+		l, err := config.Load(ctx, config.Options{Replace: map[string]string{e.ConfigFile: paths + roles}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	defaults := load("")
+
+	const (
+		claude          = "[roles.coordinator]\nharness = \"claude-code\"\n"
+		agy             = "[roles.coordinator]\nharness = \"agy\"\n"
+		builderProcess  = "[roles.builder]\nrun_as = \"process\"\n"
+		explorerProcess = "[roles.explorer]\nrun_as = \"process\"\n"
+		pendingReviewer = "[roles.reviewer]\nharness = \"\"\nrun_as = \"subagent\"\n"
+		pending         = "roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = \"subagent\" from "
+	)
+	for _, tt := range []struct {
+		name, roles string
+		processes   []string
+		warning     string // for the reviewer
+	}{
+		{"subagents", claude, []string{RoleReviewer}, ""},
+		{"builder", claude + builderProcess, []string{RoleBuilder, RoleReviewer}, ""},
+		{"explorer", claude + explorerProcess, []string{RoleExplorer, RoleReviewer}, ""},
+		{"another harness", claude + "[roles.builder]\nharness = \"agy\"\n[roles.explorer]\nharness = \"agy\"\n", []string{RoleBuilder, RoleExplorer, RoleReviewer}, ""},
+		{"pending reviewer", claude + pendingReviewer, []string{RoleReviewer}, pending},
+		{"agy subagents", agy, []string{RoleReviewer}, ""},
+		{"agy processes", agy + builderProcess + explorerProcess, []string{RoleBuilder, RoleExplorer, RoleReviewer}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			writeFile(t, task.FilePath(dir), "schema = 2\nname = \"t1\"\n"+tt.roles)
+			for from, l := range map[string]*config.Loaded{"task": defaults, "config": load(tt.roles)} {
+				for _, role := range Roles {
+					r := Request{Role: role, Cwd: e.Root}
+					if from == "task" {
+						if role == RoleFindTaskRepos {
+							continue // never has a task
+						}
+						r = Request{Role: role, TaskDir: dir}
+					}
+					want := slices.Contains(tt.processes, role)
+					d, warnings, err := Build(ctx, l, r)
+					if err != nil {
+						t.Fatalf("%s, roles from the %s: %v", role, from, err)
+					}
+					if d.Process != want {
+						t.Errorf("%s, roles from the %s: process %v, want %v", role, from, d.Process, want)
+					}
+					if role == RoleReviewer && tt.warning != "" {
+						if len(warnings) != 1 || !strings.HasPrefix(warnings[0], tt.warning) {
+							t.Errorf("roles from the %s: warnings %q, want %q", from, warnings, tt.warning)
+						}
+					} else if len(warnings) > 0 {
+						t.Errorf("%s, roles from the %s: warnings %q", role, from, warnings)
+					}
+
+					if role == RoleBuilder || role == RoleExplorer {
+						var b bytes.Buffer
+						if err := Render(&b, d); err != nil {
+							t.Fatal(err)
+						}
+						if want := d.Harness == "agy" && !want; strings.Contains(b.String(), "with `send_message`") != want {
+							t.Errorf("%s, roles from the %s: send_message %v, want %v", role, from, !want, want)
+						}
+					}
+
+					r.Definition = true
+					if d, warnings, err := Build(ctx, l, r); err != nil || d.Process || len(warnings) > 0 {
+						t.Errorf("definition of the %s, roles from the %s: %+v, %q, %v", role, from, d, warnings, err)
+					}
+					r.Definition, r.Process = false, true
+					if d, warnings, err := Build(ctx, l, r); err != nil || !d.Process || len(warnings) > 0 {
+						t.Errorf("process of the %s, roles from the %s: %+v, %q, %v", role, from, d, warnings, err)
+					}
+				}
+			}
+		})
 	}
 }
