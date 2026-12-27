@@ -22,10 +22,11 @@ import (
 
 // Options are the inputs to Run.
 type Options struct {
-	Yes      bool // take the defaults without asking, and register no repos
-	In       io.Reader
-	Out      io.Writer
-	LookPath func(string) (string, error)
+	Yes         bool // take the defaults without asking, and register no repos
+	WithoutTmux bool // go on if tmux isn't installed, which Yes alone doesn't
+	In          io.Reader
+	Out         io.Writer
+	LookPath    func(string) (string, error)
 }
 
 const (
@@ -34,6 +35,8 @@ const (
 
 	header = "# Written by mh init. mh config edit opens this file, and mh config show prints every key.\n"
 )
+
+var errInputEnded = errors.New("the input ended before the last answer")
 
 // setting is one key of the new config.toml.
 type setting struct{ table, key, value string }
@@ -87,7 +90,7 @@ func (w *wizard) setUp(ctx context.Context) error {
 		w.printf("This sets up mh. Enter takes the default in brackets; nothing is written until the end.\n\n")
 	}
 	for _, step := range []func(context.Context) error{
-		w.askPaths, w.askRepos, w.askCoordinator, w.askReviewer, w.askTracker, w.askBranch,
+		w.checkTmux, w.askPaths, w.askRepos, w.askCoordinator, w.askReviewer, w.askTracker, w.askBranch,
 	} {
 		if err := step(ctx); err != nil {
 			return fmt.Errorf("%w; nothing was written", err)
@@ -122,6 +125,38 @@ func (w *wizard) registerRepos(ctx context.Context) error {
 		return nil
 	}
 	return w.write()
+}
+
+// checkTmux asks before it sets up mh without tmux. Only a yes or WithoutTmux will do.
+func (w *wizard) checkTmux(ctx context.Context) error {
+	if w.onPath("tmux") {
+		if w.WithoutTmux {
+			w.notef("tmux is installed, so --without-tmux changes nothing")
+		}
+		return nil
+	}
+	if w.setElsewhere("runner", "kind") {
+		return nil
+	}
+	w.printf(`Warning: tmux isn't installed. Without it, mh is a degraded experience: tasks
+have no windows of their own to return to, and mh up can't bring them back after
+a reboot. Please install tmux first, then run mh init again.
+
+`)
+	ok := w.WithoutTmux
+	if !ok && w.Yes {
+		return errors.New("tmux isn't installed, and --yes doesn't confirm going without it: install tmux and run mh init again, or add --without-tmux")
+	}
+	if !ok {
+		var err error
+		if ok, err = w.confirm("Set up mh without tmux?", false); err != nil && !errors.Is(err, errInputEnded) {
+			return err
+		}
+	}
+	if !ok {
+		return errors.New("install tmux, then run mh init again")
+	}
+	return w.set(ctx, setting{"runner", "kind", config.RunnerTerminal})
 }
 
 func (w *wizard) askPaths(ctx context.Context) error {
@@ -347,7 +382,7 @@ func (w *wizard) write() error {
 	}
 	w.printf("\n")
 	if !w.Yes {
-		ok, err := w.confirm("Write these files?")
+		ok, err := w.confirm("Write these files?", true)
 		if err != nil {
 			return fmt.Errorf("%w; nothing was written", err)
 		}
@@ -490,14 +525,21 @@ func (w *wizard) ask(question, def string, use func(string) error) error {
 	}
 }
 
-func (w *wizard) confirm(question string) (bool, error) {
+// confirm asks a yes-or-no question. def is the answer that Enter gives.
+func (w *wizard) confirm(question string, def bool) (bool, error) {
+	hint := "y/N"
+	if def {
+		hint = "Y/n"
+	}
 	for {
-		answer, err := w.prompt(question, "Y/n")
+		answer, err := w.prompt(question, hint)
 		if err != nil {
 			return false, err
 		}
 		switch strings.ToLower(answer) {
-		case "", "y", "yes":
+		case "":
+			return def, nil
+		case "y", "yes":
 			return true, nil
 		case "n", "no":
 			return false, nil
@@ -514,7 +556,7 @@ func (w *wizard) prompt(question, hint string) (string, error) {
 	if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
 		w.printf("\n")
 		if errors.Is(err, io.EOF) {
-			return "", errors.New("the input ended before the last answer")
+			return "", errInputEnded
 		}
 		return "", err
 	}

@@ -21,7 +21,10 @@ func newUpCmd(version string) *cobra.Command {
 		Long: `Open the tmux windows that are missing, for example after a reboot: the
 windows in runner.pinned, then one per active task, with the coordinator's
 command typed but not run. Tasks in phase done get no command, and tasks whose
-coordinator is running are skipped. Existing windows are left alone.`,
+coordinator is running are skipped. Existing windows are left alone.
+
+With the terminal runner it opens nothing, and its error lists the tasks that
+can be resumed.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			l, err := loadConfig(cmd)

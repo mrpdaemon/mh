@@ -27,13 +27,13 @@ func TestTools(t *testing.T) {
 		}},
 		{"missing", "", map[string]string{"git": "", "tmux": "", "agy": ""}, []string{
 			"fail git: not found on PATH; needed by every task [install git 2.38 or later]",
-			`fail tmux: not found on PATH; needed by the tmux runner [install tmux 3.0 or later, or set runner.kind to "foreground"]`,
+			`fail tmux: not found on PATH; needed by the tmux runner [install tmux 3.0 or later, or set runner.kind to "terminal"]`,
 			"ok claude: 2.1.400 (needs 2.1.357)",
 			"fail agy: not found on PATH; needed by the reviewer [install agy 1.6.2 or later" + agyInstead,
 		}},
 		{"too old", "", map[string]string{"git": "echo git version 2.9.5", "tmux": "echo tmux 2.9a", "claude": "echo 2.1.356", "agy": "echo 1.6.1"}, []string{
 			"fail git: 2.9.5 is older than the 2.38 that mh needs; needed by every task [upgrade to git 2.38 or later]",
-			`fail tmux: 2.9 is older than the 3.0 that mh needs; needed by the tmux runner [upgrade to tmux 3.0 or later, or set runner.kind to "foreground"]`,
+			`fail tmux: 2.9 is older than the 3.0 that mh needs; needed by the tmux runner [upgrade to tmux 3.0 or later, or set runner.kind to "terminal"]`,
 			"fail claude: 2.1.356 is older than the 2.1.357 that mh needs; needed by the coordinator [upgrade to Claude Code 2.1.357 or later, or change roles.coordinator.harness]",
 			"fail agy: 1.6.1 is older than the 1.6.2 that mh needs; needed by the reviewer [upgrade to agy 1.6.2 or later" + agyInstead,
 		}},
@@ -43,7 +43,7 @@ func TestTools(t *testing.T) {
 			"ok claude: 2.1.400 (needs 2.1.357)",
 			"fail agy: agy --version failed: exit status 3: broken; needed by the reviewer [install a working agy 1.6.2 or later" + agyInstead,
 		}},
-		{"tools not in use", "runner.kind = \"foreground\"\nroles.reviewer.harness = \"claude-code\"\n", map[string]string{"tmux": "", "agy": ""}, []string{
+		{"tools not in use", "runner.kind = \"terminal\"\nroles.reviewer.harness = \"claude-code\"\n", map[string]string{"tmux": "", "agy": ""}, []string{
 			"ok git: 2.40.1 (needs 2.38)", "ok claude: 2.1.400 (needs 2.1.357)",
 		}},
 		{"mh itself and a private socket", "runner.tmux_socket = \"s\"\nroles.reviewer.harness = \"fake\"\n", map[string]string{"tmux": `[ "$*" = "-L s -V" ] && echo tmux 3.1`}, []string{

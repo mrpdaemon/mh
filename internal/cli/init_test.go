@@ -2,6 +2,8 @@ package cli
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -42,5 +44,38 @@ func TestInit(t *testing.T) {
 	checkReport("an existing config", e.ConfigFile+" already exists")
 	if code, _, errOut := run(t, "config", "show"); code != ExitOK || errOut != "" {
 		t.Errorf("the new config: exit %d, stderr %q", code, errOut)
+	}
+}
+
+func TestInitWithoutTmux(t *testing.T) {
+	e := testutil.Env(t)
+	noManagedSettings(t)
+	if err := os.Remove(e.ConfigFile); err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+
+	code, out, errOut := run(t, "init", "--yes")
+	if code != ExitFailure || !strings.Contains(out, "Please install tmux first") || !strings.Contains(errOut, "--without-tmux; nothing was written") || strings.Contains(out, "Checking the setup") {
+		t.Errorf("--yes: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	if _, err := os.Stat(e.ConfigFile); err == nil {
+		t.Error("--yes wrote a config")
+	}
+	code, out, errOut = run(t, "init", "--yes", "--without-tmux")
+	_, report, ok := strings.Cut(out, "\nChecking the setup:\n\n")
+	if code != ExitOK || errOut != "" || !ok || strings.Contains(report, "tmux") {
+		t.Errorf("--without-tmux: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	if code, out, _ := run(t, "config", "get", "runner.kind"); code != ExitOK || out != "terminal\n" {
+		t.Errorf("runner.kind: exit %d, %q", code, out)
 	}
 }

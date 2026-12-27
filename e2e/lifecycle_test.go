@@ -13,11 +13,11 @@ import (
 )
 
 // runnerConfig keeps archive's tmux lookups on a private server, or uses the
-// foreground runner where tmux can't run, so the flow runs either way.
+// terminal runner where tmux can't run, so the flow runs either way.
 func runnerConfig(t *testing.T) string {
 	t.Helper()
 	if !testutil.HaveTmux() {
-		return "[runner]\nkind = \"foreground\"\n"
+		return "[runner]\nkind = \"terminal\"\n"
 	}
 	return "[runner]\ntmux_socket = \"" + testutil.Tmux(t) + "\"\n"
 }

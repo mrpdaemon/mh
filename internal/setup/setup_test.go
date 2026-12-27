@@ -22,9 +22,10 @@ type fixture struct {
 	*testutil.Environment
 	code, reposFile string
 	path            []string // the commands on PATH
+	withoutTmux     bool     // --without-tmux
 }
 
-// newFixture is a home folder without a config, where claude and agy are on PATH.
+// newFixture is a home folder without a config, where tmux, claude and agy are on PATH.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	e := testutil.Env(t)
@@ -33,7 +34,7 @@ func newFixture(t *testing.T) *fixture {
 		Environment: e,
 		code:        filepath.Join(e.Home, "Code"),
 		reposFile:   filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "repos.toml"),
-		path:        []string{"claude", "agy"},
+		path:        []string{"tmux", "claude", "agy"},
 	}
 	if err := os.Remove(e.ConfigFile); err != nil {
 		t.Fatal(err)
@@ -61,7 +62,7 @@ func (f *fixture) run(yes bool, answers ...string) (string, error) {
 	}
 	var out bytes.Buffer
 	err := Run(context.Background(), Options{
-		Yes: yes, In: strings.NewReader(in), Out: &out,
+		Yes: yes, WithoutTmux: f.withoutTmux, In: strings.NewReader(in), Out: &out,
 		LookPath: func(name string) (string, error) {
 			if slices.Contains(f.path, name) {
 				return "/bin/" + name, nil
@@ -234,7 +235,7 @@ func TestHarnessesOnPath(t *testing.T) {
 	} {
 		t.Run(strings.Join(tc.path, ","), func(t *testing.T) {
 			f := newFixture(t)
-			f.path = tc.path
+			f.path = append(tc.path, "tmux")
 			out := f.mustRun(t, true)
 			contains(t, out, tc.note)
 			if r := load(t).Roles; r.Coordinator.Harness != tc.coordinator || r.Reviewer.Harness != tc.reviewer {
@@ -426,4 +427,110 @@ func TestConfigAppearsMeanwhile(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 	check(t, f.ConfigFile, "# other\n")
+}
+
+const terminalConfig = header + `
+[runner]
+kind = "terminal"
+`
+
+func TestWithoutTmux(t *testing.T) {
+	const (
+		warning  = "Please install tmux first"
+		question = "Set up mh without tmux? [y/N]: "
+		again    = "install tmux, then run mh init again; nothing was written"
+	)
+	for _, tc := range []struct {
+		name    string
+		flag    bool // --without-tmux
+		yes     bool
+		answers []string
+		err     string // "" if mh is set up
+		asks    bool
+	}{
+		{name: "yes", answers: append([]string{"y"}, enter(8)...), asks: true},
+		{name: "yes, on the second try", answers: append([]string{"sure", "YES"}, enter(8)...), asks: true},
+		{name: "no", answers: append([]string{"n"}, enter(8)...), err: again, asks: true},
+		{name: "Enter", answers: enter(9), err: again, asks: true},
+		{name: "end of input", err: again, asks: true},
+		{name: "--yes", yes: true, err: "add --without-tmux; nothing was written"},
+		{name: "--yes with answers", yes: true, answers: []string{"y"}, err: "add --without-tmux; nothing was written"},
+		{name: "--without-tmux", flag: true, answers: enter(8)},
+		{name: "--yes --without-tmux", flag: true, yes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.path, f.withoutTmux = []string{"claude", "agy"}, tc.flag
+			out, err := f.run(tc.yes, tc.answers...)
+			contains(t, out, warning)
+			if strings.Contains(out, question) != tc.asks {
+				t.Errorf("want the question: %v\n%s", tc.asks, out)
+			}
+			if tc.err != "" {
+				if err == nil || !strings.HasSuffix(err.Error(), tc.err) {
+					t.Errorf("err = %v", err)
+				}
+				if strings.Contains(out, "Code folder") {
+					t.Errorf("it went on:\n%s", out)
+				}
+				check(t, f.ConfigFile, "")
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, f.ConfigFile, terminalConfig+strings.TrimPrefix(defaultConfig, header))
+			load(t)
+		})
+	}
+
+	t.Run("read error", func(t *testing.T) {
+		f := newFixture(t)
+		broken := errors.New("broken input")
+		err := Run(context.Background(), Options{In: iotest.ErrReader(broken), Out: new(bytes.Buffer), LookPath: func(string) (string, error) { return "", exec.ErrNotFound }})
+		if !errors.Is(err, broken) {
+			t.Errorf("err = %v", err)
+		}
+		check(t, f.ConfigFile, "")
+	})
+}
+
+// TestTmuxIsntAsked covers when mh init asks nothing about tmux.
+func TestTmuxIsntAsked(t *testing.T) {
+	quiet := func(t *testing.T, out string) {
+		t.Helper()
+		if strings.Contains(out, "Warning: tmux") || strings.Contains(out, "without tmux?") {
+			t.Errorf("it warned or asked:\n%s", out)
+		}
+	}
+	t.Run("installed", func(t *testing.T) {
+		f := newFixture(t)
+		f.withoutTmux = true
+		out := f.mustRun(t, true)
+		quiet(t, out)
+		contains(t, out, "tmux is installed, so --without-tmux changes nothing")
+		check(t, f.ConfigFile, defaultConfig)
+	})
+	t.Run("set in config.d", func(t *testing.T) {
+		for _, kind := range []string{"tmux", "terminal"} {
+			f := newFixture(t)
+			f.path = []string{"claude", "agy"}
+			mine := filepath.Join(filepath.Dir(f.reposFile), "mine.toml")
+			write(t, mine, "[runner]\nkind = \""+kind+"\"\n")
+			out := f.mustRun(t, true)
+			quiet(t, out)
+			contains(t, out, "runner.kind is already set in "+mine)
+			check(t, f.ConfigFile, defaultConfig)
+		}
+	})
+	t.Run("existing config.toml", func(t *testing.T) {
+		f := newFixture(t)
+		f.repo(t, "app")
+		f.path = nil
+		write(t, f.ConfigFile, "# mine\n")
+		quiet(t, f.mustRun(t, true))
+		quiet(t, f.mustRun(t, false, "app", ""))
+		check(t, f.ConfigFile, "# mine\n")
+		check(t, f.reposFile, "[repos.app]\nkind = \"git\"\n")
+	})
 }

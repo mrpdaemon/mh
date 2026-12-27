@@ -163,10 +163,12 @@ func (v *validator) paths() {
 
 func (v *validator) runner() {
 	r := &v.l.Config.Runner
-	v.oneOf("runner.kind", r.Kind, "tmux", "foreground")
+	if r.Kind != RunnerForeground {
+		v.oneOf("runner.kind", r.Kind, RunnerTmux, RunnerTerminal)
+	}
 	v.oneOf("runner.layout", r.Layout, LayoutPerProject, LayoutSingle)
 	v.oneOf("runner.split", r.Split, SplitSideBySide, SplitStacked)
-	if r.Kind == "tmux" {
+	if r.Kind == RunnerTmux {
 		if r.Layout == LayoutSingle && r.Session == "" {
 			v.errorf("runner.session", "must not be empty")
 		}

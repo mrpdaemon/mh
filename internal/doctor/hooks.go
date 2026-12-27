@@ -134,7 +134,7 @@ func (c *checker) checkSettings(everywhere bool, taskDirs []string) {
 func (c *checker) checkSessions(ctx context.Context) {
 	const name = "sessions"
 	r := c.l.Config.Runner
-	if r.Kind != "tmux" {
+	if r.Kind != config.RunnerTmux {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, tmuxTimeout)

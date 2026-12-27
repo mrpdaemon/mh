@@ -450,7 +450,7 @@ func TestConfigSetFile(t *testing.T) {
 		"config.d/c.toml": "[runner]\nsession = \"c\"\n",
 	})
 	c.set(t, "config.d/c.toml", "[runner]\nsession = \"c2\"\n", `runner.session = "c2"`, "runner.session", "c2")
-	c.set(t, "config.toml", "[runner]\nsession = \"main\"\nkind = \"foreground\"\n", `runner.kind = "foreground"`, "runner.kind", "foreground")
+	c.set(t, "config.toml", "[runner]\nsession = \"main\"\nkind = \"terminal\"\n", `runner.kind = "terminal"`, "runner.kind", "terminal")
 	c.set(t, "config.d/c.toml", "[runner]\nsession = \"c3\"\n", `runner.session = "c3"`, "runner.session", "c3", "--file", "config.d/c.toml")
 	c.set(t, "config.d/a.toml", "[runner]\nsession = \"a\"\nkind = \"tmux\"\n", `runner.kind = "tmux"`, "runner.kind", "tmux", "--file", "./config.d/a.toml")
 	c.set(t, "config.d/d.toml", "[runner]\nsession = \"d\"\n", `runner.session = "d"`, "runner.session", "d", "--file", c.path("config.d/d.toml"))

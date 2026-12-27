@@ -459,6 +459,12 @@ func (r *Runner) AgentCommand(ctx context.Context, task, taskDir string) (comman
 	return panes[i].command, true, nil
 }
 
+// InAgentPane reports whether mh itself runs in the task's recorded agent pane.
+func InAgentPane(taskDir string) bool {
+	st, _ := readState(taskDir)
+	return Inside() && st.AgentPane != "" && os.Getenv("TMUX_PANE") == st.AgentPane
+}
+
 // currentSessions is the session mh runs in, or none outside tmux.
 func (r *Runner) currentSessions(ctx context.Context) []string {
 	if Inside() {

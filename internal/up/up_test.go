@@ -15,6 +15,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/session/sessiontest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -517,12 +518,54 @@ func TestRunSkipsAndFailures(t *testing.T) {
 func TestRunErrors(t *testing.T) {
 	f := newFixture(t)
 	f.managed("t1", "01", config.HarnessClaudeCode)
-	if _, err := Run(context.Background(), f.load("", "runner.kind=foreground"), f.r, Options{}); err == nil || !strings.Contains(err.Error(), "foreground") {
-		t.Errorf("foreground: %v", err)
-	}
 	l := f.load("")
 	t.Setenv("PATH", t.TempDir())
 	if res, err := Run(context.Background(), l, f.r, Options{}); err == nil || len(res.Windows) != 0 {
 		t.Errorf("without tmux: %+v, %v", res, err)
+	}
+}
+
+// The terminal runner needs no tmux, so neither does this test.
+func TestTerminalRunner(t *testing.T) {
+	e := testutil.Env(t)
+	f := &fixture{T: t, e: e, tasks: filepath.Join(e.Root, "tasks"), r: &tmux.Runner{Socket: "mh-test-unused"}}
+	check := func(kind, want string) {
+		t.Helper()
+		pin := `runner.pinned=[{name = "pinned", dir = "/"}]`
+		res, err := Run(context.Background(), f.load("", "runner.kind="+kind, pin), f.r, Options{})
+		if want = "mh up opens tmux windows, but runner.kind is \"" + kind + "\". " + want; res != nil || err == nil || err.Error() != want {
+			t.Errorf("%s: %+v, %v\nwant %s", kind, res, err, want)
+		}
+	}
+	const none = "There's no task to resume."
+	check("terminal", none)
+
+	f.managed("done", "01", config.HarnessClaudeCode)
+	f.write("tasks/done/progress.md", "---\nphase: done\napproved: 2026-01-01\n---\n")
+	f.managed("running", "02", config.HarnessClaudeCode)
+	pid, stop := testutil.Sleeper(t)
+	sessiontest.Put(t, filepath.Join(f.tasks, "running"), "s1", session.RoleCoordinator, pid)
+	f.write("tasks/broken/.mh/task.toml", "schema = ")
+	f.unmanaged("spike")
+	check("terminal", none)
+
+	f.managed("a-young", "05", config.HarnessClaudeCode)
+	f.managed("z-old", "01", "gone")
+	f.managed("extra", "03", config.HarnessClaudeCode)
+	sessiontest.Put(t, filepath.Join(f.tasks, "extra"), "s2", session.RoleExtra, pid)
+	f.managed("unreadable", "04", config.HarnessClaudeCode)
+	f.write("tasks/unreadable/.mh/sessions", "")
+	const others = "\n  mh task run extra\n  mh task run unreadable\n  mh task run a-young"
+	check("foreground", "Tasks you can resume, each in its own terminal:\n  mh task run z-old"+others)
+
+	stop()
+	record := filepath.Join(f.tasks, "running", ".mh", "sessions", "s1.toml")
+	before, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("terminal", "Tasks you can resume, each in its own terminal:\n  mh task run z-old\n  mh task run running"+others)
+	if after, err := os.ReadFile(record); err != nil || string(after) != string(before) {
+		t.Errorf("it changed the session record: %v\n%s", err, after)
 	}
 }

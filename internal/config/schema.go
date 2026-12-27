@@ -112,6 +112,9 @@ type Runner struct {
 	TmuxSocket string `toml:"tmux_socket"`
 }
 
+// InTerminal reports whether coordinators run in the current terminal, not in tmux windows.
+func (r Runner) InTerminal() bool { return r.Kind == RunnerTerminal || r.Kind == RunnerForeground }
+
 // Pinned is a tmux window that isn't a task's. Each pane entry is a command to
 // run in that pane, or empty for a plain shell.
 type Pinned struct {
@@ -160,6 +163,13 @@ type Output struct {
 	Success  []string `toml:"success"`
 	Usage    string   `toml:"usage"`
 }
+
+// Values of runner.kind.
+const (
+	RunnerTmux       = "tmux"
+	RunnerTerminal   = "terminal"
+	RunnerForeground = "foreground" // the old name of RunnerTerminal
+)
 
 // Values of runner.layout.
 const (

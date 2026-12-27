@@ -22,7 +22,9 @@ releases. Expect rough edges and breaking changes. The design is in
 ## Requirements
 
 - git 2.38 or later
-- tmux 3.0 or later, for the default runner
+- tmux 3.0 or later. mh also works [without it](#running-the-coordinator), but
+  as a degraded experience: tasks have no windows to return to, and there's no
+  `mh up`
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) 2.1.357 or later,
   which runs the coordinator and its subagents by default, or `agy` 1.6.2 or
   later (see [Coordinators in agy](#coordinators-in-agy))
@@ -78,7 +80,7 @@ files under `{tasks_dir}/.archived-tasks/`.
 
 ```sh
 mh version
-mh init [--yes]                              # set up mh: write the config files and register repos
+mh init [--yes] [--without-tmux]             # set up mh: write the config files and register repos
 mh config show [--task <name|ID>] [--json]   # effective config, with where each value came from
 mh config get [--source] <key>               # one effective value
 mh config list [<prefix>]                    # key = value  # source, one key per line
@@ -95,6 +97,11 @@ mh doctor [--json]                           # check the setup, and say how to f
     on your `PATH`. It doesn't ask for what a file in `config.d/` already sets.
   - For Linear, it asks for the issue URL template, since
     `task new --from <issue URL>` only records the issue's ID with one.
+  - If tmux isn't installed, it first recommends installing it, and only goes on
+    if you confirm that you want mh without it. Then it sets `runner.kind` to
+    `terminal`. `--yes` doesn't confirm that: it writes nothing and exits 1,
+    unless you add `--without-tmux`. If you install tmux later, run
+    `mh config set runner.kind tmux`.
   - If `config.toml` exists, it only offers to register repos; use
     `mh config set` or `mh config edit` for the rest.
   - `--yes` takes the defaults without asking and registers no repos. If
@@ -165,9 +172,9 @@ mh repo init
 ### Tasks
 
 ```sh
-mh task new <name> [--repos a,b] [--issue ID]... [--base <ref>] [--from <source>] [--no-run]
+mh task new <name> [--repos a,b] [--issue ID]... [--base <ref>] [--from <source>] [--no-run | --here]
                    [--profile <name>] [--role <role>.<key>=<value>]...
-mh task run [--continue] [<task>]
+mh task run [--continue] [--here] [<task>]
 mh task add-repo <task> <repo>
 mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
 mh task add-issue [<task>] <ID>... [--json]
@@ -213,9 +220,9 @@ and `-`, starting with a letter or digit.
     `/mh:new-task <source>` (`/mh-new-task <source>` in agy), where the source is
     `--from`. If any repo failed, it doesn't, and tells you to run `mh task run`
     once it's fixed. If the task has a running coordinator or an open window, it
-    does what `task run` does. A coordinator that can't be started or reached is
-    a warning, since the task itself is ready. Control characters in the source
-    become spaces.
+    does what `task run` does, also with `--here`. A coordinator that can't be
+    started or reached is a warning, since the task itself is ready. Control
+    characters in the source become spaces.
 - `task run` goes to the task's coordinator, or starts it with `/mh:new-task`
   (`/mh-new-task` in agy), which picks up from the task's files. It needs a task
   with `.mh/task.toml`.
@@ -228,6 +235,9 @@ and `-`, starting with a letter or digit.
     mh opened the window, it only focuses the window and says so. Run in that
     pane yourself, `mh task run` turns into the coordinator.
   - **No window:** it opens one.
+  - With `--here`, or with the terminal runner, it starts the coordinator in the
+    [current terminal](#the-current-terminal) instead, or refuses if one is
+    running.
   - With `--continue`, a coordinator that it starts reopens the task's last
     conversation instead of starting a new one. That's the last active
     coordinator session in the task's harness that the hooks recorded and in
@@ -711,7 +721,7 @@ with `harnesses.agy.launch_args`, and with files generated in the task folder
 instead of a plugin. The `env -u` part comes from `harnesses.agy.unset_env`, and
 is there so that agy finds [its login](#agys-login-and-ssh). In tmux, it's part
 of the typed command, so the pane's shell keeps the variables, and a shell alias
-or function named `agy` isn't used. The foreground runner removes the variables
+or function named `agy` isn't used. The terminal runner removes the variables
 itself. `--no-server` gives each window its own agy process, even if your agy
 settings share one between them: `mh task stop` ends that process.
 `mh task run --continue` puts `--conversation <id>` in place of `-i` and its
@@ -734,8 +744,9 @@ The runner (`runner.kind`) decides where the session runs:
   session if needed and appends the window. Inside tmux it then switches to the
   window; outside, it prints the `tmux attach` command. The window and the
   coordinator's pane are recorded in `.mh/runner.toml`.
-- **foreground** runs the coordinator in the current terminal, in place of
-  `mh`.
+- **terminal** runs the coordinator in the
+  [current terminal](#the-current-terminal), in place of `mh`. It doesn't need
+  tmux. Its old name, `foreground`, still works, but `mh doctor` warns about it.
 
 ```sh
 mh up [--resume] [--dry-run]
@@ -761,7 +772,10 @@ touches existing ones, so it's safe to run again:
 
 It prints what it created, found open, skipped or couldn't open, then, outside
 tmux, the `tmux attach` command. It exits 1 if anything failed. `--dry-run` only
-prints what it would do. It needs the tmux runner.
+prints what it would do.
+
+It needs the tmux runner. With the terminal runner it exits 1, and lists the
+`mh task run` command of each task that you can resume.
 
 ```sh
 mh install claude-code [--global]
@@ -773,6 +787,39 @@ launches load the plugin with `--plugin-dir`, so they need nothing else. With
 marketplace named `mh`, so `/mh:new-task`, `/mh:task-summary`,
 `/mh:find-task-repos` and the hooks below work in Claude Code sessions you start
 yourself. Run it again after upgrading mh to update that copy.
+
+#### The current terminal
+
+`mh task new --here` and `mh task run --here` start the coordinator in the
+current terminal once, whatever `runner.kind` is. They work without tmux too. The
+terminal runner does the same every time.
+
+- **If a coordinator is running,** mh doesn't start another. It says where that one
+  is, and exits 1. (`mh task new` never exits 1 for this, since the task itself is
+  ready.)
+- **Without a terminal,** as when an agent or a script runs mh, nothing is started or
+  written, and mh prints the command for you to run:
+
+  ```
+  not started: there's no terminal here. In a terminal, run:
+    mh task run fix-login
+  ```
+
+  `mh task new` still creates the task and exits 0; `mh task run` exits 1. mh needs a
+  terminal for both input and output. One that a coordinator's harness, `claude` or
+  `agy`, gives to a command that it runs doesn't count. mh recognizes the harness by
+  its process name, so not one that runs as `node`, for example.
+- **With the tmux runner,** `--here` also refuses if something other than a shell
+  runs in the coordinator's pane of the task's window, since that may be a
+  coordinator that mh doesn't know of. An idle window stays as it is.
+
+The other commands treat such a coordinator like any other: `mh task status` shows
+it, `mh task stop` ends it, and if it runs inside tmux, a later `mh task run` with
+the tmux runner goes to its pane. `mh task archive` leaves your window open.
+
+agy reports no session to mh before its first prompt. Until then, mh doesn't know
+of a coordinator that you started this way, and another `mh task run` can start a
+second one.
 
 #### Subagent definitions
 
@@ -1200,7 +1247,7 @@ id_pattern   = "[A-Z][A-Z0-9]+-[0-9]+"
 url_template = ""                    # e.g. "https://linear.app/<ws>/issue/{id}"
 
 [runner]
-kind         = "tmux"                # tmux | foreground
+kind         = "tmux"                # tmux | terminal
 layout       = "per-project"         # per-project | single
 home_session = "home"                # per-project: standalone tasks and pinned windows
 session      = "mh"                  # single: tasks and pinned windows

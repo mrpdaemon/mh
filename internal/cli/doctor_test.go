@@ -23,14 +23,14 @@ func TestDoctor(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	noManagedSettings(t)
 
-	const foreground = "runner.kind=foreground"
-	code, out, errOut := run(t, "doctor", "--set", foreground, "--set", "bogus=1")
+	const terminal = "runner.kind=terminal"
+	code, out, errOut := run(t, "doctor", "--set", terminal, "--set", "bogus=1")
 	if code != ExitOK || errOut != "" || !strings.Contains(out, "\n  warn  bogus ") || !strings.Contains(out, "\n  warn  plugin ") ||
 		!strings.HasSuffix(out, "\n0 failures, 2 warnings, 20 ok\n") {
 		t.Errorf("only warnings: exit %d, stderr %q\n%s", code, errOut, out)
 	}
 
-	code, out, errOut = run(t, "doctor", "--json", "--set", foreground, "--set", "tracker.kind=jira")
+	code, out, errOut = run(t, "doctor", "--json", "--set", terminal, "--set", "tracker.kind=jira")
 	var findings []map[string]string
 	if err := json.Unmarshal([]byte(out), &findings); err != nil {
 		t.Fatalf("%v in %s", err, out)

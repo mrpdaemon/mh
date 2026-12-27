@@ -239,8 +239,8 @@ func TestSessions(t *testing.T) {
 	write(t, records, "")
 	check("unreadable records", "warn task fix: mh can't read its sessions: open "+records+": not a directory [make the folder readable]")
 	remove(t, records)
-	if got := sessions("runner.kind=foreground"); got != "" {
-		t.Errorf("foreground runner: %s", got)
+	if got := sessions("runner.kind=terminal"); got != "" {
+		t.Errorf("terminal runner: %s", got)
 	}
 
 	newTask(t, e, "fix", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "agy"}}})

@@ -16,6 +16,9 @@ const testVersion = "e2e-test"
 var mhBin string
 
 func TestMain(m *testing.M) {
+	if command := os.Getenv(harnessVar); command != "" {
+		os.Exit(actAsHarness(command))
+	}
 	if os.Getenv("MH_E2E") != "1" {
 		fmt.Println("skipping e2e tests: MH_E2E is not 1 (run `make e2e`)")
 		os.Exit(0)

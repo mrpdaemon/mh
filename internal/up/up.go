@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
@@ -74,17 +75,17 @@ type upper struct {
 
 // Run opens every missing window. It never touches an existing one, and one
 // failure doesn't stop the rest. It returns an error when tmux can't be
-// queried, along with the outcomes so far.
+// queried, along with the outcomes so far, and with the terminal runner.
 func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Result, error) {
 	rc := l.Config.Runner
-	if rc.Kind == "foreground" {
-		return nil, errors.New(`runner.kind is "foreground", so there are no tmux windows to open`)
-	}
 	entries, err := task.List(l.Config.Paths.TasksDir)
 	if err != nil {
 		return nil, err
 	}
 	slices.SortStableFunc(entries, compareTasks)
+	if rc.InTerminal() {
+		return nil, noWindows(rc.Kind, entries)
+	}
 
 	u := &upper{l: l, r: r, o: o}
 	res := &Result{}
@@ -112,6 +113,27 @@ func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Res
 		res.CommandTyped = res.CommandTyped || e.File != nil && w.Outcome == Created && w.Reason != doneReason
 	}
 	return res, nil
+}
+
+// noWindows is the error for the terminal runner. It names the tasks without a
+// live coordinator that aren't done, in the order of entries.
+func noWindows(kind string, entries []*task.Entry) error {
+	var tasks strings.Builder
+	for _, e := range entries {
+		if e.File == nil || phaseDone(e.Dir) {
+			continue
+		}
+		// If the sessions can't be read, list the task: mh task run looks at them again.
+		if recs, _ := session.Live(e.Dir); session.Coordinator(recs) != nil {
+			continue
+		}
+		tasks.WriteString("\n  " + runner.Quote([]string{"mh", "task", "run", e.FullName()}))
+	}
+	list := "There's no task to resume."
+	if tasks.Len() > 0 {
+		list = "Tasks you can resume, each in its own terminal:" + tasks.String()
+	}
+	return fmt.Errorf("mh up opens tmux windows, but runner.kind is %q. %s", kind, list)
 }
 
 // compareTasks puts managed tasks first, oldest first, then broken ones, whose

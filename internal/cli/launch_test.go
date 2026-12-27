@@ -343,14 +343,15 @@ func TestTaskRunContinue(t *testing.T) {
 	}
 
 	var argv, env []string
-	foregroundExec = func(_, _ string, a, e []string) error {
+	terminalExec = func(_, _ string, a, e []string) error {
 		argv, env = a, e
 		return nil
 	}
-	t.Cleanup(func() { foregroundExec = nil })
-	code, _, errOut := run(t, "task", "run", "--continue", "t1", "--set", "runner.kind=foreground")
+	t.Cleanup(func() { terminalExec = nil })
+	setTerminal(t, true)
+	code, _, errOut := run(t, "task", "run", "--continue", "t1", "--set", "runner.kind=terminal")
 	if got := "[" + strings.Join(argv[1:], "] [") + "]"; code != ExitOK || got != args || !slices.Contains(env, "MH_ROLE=coordinator") {
-		t.Errorf("foreground: exit %d, args %q, stderr %q", code, got, errOut)
+		t.Errorf("terminal: exit %d, args %q, stderr %q", code, got, errOut)
 	}
 }
 
@@ -360,11 +361,12 @@ func TestTaskRunContinueAgy(t *testing.T) {
 	e, tasks := taskSetup(t)
 	dir := filepath.Join(tasks, "t1")
 	var argv []string
-	foregroundExec = func(_, _ string, a, _ []string) error {
+	terminalExec = func(_, _ string, a, _ []string) error {
 		argv = a
 		return nil
 	}
-	t.Cleanup(func() { foregroundExec = nil })
+	t.Cleanup(func() { terminalExec = nil })
+	setTerminal(t, true)
 	testutil.StubAgent(t, "agy")
 	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run", "--role", "coordinator.harness=agy"); code != ExitOK {
 		t.Fatalf("task new: %s", errOut)
@@ -385,7 +387,7 @@ func TestTaskRunContinueAgy(t *testing.T) {
 	}
 	ended("c-1", config.HarnessAgy, time.Now().Add(-time.Hour))
 	ended("coord", config.HarnessClaudeCode, time.Now())
-	code, _, errOut := run(t, "task", "run", "--continue", "t1", "--set", "runner.kind=foreground")
+	code, _, errOut := run(t, "task", "run", "--continue", "t1", "--set", "runner.kind=terminal")
 	if code != ExitOK || len(argv) < 2 || argv[0] != "agy" || !slices.Equal(argv[len(argv)-2:], []string{"--conversation", "c-1"}) || slices.Contains(argv, "-i") {
 		t.Errorf("exit %d, argv %q, stderr %q", code, argv, errOut)
 	}
@@ -399,11 +401,12 @@ func TestTaskRunContinueFails(t *testing.T) {
 	for _, harnessName := range config.InteractiveHarnesses() {
 		t.Run(harnessName, func(t *testing.T) {
 			e, tasks := taskSetup(t)
-			foregroundExec = func(string, string, []string, []string) error {
+			terminalExec = func(string, string, []string, []string) error {
 				t.Error("the coordinator was launched")
 				return nil
 			}
-			t.Cleanup(func() { foregroundExec = nil })
+			t.Cleanup(func() { terminalExec = nil })
+			setTerminal(t, true)
 			if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run", "--role", "coordinator.harness="+harnessName); code != ExitOK {
 				t.Fatalf("task new: %s", errOut)
 			}
@@ -427,7 +430,7 @@ func TestTaskRunContinueFails(t *testing.T) {
 				stop()
 			}
 			before := files()
-			code, out, errOut := run(t, "task", "run", "--continue", "t1", "--set", "runner.kind=foreground")
+			code, out, errOut := run(t, "task", "run", "--continue", "t1", "--set", "runner.kind=terminal")
 			if code != ExitFailure || out != "" || !strings.HasPrefix(errOut, "mh: nothing to continue: ") || !strings.Contains(errOut, "mh task run t1 ") {
 				t.Errorf("exit %d, stdout %q, stderr %q", code, out, errOut)
 			}
@@ -492,17 +495,18 @@ func tmuxOutput(t *testing.T, sock string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestTaskNewForeground(t *testing.T) {
+func TestTaskNewTerminal(t *testing.T) {
 	_, tasks := taskSetup(t)
 	testutil.StubClaude(t)
 	var dir string
 	var argv, env []string
-	foregroundExec = func(d, _ string, a, e []string) error {
+	terminalExec = func(d, _ string, a, e []string) error {
 		dir, argv, env = d, a, e
 		return nil
 	}
-	t.Cleanup(func() { foregroundExec = nil })
-	code, out, errOut := run(t, "task", "new", "t1", "--repos", "app", "--set", "runner.kind=foreground")
+	t.Cleanup(func() { terminalExec = nil })
+	setTerminal(t, true)
+	code, out, errOut := run(t, "task", "new", "t1", "--repos", "app", "--set", "runner.kind=terminal")
 	if code != ExitOK || !strings.Contains(out, "app: ready") {
 		t.Fatalf("task new: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
@@ -617,7 +621,7 @@ func TestStubHarnessTmux(t *testing.T) {
 	checkStubPrepared(t, e, dir)
 }
 
-func TestStubHarnessForeground(t *testing.T) {
+func TestStubHarnessTerminal(t *testing.T) {
 	e, tasks := taskSetup(t)
 	registerStub(t, stubHarness{})
 	testutil.StubAgent(t, "stub")
@@ -629,13 +633,14 @@ func TestStubHarnessForeground(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var dir string
 	var argv, env []string
-	foregroundExec = func(d, _ string, a, e []string) error {
+	terminalExec = func(d, _ string, a, e []string) error {
 		dir, argv, env = d, a, e
 		return nil
 	}
-	t.Cleanup(func() { foregroundExec = nil })
+	t.Cleanup(func() { terminalExec = nil })
+	setTerminal(t, true)
 	code, out, errOut := run(t, "task", "new", "t1", "--repos", "app", "--from", "ABC-1",
-		"--set", "runner.kind=foreground", "--role", "coordinator.harness=stub")
+		"--set", "runner.kind=terminal", "--role", "coordinator.harness=stub")
 	if code != ExitOK {
 		t.Fatalf("task new: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
@@ -659,12 +664,13 @@ func TestStubHarnessForeground(t *testing.T) {
 func TestStubHarnessPrepareFails(t *testing.T) {
 	_, tasks := taskSetup(t)
 	registerStub(t, stubHarness{prepareErr: errors.New("stub not ready")})
-	foregroundExec = func(string, string, []string, []string) error {
+	terminalExec = func(string, string, []string, []string) error {
 		t.Error("the coordinator was launched")
 		return nil
 	}
-	t.Cleanup(func() { foregroundExec = nil })
-	set := []string{"--set", "runner.kind=foreground", "--set", "roles.coordinator.harness=stub"}
+	t.Cleanup(func() { terminalExec = nil })
+	setTerminal(t, true)
+	set := []string{"--set", "runner.kind=terminal", "--set", "roles.coordinator.harness=stub"}
 	code, _, errOut := run(t, append([]string{"task", "new", "t1", "--repos", "app"}, set...)...)
 	if code != ExitOK || errOut != "mh: warning: stub not ready\nmh: start it later with: mh task run t1\n" {
 		t.Errorf("task new: exit %d, stderr %q", code, errOut)

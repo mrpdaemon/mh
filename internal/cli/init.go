@@ -12,14 +12,15 @@ import (
 )
 
 func newInitCmd(version string) *cobra.Command {
-	var yes bool
+	var o setup.Options
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Set up mh: ask for the main settings and the repos, then write the config files",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
-			if err := setup.Run(cmd.Context(), setup.Options{Yes: yes, In: cmd.InOrStdin(), Out: out, LookPath: exec.LookPath}); err != nil {
+			o.In, o.Out, o.LookPath = cmd.InOrStdin(), out, exec.LookPath
+			if err := setup.Run(cmd.Context(), o); err != nil {
 				return err
 			}
 			// What doctor finds doesn't change the exit code: the config is written, and the rest may come later.
@@ -29,6 +30,7 @@ func newInitCmd(version string) *cobra.Command {
 			}))
 		},
 	}
-	cmd.Flags().BoolVar(&yes, "yes", false, "take the defaults without asking, and register no repos")
+	cmd.Flags().BoolVar(&o.Yes, "yes", false, "take the defaults without asking, and register no repos")
+	cmd.Flags().BoolVar(&o.WithoutTmux, "without-tmux", false, "if tmux isn't installed, set up mh without it")
 	return cmd
 }

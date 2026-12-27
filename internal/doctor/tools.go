@@ -44,8 +44,8 @@ func (c *checker) checkTools(ctx context.Context) {
 	if c.l == nil {
 		return
 	}
-	if r := c.l.Config.Runner; r.Kind == "tmux" {
-		t := tool{command: "tmux", min: minimumFor("tmux"), neededBy: "the tmux runner", instead: `set runner.kind to "foreground"`}
+	if r := c.l.Config.Runner; r.Kind == config.RunnerTmux {
+		t := tool{command: "tmux", min: minimumFor("tmux"), neededBy: "the tmux runner", instead: `set runner.kind to "terminal"`}
 		if r.TmuxSocket != "" {
 			t.args = []string{"-L", r.TmuxSocket}
 		}

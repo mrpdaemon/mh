@@ -45,6 +45,11 @@ func (c *checker) checkFiles() {
 			c.warn(w.Key, "correct or remove it", "%s", w.Text)
 		}
 	}
+	if c.l.Config.Runner.Kind == config.RunnerForeground {
+		clean = false
+		c.warn("runner.kind", fmt.Sprintf("set it to %q %s", config.RunnerTerminal, c.where(c.l.Sources["runner.kind"])),
+			"%q is the old name of %q", config.RunnerForeground, config.RunnerTerminal)
+	}
 	if !clean {
 		return
 	}

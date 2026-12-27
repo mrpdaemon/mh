@@ -345,7 +345,7 @@ func TestRequiredTaskArgument(t *testing.T) {
 
 	// A name or issue ID wins over the working directory and $MH_TASK.
 	for _, args := range [][]string{{"add-repo", "ABC-1", "lib"}, {"stop", "t1"}, {"archive", "ABC-1"}, {"delete", "t3"}} {
-		args = append([]string{"task", "--set", "runner.kind=foreground"}, args...)
+		args = append([]string{"task", "--set", "runner.kind=terminal"}, args...)
 		if code, _, errOut := run(t, args...); code != ExitOK {
 			t.Errorf("%q: exit %d, %q", args, code, errOut)
 		}

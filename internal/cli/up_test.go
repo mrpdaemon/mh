@@ -73,8 +73,9 @@ func TestUp(t *testing.T) {
 		t.Errorf("control characters, nothing open: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 
-	if code, _, errOut := up("--set", "runner.kind=foreground"); code != ExitFailure || !strings.Contains(errOut, "foreground") {
-		t.Errorf("foreground: exit %d, stderr %q", code, errOut)
+	if code, out, errOut := up("--set", "runner.kind=foreground"); code != ExitFailure || out != "" ||
+		errOut != "mh: mh up opens tmux windows, but runner.kind is \"foreground\". Tasks you can resume, each in its own terminal:\n  mh task run t3\n  mh task run t1\n  mh task run t2\n" {
+		t.Errorf("foreground: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	if code, _, _ := up("extra"); code != ExitUsage {
 		t.Errorf("extra argument: exit %d", code)

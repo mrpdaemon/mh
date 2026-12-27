@@ -67,7 +67,7 @@ harness = "nope"
 	wantIn(t, findings, "config",
 		"fail branch.standalone_template: must not be empty (from --set) [correct it in --set]",
 		`fail tracker.kind: "jira" must be one of none, linear (from `+more+`) [correct it in ~/.config/mh/config.d/more.toml]`,
-		`fail runner.kind: "screen" must be one of tmux, foreground (from `+e.ConfigFile+`) [correct it with mh config edit]`,
+		`fail runner.kind: "screen" must be one of tmux, terminal (from `+e.ConfigFile+`) [correct it with mh config edit]`,
 		`fail roles.reviewer.harness: no harness named "nope" (from `+e.ConfigFile+`) [correct it with mh config edit]`,
 		"warn bogus: "+e.ConfigFile+": unknown key bogus [correct or remove it]",
 		"ok aliases: none names another alias",
@@ -79,6 +79,21 @@ harness = "nope"
 	if got := in(findings, "prompts"); len(got) != 6 {
 		t.Errorf("prompts: %q", got)
 	}
+}
+
+func TestOldRunnerName(t *testing.T) {
+	e, _ := setup(t, "[runner]\nkind = \"foreground\"\n")
+	const warning = `warn runner.kind: "foreground" is the old name of "terminal" [set it to "terminal" `
+	rest := []string{"ok aliases: none names another alias", "ok task repos: no active tasks"}
+	wantIn(t, run(), "config", append([]string{warning + "with mh config edit]"}, rest...)...)
+	valid := []string{"ok files: ~/.config/mh/config.toml is valid"}
+	wantIn(t, run("runner.kind=terminal"), "config", append(valid, rest...)...)
+
+	more := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "more.toml")
+	write(t, more, "[runner]\nkind = \"foreground\"\n")
+	wantIn(t, run(), "config", append([]string{warning + "in ~/.config/mh/config.d/more.toml]"}, rest...)...)
+	t.Setenv("MH_SET", "runner.kind=foreground")
+	wantIn(t, run(), "config", append([]string{warning + "in MH_SET]"}, rest...)...)
 }
 
 func TestConfigHasAnInvalidProfile(t *testing.T) {

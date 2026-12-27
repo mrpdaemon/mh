@@ -10,7 +10,7 @@ import (
 
 func TestEnv(t *testing.T) {
 	t.Setenv("TMUX", "/tmp/tmux-1000/default,1,0")
-	t.Setenv("MH_SET", "runner.kind=foreground")
+	t.Setenv("MH_SET", "runner.kind=terminal")
 	t.Setenv("MH_WORKTREE", "/somewhere")
 	t.Setenv("GIT_DIR", "/somewhere/.git")
 	t.Setenv("CLAUDE_CONFIG_DIR", "/somewhere/.claude")

@@ -77,7 +77,7 @@ func TestTaskArchiveDelete(t *testing.T) {
 
 func TestTeardownSessions(t *testing.T) {
 	_, tasks := taskSetup(t)
-	t.Setenv("MH_SET", "runner.kind=foreground")
+	t.Setenv("MH_SET", "runner.kind=terminal")
 	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
 		t.Fatal(errOut)
 	}
@@ -147,7 +147,7 @@ func TestTeardownSessionStartsMeanwhile(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e, tasks := taskSetup(t)
-			t.Setenv("MH_SET", "runner.kind=foreground")
+			t.Setenv("MH_SET", "runner.kind=terminal")
 			if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
 				t.Fatal(errOut)
 			}
@@ -190,7 +190,7 @@ func TestTeardownSessionStartsMeanwhile(t *testing.T) {
 
 func TestTaskArchiveAbsorbedBy(t *testing.T) {
 	_, tasks := taskSetup(t)
-	t.Setenv("MH_SET", "runner.kind=foreground")
+	t.Setenv("MH_SET", "runner.kind=terminal")
 	// A task named like an issue ID: add-issue can't take it as an argument.
 	for _, args := range [][]string{{"t1", "--issue", "ABC-1", "--issue", "ABC-2"}, {"t2", "--issue", "ABC-3"}, {"t3"}, {"big"}, {"abc-9"}} {
 		if code, _, errOut := run(t, append([]string{"task", "new", "--repos", "app", "--no-run"}, args...)...); code != ExitOK {

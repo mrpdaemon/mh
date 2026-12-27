@@ -471,7 +471,15 @@ func TestPinned(t *testing.T) {
 		t.Errorf("--set: pinned = %+v, warnings %v", l.Config.Runner.Pinned, l.Warnings)
 	}
 
-	mustLoad(t, "runner.kind=foreground", "runner.home_session=", "runner.session=", "runner.pinned=[]")
+	for _, kind := range []string{"terminal", "foreground"} {
+		l = mustLoad(t, "runner.kind="+kind, "runner.home_session=", "runner.session=", "runner.pinned=[]")
+		if r := l.Config.Runner; r.Kind != kind || !r.InTerminal() {
+			t.Errorf("%s: kind %q, in the terminal %v", kind, r.Kind, r.InTerminal())
+		}
+	}
+	if mustLoad(t).Config.Runner.InTerminal() {
+		t.Error("tmux runs in the terminal")
+	}
 	mustLoad(t, "runner.layout=per-project", "runner.session=")
 	mustLoad(t, "runner.layout=single", "runner.home_session=")
 }
@@ -989,7 +997,7 @@ harness = "nope"
 		t.Fatalf("error = %v", err)
 	}
 	want := []struct{ key, source, text string }{
-		{"runner.kind", e.ConfigFile, "runner.kind (from " + e.ConfigFile + `): "screen" must be one of tmux, foreground`},
+		{"runner.kind", e.ConfigFile, "runner.kind (from " + e.ConfigFile + `): "screen" must be one of tmux, terminal`},
 		{`repos."my.app".path`, e.ConfigFile, `repos."my.app".path (from ` + e.ConfigFile + `): "relative" must be an absolute path or start with ~ or {code_dir}`},
 		{"profiles.p.roles.builder.effort", e.ConfigFile, "profiles.p.roles.builder.effort (from " + e.ConfigFile + "): can't be overridden; for the builder, only model can"},
 		{"profiles.q.roles.coordinator.harness", e.ConfigFile, "profiles.q.roles.coordinator.harness (from " + e.ConfigFile + `): "nope" can't run the coordinator; interactive harnesses: agy, claude-code`},

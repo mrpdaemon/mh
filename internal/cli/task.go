@@ -135,7 +135,7 @@ func splitList(s string) []string {
 func newTaskNewCmd(version string) *cobra.Command {
 	var repos, issues, roleFlags []string
 	var base, from, profile string
-	var noRun bool
+	var noRun, here bool
 	cmd := &cobra.Command{
 		Use:   "new <name>",
 		Short: "Create a task folder with a worktree per repo, or add to an existing one",
@@ -149,6 +149,9 @@ func newTaskNewCmd(version string) *cobra.Command {
 			}
 			if cmd.Flags().Changed("profile") && profile == "" {
 				return Usagef("--profile needs a profile name")
+			}
+			if here && noRun {
+				return Usagef("--here starts the coordinator, so it can't be combined with --no-run")
 			}
 			roles := config.RoleOverrides{}
 			for _, s := range roleFlags {
@@ -207,7 +210,7 @@ func newTaskNewCmd(version string) *cobra.Command {
 			}
 			if err := failures(res.Repos); err != nil {
 				if !noRun {
-					fmt.Fprintf(cmd.ErrOrStderr(), "mh: not starting the coordinator; fix the failures, then run: mh task run %s\n", args[0])
+					fmt.Fprintf(cmd.ErrOrStderr(), "mh: not starting the coordinator; fix the failures, then run: %s\n", taskRunCommand(args[0], false, here))
 				}
 				return err
 			}
@@ -219,11 +222,13 @@ func newTaskNewCmd(version string) *cobra.Command {
 				name = f.FullName
 			}
 			// The task exists either way, so a launch failure is only a warning (§10.1).
-			if err := startCoordinator(cmd, l, harness.Launch{Task: name, TaskDir: res.Dir, Source: from, Version: version}); err != nil {
+			err = startCoordinator(cmd, l, harness.Launch{Task: name, TaskDir: res.Dir, Source: from, Version: version}, here)
+			if _, ok := errors.AsType[*noTerminalError](err); ok {
+				fmt.Fprintln(out, err)
+			} else if err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err)
-				var elsewhere *elsewhereError
-				if !errors.As(err, &elsewhere) {
-					fmt.Fprintf(cmd.ErrOrStderr(), "mh: start it later with: mh task run %s\n", args[0])
+				if _, ok := errors.AsType[refusedError](err); !ok {
+					fmt.Fprintf(cmd.ErrOrStderr(), "mh: start it later with: %s\n", taskRunCommand(args[0], false, here))
 				}
 			}
 			return nil
@@ -237,6 +242,7 @@ func newTaskNewCmd(version string) *cobra.Command {
 	f.StringVar(&profile, "profile", "", "profile with the task's role overrides (fixed at creation)")
 	f.StringArrayVar(&roleFlags, "role", nil, "role override as <role>.<key>=<value>, on top of --profile (repeatable; fixed at creation)")
 	f.BoolVar(&noRun, "no-run", false, "don't launch the coordinator")
+	f.BoolVar(&here, "here", false, hereUsage)
 	_ = cmd.RegisterFlagCompletionFunc("repos", completeRepoList)
 	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
 	return cmd
@@ -328,8 +334,10 @@ func failures(results []*task.RepoResult) error {
 	return nil
 }
 
+const hereUsage = "start the coordinator in this terminal, whatever runner.kind is"
+
 func newTaskRunCmd(version string) *cobra.Command {
-	var cont bool
+	var cont, here bool
 	cmd := &cobra.Command{
 		Use:               "run [<task>]",
 		Short:             "Focus the task's coordinator window, or start the coordinator",
@@ -344,10 +352,11 @@ func newTaskRunCmd(version string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return startCoordinator(cmd, l, harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: version, Continue: cont})
+			return startCoordinator(cmd, l, harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: version, Continue: cont}, here)
 		},
 	}
 	cmd.Flags().BoolVar(&cont, "continue", false, "if the coordinator isn't running, reopen its last conversation instead of starting a new one")
+	cmd.Flags().BoolVar(&here, "here", false, hereUsage)
 	return cmd
 }
 

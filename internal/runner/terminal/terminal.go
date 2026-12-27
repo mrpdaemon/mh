@@ -1,6 +1,6 @@
-// Package foreground is the foreground runner (design §10.2): mh execs into the
+// Package terminal is the terminal runner (design §10.2): mh execs into the
 // agent command in the task folder.
-package foreground
+package terminal
 
 import (
 	"context"
@@ -22,7 +22,7 @@ type Runner struct {
 	DebugOut io.Writer
 }
 
-func (r *Runner) Name() string { return "foreground" }
+func (r *Runner) Name() string { return "terminal" }
 
 // Open execs the agent command and only returns on failure.
 func (r *Runner) Open(_ context.Context, s runner.SessionSpec) (runner.Handle, error) {
@@ -60,7 +60,7 @@ func (r *Runner) FindPane(context.Context, string) (runner.Handle, bool, error) 
 }
 
 func (r *Runner) Relaunch(context.Context, runner.Handle, string, func() (runner.SessionSpec, error)) (runner.Relaunched, error) {
-	return runner.Relaunched{}, errors.New("the foreground runner has no windows to relaunch in")
+	return runner.Relaunched{}, errors.New("the terminal runner has no windows to relaunch in")
 }
 
 func (r *Runner) Focus(context.Context, runner.Handle) error { return nil }

@@ -1,5 +1,5 @@
 // Package runner opens the session a task's coordinator runs in (design §10).
-// Implementations live in runner/tmux and runner/foreground.
+// Implementations live in runner/tmux and runner/terminal.
 package runner
 
 import (
