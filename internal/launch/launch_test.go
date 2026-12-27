@@ -131,6 +131,18 @@ func TestCoordinator(t *testing.T) {
 			t.Errorf("%s: session %q, %v; want %q", layout, got.Session, err, want)
 		}
 	}
+	for split, want := range map[string]bool{config.SplitSideBySide: false, config.SplitStacked: true} {
+		l, err := config.Load(ctx, config.Options{Sets: []string{"runner.split=" + split}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := Coordinator(ctx, l, in, true); err != nil || got.Stacked != want {
+			t.Errorf("%s: Coordinator has Stacked %v, %v", split, got.Stacked, err)
+		}
+		if got, err := Idle(ctx, l, in); err != nil || got.Stacked != want {
+			t.Errorf("%s: Idle has Stacked %v, %v", split, got.Stacked, err)
+		}
+	}
 
 	now := time.Now()
 	putSession := func(id, harnessName, role string, active time.Time, ended bool) {

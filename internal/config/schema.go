@@ -106,6 +106,7 @@ type Runner struct {
 	Layout      string   `toml:"layout"`
 	HomeSession string   `toml:"home_session"`
 	Session     string   `toml:"session"`
+	Split       string   `toml:"split"`
 	Pinned      []Pinned `toml:"pinned"`
 	// TmuxSocket adds -L <socket> to every tmux call. Internal, for tests.
 	TmuxSocket string `toml:"tmux_socket"`
@@ -164,6 +165,12 @@ type Output struct {
 const (
 	LayoutPerProject = "per-project"
 	LayoutSingle     = "single"
+)
+
+// Values of runner.split.
+const (
+	SplitSideBySide = "side-by-side"
+	SplitStacked    = "stacked"
 )
 
 // Built-in harness and role names.

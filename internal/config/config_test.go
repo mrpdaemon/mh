@@ -92,7 +92,7 @@ func TestDefaults(t *testing.T) {
 			t.Errorf("%s: unset_env = %q, want %q", name, got, want)
 		}
 	}
-	if r := c.Runner; r.Layout != "per-project" || r.HomeSession != "home" || r.Session != "mh" || len(r.Pinned) != 0 {
+	if r := c.Runner; r.Layout != "per-project" || r.HomeSession != "home" || r.Session != "mh" || r.Split != "side-by-side" || len(r.Pinned) != 0 {
 		t.Errorf("runner = %+v", r)
 	}
 	if c.Runner.Kind != "tmux" || c.Tracker.Kind != "none" || c.Branch.StandaloneTemplate != "{task}" {
@@ -608,6 +608,7 @@ func TestValidation(t *testing.T) {
 	setup(t, nil)
 	mustLoad(t, "roles.builder.model=claude-sonnet-5-5", "models.strongest=claude-opus-5-5")
 	mustLoad(t, "roles.reviewer.harness=claude-code")
+	mustLoad(t, "runner.split=stacked")
 	// Braces around anything but a lowercase name are literal in argv, so inline JSON works.
 	mustLoad(t, `harnesses.agy.headless.argv=["agy", "--settings", '{"permissions":{"deny":["write_file(*)"]}}', "@ro", "-p", "{prompt}"]`,
 		`harnesses.agy.headless.groups.ro=["--settings", '{"x":{"y":1}}', "{model}"]`)
@@ -628,6 +629,8 @@ func TestValidation(t *testing.T) {
 		{[]string{"runner.kind=screen"}, "runner.kind"},
 		{[]string{"runner.layout=single", "runner.session="}, "runner.session (from --set): must not be empty"},
 		{[]string{"runner.layout=grid"}, `runner.layout (from --set): "grid" must be one of per-project, single`},
+		{[]string{"runner.split=vertical"}, `runner.split (from --set): "vertical" must be one of side-by-side, stacked`},
+		{[]string{"runner.split="}, `runner.split (from --set): "" must be one of side-by-side, stacked`},
 		{[]string{"runner.home_session="}, "runner.home_session (from --set): must not be empty"},
 		{[]string{"runner.home_session=a.b"}, `runner.home_session (from --set): "a.b" must not contain ':' or '.'`},
 		{[]string{"runner.session=a:b"}, `runner.session (from --set): "a:b" must not contain`},

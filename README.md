@@ -723,14 +723,17 @@ must be on your `PATH`; mh warns when it isn't, or when it's a different binary.
 The runner (`runner.kind`) decides where the session runs:
 
 - **tmux** (the default) opens a window named after the task, with the task
-  folder as working directory: a shell pane on the left and the coordinator on
-  the right. Both panes get `MH_TASK` and `MH_TASK_DIR`, and the coordinator
-  pane also `MH_ROLE=coordinator`. With `runner.layout = "per-project"` (the
-  default) the window goes into the session `runner.home_session`; with
-  `"single"`, into `runner.session`. mh creates the session if needed and
-  appends the window. Inside tmux it then switches to the window; outside, it
-  prints the `tmux attach` command. The window and the coordinator's pane are
-  recorded in `.mh/runner.toml`.
+  folder as working directory and two panes: a shell and the coordinator. With
+  `runner.split = "side-by-side"` (the default) the shell is on the left and the
+  coordinator on the right; with `"stacked"`, the coordinator is on top and the
+  shell below. A change applies to windows and coordinator panes opened from then
+  on. Pinned windows are always side by side. Both panes get `MH_TASK` and
+  `MH_TASK_DIR`, and the coordinator pane also `MH_ROLE=coordinator`. With
+  `runner.layout = "per-project"` (the default) the window goes into the session
+  `runner.home_session`; with `"single"`, into `runner.session`. mh creates the
+  session if needed and appends the window. Inside tmux it then switches to the
+  window; outside, it prints the `tmux attach` command. The window and the
+  coordinator's pane are recorded in `.mh/runner.toml`.
 - **foreground** runs the coordinator in the current terminal, in place of
   `mh`.
 
@@ -753,7 +756,8 @@ touches existing ones, so it's safe to run again:
    `phase done`; `mh task status` says whether it's ready to archive. A task whose
    coordinator is running is skipped. So is a task with the same name as a pinned
    window: rename the pinned window;
-3. one with two plain shells per `unmanaged` task folder.
+3. one with two plain shells per `unmanaged` task folder, split like the others
+   (`runner.split`).
 
 It prints what it created, found open, skipped or couldn't open, then, outside
 tmux, the `tmux attach` command. It exits 1 if anything failed. `--dry-run` only
@@ -1200,6 +1204,7 @@ kind         = "tmux"                # tmux | foreground
 layout       = "per-project"         # per-project | single
 home_session = "home"                # per-project: standalone tasks and pinned windows
 session      = "mh"                  # single: tasks and pinned windows
+split        = "side-by-side"        # side-by-side | stacked (coordinator above the shell)
 
 [[runner.pinned]]                    # a window that isn't a task's; none by default
 name    = "dotfiles"

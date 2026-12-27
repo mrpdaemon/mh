@@ -72,6 +72,28 @@ func TestTaskNewLaunch(t *testing.T) {
 	}
 }
 
+func TestTaskNewStacked(t *testing.T) {
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubClaude(t)
+	app := testutil.Clone(t, testutil.Origin(t))
+	tasks := filepath.Join(e.Root, "tasks")
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
+		"[runner]\ntmux_socket = \""+sock+"\"\nsplit = \"stacked\"\n")
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app")
+	waitFile(t, log, "ENV coordinator t1\n")
+
+	out, err := exec.Command("tmux", "-L", sock, "list-panes", "-t", "=home:t1", "-F", "#{pane_id} #{pane_left} #{?pane_top,below,top}").Output()
+	panes := strings.Fields(string(out))
+	if err != nil || len(panes) != 6 || !slices.Equal(panes[1:3], []string{"0", "top"}) || !slices.Equal(panes[4:], []string{"0", "below"}) {
+		t.Fatalf("panes: %q, %v", out, err)
+	}
+	state, err := os.ReadFile(filepath.Join(tasks, "t1", ".mh", "runner.toml"))
+	if err != nil || !strings.Contains(string(state), "agent_pane = \""+panes[0]+"\"\n") {
+		t.Errorf("runner.toml = %q, %v; want the top pane, %s", state, err, panes[0])
+	}
+}
+
 // TestTaskRunInOwnPane runs `mh task run` in the agent pane itself: the
 // coordinator replaces mh there, but only at a terminal.
 func TestTaskRunInOwnPane(t *testing.T) {

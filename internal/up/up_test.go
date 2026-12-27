@@ -208,6 +208,23 @@ panes = [""]
 	}
 }
 
+func TestRunStacked(t *testing.T) {
+	f := newFixture(t)
+	f.managed("active", "01", config.HarnessClaudeCode)
+	f.managed("finished", "02", config.HarnessClaudeCode)
+	f.write("tasks/finished/progress.md", doneFrontMatter)
+	f.unmanaged("v2")
+	l := f.load(fmt.Sprintf("[[runner.pinned]]\nname = \"notes\"\ndir = %q\n", f.e.Home), "runner.split=stacked")
+	_, got := f.up(l, Options{})
+	f.equal("windows", got, []string{"notes home created", "active home created", "finished home created: phase done", "v2 home created"})
+	const sideBySide, stacked = "first\nright", "first\nbelow"
+	for name, want := range map[string]string{"notes": sideBySide, "active": stacked, "finished": stacked, "v2": stacked} {
+		if got := f.tmux("list-panes", "-t", "=home:"+name, "-F", "#{?pane_left,right,#{?pane_top,below,first}}"); got != want {
+			t.Errorf("panes of %s = %q, want %q", name, got, want)
+		}
+	}
+}
+
 // TestRunLiveCoordinator checks that a task whose coordinator runs elsewhere
 // gets no window until the coordinator has ended.
 func TestRunLiveCoordinator(t *testing.T) {

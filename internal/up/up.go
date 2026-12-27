@@ -189,6 +189,7 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 		}
 		return w.created(u.r.OpenWindow(ctx, tmux.WindowSpec{
 			Session: w.Session, Name: w.Name, Dir: e.Dir, Panes: []tmux.Pane{{}, {}},
+			Stacked: rc.Split == config.SplitStacked,
 		})), nil
 	}
 	recs, err := u.sessions(e.Dir, w.Name)

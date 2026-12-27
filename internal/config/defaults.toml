@@ -46,6 +46,7 @@ kind = "tmux"
 layout = "per-project"
 home_session = "home"
 session = "mh"
+split = "side-by-side"
 pinned = []
 
 [harnesses.claude-code]

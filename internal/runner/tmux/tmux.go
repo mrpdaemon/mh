@@ -51,10 +51,12 @@ var taskVars = []string{"MH_TASK", "MH_TASK_DIR", "MH_ROLE"}
 // another server, so tests set TMUX themselves when they want this path.
 func Inside() bool { return os.Getenv("TMUX") != "" }
 
-// WindowSpec describes a window with one or more panes side by side.
+// WindowSpec describes a window with one or more panes, side by side unless Stacked.
 type WindowSpec struct {
 	Session, Name, Dir string
 	Panes              []Pane
+	// Stacked puts the second pane above the first. Only for windows with two panes.
+	Stacked bool
 }
 
 // Pane is a shell with Keys, if any, typed into it. Submit presses Enter after them.
@@ -65,7 +67,7 @@ type Pane struct {
 }
 
 func (r *Runner) Open(ctx context.Context, s runner.SessionSpec) (runner.Handle, error) {
-	w := WindowSpec{Session: s.Session, Name: s.Task, Dir: s.TaskDir, Panes: []Pane{
+	w := WindowSpec{Session: s.Session, Name: s.Task, Dir: s.TaskDir, Stacked: s.Stacked, Panes: []Pane{
 		{Env: s.Env},
 		agentPane(s),
 	}}
@@ -124,7 +126,7 @@ func (r *Runner) Relaunch(ctx context.Context, h runner.Handle, taskDir string, 
 		return runner.Relaunched{Outcome: runner.PaneBusy, Command: p.command}, nil
 	}
 
-	agent, err := buildAgent(build)
+	agent, _, err := buildAgent(build)
 	if err != nil {
 		return runner.Relaunched{}, err
 	}
@@ -146,15 +148,15 @@ func (r *Runner) Relaunch(ctx context.Context, h runner.Handle, taskDir string, 
 	return runner.Relaunched{Outcome: runner.PaneReused}, nil
 }
 
-func buildAgent(build func() (runner.SessionSpec, error)) (Pane, error) {
+func buildAgent(build func() (runner.SessionSpec, error)) (agent Pane, stacked bool, err error) {
 	s, err := build()
 	if err == nil && len(s.AgentCommand) == 0 {
 		err = errors.New("no agent command")
 	}
 	if err != nil {
-		return Pane{}, err
+		return Pane{}, false, err
 	}
-	return agentPane(s), nil
+	return agentPane(s), s.Stacked, nil
 }
 
 // replaceAgentPane splits a new agent pane into h and records it. On failure it
@@ -163,11 +165,11 @@ func (r *Runner) replaceAgentPane(ctx context.Context, h runner.Handle, taskDir 
 	if err := checkFolder(taskDir); err != nil {
 		return runner.Relaunched{}, err
 	}
-	agent, err := buildAgent(build)
+	agent, stacked, err := buildAgent(build)
 	if err != nil {
 		return runner.Relaunched{}, err
 	}
-	id, err := r.splitPane(ctx, h.Window, taskDir, agent.Env)
+	id, err := r.splitPane(ctx, h.Window, taskDir, agent.Env, stacked)
 	if err != nil {
 		return runner.Relaunched{}, err
 	}
@@ -247,7 +249,7 @@ func (r *Runner) openWindow(ctx context.Context, w WindowSpec, built func(h runn
 
 	panes := []string{pane}
 	for _, p := range w.Panes[1:] {
-		if pane, err = r.splitPane(ctx, pane, w.Dir, p.Env); err != nil {
+		if pane, err = r.splitPane(ctx, pane, w.Dir, p.Env, w.Stacked); err != nil {
 			return runner.Handle{}, err
 		}
 		panes = append(panes, pane)
@@ -280,9 +282,13 @@ func checkFolder(dir string) error {
 	return err
 }
 
-// splitPane adds a pane to the right of target and returns its ID.
-func (r *Runner) splitPane(ctx context.Context, target, dir string, env map[string]string) (string, error) {
-	args := []string{"split-window", "-h", "-d", "-P", "-F", "#{pane_id}", "-t", target, "-c", literal(dir)}
+// splitPane adds a pane to the right of target, or above it if stacked, and returns its ID.
+func (r *Runner) splitPane(ctx context.Context, target, dir string, env map[string]string, stacked bool) (string, error) {
+	args := []string{"split-window", "-h"}
+	if stacked {
+		args = []string{"split-window", "-v", "-b"}
+	}
+	args = append(args, "-d", "-P", "-F", "#{pane_id}", "-t", target, "-c", literal(dir))
 	return r.run(ctx, append(args, runner.EnvArgs(env)...)...)
 }
 

@@ -137,6 +137,53 @@ func TestOpenFindFocusClose(t *testing.T) {
 	}
 }
 
+// TestStacked also relaunches with the other value, as after a config change.
+func TestStacked(t *testing.T) {
+	for _, opened := range []bool{false, true} {
+		for _, relaunched := range []bool{false, true} {
+			t.Run(fmt.Sprintf("opened=%v relaunched=%v", opened, relaunched), func(t *testing.T) {
+				e := testutil.Env(t)
+				r := &Runner{Socket: testutil.Tmux(t)}
+				s := spec("t1", taskDir(t, e.Root, "t1"), "")
+				run := func(name string, stacked bool, start func()) {
+					t.Helper()
+					out := filepath.Join(e.Root, name)
+					s.Stacked = stacked
+					s.AgentCommand = []string{"sh", "-c", `echo "$TMUX_PANE" > "$1"`, "sh", out}
+					start()
+					agent := strings.TrimSpace(waitFile(t, out))
+					if st, err := readState(s.TaskDir); err != nil || st.AgentPane != agent {
+						t.Errorf("%s: runner.toml = %+v, %v; the command ran in %s", name, st, err, agent)
+					}
+					want := "shell 0 0 active\nagent right 0"
+					if stacked {
+						want = "agent 0 0\nshell 0 below active"
+					}
+					got := tmuxOut(t, r.Socket, "list-panes", "-t", "=home:t1", "-F",
+						"#{?#{==:#{pane_id},"+agent+"},agent,shell} #{?pane_left,right,0} #{?pane_top,below,0}#{?pane_active, active,}")
+					if got != want {
+						t.Errorf("%s: panes = %q, want %q", name, got, want)
+					}
+				}
+
+				var h runner.Handle
+				run("open", opened, func() {
+					var err error
+					if h, err = r.Open(context.Background(), s); err != nil {
+						t.Fatal(err)
+					}
+				})
+				st, err := readState(s.TaskDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tmuxOut(t, r.Socket, "kill-pane", "-t", st.AgentPane)
+				run("relaunch", relaunched, func() { relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReplaced}) })
+			})
+		}
+	}
+}
+
 func TestOpenWithoutSubmit(t *testing.T) {
 	e := testutil.Env(t)
 	sock := testutil.Tmux(t)

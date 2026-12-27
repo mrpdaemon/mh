@@ -155,6 +155,7 @@ func session(ctx context.Context, l *config.Loaded, in harness.Launch) (*config.
 	return l, runner.SessionSpec{
 		Task: in.Task, TaskDir: in.TaskDir,
 		Session:  l.Config.Runner.TaskSession(f.Project),
+		Stacked:  l.Config.Runner.Split == config.SplitStacked,
 		Env:      map[string]string{"MH_TASK": in.Task, "MH_TASK_DIR": in.TaskDir},
 		AgentEnv: map[string]string{"MH_ROLE": "coordinator"}, AgentUnset: unset,
 	}, nil
