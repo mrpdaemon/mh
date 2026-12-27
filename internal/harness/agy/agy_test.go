@@ -36,7 +36,7 @@ func TestCommand(t *testing.T) {
 	} {
 		l := &config.Loaded{Config: &config.Config{
 			Models:    models,
-			Roles:     config.Roles{Coordinator: config.Role{Harness: "agy", Model: c.model, Effort: c.effort}},
+			Roles:     config.Roles{Coordinator: config.CoordinatorRole{Harness: "agy", Model: c.model, Effort: c.effort}},
 			Harnesses: c.harnesses,
 		}}
 		got, err := Harness{}.Command(l, harness.Launch{Source: c.source})
@@ -49,7 +49,10 @@ func TestCommand(t *testing.T) {
 func TestFiles(t *testing.T) {
 	builder, explorer, skill := ".agents/agents/mh-builder.md", ".agents/agents/mh-explorer.md", ".agents/skills/mh-new-task/SKILL.md"
 	hooks := ".agents/hooks.json"
-	files := Definitions(config.SubagentModels{Builder: `gemini-"x"`}, harness.Subagents{Builder: "Build.\n", Explorer: "Explore.\n"})
+	files := Definitions(harness.Subagents{
+		Builder:  harness.Subagent{Model: `gemini-"x"`, Effort: "low", Prompt: "Build.\n"},
+		Explorer: harness.Subagent{Prompt: "Explore.\n"},
+	})
 	maps.Copy(files, fixedFiles())
 	if got := slices.Sorted(maps.Keys(files)); !slices.Equal(got, []string{builder, explorer, hooks, skill}) {
 		t.Fatalf("files = %q", got)
@@ -296,7 +299,7 @@ func TestContinueCommand(t *testing.T) {
 
 	configured := &config.Config{
 		Models:    map[string]string{"strongest": "gemini-x"},
-		Roles:     config.Roles{Coordinator: config.Role{Harness: "agy", Model: "strongest", Effort: "high"}},
+		Roles:     config.Roles{Coordinator: config.CoordinatorRole{Harness: "agy", Model: "strongest", Effort: "high"}},
 		Harnesses: map[string]*config.Harness{"agy": {LaunchArgs: []string{"--mode", "auto"}}},
 	}
 	in := harness.Launch{Task: "t1", TaskDir: e.Root, Source: "ABC-12", Continue: true}

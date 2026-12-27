@@ -90,7 +90,7 @@ func (w *wizard) setUp(ctx context.Context) error {
 		w.printf("This sets up mh. Enter takes the default in brackets; nothing is written until the end.\n\n")
 	}
 	for _, step := range []func(context.Context) error{
-		w.checkTmux, w.askPaths, w.askRepos, w.askCoordinator, w.askReviewer, w.askTracker, w.askBranch,
+		w.checkTmux, w.askPaths, w.askRepos, w.askCoordinator, w.askBuilder, w.askExplorer, w.askReviewer, w.askTracker, w.askBranch,
 	} {
 		if err := step(ctx); err != nil {
 			return fmt.Errorf("%w; nothing was written", err)
@@ -263,20 +263,79 @@ func (w *wizard) askCoordinator(ctx context.Context) error {
 		w.notef("none of the harnesses that can run the coordinator is on PATH (%s)", strings.Join(commands, ", "))
 		names = config.InteractiveHarnesses()
 	}
-	builtIn := w.base.Config.Roles.Coordinator.Harness
+	names = slices.DeleteFunc(names, func(name string) bool {
+		_, err := w.withHarness(ctx, "coordinator", name)
+		if err != nil {
+			w.notef("left out %s: %v", name, err)
+		}
+		return err != nil
+	})
+	use := func(name string) error { return w.set(ctx, setting{table, "harness", name}) }
+	builtIn := w.base.Config.Roles.Coordinator.Harness // which fits, since the config loaded with it
+	if len(names) == 0 {
+		w.notef("none of the harnesses on PATH that can run the coordinator fits the config files; it stays %s, which isn't on PATH", builtIn)
+		return use(builtIn)
+	}
 	def := names[0]
 	if slices.Contains(names, builtIn) {
 		def = builtIn
 	}
-	return w.choose("Coordinator's harness", names, def, func(name string) error {
-		settings := []setting{{table, "harness", name}}
-		if name != builtIn { // the default models are the built-in harness's
-			for _, t := range []string{table, "roles.builder", "roles.explorer"} {
-				settings = append(settings, setting{t, "model", config.DefaultModel(name)})
-			}
+	return w.choose("Coordinator's harness", names, def, use)
+}
+
+func (w *wizard) askBuilder(ctx context.Context) error {
+	return w.askSubagentRole(ctx, "builder", "Builder's harness")
+}
+
+func (w *wizard) askExplorer(ctx context.Context) error {
+	return w.askSubagentRole(ctx, "explorer", "Explorer's harness")
+}
+
+// askSubagentRole asks for the harness of a role that follows the coordinator's
+// by default, if it can run in another one.
+func (w *wizard) askSubagentRole(ctx context.Context, role, title string) error {
+	table := "roles." + role
+	if w.setElsewhere(table, "harness") {
+		return nil
+	}
+	coordinator := w.cur.Config.Roles.Coordinator.Harness
+	names := []string{coordinator}
+	for _, name := range w.headlessOnPath() {
+		if name == coordinator {
+			continue
 		}
-		return w.set(ctx, settings...)
+		if l, err := w.withHarness(ctx, role, name); err == nil && l.PendingError(role) == nil {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 1 {
+		return nil
+	}
+	slices.Sort(names)
+	return w.choose(title, names, coordinator, func(name string) error {
+		if name == coordinator {
+			return nil // without a harness of its own, the role keeps following the coordinator's
+		}
+		return w.set(ctx, setting{table, "harness", name})
 	})
+}
+
+// withHarness returns the config that the answers so far and a role's harness would make.
+func (w *wizard) withHarness(ctx context.Context, role, harness string) (*config.Loaded, error) {
+	return w.load(ctx, append(slices.Clone(w.settings), setting{"roles." + role, "harness", harness}), w.repos)
+}
+
+// headlessOnPath returns the headless harnesses whose command is on PATH, sorted.
+func (w *wizard) headlessOnPath() []string {
+	var names []string
+	for name, h := range w.cur.Config.Harnesses {
+		// A command that starts with a placeholder, as the fake harness's, isn't an agent CLI.
+		if h.IsHeadless() && !strings.HasPrefix(h.Headless.Argv[0], "{") && w.onPath(h.Headless.Argv[0]) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 func (w *wizard) askReviewer(ctx context.Context) error {
@@ -284,27 +343,25 @@ func (w *wizard) askReviewer(ctx context.Context) error {
 	if w.setElsewhere(table, "harness") {
 		return nil
 	}
-	c := w.cur.Config
-	var names []string
-	for name, h := range c.Harnesses {
-		// A command that starts with a placeholder, as the fake harness's, isn't an agent CLI.
-		if h.IsHeadless() && !strings.HasPrefix(h.Headless.Argv[0], "{") && w.onPath(h.Headless.Argv[0]) {
-			names = append(names, name)
-		}
-	}
-	if len(names) == 0 {
-		w.notef("no harness that can run the reviewer is on PATH; it stays %s", c.Roles.Reviewer.Harness)
-		return w.set(ctx, setting{table, "harness", c.Roles.Reviewer.Harness})
-	}
-	slices.Sort(names)
-	coordinator := c.Roles.Coordinator.Harness
-	def := names[0]
-	if i := slices.IndexFunc(names, func(n string) bool { return n != coordinator }); i >= 0 {
-		def = names[i]
-	}
-	err := w.choose("Reviewer's harness", names, def, func(name string) error {
-		return w.set(ctx, setting{table, "harness", name})
+	roles := w.cur.Config.Roles
+	coordinator := roles.Coordinator.Harness
+	// What mh can't do yet doesn't count: that's up to run_as, not to the harness.
+	names := slices.DeleteFunc(w.headlessOnPath(), func(name string) bool {
+		_, err := w.withHarness(ctx, "reviewer", name)
+		return err != nil
 	})
+	use := func(name string) error { return w.set(ctx, setting{table, "harness", name}) }
+	var err error
+	if len(names) == 0 {
+		w.notef("no harness that can run the reviewer is on PATH; it stays %s", roles.Reviewer.Harness)
+		err = use(roles.Reviewer.Harness)
+	} else {
+		def := names[0]
+		if i := slices.IndexFunc(names, func(n string) bool { return n != coordinator }); i >= 0 {
+			def = names[i]
+		}
+		err = w.choose("Reviewer's harness", names, def, use)
+	}
 	if err == nil && w.cur.Config.Roles.Reviewer.Harness == coordinator {
 		w.notef("the coordinator runs in %s too, so reviews won't be independent", coordinator)
 	}
@@ -426,20 +483,24 @@ func (w *wizard) checkUnchanged() error {
 	return nil
 }
 
-// set adds settings to the answers if the resulting config is valid.
-func (w *wizard) set(ctx context.Context, add ...setting) error {
-	settings := slices.Clone(w.settings)
-	for _, s := range add {
-		settings = slices.DeleteFunc(settings, func(o setting) bool { return o.table == s.table && o.key == s.key })
-		if w.source(s.table, s.key) == config.SourceDefault {
-			settings = append(settings, s)
-		}
-	}
-	return w.apply(ctx, settings, w.repos)
+// set adds a setting to the answers if the resulting config is valid.
+func (w *wizard) set(ctx context.Context, s setting) error {
+	settings := slices.DeleteFunc(slices.Clone(w.settings), func(o setting) bool { return o.table == s.table && o.key == s.key })
+	return w.apply(ctx, append(settings, s), w.repos)
 }
 
 // apply makes settings and repos the answers so far if the config they make is valid.
 func (w *wizard) apply(ctx context.Context, settings []setting, repos string) error {
+	l, err := w.load(ctx, settings, repos)
+	if err != nil {
+		return err
+	}
+	w.settings, w.repos, w.cur = settings, repos, l
+	return nil
+}
+
+// load returns the config that settings and repos would make.
+func (w *wizard) load(ctx context.Context, settings []setting, repos string) (*config.Loaded, error) {
 	replace := map[string]string{}
 	if w.firstRun {
 		replace[w.base.ConfigFile] = render(settings)
@@ -447,12 +508,7 @@ func (w *wizard) apply(ctx context.Context, settings []setting, repos string) er
 	if repos != w.oldRepos {
 		replace[w.base.ReposFile] = repos
 	}
-	l, err := config.Load(ctx, config.Options{AllowMissing: true, FilesOnly: true, Replace: replace})
-	if err != nil {
-		return err
-	}
-	w.settings, w.repos, w.cur = settings, repos, l
-	return nil
+	return config.Load(ctx, config.Options{AllowMissing: true, FilesOnly: true, Replace: replace})
 }
 
 // source returns the file in config.d that sets a key, or config.SourceDefault.

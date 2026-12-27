@@ -25,9 +25,11 @@ effort = "high"
 
 [roles.builder]
 model = "strongest"
+timeout = "2h"
 
 [roles.explorer]
 model = "strongest"
+timeout = "30m"
 
 [roles.reviewer]
 harness = "agy"

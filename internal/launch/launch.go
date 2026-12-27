@@ -60,7 +60,7 @@ func Earlier(recs []*registry.Record, name string, skip ...string) []harness.Con
 // and returns the session to open, plus warnings for the user. With submit false
 // the command is typed but not run.
 func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submit bool) (runner.SessionSpec, []string, error) {
-	l, spec, err := session(ctx, l, in)
+	l, spec, err := runnable(ctx, l, in)
 	if err != nil {
 		return runner.SessionSpec{}, nil, err
 	}
@@ -91,7 +91,7 @@ func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submi
 // WriteTaskFiles updates the generated files in the task folder for a
 // coordinator that's already running.
 func WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (harness.TaskFiles, error) {
-	l, _, err := session(ctx, l, in)
+	l, _, err := runnable(ctx, l, in)
 	if err != nil {
 		return harness.TaskFiles{}, err
 	}
@@ -106,7 +106,7 @@ func WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (h
 // harness.Interactive describes. It writes nothing. As for a launch, reading the
 // task's config runs git in its repos.
 func CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (stale []string, warnings []harness.FileWarning, err error) {
-	l, _, err = session(ctx, l, in)
+	l, _, err = runnable(ctx, l, in)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -137,6 +137,16 @@ func continueCommand(h harness.Interactive, l *config.Loaded, in harness.Launch)
 func Idle(ctx context.Context, l *config.Loaded, in harness.Launch) (runner.SessionSpec, error) {
 	_, spec, err := session(ctx, l, in)
 	return spec, err
+}
+
+// runnable is session for a coordinator that starts or runs, whose roles mh must
+// be able to run too.
+func runnable(ctx context.Context, l *config.Loaded, in harness.Launch) (*config.Loaded, runner.SessionSpec, error) {
+	l, spec, err := session(ctx, l, in)
+	if err == nil {
+		err = l.CheckRunnable()
+	}
+	return l, spec, err
 }
 
 // session returns the task's config and its session, without a command.

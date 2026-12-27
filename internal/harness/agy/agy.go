@@ -64,11 +64,11 @@ func (Harness) CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 }
 
 func renderDefinitions(ctx context.Context, l *config.Loaded, in harness.Launch) (files map[string][]byte, warnings []string, err error) {
-	agents, warnings, err := harness.SubagentPrompts(ctx, l, in)
+	agents, warnings, err := harness.LoadSubagents(ctx, l, in)
 	if err != nil {
 		return nil, warnings, err
 	}
-	return Definitions(l.DefinitionModels, agents), warnings, nil
+	return Definitions(agents), warnings, nil
 }
 
 // Command returns the coordinator's argv. -i takes the prompt as its value.

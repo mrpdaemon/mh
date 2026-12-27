@@ -22,12 +22,15 @@ const (
 	ExplorerDescription = "Answers one research question for an mh task. Read-only: never edits files."
 )
 
-// Subagents are the bodies of the subagent definitions.
-type Subagents struct{ Builder, Explorer string }
+// Subagent is what a role's definition is made of. Model and Effort are as
+// configured, with aliases resolved, and may be empty.
+type Subagent struct{ Model, Effort, Prompt string }
 
-// SubagentPrompts renders the full prompts for the task's subagent definitions
-// (design M2 §8.1), and returns warnings for the user.
-func SubagentPrompts(ctx context.Context, l *config.Loaded, in Launch) (Subagents, []string, error) {
+type Subagents struct{ Builder, Explorer Subagent }
+
+// LoadSubagents returns the task's subagents with their full prompts
+// (design M2 §8.1), and warnings for the user.
+func LoadSubagents(ctx context.Context, l *config.Loaded, in Launch) (Subagents, []string, error) {
 	var warnings []string
 	render := func(role string) (string, error) {
 		d, ws, err := prompt.Build(ctx, l, prompt.Request{Role: role, Version: in.Version, TaskDir: in.TaskDir, Definition: true})
@@ -43,10 +46,14 @@ func SubagentPrompts(ctx context.Context, l *config.Loaded, in Launch) (Subagent
 		err = prompt.Render(&b, d)
 		return b.String(), err
 	}
-	var s Subagents
+	roles := l.Config.Roles
+	s := Subagents{
+		Builder:  Subagent{Model: l.DefinitionModels.Builder, Effort: roles.Builder.Effort},
+		Explorer: Subagent{Model: l.DefinitionModels.Explorer, Effort: roles.Explorer.Effort},
+	}
 	var err error
-	if s.Builder, err = render(prompt.RoleBuilder); err == nil {
-		s.Explorer, err = render(prompt.RoleExplorer)
+	if s.Builder.Prompt, err = render(prompt.RoleBuilder); err == nil {
+		s.Explorer.Prompt, err = render(prompt.RoleExplorer)
 	}
 	return s, warnings, err
 }

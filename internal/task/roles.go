@@ -30,28 +30,48 @@ func newRoles(ctx context.Context, l *config.Loaded, o NewOptions) (config.RoleO
 	over := l.Override(o.Roles, nil)
 	over.Set("coordinator", "harness", l.Harness("coordinator", l.Override(profile, o.Roles)))
 	roles := l.Override(profile, over)
-	if r := roles["reviewer"]; r != nil {
+	// A model only suits its harness, so they are recorded together.
+	for _, role := range config.RoleNames {
+		r := roles[role]
 		_, hasModel := r["model"]
 		_, hasHarness := r["harness"]
-		if hasModel && !hasHarness {
-			h := l.Harness("reviewer", roles)
-			_, given := o.Roles["reviewer"]["model"]
-			if given || h == l.FileHarness("reviewer") {
-				r["harness"] = h
-			} else {
-				// The profile chose its model for the config files' harness.
-				delete(r, "model")
-				if len(r) == 0 {
-					delete(roles, "reviewer")
-				}
-			}
+		if !hasModel || hasHarness {
+			continue
+		}
+		_, given := o.Roles[role]["model"]
+		if given || l.Harness(role, roles) == l.FileHarness(role, roles) {
+			r["harness"] = l.OwnHarness(role, roles)
+			continue
+		}
+		// The profile chose its model for the harness without MH_SET and --set.
+		delete(r, "model")
+		if len(r) == 0 {
+			delete(roles, role)
 		}
 	}
 	merged, err := l.WithTask(ctx, o.Name, roles)
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid roles for the new task (nothing was changed):\n%w", err)
 	}
+	if err := merged.CheckRunnable(); err != nil {
+		return nil, nil, fmt.Errorf("the new task can't start with these roles (nothing was changed):\n%w", err)
+	}
 	return roles, merged, nil
+}
+
+// RoleLine says what a role of a new task runs on.
+type RoleLine struct{ Role, Text string }
+
+// changedRoles describes the roles that a new task's profile and --role changed.
+// l is the config without them, and merged has them.
+func changedRoles(l, merged *config.Loaded) []RoleLine {
+	var lines []RoleLine
+	for _, role := range config.RoleNames {
+		if text := merged.DescribeRole(role); text != l.DescribeRole(role) {
+			lines = append(lines, RoleLine{role, text})
+		}
+	}
+	return lines
 }
 
 // checkRoles returns an error if o gives a profile or roles other than those f

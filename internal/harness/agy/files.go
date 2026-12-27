@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness"
 )
 
@@ -38,18 +37,20 @@ const (
 )
 
 // Definitions returns the subagent definitions by path relative to the task folder.
-func Definitions(m config.SubagentModels, s harness.Subagents) map[string][]byte {
-	agent := func(name, description, model, tools, body string) []byte {
+// They have no effort, since agy ignores one there.
+func Definitions(s harness.Subagents) map[string][]byte {
+	agent := func(name, description, tools string, a harness.Subagent) []byte {
+		model := a.Model
 		// Without a model in the file, the coordinator could pick another one per call.
 		if model == "" {
 			model = "inherit"
 		}
-		return harness.Markdown(body, "name", strconv.Quote(name), "description", strconv.Quote(description),
+		return harness.Markdown(a.Prompt, "name", strconv.Quote(name), "description", strconv.Quote(description),
 			"model", strconv.Quote(model), "tools", tools)
 	}
 	return map[string][]byte{
-		filepath.Join(agentsDir, harness.BuilderAgent+".md"):  agent(harness.BuilderAgent, harness.BuilderDescription, m.Builder, builderTools, s.Builder),
-		filepath.Join(agentsDir, harness.ExplorerAgent+".md"): agent(harness.ExplorerAgent, harness.ExplorerDescription, m.Explorer, explorerTools, s.Explorer),
+		filepath.Join(agentsDir, harness.BuilderAgent+".md"):  agent(harness.BuilderAgent, harness.BuilderDescription, builderTools, s.Builder),
+		filepath.Join(agentsDir, harness.ExplorerAgent+".md"): agent(harness.ExplorerAgent, harness.ExplorerDescription, explorerTools, s.Explorer),
 	}
 }
 

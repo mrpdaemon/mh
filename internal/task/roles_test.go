@@ -60,7 +60,8 @@ var writers = []struct {
 
 func TestWritersKeepRoles(t *testing.T) {
 	t.Cleanup(config.RegisterInteractive("other", config.InteractiveHarness{
-		Rule: func(m string) (string, error) { return m, nil },
+		Rule:      func(m string) (string, error) { return m, nil },
+		Subagents: true,
 	}))
 	want := config.RoleOverrides{
 		"coordinator": {"harness": "claude-code", "effort": ""},
@@ -111,7 +112,8 @@ func TestWritersKeepRoles(t *testing.T) {
 
 func TestNewRecordsCoordinatorHarness(t *testing.T) {
 	t.Cleanup(config.RegisterInteractive("other", config.InteractiveHarness{
-		Rule: func(m string) (string, error) { return m, nil },
+		Rule:      func(m string) (string, error) { return m, nil },
+		Subagents: true,
 	}))
 	f := newFixture(t, "")
 	roles := func(dir string) config.RoleOverrides {
@@ -151,9 +153,10 @@ func TestLoadBadRoles(t *testing.T) {
 	dir := t.TempDir()
 	const coordinator = "[roles.coordinator]\nharness = \"claude-code\"\n"
 	for _, tc := range []struct{ name, roles, want string }{
-		{"key", coordinator + "[roles.builder]\nharness = \"x\"\n", "roles.builder.harness: can't be overridden"},
+		{"key", coordinator + "[roles.builder]\ntimeout = \"1h\"\n", "roles.builder.timeout: can't be overridden"},
 		{"role", coordinator + "[roles.boss]\nmodel = \"x\"\n", "roles.boss: unknown role"},
 		{"type", coordinator + "effort = 3\n", "effort"},
+		{"a newer mh's key", coordinator + "[roles.reviewer]\nservices = \"x\"\n", "roles.reviewer.services: can't be overridden"},
 		{"no roles", "", "roles.coordinator.harness must be set"},
 		{"empty harness", "[roles.coordinator]\nharness = \"\"\n", "roles.coordinator.harness must be set"},
 	} {
@@ -235,12 +238,14 @@ harness = "fake"
 func rolesFixture(t *testing.T) *fixture {
 	t.Helper()
 	t.Cleanup(config.RegisterInteractive("other", config.InteractiveHarness{
-		Rule: func(m string) (string, error) { return m, nil },
+		Rule:      func(m string) (string, error) { return m, nil },
+		Subagents: true,
 	}))
 	return newFixture(t, profiles)
 }
 
 func TestNewRecordsOverrides(t *testing.T) {
+	t.Cleanup(config.AllowPending())
 	f := rolesFixture(t)
 	type roles = config.RoleOverrides
 	for i, tc := range []struct {
@@ -256,7 +261,7 @@ func TestNewRecordsOverrides(t *testing.T) {
 		}},
 		{name: "role on a profile", profile: "other", given: roles{"builder": {"model": "tiny"}, "reviewer": {"model": "m1"}}, want: roles{
 			"coordinator": {"harness": "other", "model": "big", "effort": "max"},
-			"builder":     {"model": "tiny"},
+			"builder":     {"harness": "", "model": "tiny"},
 			"reviewer":    {"harness": "fake", "model": "m1"},
 		}},
 		{name: "role changes the profile's harness", profile: "other", given: roles{"coordinator": {"harness": "claude-code"}}, want: roles{
@@ -290,12 +295,29 @@ func TestNewRecordsOverrides(t *testing.T) {
 		}},
 		{name: "a profile's own reviewer harness keeps its model", set: "roles.reviewer.harness=agy;profiles.other.roles.reviewer.model=m1", profile: "other", want: roles{
 			"coordinator": {"harness": "other", "model": "big", "effort": "max"},
-			"builder":     {"model": "small"},
+			"builder":     {"harness": "", "model": "small"},
 			"reviewer":    {"harness": "fake", "model": "m1"},
 		}},
 		{name: "other --set roles", set: "roles.reviewer.harness=fake;roles.reviewer.model=m1", given: roles{"reviewer": {"effort": "low"}}, want: roles{
 			"coordinator": {"harness": "claude-code"},
 			"reviewer":    {"effort": "low"},
+		}},
+		{name: "a builder's own harness", given: roles{"builder": {"harness": "fake", "run_as": "process", "permissions": "auto"}}, want: roles{
+			"coordinator": {"harness": "claude-code"},
+			"builder":     {"harness": "fake", "run_as": "process", "permissions": "auto"},
+		}},
+		{name: "builder model with --set harness", set: "roles.builder.harness=fake", given: roles{"builder": {"model": "m1"}}, want: roles{
+			"coordinator": {"harness": "claude-code"},
+			"builder":     {"harness": "fake", "model": "m1"},
+		}},
+		{name: "--set changes the harness of a profile's builder model", set: "roles.builder.harness=fake", profile: "other", want: roles{
+			"coordinator": {"harness": "other", "model": "big", "effort": "max"},
+			"reviewer":    {"harness": "fake"},
+		}},
+		{name: "--role gives the builder another harness than the profile", profile: "other", given: roles{"builder": {"harness": "fake"}}, want: roles{
+			"coordinator": {"harness": "other", "model": "big", "effort": "max"},
+			"builder":     {"harness": "fake"},
+			"reviewer":    {"harness": "fake"},
 		}},
 	} {
 		t.Setenv("MH_SET", tc.set)
@@ -334,11 +356,26 @@ func TestReviewerModelKeepsHarness(t *testing.T) {
 	}
 }
 
+func TestBuilderModelKeepsHarness(t *testing.T) {
+	f := rolesFixture(t)
+	dir := f.new(NewOptions{Name: "t1", Roles: config.RoleOverrides{"builder": {"model": "sonnet"}}}).Dir
+	writeFile(t, filepath.Join(filepath.Dir(f.env.ConfigFile), "config.d", "builder.toml"), "[roles.builder]\nharness = \"fake\"\n")
+	f.reload()
+	l, err := Config(context.Background(), f.l, dir, f.entry("t1").File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := l.Config.RoleHarness("builder"); f.c.RoleHarness("builder") != "fake" || h != "claude-code" || l.Models.Builder != "sonnet" {
+		t.Errorf("builder in %s, %+v", h, l.Models)
+	}
+}
+
 func TestNewSharedHarness(t *testing.T) {
 	f := newFixture(t, "")
 	// fake is headless already, so it can now have both roles.
 	t.Cleanup(config.RegisterInteractive("fake", config.InteractiveHarness{
-		Rule: func(m string) (string, error) { return m, nil },
+		Rule:      func(m string) (string, error) { return m, nil },
+		Subagents: true,
 	}))
 	o := NewOptions{Name: "t1", Roles: config.RoleOverrides{"coordinator": {"harness": "fake"}, "reviewer": {"harness": "fake"}}}
 	if res := f.new(o); res.SharedHarness != "fake" {
@@ -364,13 +401,17 @@ func TestNewRefusesRoles(t *testing.T) {
 		want          string
 	}{
 		{"profile", "nope", nil, `no profile named "nope"; want one of empty, other, quick`},
-		{"key", "", roles{"builder": {"harness": "x"}}, "can't be overridden"},
+		{"key", "", roles{"builder": {"timeout": "1h"}}, "can't be overridden"},
+		{"builder harness", "", roles{"builder": {"harness": "gone"}}, `no harness named "gone"`},
 		{"coordinator harness", "quick", roles{"coordinator": {"harness": "fake"}}, `"fake" can't run the coordinator`},
 		{"empty coordinator harness", "", roles{"coordinator": {"harness": ""}}, `"" can't run the coordinator`},
 		{"reviewer harness", "other", roles{"reviewer": {"harness": "gone"}}, `no harness named "gone"`},
-		{"reviewer can't run headless", "", roles{"reviewer": {"harness": "other"}}, `no harness named "other"`},
+		{"reviewer can't run headless", "", roles{"reviewer": {"harness": "other"}}, `"other" isn't headless`},
 		{"builder model", "", roles{"builder": {"model": "gemini"}}, "isn't a Claude model"},
 		{"empty explorer model", "", roles{"explorer": {"model": ""}}, "isn't a Claude model"},
+		{"builder process", "", roles{"builder": {"harness": "fake"}}, "roles.builder: mh can't run the builder as a separate process yet (roles.builder.harness = \"fake\" from task "},
+		{"builder process in the coordinator's harness", "", roles{"builder": {"run_as": "process"}}, "mh can't run the builder as a separate process yet"},
+		{"reviewer subagent", "", roles{"reviewer": {"harness": "", "run_as": "subagent"}}, "mh can't run the reviewer as a subagent yet"},
 	} {
 		for _, name := range []string{"t1", "v2"} {
 			_, err := New(context.Background(), f.l, NewOptions{Name: name, Repos: []string{"app"}, Profile: tc.profile, Roles: tc.given})
@@ -387,6 +428,60 @@ func TestNewRefusesRoles(t *testing.T) {
 	res := f.new(NewOptions{Name: "v2", Repos: []string{"app"}, Profile: "other"})
 	if tf, err := Load(adopted); err != nil || !res.Created || tf.Profile != "other" || tf.Roles["coordinator"]["harness"] != "other" {
 		t.Errorf("adopted: %+v, %v", tf, err)
+	}
+}
+
+// A config that mh can't run yet stops only new tasks.
+func TestNewWithAPendingConfig(t *testing.T) {
+	f := rolesFixture(t)
+	f.new(NewOptions{Name: "t1"})
+	t.Setenv("MH_SET", "roles.explorer.harness=fake")
+	f.reload()
+	_, err := New(context.Background(), f.l, NewOptions{Name: "t2"})
+	want := "the new task can't start with these roles (nothing was changed):\n" +
+		`roles.explorer: mh can't run the explorer as a separate process yet (roles.explorer.harness = "fake" from MH_SET; roles.coordinator.harness = "claude-code" from task t2)`
+	if err == nil || err.Error() != want || exists(filepath.Join(f.tasks, "t2")) {
+		t.Errorf("error = %v\nwant    %s", err, want)
+	}
+	if res := f.new(NewOptions{Name: "t1", Issues: []string{"ABC-1"}}); len(res.Added) != 1 {
+		t.Errorf("adding to a task: %+v", res)
+	}
+}
+
+func TestNewDescribesChangedRoles(t *testing.T) {
+	const (
+		asSubagent = ", as a subagent (the coordinator's harness)"
+		asProcess  = ", as a separate process (another harness than the coordinator's)"
+	)
+	f := rolesFixture(t)
+	for i, tc := range []struct {
+		set, profile string
+		given        config.RoleOverrides
+		want         []RoleLine
+	}{
+		{},
+		{set: "roles.reviewer.model=m1"}, // the config's, as far as the task goes
+		{given: config.RoleOverrides{"builder": {"model": "strongest"}, "reviewer": {"harness": "agy"}}},
+		{profile: "quick", want: []RoleLine{
+			{"coordinator", "claude-code, model sonnet, effort high"},
+			{"reviewer", "agy, its default model, effort low" + asProcess},
+		}},
+		{profile: "other", given: config.RoleOverrides{"explorer": {"effort": "low"}}, want: []RoleLine{
+			{"coordinator", "other, model big, effort max"},
+			{"builder", "other, model small" + asSubagent},
+			{"explorer", "other, the coordinator's model, effort low" + asSubagent},
+			{"reviewer", "fake, its default model, effort high" + asProcess},
+		}},
+	} {
+		t.Setenv("MH_SET", tc.set)
+		f.reload()
+		o := NewOptions{Name: "t" + strconv.Itoa(i), Profile: tc.profile, Roles: tc.given}
+		if res := f.new(o); !reflect.DeepEqual(res.Roles, tc.want) {
+			t.Errorf("%d: %q\nwant %q", i, res.Roles, tc.want)
+		}
+		if res := f.new(o); res.Roles != nil {
+			t.Errorf("%d, run again: %q", i, res.Roles)
+		}
 	}
 }
 

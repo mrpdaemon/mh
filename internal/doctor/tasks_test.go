@@ -98,7 +98,7 @@ func TestTasksWithErrors(t *testing.T) {
 		}
 	}
 	findings := run()
-	check("all", findings, fine, `fail task odd: its roles don't fit the config: roles.builder.model (from task odd): "flash" isn't a Claude model; `)
+	check("all", findings, fine, `fail task odd: its roles don't fit the config: roles.builder: can't be a subagent, since its model "flash" isn't a Claude model; `)
 	if got := line(t, findings, "tasks", "task broken"); !strings.HasSuffix(got, " [correct ~/Code/tasks/broken/.mh/task.toml, or upgrade mh if a newer one wrote it]") {
 		t.Error(got)
 	}

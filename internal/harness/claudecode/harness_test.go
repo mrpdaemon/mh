@@ -62,7 +62,7 @@ func TestContinueCommand(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "s-caller")
 
 	l := &config.Loaded{Config: &config.Config{
-		Roles:     config.Roles{Coordinator: config.Role{Model: "opus", Effort: "high"}},
+		Roles:     config.Roles{Coordinator: config.CoordinatorRole{Model: "opus", Effort: "high"}},
 		Harnesses: map[string]*config.Harness{"claude-code": {LaunchArgs: []string{"--permission-mode", "auto"}}},
 	}}
 	in := harness.Launch{Task: "t1", TaskDir: taskDir, Continue: true}

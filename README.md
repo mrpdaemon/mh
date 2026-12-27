@@ -94,7 +94,10 @@ mh doctor [--json]                           # check the setup, and say how to f
   template. Then it shows the files it would write, `config.toml` and
   `config.d/repos.toml`, and asks before writing them.
   - It offers the main checkouts directly in the code folder, and the harnesses
-    on your `PATH`. It doesn't ask for what a file in `config.d/` already sets.
+    on your `PATH` that fit the files in `config.d/`. If one doesn't fit as the
+    coordinator's, it says why. It doesn't ask for what a file there already sets.
+  - Builders and explorers follow the coordinator's harness. It would ask for
+    theirs too if they could run in another one, but [they can't yet](#how-roles-run).
   - For Linear, it asks for the issue URL template, since
     `task new --from <issue URL>` only records the issue's ID with one.
   - If tmux isn't installed, it first recommends installing it, and only goes on
@@ -214,7 +217,8 @@ and `-`, starting with a letter or digit.
     `--from` is one issue ID, or a `tracker.url_template` URL (optionally
     followed by a title slug, query or fragment), that ID is recorded as well.
   - `--profile` and `--role` choose the task's harnesses, models and effort (see
-    [Profiles and per-task roles](#profiles-and-per-task-roles)).
+    [Profiles and per-task roles](#profiles-and-per-task-roles)). For a new task,
+    it prints a line for each role that differs from what the config gives.
   - Unless `--no-run` is given, it then starts the coordinator (see
     [Running the coordinator](#running-the-coordinator)) with the initial prompt
     `/mh:new-task <source>` (`/mh-new-task <source>` in agy), where the source is
@@ -648,8 +652,8 @@ mh agent run <role> --brief <file> --out <file> [--resume]
 
 Runs a role through its headless harness and saves what it found. The role is
 the reviewer, with `roles.reviewer.harness`; the others are refused, since the
-coordinator runs interactively, builders and explorers run as its subagents, and
-`task-summary` and `find-task-repos` run in the session that asks for them.
+coordinator runs interactively, mh can't run
+[builders and explorers as processes](#how-roles-run) yet, and `task-summary` and `find-task-repos` run in the session that asks for them.
 `--out` must be in the `notes/` folder of a task made with `mh task new`, and
 the harness runs from that task folder, with `MH_ROLE` set to the role. A fresh
 run sends the role's prompt and then the brief. `--resume` continues the session
@@ -827,7 +831,8 @@ The coordinator's subagents, `mh-builder` and `mh-explorer`, have definitions th
 mh generates in the task folder: in `.claude/agents/` for Claude Code, in
 `.agents/agents/` for agy. Each holds the role's full prompt for the task,
 [your customizations](#customizing-prompts) included, and the model from
-`roles.builder` or `roles.explorer`. It's what `mh role <role>` prints, without the
+`roles.builder` or `roles.explorer`, and in Claude Code its `effort`, if set.
+It's what `mh role <role>` prints, without the
 worktrees, which can change during a session; the coordinator's brief names the
 one to use. In Claude Code, the builder can't start subagents, and the explorer
 also has no file-editing tools. Both keep your MCP servers and skills.
@@ -1141,14 +1146,14 @@ tools
 |---|---|
 | `config` | the config files, `MH_SET` and `--set` are valid; no unknown keys; no model alias that names another alias, since mh resolves only one; every repo that an active task uses is registered |
 | `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH` |
-| `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, and what mh can't see in that harness, such as [agy's permission prompts](#hooks). It warns if Claude Code would run on a model that mh doesn't know as Claude's |
+| `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks). A role that mh can't run that way yet is a failure, or a warning if a profile makes it so. It also warns about `permissions`, which has no effect yet, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
 | `prompts` | for each role, which [customizations](#customizing-prompts) apply. It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
 | `repos` | each checkout exists, is a main checkout and has an `origin`; its default branch is known, and exists as `origin/<default>` |
 | `tasks` | each active task's `task.toml` can be read, and its roles fit the config; its generated [definitions](#subagent-definitions), [gate rules](#gate-rules) and agy files are up to date |
 
 - **Only the agent CLIs in use are checked:** those of the configured coordinator
-  and reviewer, of active tasks and of profiles. If only a profile uses one, a
+  and of roles that run as processes, also in active tasks and in profiles. If only a profile uses one, a
   problem with it is a warning.
 - **After you upgrade mh,** the plugin and the files of active tasks are out of date,
   since they carry its version. That's only a warning. `mh install claude-code`,
@@ -1229,12 +1234,18 @@ harness = "claude-code"              # an interactive harness: claude-code | agy
 model   = "strongest"                # empty: the harness's own default
 effort  = "high"
 
-[roles.builder]                      # checked by the coordinator's harness
-model = "strongest"
-[roles.explorer]
-model = "strongest"
+[roles.builder]
+harness     = ""                     # empty: the coordinator's
+model       = "strongest"
+effort      = ""                     # see "How roles run"
+run_as      = ""                     # subagent | process; empty: see "How roles run"
+timeout     = "2h"                   # processes only
+permissions = ""                     # auto | full; no effect yet
+[roles.explorer]                     # the same keys as the builder
+model   = "strongest"
+timeout = "30m"
 
-[roles.reviewer]
+[roles.reviewer]                     # the same keys as the builder
 harness = "agy"
 model   = "reviewer"
 effort  = "high"
@@ -1272,14 +1283,51 @@ starts a coordinator or a review in it. Any harness can have it, but only agy ha
 a default, for [its login](#agys-login-and-ssh). Your list replaces the built-in
 one, and `[]` removes nothing. Names that start with `MH_` aren't allowed.
 
-Builders and explorers run as subagents of the coordinator's harness, so that
-harness decides which models they can use. With `claude-code` they must be
-Claude models: `opus`, `sonnet`, `haiku`, `fable`, or an ID like
-`claude-<family>-…`. The [definitions](#subagent-definitions) use the ID as
-written, and the coordinator's prompt its family. With `agy` they must be
-`inherit`, `flash_lite`, `flash` or `pro`, or empty, which means the same as
-`inherit`: the coordinator's model. agy can't start a subagent whose definition
-names any other model, so mh refuses those.
+**A model doesn't carry over to another harness.** If a config file changes the
+harness that a role runs in, the models from the layers below it are reset to the
+new harness's default: `opus` for a coordinator, builder or explorer in
+`claude-code`, otherwise none, which means the harness's own. So
+`roles.coordinator.harness = "agy"` alone is a valid config. It also resets a model
+that came from `models.strongest`: to use an alias in the new harness, set
+`roles.<role>.model` in the same file or a later one. The exception is
+`models.reviewer`: if the reviewer's model is still that alias, one set in the same
+file as the reviewer's harness, in a later one, or with `MH_SET` or `--set`, is
+kept. `MH_SET` and `--set` themselves don't reset anything. `mh config show` gives
+a reset model the source `default for <harness>`.
+
+### How roles run
+
+A builder, explorer or reviewer runs either as a **subagent** of the coordinator
+or as a **separate process** in a [headless harness](#headless-harnesses):
+
+1. `roles.<role>.run_as` decides, if it's set.
+2. Otherwise, a role in the coordinator's harness is a subagent, if that harness
+   has them. `claude-code` and `agy` do.
+3. Otherwise it's a process.
+
+`run_as = "subagent"` is an error in another harness than the coordinator's, and so
+is a process in a harness that isn't headless. `mh doctor` shows how each role runs,
+and why.
+
+mh can't do all of this yet:
+
+- **Builders and explorers run only as subagents.** You can configure one as a
+  process, but then `mh task new` and `mh task run` refuse to start a task, and
+  `mh doctor` reports it.
+- **Reviewers run only as processes,** also in the coordinator's harness. The same
+  commands refuse `roles.reviewer.run_as = "subagent"`.
+
+**Models.** A process takes any model name. A subagent needs one that the
+coordinator's harness takes. With `claude-code` that's a Claude model: `opus`,
+`sonnet`, `haiku`, `fable`, or an ID like `claude-<family>-…`. The
+[definitions](#subagent-definitions) use the ID as written, and the coordinator's
+prompt its family. With `agy` it's `inherit`, `flash_lite`, `flash` or `pro`, or
+empty, which means the same as `inherit`: the coordinator's model. agy can't start
+a subagent whose definition names any other model, so mh refuses those.
+
+**Effort.** A subagent without an `effort` runs with the coordinator's. With
+`claude-code`, mh writes it into the subagent's definition. agy's subagents can't
+have their own, so there it has no effect, and `mh doctor` warns about it.
 
 ### Profiles and per-task roles
 
@@ -1295,11 +1343,14 @@ effort = "medium"
 harness = "myagent"                  # a headless harness, as below
 ```
 
-A profile may set `harness`, `model` and `effort` for the coordinator and
-reviewer, and `model` for the builder and explorer. Models it doesn't set aren't
-kept when it changes a harness; they become the new harness's default. Every
-profile is checked against the config files whenever mh loads its config, and
-an invalid one is an error.
+A profile may set `harness`, `model` and `effort` for every role, and `run_as`
+and `permissions` for all but the coordinator. Models it doesn't set aren't kept
+when it changes the harness a role runs in; they become the new harness's
+default. That includes a builder, explorer or reviewer that follows the
+coordinator's harness, but not one with its own. A `models.reviewer` from the
+config files isn't kept either, only one from `MH_SET` or `--set`. Every profile
+is checked against the config files whenever mh loads its config, and an invalid
+one is an error.
 
 Choose them when you create the task, with a profile, single overrides, or both:
 
@@ -1314,9 +1365,9 @@ mh task new fix-login --repos myapp --profile quick --role reviewer.model=<model
 - mh checks the resulting roles before it creates anything.
 - `task.toml` records the profile's name and the overrides, with aliases as
   written, so editing the profile later doesn't change the task. It always
-  records the coordinator's harness, and records the reviewer's whenever it
-  records the reviewer's model, since a model only suits its own harness.
-  Everything else follows the config.
+  records the coordinator's harness, and records another role's whenever it
+  records that role's model, since a model only suits its own harness. An empty
+  one means the coordinator's. Everything else follows the config.
 - Roles are fixed at creation. Running `task new` again for the task accepts the
   recorded values, or no flags at all, and refuses any others without changing
   anything.
@@ -1351,10 +1402,10 @@ launch_args = [
 mh task new fix-login --repos myapp --profile agy --from ABC-12
 ```
 
-- **Use a profile or `--role coordinator.harness=agy`.** Both reset the models
-  that were chosen for Claude Code. Setting only `roles.coordinator.harness` to
-  `agy`, in the config or with `--set`, keeps `opus` for the builder and
-  explorer, and mh then refuses the config.
+- **Use a profile or `--role coordinator.harness=agy`,** or set
+  `roles.coordinator.harness` in the config to use agy for every new task. All of
+  them reset the models that were chosen for Claude Code. `--set` doesn't: it keeps
+  `opus` for the builder and explorer, and mh then refuses the config.
 - **The coordinator's model** must be one agy knows; mh doesn't check it. agy
   ignores `--effort` without `--model`, so mh leaves it out when the model is
   empty. The profile above gives `--model gemini-4-neon --effort high`.
@@ -1444,8 +1495,9 @@ Point a role at it with `roles.reviewer.harness = "myagent"`. Having the table i
 what makes a harness headless; `kind = "headless"` is optional, and the only
 value `kind` takes.
 
-**Reviews in Claude Code.** Set the model along with the harness, since a model
-set for agy won't work in Claude Code:
+**Reviews in Claude Code.** A model set for agy isn't used in Claude Code, so
+without one next to the harness, reviews run on Claude Code's own default model.
+To choose it:
 
 ```toml
 [roles.reviewer]

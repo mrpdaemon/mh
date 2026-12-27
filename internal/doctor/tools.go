@@ -180,8 +180,9 @@ func (c *checker) harnessTools() []tool {
 	return tools
 }
 
-// harnessUses lists what runs the coordinators and reviewers. It leaves out
-// harnesses that can't have the role, which are config errors.
+// harnessUses lists what runs the coordinators, and the roles that run as
+// processes. It leaves out harnesses that can't have the role, which are config
+// errors.
 func (c *checker) harnessUses() []use {
 	var uses []use
 	add := func(role, harness string, u use) {
@@ -194,24 +195,26 @@ func (c *checker) harnessUses() []use {
 			uses = append(uses, u)
 		}
 	}
-	roles := []string{"coordinator", "reviewer"}
-	for _, role := range roles {
+	for _, role := range config.RoleNames {
+		if !c.runsProgram(role, nil) {
+			continue
+		}
 		add(role, c.l.Harness(role, nil), use{by: "the " + role, setting: config.KeyPath("roles", role, "harness")})
 	}
 	for _, e := range c.tasks {
 		if e.File == nil {
 			continue
 		}
-		for _, role := range roles {
-			if !c.picksHarness(role, e.File.Roles) {
+		for _, role := range config.RoleNames {
+			if !c.picksProgram(role, e.File.Roles) {
 				continue
 			}
 			add(role, c.l.Harness(role, e.File.Roles), use{by: "task " + e.FullName() + "'s " + role})
 		}
 	}
 	for _, name := range sortedKeys(c.l.Config.Profiles) {
-		for _, role := range roles {
-			if !c.picksHarness(role, c.l.Config.Profiles[name].Roles) {
+		for _, role := range config.RoleNames {
+			if !c.picksProgram(role, c.l.Config.Profiles[name].Roles) {
 				continue
 			}
 			add(role, c.l.Harness(role, c.l.Config.Profiles[name].Roles), use{
@@ -222,12 +225,35 @@ func (c *checker) harnessUses() []use {
 	return uses
 }
 
-// picksHarness reports whether a task's or profile's roles decide the role's
-// harness. Otherwise it's the configured one, which MH_SET and --set also put
-// over the task's.
+// runsProgram reports whether a role is a program of its own when roles is the
+// task layer, and not a subagent.
+func (c *checker) runsProgram(role string, roles config.RoleOverrides) bool {
+	return role == "coordinator" || c.l.RunModeWith(role, roles).As == config.RunProcess
+}
+
+// picksProgram reports whether a task's or profile's roles decide which program
+// the role runs. Otherwise it's the configured one, which MH_SET and --set also
+// put over the task's.
+func (c *checker) picksProgram(role string, roles config.RoleOverrides) bool {
+	if !c.runsProgram(role, roles) {
+		return false
+	}
+	if !c.runsProgram(role, nil) {
+		return true
+	}
+	if c.l.OwnHarness(role, roles) != "" {
+		return c.picksHarness(role, roles)
+	}
+	// It follows the coordinator's harness, which the configured role may do too.
+	return c.l.OwnHarness(role, nil) != "" || c.picksHarness("coordinator", roles)
+}
+
+// picksHarness reports whether roles set the role's own harness, and MH_SET and
+// --set don't.
 func (c *checker) picksHarness(role string, roles config.RoleOverrides) bool {
+	_, ok := roles[role]["harness"]
 	source := c.l.Sources[config.KeyPath("roles", role, "harness")]
-	return roles[role]["harness"] != "" && source != config.SourceEnv && source != config.SourceFlag
+	return ok && source != config.SourceEnv && source != config.SourceFlag
 }
 
 // headlessCommand returns the program that a headless harness runs, or "" if

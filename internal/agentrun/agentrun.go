@@ -310,14 +310,14 @@ func roleHarness(c *config.Config, role string) (string, *config.Headless, error
 	case prompt.RoleCoordinator:
 		return "", nil, errors.New("the coordinator runs interactively, not through mh agent run")
 	case prompt.RoleBuilder, prompt.RoleExplorer:
-		return "", nil, fmt.Errorf("the %s runs as a subagent of the coordinator's harness, not through mh agent run", role)
+		return "", nil, errors.New(config.ProcessPending(role))
 	case prompt.RoleTaskSummary, prompt.RoleFindTaskRepos:
 		return "", nil, fmt.Errorf("%s runs in the session that asks for it, not through mh agent run", role)
 	case prompt.RoleReviewer:
 	default:
 		return "", nil, fmt.Errorf("unknown role %q", role)
 	}
-	name := c.Roles.Reviewer.Harness
+	name := c.RoleHarness(role)
 	h := c.Harnesses[name]
 	if !h.IsHeadless() {
 		return "", nil, fmt.Errorf("the %s's harness %q isn't headless, so mh agent run can't run it (roles.%s.harness)", role, name, role)

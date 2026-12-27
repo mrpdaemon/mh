@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// ModelRule turns a resolved builder or explorer model into the name the
-// harness's subagents take. The error completes the sentence `"<model>" …`.
+// ModelRule turns a role's resolved model into the name the harness's
+// subagents take. The error completes the sentence `"<model>" …`.
 type ModelRule func(model string) (string, error)
 
 // InteractiveHarness is the capability entry of a harness mh can launch a
@@ -19,6 +19,10 @@ type InteractiveHarness struct {
 	// DefaultModel is for roles moved to this harness without a model. Empty
 	// means the harness's own default.
 	DefaultModel string
+	// Subagents means the harness can run other roles as the coordinator's subagents.
+	Subagents bool
+	// SubagentEffort means a subagent's definition can set its effort.
+	SubagentEffort bool
 	// ReportsSessions means mh has hooks in the harness that record its sessions.
 	ReportsSessions bool
 	// What else the hooks record: permission prompts, the end of a session, and
@@ -27,9 +31,9 @@ type InteractiveHarness struct {
 }
 
 var interactive = map[string]InteractiveHarness{
-	HarnessClaudeCode: {Rule: claudeSubagentModel, Command: "claude", DefaultModel: "opus", ReportsSessions: true,
-		ReportsPermissions: true, ReportsEnds: true, ReportsInterrupts: true},
-	HarnessAgy: {Rule: agySubagentModel, Command: "agy", ReportsSessions: true},
+	HarnessClaudeCode: {Rule: claudeSubagentModel, Command: "claude", DefaultModel: "opus", Subagents: true, SubagentEffort: true,
+		ReportsSessions: true, ReportsPermissions: true, ReportsEnds: true, ReportsInterrupts: true},
+	HarnessAgy: {Rule: agySubagentModel, Command: "agy", Subagents: true, ReportsSessions: true},
 }
 
 // IsInteractive reports whether mh can run the coordinator in the harness.
@@ -65,6 +69,10 @@ func Unreported(harness string) []string {
 	}
 	return missing
 }
+
+// SubagentEffort reports whether the harness's subagents can have an effort of
+// their own.
+func SubagentEffort(name string) bool { return interactive[name].SubagentEffort }
 
 // InteractiveCommand returns the executable of an interactive harness.
 func InteractiveCommand(name string) string { return interactive[name].Command }

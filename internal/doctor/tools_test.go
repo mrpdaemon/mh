@@ -164,6 +164,75 @@ func TestTasksThatPickTheirHarness(t *testing.T) {
 	}
 }
 
+// Builders and explorers need a program only if they run as processes.
+func TestProcessesNeedTheirHarness(t *testing.T) {
+	e, bin := setup(t, `
+[roles.reviewer]
+harness = "claude-code"
+[profiles.p.roles.builder]
+harness = "agy"
+`)
+	remove(t, filepath.Join(bin, "agy"))
+	if got := toolLine(t, "agy"); got != "warn agy: not found on PATH; needed by profile p's builder [install agy 1.6.2 or later, or change profiles.p.roles.builder.harness]" {
+		t.Errorf("a profile: %s", got)
+	}
+	if got := toolLine(t, "agy", "roles.explorer.harness=agy"); got != "fail agy: not found on PATH; needed by the explorer [install agy 1.6.2 or later, or change roles.explorer.harness]" {
+		t.Errorf("a configured explorer: %s", got)
+	}
+	newTask(t, e, "fix", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "claude-code"}, "builder": {"harness": "agy"}}})
+	if got := toolLine(t, "agy"); got != "fail agy: not found on PATH; needed by task fix's builder [install agy 1.6.2 or later]" {
+		t.Errorf("a task: %s", got)
+	}
+	remove(t, filepath.Join(bin, "claude"))
+	if got := toolLine(t, "claude"); strings.Contains(got, "builder") || strings.Contains(got, "explorer") {
+		t.Errorf("subagents: %s", got)
+	}
+
+	// A reviewer that is a subagent needs only the coordinator's.
+	t.Cleanup(config.AllowPending())
+	if got := toolLine(t, "claude"); strings.Contains(got, "reviewer") {
+		t.Errorf("a reviewer as a subagent: %s", got)
+	}
+}
+
+// A task or profile also decides a role's program if the role follows a
+// coordinator's harness because of it.
+func TestRolesThatFollowTheCoordinator(t *testing.T) {
+	e, _ := setup(t, `
+[harnesses.claude-code.headless]
+argv = ["wrapper"]
+[harnesses.agy.headless]
+argv = ["wrapper"]
+prompt_via = "stdin"
+[roles.reviewer]
+harness = "fake"
+[profiles.clears.roles.reviewer]
+harness = ""
+[profiles.other.roles.coordinator]
+harness = "agy"
+`)
+	if got := toolLine(t, "wrapper"); got != "warn wrapper: not found on PATH; needed by profile clears's reviewer [install wrapper, or change profiles.clears.roles.reviewer.harness]" {
+		t.Errorf("a profile that clears the harness: %s", got)
+	}
+	if got := toolLine(t, "wrapper", "roles.reviewer.harness=fake"); got != "" {
+		t.Errorf("--set overrides it: %s", got)
+	}
+	newTask(t, e, "fix", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "claude-code"}, "reviewer": {"harness": ""}}})
+	if got := toolLine(t, "wrapper"); got != "fail wrapper: not found on PATH; needed by task fix's reviewer [install wrapper]" {
+		t.Errorf("a task: %s", got)
+	}
+
+	// The configured reviewer follows too, so the coordinator's harness decides.
+	write(t, e.ConfigFile, "[harnesses.agy.headless]\nargv = [\"wrapper\"]\nprompt_via = \"stdin\"\n[roles.reviewer]\nharness = \"\"\n[profiles.other.roles.coordinator]\nharness = \"agy\"\n")
+	if got := toolLine(t, "wrapper"); got != "warn wrapper: not found on PATH; needed by profile other's reviewer [install wrapper, or change profiles.other.roles.reviewer.harness]" {
+		t.Errorf("another coordinator: %s", got)
+	}
+	newTask(t, e, "both", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "claude-code"}, "reviewer": {"harness": ""}}})
+	if got := toolLine(t, "wrapper", "roles.coordinator.harness=agy"); got != "fail wrapper: not found on PATH; needed by the reviewer [install wrapper, or change roles.reviewer.harness]" {
+		t.Errorf("a coordinator from --set: %s", got)
+	}
+}
+
 func TestGh(t *testing.T) {
 	_, bin := setup(t, "[repos.a]\ndelivery = \"merge\"\n")
 	if got := toolLine(t, "gh"); got != "" {

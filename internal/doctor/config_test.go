@@ -101,7 +101,7 @@ func TestConfigHasAnInvalidProfile(t *testing.T) {
 	findings := run()
 	wantIn(t, findings, "config",
 		`fail profiles.p.roles.coordinator.harness: "nope" can't run the coordinator; interactive harnesses: agy, claude-code (from `+e.ConfigFile+`) [correct it with mh config edit]`,
-		`fail profiles.q.roles.explorer.model: "flash" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-… (from `+e.ConfigFile+`) [correct it with mh config edit]`,
+		`fail profiles.q: the explorer can't be a subagent, since its model "flash" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-… (roles.explorer.model = "flash" from profile q; roles.coordinator.harness = "claude-code" from default) [change profiles.q.roles.explorer.model with mh config edit]`,
 		"ok aliases: none names another alias",
 		"ok task repos: no active tasks")
 }

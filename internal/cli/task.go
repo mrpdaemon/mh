@@ -199,6 +199,9 @@ func newTaskNewCmd(version string) *cobra.Command {
 			if len(res.Added) > 0 {
 				fmt.Fprintf(out, "  issues added: %s\n", strings.Join(res.Added, ", "))
 			}
+			for _, r := range res.Roles {
+				fmt.Fprintf(out, "  role %s: %s\n", r.Role, r.Text)
+			}
 			for _, w := range res.Warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}

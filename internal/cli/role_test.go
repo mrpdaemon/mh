@@ -670,6 +670,14 @@ func TestRoleWritesTaskFiles(t *testing.T) {
 		t.Error("noted a failed write")
 	}
 
+	// Roles that mh can't run yet leave the files alone.
+	if err := os.Remove(filepath.Join(dir, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	if role("mh: warning: roles.builder: mh can't run the builder as a separate process yet (roles.builder.run_as = \"process\" from --set)\n", "--set", "roles.builder.run_as=process") || exists(builder) {
+		t.Error("wrote the definitions for a role that can't run")
+	}
+
 	// agy gets its files, but not Claude Code's note.
 	writeTestFile(t, task.FilePath(dir), "schema = 2\nname = \"one\"\n[roles.coordinator]\nharness = \"agy\"\n")
 	agyBuilder := filepath.Join(dir, ".agents", "agents", "mh-builder.md")

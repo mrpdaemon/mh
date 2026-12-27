@@ -131,7 +131,8 @@ func TestBuild(t *testing.T) {
 
 	// The task's roles shape the prompt, whichever way the task is found.
 	t.Cleanup(config.RegisterInteractive("other", config.InteractiveHarness{
-		Rule: func(m string) (string, error) { return "other/" + m, nil },
+		Rule:      func(m string) (string, error) { return "other/" + m, nil },
+		Subagents: true,
 	}))
 	roles := filepath.Join(tasks, "roles")
 	writeFile(t, task.FilePath(roles), "schema = 2\nname = \"roles\"\n[roles.coordinator]\nharness = \"other\"\n"+
@@ -144,6 +145,12 @@ func TestBuild(t *testing.T) {
 		}
 		if d.Harness != "other" || d.Models != (Models{"other/b1", "other/"}) || d.Reviewer != (Reviewer{"fake", "r1", ReviewerCommand, "30m"}) {
 			t.Errorf("%+v: harness %q, models %+v, reviewer %+v", r, d.Harness, d.Models, d.Reviewer)
+		}
+	}
+	writeFile(t, task.FilePath(roles), "schema = 2\nname = \"roles\"\n[roles.coordinator]\nharness = \"other\"\n[roles.builder]\nharness = \"fake\"\n")
+	for role, want := range map[string]string{RoleCoordinator: "other", RoleBuilder: "fake", RoleExplorer: "other", RoleReviewer: "agy", RoleTaskSummary: "other"} {
+		if d, _, err := Build(context.Background(), l, Request{Role: role, TaskDir: roles}); err != nil || d.Harness != want {
+			t.Errorf("%s: %+v, %v; want harness %q", role, d, err, want)
 		}
 	}
 	writeFile(t, task.FilePath(roles), "schema = 2\nname = \"roles\"\n[roles.coordinator]\nharness = \"gone\"\n")

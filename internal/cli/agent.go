@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/agentrun"
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/prompt"
 )
 
@@ -39,7 +40,7 @@ run for the same --out.`,
 				return Usagef("the coordinator runs interactively, not through mh agent run")
 			}
 			if role == prompt.RoleBuilder || role == prompt.RoleExplorer {
-				return Usagef("the %s runs as a subagent of the coordinator's harness, not through mh agent run", role)
+				return Usagef("%s", config.ProcessPending(role))
 			}
 			if role == prompt.RoleTaskSummary || role == prompt.RoleFindTaskRepos {
 				return Usagef("%s runs in the session that asks for it, not through mh agent run", role)

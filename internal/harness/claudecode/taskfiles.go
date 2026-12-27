@@ -26,14 +26,17 @@ const DefinitionsChangedNote = "**Subagent definitions changed.** mh has just up
 	"`, and this session may still have the old version. Ask the user to run `/reload-plugins`, and wait until they have, before you start a subagent."
 
 // Definitions returns the subagent definitions by path relative to the task folder.
-func Definitions(m config.SubagentModels, s harness.Subagents) map[string][]byte {
+func Definitions(s harness.Subagents) map[string][]byte {
 	files := map[string][]byte{}
-	add := func(name, description, model, denied, body string) {
-		files[filepath.Join(".claude", "agents", name+".md")] = harness.Markdown(body, "name", name,
-			"description", strconv.Quote(description), "model", strconv.Quote(model), "disallowedTools", denied)
+	add := func(name, description, denied string, a harness.Subagent) {
+		fields := []string{"name", name, "description", strconv.Quote(description), "model", strconv.Quote(a.Model)}
+		if a.Effort != "" {
+			fields = append(fields, "effort", strconv.Quote(a.Effort))
+		}
+		files[filepath.Join(".claude", "agents", name+".md")] = harness.Markdown(a.Prompt, append(fields, "disallowedTools", denied)...)
 	}
-	add(harness.BuilderAgent, harness.BuilderDescription, m.Builder, builderDenied, s.Builder)
-	add(harness.ExplorerAgent, harness.ExplorerDescription, m.Explorer, explorerDenied, s.Explorer)
+	add(harness.BuilderAgent, harness.BuilderDescription, builderDenied, s.Builder)
+	add(harness.ExplorerAgent, harness.ExplorerDescription, explorerDenied, s.Explorer)
 	return files
 }
 
@@ -88,11 +91,11 @@ func (Harness) CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 }
 
 func renderDefinitions(ctx context.Context, l *config.Loaded, in harness.Launch) (files map[string][]byte, warnings []string, err error) {
-	agents, warnings, err := harness.SubagentPrompts(ctx, l, in)
+	agents, warnings, err := harness.LoadSubagents(ctx, l, in)
 	if err != nil {
 		return nil, warnings, err
 	}
-	return Definitions(l.DefinitionModels, agents), warnings, nil
+	return Definitions(agents), warnings, nil
 }
 
 // wantedSettings returns the settings.json for the task's repos.

@@ -108,7 +108,7 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 		Paths:    Paths{c.Paths.CodeDir, c.Paths.TasksDir},
 		Models:   Models{l.Models.Builder, l.Models.Explorer},
 		Reviewer: Reviewer{
-			Harness: c.Roles.Reviewer.Harness,
+			Harness: c.RoleHarness(RoleReviewer),
 			Model:   c.ResolveModel(c.Roles.Reviewer.Model),
 			Command: ReviewerCommand,
 			Timeout: c.Roles.Reviewer.Timeout,
@@ -116,7 +116,7 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 		Tracker:    Tracker{c.Tracker.Kind, c.Tracker.DefaultTeam, c.Tracker.IDPattern, c.Tracker.URLTemplate},
 		Resolution: Resolution{Status: task.None, Cwd: in.Cwd},
 		Step:       in.Step,
-		Harness:    harnessFor(c, in.Role),
+		Harness:    c.RoleHarness(in.Role),
 	}
 
 	branches := map[string]string{}
@@ -185,13 +185,4 @@ func (d Data) SkippedRepos() []Repo {
 		}
 	}
 	return out
-}
-
-// harnessFor returns the harness a role runs in. Builders and explorers are
-// subagents of the coordinator, so they share its harness.
-func harnessFor(c *config.Config, role string) string {
-	if role == RoleReviewer {
-		return c.Roles.Reviewer.Harness
-	}
-	return c.Roles.Coordinator.Harness
 }

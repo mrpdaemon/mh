@@ -223,7 +223,11 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 	}
 	if u.o.DryRun {
 		// launch.Coordinator would write the harness's files, so only check the config.
-		if _, err := task.Config(ctx, u.l, e.Dir, e.File); err != nil {
+		l, err := task.Config(ctx, u.l, e.Dir, e.File)
+		if err == nil && w.Reason != doneReason {
+			err = l.CheckRunnable()
+		}
+		if err != nil {
 			return w.with(Failed, err.Error()), nil
 		}
 		return w.with(WouldCreate, w.Reason), nil

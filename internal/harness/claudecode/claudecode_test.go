@@ -40,7 +40,7 @@ func TestLaunchCommand(t *testing.T) {
 	} {
 		c := &config.Config{
 			Models: map[string]string{"strongest": tt.model},
-			Roles:  config.Roles{Coordinator: config.Role{Harness: "claude-code", Model: "strongest", Effort: tt.effort}},
+			Roles:  config.Roles{Coordinator: config.CoordinatorRole{Harness: "claude-code", Model: "strongest", Effort: tt.effort}},
 		}
 		if tt.launchArgs != nil {
 			c.Harnesses = map[string]*config.Harness{"claude-code": {LaunchArgs: tt.launchArgs}}

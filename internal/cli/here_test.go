@@ -288,3 +288,65 @@ func TestHereLaunch(t *testing.T) {
 		t.Errorf("exec in %q: %q", dir, argv)
 	}
 }
+
+// TestStartWithPendingRole checks that a role that mh can't run yet keeps every
+// way to start a coordinator from doing so, before anything is written.
+func TestStartWithPendingRole(t *testing.T) {
+	e, tasks := taskSetup(t)
+	sock := testutil.Tmux(t)
+	testutil.StubClaude(t)
+	execs := countExecs(t)
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
+		t.Fatalf("task new: %s", errOut)
+	}
+	const refused = "roles.builder: mh can't run the builder as a separate process yet (roles.builder.run_as = \"process\" from --set)\n"
+	set := []string{"--set", "runner.tmux_socket=" + sock, "--set", "roles.builder.run_as=process"}
+	for _, tt := range []struct {
+		terminal bool
+		flags    []string
+	}{
+		{true, nil},
+		{false, nil},
+		{true, []string{"--here"}},
+		{false, []string{"--here"}},
+		{true, []string{"--set", "runner.kind=terminal"}},
+		{false, []string{"--set", "runner.kind=terminal"}},
+		{true, []string{"--here", "--set", "runner.kind=terminal"}},
+	} {
+		setTerminal(t, tt.terminal)
+		flags := slices.Concat(set, tt.flags)
+		before := testutil.Tree(t, e.Root)
+		check := func(what string, code, wantCode int, errOut, want string) {
+			t.Helper()
+			if code != wantCode || !strings.HasPrefix(errOut, want) || *execs != 0 {
+				t.Errorf("%s, terminal %v, %q: exit %d, stderr %q, %d launches; want %q", what, tt.terminal, tt.flags, code, errOut, *execs, want)
+			}
+			after := testutil.Tree(t, e.Root)
+			for p := range after {
+				// task new writes an existing task's record again, whatever becomes of the launch.
+				record := what == "task new again" && strings.HasPrefix(p, filepath.Join(tasks, "t1", ".mh"))
+				if before[p] != after[p] && !record {
+					t.Errorf("%s, terminal %v, %q: %s changed", what, tt.terminal, tt.flags, p)
+				}
+			}
+			before = after
+			if err := exec.Command("tmux", "-L", sock, "has-session").Run(); err == nil {
+				t.Fatalf("%s, terminal %v, %q: a window was opened", what, tt.terminal, tt.flags)
+			}
+		}
+		// In the current terminal, not having one comes first.
+		runErr, newErr := "mh: "+refused, "mh: warning: "+refused
+		if len(tt.flags) > 0 && !tt.terminal {
+			runErr, newErr = "mh: not started: there's no terminal here.", ""
+		}
+		code, _, errOut := run(t, slices.Concat([]string{"task", "run", "t1"}, flags)...)
+		check("task run", code, ExitFailure, errOut, runErr)
+		code, _, errOut = run(t, slices.Concat([]string{"task", "new", "t1", "--repos", "app"}, flags)...)
+		check("task new again", code, ExitOK, errOut, newErr)
+		code, _, errOut = run(t, slices.Concat([]string{"task", "new", "t2", "--repos", "app"}, flags)...)
+		check("task new", code, ExitFailure, errOut, "mh: the new task can't start with these roles (nothing was changed):\n"+refused)
+		if _, err := os.Stat(filepath.Join(tasks, "t2")); !os.IsNotExist(err) {
+			t.Errorf("%q created the task: %v", tt.flags, err)
+		}
+	}
+}

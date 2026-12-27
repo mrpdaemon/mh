@@ -36,7 +36,11 @@ func (c *checker) checkFiles() {
 		case !errors.As(err, &ke):
 			c.fail("files", "correct it with mh config edit", "%v", err)
 		case !c.isRepoPath(ke.Key):
-			c.fail(ke.Key, "correct it "+c.where(ke.Source), "%s (from %s)", ke.Message, ke.Source)
+			fix := "correct it " + c.where(ke.Source)
+			if len(ke.Settings) > 0 {
+				fix = "change " + c.changeable(ke.Settings)
+			}
+			c.fail(ke.Key, fix, "%s", ke.Detail())
 		}
 	}
 	for _, w := range c.l.Warnings {

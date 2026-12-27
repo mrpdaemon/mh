@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -217,9 +218,192 @@ func TestAgyCoordinator(t *testing.T) {
 		c.Roles.Coordinator.Model != "" || c.Roles.Builder.Model != "" || c.Roles.Explorer.Model != "" {
 		t.Errorf("roles %+v", c.Roles)
 	}
+	check(t, f.ConfigFile, strings.NewReplacer(`"claude-code"`, `"agy"`, `"agy"`, `"claude-code"`).Replace(defaultConfig))
 	if strings.Contains(out, "mh install") {
 		t.Errorf("next commands:\n%s", out)
 	}
+}
+
+// A role's own harness and model in config.d win over what the coordinator's harness implies.
+func TestAgyCoordinatorWithDropIn(t *testing.T) {
+	f := newFixture(t)
+	mine := filepath.Join(filepath.Dir(f.reposFile), "mine.toml")
+	write(t, mine, "[roles.coordinator]\nmodel = \"mine\"\n[roles.builder]\nharness = \"claude-code\"\nmodel = \"sonnet\"\n")
+	out := f.mustRun(t, false, "", "", "agy", "", "", "", "")
+	contains(t, out, "roles.builder.harness is already set in "+mine)
+	r := load(t).Roles
+	if r.Coordinator.Harness != "agy" || r.Coordinator.Model != "mine" ||
+		r.Builder.Harness != "claude-code" || r.Builder.Model != "sonnet" ||
+		r.Explorer.Harness != "" || r.Explorer.Model != "" {
+		t.Errorf("roles %+v", r)
+	}
+}
+
+// A coordinator's harness that doesn't work with config.d isn't offered.
+func TestCoordinatorThatDoesntFit(t *testing.T) {
+	const (
+		model    = "[roles.builder]\nmodel = \"haiku\"\n"
+		subagent = "[roles.reviewer]\nharness = \"claude-code\"\nrun_as = \"subagent\"\n"
+		stays    = "none of the harnesses on PATH that can run the coordinator fits the config files; it stays claude-code, which isn't on PATH"
+		noModel  = `left out agy: roles.builder: can't be a subagent, since its model "haiku" isn't a model agy subagents take`
+	)
+	for _, tc := range []struct {
+		name, dropIn string
+		path         []string
+		answers      int
+		asks         bool
+		notes        []string
+	}{
+		{"only agy", model, []string{"agy"}, 6, false, []string{noModel, `roles.builder.model = "haiku" from `, stays}},
+		{"only agy, reviewer as a subagent", subagent, []string{"agy"}, 5, false, []string{"left out agy: roles.reviewer: can't be a subagent", stays}},
+		{"both", model, []string{"claude", "agy"}, 7, true, []string{noModel}},
+		{"none", model, nil, 6, true, []string{noModel, "is on PATH (agy, claude)"}},
+	} {
+		for _, yes := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, yes %v", tc.name, yes), func(t *testing.T) {
+				f := newFixture(t)
+				f.path = append(tc.path, "tmux")
+				write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"), tc.dropIn)
+				out := f.mustRun(t, yes, enter(tc.answers)...)
+				contains(t, out, tc.notes...)
+				if tc.asks && !yes {
+					contains(t, out, menuOf("Coordinator", "claude-code")+"Number")
+				} else if strings.Contains(out, "Coordinator's harness:") {
+					t.Errorf("it asked:\n%s", out)
+				}
+				if tc.asks && strings.Contains(out, "it stays claude-code") {
+					t.Errorf("claude-code fits:\n%s", out)
+				}
+				want := defaultConfig
+				if tc.dropIn == subagent {
+					want = strings.Replace(want, "[roles.reviewer]\nharness = \"agy\"\n\n", "", 1)
+				}
+				check(t, f.ConfigFile, want)
+				load(t)
+			})
+		}
+	}
+}
+
+func menuOf(title string, names ...string) string {
+	var b strings.Builder
+	b.WriteString(title + "'s harness:\n")
+	for i, name := range names {
+		fmt.Fprintf(&b, "  %d) %s\n", i+1, name)
+	}
+	return b.String()
+}
+
+func TestRoleHarnesses(t *testing.T) {
+	const myagent = "[harnesses.myagent.headless]\nargv = [\"myagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n"
+	for _, tc := range []struct {
+		name, dropIn              string
+		pending                   bool // without AllowPending
+		answers                   []string
+		coordinator               string
+		builder, explorer         string   // as written, empty if not
+		builderMenu, explorerMenu []string // nil: not asked
+	}{
+		{
+			name: "defaults", answers: []string{"", "", ""}, coordinator: "claude-code",
+			builderMenu: []string{"agy", "claude-code", "myagent"}, explorerMenu: []string{"agy", "claude-code", "myagent"},
+		},
+		{
+			name: "others", answers: []string{"", "nope", "agy", "3"}, coordinator: "claude-code", builder: "agy", explorer: "myagent",
+			builderMenu: []string{"agy", "claude-code", "myagent"}, explorerMenu: []string{"agy", "claude-code", "myagent"},
+		},
+		{
+			name: "agy coordinator", answers: []string{"agy", "claude-code", "agy"}, coordinator: "agy", builder: "claude-code",
+			builderMenu: []string{"agy", "claude-code", "myagent"}, explorerMenu: []string{"agy", "claude-code", "myagent"},
+		},
+		{
+			name: "only as a subagent", dropIn: "[roles.builder]\nrun_as = \"subagent\"\n",
+			answers: []string{"", "agy"}, coordinator: "claude-code", explorer: "agy",
+			explorerMenu: []string{"agy", "claude-code", "myagent"},
+		},
+		{
+			name: "set elsewhere", dropIn: "[roles.explorer]\nharness = \"agy\"\n",
+			answers: []string{"", ""}, coordinator: "claude-code",
+			builderMenu: []string{"agy", "claude-code", "myagent"},
+		},
+		{name: "pending", pending: true, answers: []string{""}, coordinator: "claude-code"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			if !tc.pending {
+				t.Cleanup(config.AllowPending())
+			}
+			f.path = append(f.path, "myagent")
+			write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"), myagent+tc.dropIn)
+			// The folders; after the roles, the reviewer, tracker, branch template and confirmation.
+			out := f.mustRun(t, false, slices.Concat(enter(2), tc.answers, enter(4))...)
+
+			for title, menu := range map[string][]string{"Builder": tc.builderMenu, "Explorer": tc.explorerMenu} {
+				if menu != nil {
+					contains(t, out, menuOf(title, menu...))
+				} else if strings.Contains(out, title+"'s harness:") {
+					t.Errorf("asked for the %s's harness:\n%s", title, out)
+				}
+			}
+			want := "\n[roles.coordinator]\nharness = \"" + tc.coordinator + "\"\n"
+			for _, r := range [][2]string{{"builder", tc.builder}, {"explorer", tc.explorer}} {
+				if r[1] != "" {
+					want += "\n[roles." + r[0] + "]\nharness = \"" + r[1] + "\"\n"
+				}
+			}
+			b, err := os.ReadFile(f.ConfigFile)
+			if err != nil || !strings.Contains(string(b), want+"\n[roles.reviewer]\n") {
+				t.Errorf("config.toml: %v\n%s\nlacks\n%s", err, b, want)
+			}
+			load(t)
+		})
+	}
+}
+
+// A reviewer that must be a subagent can only run in the coordinator's harness.
+func TestReviewerAsSubagent(t *testing.T) {
+	const none = "no harness that can run the reviewer is on PATH; it stays agy"
+	for _, tc := range []struct {
+		name    string
+		path    []string
+		pending bool // without AllowPending
+	}{
+		{"both", []string{"claude", "agy"}, false},
+		{"both, pending", []string{"claude", "agy"}, true},
+		{"none that can", []string{"claude"}, false},
+	} {
+		for _, yes := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, yes %v", tc.name, yes), func(t *testing.T) {
+				f := newFixture(t)
+				if !tc.pending {
+					t.Cleanup(config.AllowPending())
+				}
+				f.path = append(tc.path, "tmux")
+				// The builder and explorer are set so that they aren't asked for.
+				write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"),
+					"[roles.coordinator]\nharness = \"agy\"\n[roles.builder]\nharness = \"\"\n[roles.explorer]\nharness = \"\"\n[roles.reviewer]\nrun_as = \"subagent\"\n")
+				offered := slices.Contains(tc.path, "agy")
+				answers := enter(5) // the folders, tracker, branch template and confirmation
+				if offered {
+					answers = enter(6)
+				}
+				out := f.mustRun(t, yes, answers...)
+				contains(t, out, "reviews won't be independent")
+				if strings.Contains(out, none) == offered || !yes && strings.Contains(out, menuOf("Reviewer", "agy")) != offered || strings.Contains(out, ") claude-code") {
+					t.Errorf("output:\n%s", out)
+				}
+				check(t, f.ConfigFile, strings.Replace(defaultConfig, "[roles.coordinator]\nharness = \"claude-code\"\n\n", "", 1))
+				load(t)
+			})
+		}
+	}
+}
+
+func TestYesWithEveryHarness(t *testing.T) {
+	f := newFixture(t)
+	t.Cleanup(config.AllowPending())
+	f.mustRun(t, true)
+	check(t, f.ConfigFile, defaultConfig)
 }
 
 func TestHarnessesOnPath(t *testing.T) {
@@ -361,9 +545,10 @@ func TestExistingDropIns(t *testing.T) {
 	mine := filepath.Join(filepath.Dir(f.reposFile), "mine.toml")
 	write(t, mine, "[paths]\ntasks_dir = \"~/tasks\"\n[tracker]\nkind = \"linear\"\ndefault_team = \"XY\"\n[roles.builder]\nmodel = \"opus\"\n")
 
-	// agy doesn't take the builder's model.
+	// agy doesn't take the builder's model, so it isn't offered.
 	out := f.mustRun(t, false, "", "all", "agy", "", "", "", "", "", "")
-	contains(t, out, "paths.tasks_dir is already set in "+mine, "1) new", `"opus" isn't a model agy subagents take`, "[XY-[0-9]+]")
+	contains(t, out, "paths.tasks_dir is already set in "+mine, "1) new", `"opus" isn't a model agy subagents take`,
+		menuOf("Coordinator", "claude-code"), `"agy" isn't in the list`, "[XY-[0-9]+]")
 	check(t, f.ConfigFile, header+`
 [paths]
 code_dir = "~/Code"

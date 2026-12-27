@@ -527,7 +527,7 @@ func TestValidation(t *testing.T) {
 		{"missing brief", "reviewer", "notes/nope.md", "notes/r.md", "--brief notes/nope.md: no such file"},
 		{"brief is a folder", "reviewer", "notes", "notes/r.md", "no such file"},
 		{"interactive role", "coordinator", "notes/brief.md", "notes/r.md", "runs interactively"},
-		{"subagent role", "builder", "notes/brief.md", "notes/r.md", "runs as a subagent"},
+		{"subagent role", "builder", "notes/brief.md", "notes/r.md", "mh can't run the builder as a separate process yet"},
 		{"prompt-only role", "task-summary", "notes/brief.md", "notes/r.md", "runs in the session that asks for it"},
 		{"find-task-repos role", "find-task-repos", "notes/brief.md", "notes/r.md", "runs in the session that asks for it"},
 	} {

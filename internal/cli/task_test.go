@@ -193,7 +193,7 @@ func TestTaskNewRoles(t *testing.T) {
 		{"--profile", ""},
 		{"--role", "reviewer.model"},
 		{"--role", "model=opus"},
-		{"--role", "builder.harness=stub"},
+		{"--role", "builder.timeout=1h"},
 		{"--role", "boss.model=opus"},
 	} {
 		if code, _, errOut := newTask(args...); code != ExitUsage || !strings.Contains(errOut, args[0]) {
@@ -214,7 +214,11 @@ func TestTaskNewRoles(t *testing.T) {
 
 	flags := []string{"--profile", "quick", "--role", "reviewer.model=m1", "--role", "coordinator.harness=stub",
 		"--role", "reviewer.model=m2", "--role", "coordinator.model="}
-	for _, state := range []string{"(created)", "(existing task)"} {
+	const changed = "(created)\n  role coordinator: stub, its default model, effort high\n" +
+		"  role builder: stub, model stub-model, as a subagent (the coordinator's harness)\n" +
+		"  role explorer: stub, model stub-model, as a subagent (the coordinator's harness)\n" +
+		"  role reviewer: fake, model m2, effort high, as a separate process (another harness than the coordinator's)\n  app: ready"
+	for _, state := range []string{changed, "(existing task)\n  app: "} {
 		if code, out, errOut := newTask(flags...); code != ExitOK || !strings.Contains(out, state) || errOut != "" {
 			t.Fatalf("%s: exit %d, stdout %q, stderr %q", state, code, out, errOut)
 		}
@@ -253,7 +257,8 @@ func TestTaskNewRoles(t *testing.T) {
 func TestTaskNewSharedHarnessNote(t *testing.T) {
 	taskSetup(t)
 	t.Cleanup(config.RegisterInteractive("fake", config.InteractiveHarness{
-		Rule: func(m string) (string, error) { return m, nil },
+		Rule:      func(m string) (string, error) { return m, nil },
+		Subagents: true,
 	}))
 	args := []string{"task", "new", "t1", "--repos", "app", "--no-run", "--role", "coordinator.harness=fake", "--role", "reviewer.harness=fake"}
 	const note = "mh: note: the coordinator and the reviewer both run in fake, so this task's reviews aren't independent\n"

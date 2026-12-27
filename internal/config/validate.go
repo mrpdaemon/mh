@@ -29,13 +29,34 @@ var (
 // KeyError is a validation error about one key.
 type KeyError struct {
 	Key     string // dotted, as in KeyPath; may be a table or an array entry
-	Source  string // as in Loaded.Sources
+	Source  string // as in Loaded.Sources; empty if there are Settings
 	Message string
+	Role    string // the configured role, or a task's, that it's about
+	// Settings are the ones that don't work together, if it isn't about one value.
+	Settings []Setting
 }
 
 func (e *KeyError) Error() string {
+	if len(e.Settings) > 0 {
+		return e.Key + ": " + e.Detail()
+	}
 	return fmt.Sprintf("%s (from %s): %s", e.Key, e.Source, e.Message)
 }
+
+// Detail returns the message and where the values are from, without the key.
+func (e *KeyError) Detail() string {
+	if len(e.Settings) == 0 {
+		return fmt.Sprintf("%s (from %s)", e.Message, e.Source)
+	}
+	var settings []string
+	for _, s := range e.Settings {
+		settings = append(settings, fmt.Sprintf("%s = %q from %s", s.Key, s.Value, s.Source))
+	}
+	return fmt.Sprintf("%s (%s)", e.Message, strings.Join(settings, "; "))
+}
+
+// Setting is a key's value and where it's from, as in Loaded.Sources.
+type Setting struct{ Key, Value, Source string }
 
 // Warning is a problem with one key that doesn't make the config invalid.
 type Warning struct {
@@ -275,42 +296,53 @@ func (v *validator) harnesses() {
 	}
 }
 
+// roleErrorf is errorf for one of a role's keys.
+func (v *validator) roleErrorf(role, key, format string, a ...any) {
+	if v.prefix != "" {
+		role = "" // it's a profile's
+	}
+	v.errs = append(v.errs, &KeyError{Key: v.prefix + key, Source: v.source(key), Message: fmt.Sprintf(format, a...), Role: role})
+}
+
 func (v *validator) roles() {
 	c := v.l.Config
-	h, ok := interactive[c.Roles.Coordinator.Harness]
+	coordinator := c.Roles.Coordinator.Harness
+	ch, ok := interactive[coordinator]
 	if !ok {
-		v.errorf("roles.coordinator.harness", "%q can't run the coordinator; interactive harnesses: %s",
-			c.Roles.Coordinator.Harness, strings.Join(InteractiveHarnesses(), ", "))
+		v.roleErrorf(roleCoordinator, "roles.coordinator.harness", "%q can't run the coordinator; interactive harnesses: %s",
+			coordinator, strings.Join(InteractiveHarnesses(), ", "))
 	}
-	if h := c.Roles.Reviewer.Harness; c.Harnesses[h] == nil {
-		v.errorf("roles.reviewer.harness", "no harness named %q", h)
-	} else if !c.Harnesses[h].IsHeadless() {
-		v.errorf("roles.reviewer.harness", "%q isn't headless; the reviewer runs through mh agent run", h)
+	models := map[string]string{} // role -> its model as the harness names it
+	for _, role := range RoleNames[1:] {
+		r, mode := c.Role(role), v.l.RunMode(role)
+		errorf := func(k, format string, a ...any) { v.roleErrorf(role, KeyPath("roles", role, k), format, a...) }
+		if r.Permissions != "" && r.Permissions != PermissionsAuto && r.Permissions != PermissionsFull {
+			errorf("permissions", "%q must be one of %s, %s", r.Permissions, PermissionsAuto, PermissionsFull)
+		}
+		if d, err := time.ParseDuration(r.Timeout); err != nil || d <= 0 {
+			errorf("timeout", "%q is not a positive duration such as 30m", r.Timeout)
+		}
+		if r.RunAs != "" && r.RunAs != RunSubagent && r.RunAs != RunProcess {
+			errorf("run_as", "%q must be one of %s, %s", r.RunAs, RunSubagent, RunProcess)
+		}
+		if h := r.Harness; h != "" && c.Harnesses[h] == nil && !IsInteractive(h) {
+			errorf("harness", "no harness named %q", h)
+		}
+		if ke, pending := v.l.roleFault(role); ke != nil && !pending {
+			if v.prefix != "" {
+				ke.Key, ke.Message, ke.Role = strings.TrimSuffix(v.prefix, "."), "the "+role+" "+ke.Message, ""
+			}
+			v.errs = append(v.errs, ke)
+		}
+		models[role] = c.ResolveModel(r.Model)
+		if ch.Subagents && mode.As == RunSubagent && c.RoleHarness(role) == coordinator {
+			models[role], _ = ch.Rule(models[role]) // roleFault reports the error
+		}
 	}
-	if d, err := time.ParseDuration(c.Roles.Reviewer.Timeout); err != nil || d <= 0 {
-		v.errorf("roles.reviewer.timeout", "%q is not a positive duration such as 30m", c.Roles.Reviewer.Timeout)
-	}
-
 	if !ok {
 		return
 	}
-	subagentModel := func(role, model string) string {
-		resolved := c.ResolveModel(model)
-		name, err := h.Rule(resolved)
-		if err != nil {
-			shown := fmt.Sprintf("%q", resolved)
-			if resolved != model {
-				alias := KeyPath("models", model)
-				shown = fmt.Sprintf("%q (alias %s, from %s)", resolved, alias, v.source(alias))
-			}
-			v.errorf("roles."+role+".model", "%s %v", shown, err)
-		}
-		return name
-	}
-	v.l.Models = SubagentModels{
-		Builder:  subagentModel("builder", c.Roles.Builder.Model),
-		Explorer: subagentModel("explorer", c.Roles.Explorer.Model),
-	}
+	v.l.Models = SubagentModels{Builder: models[roleBuilder], Explorer: models[roleExplorer]}
 	v.l.DefinitionModels = SubagentModels{
 		Builder:  c.ResolveModel(c.Roles.Builder.Model),
 		Explorer: c.ResolveModel(c.Roles.Explorer.Model),

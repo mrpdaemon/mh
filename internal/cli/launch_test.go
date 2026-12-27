@@ -569,6 +569,7 @@ func registerStub(t *testing.T, h stubHarness) {
 	t.Cleanup(config.RegisterInteractive(h.Name(), config.InteractiveHarness{
 		Rule:         func(m string) (string, error) { return m, nil },
 		DefaultModel: "stub-model",
+		Subagents:    true,
 	}))
 	t.Cleanup(launch.Register(h))
 }

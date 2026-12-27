@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,20 +15,31 @@ import (
 )
 
 func TestDefinitions(t *testing.T) {
-	files := Definitions(config.SubagentModels{Builder: "claude-opus-5-6", Explorer: "haiku"},
-		harness.Subagents{Builder: "Build.\n", Explorer: "Explore.\n"})
-	want := map[string]string{
-		".claude/agents/mh-builder.md": "---\nname: mh-builder\ndescription: \"" + harness.BuilderDescription + "\"\n" +
-			"model: \"claude-opus-5-6\"\ndisallowedTools: Agent\n---\n\nBuild.\n",
-		".claude/agents/mh-explorer.md": "---\nname: mh-explorer\ndescription: \"" + harness.ExplorerDescription + "\"\n" +
-			"model: \"haiku\"\ndisallowedTools: Edit, Write, NotebookEdit, Agent\n---\n\nExplore.\n",
+	definitions := func(builderEffort, explorerEffort string) map[string]string {
+		files := map[string]string{}
+		for rel, content := range Definitions(harness.Subagents{
+			Builder:  harness.Subagent{Model: "claude-opus-5-6", Effort: builderEffort, Prompt: "Build.\n"},
+			Explorer: harness.Subagent{Model: "haiku", Effort: explorerEffort, Prompt: "Explore.\n"},
+		}) {
+			files[rel] = string(content)
+		}
+		return files
 	}
-	if len(files) != len(want) {
-		t.Errorf("%d files, want %d", len(files), len(want))
+	want := func(builderEffort, explorerEffort string) map[string]string {
+		return map[string]string{
+			".claude/agents/mh-builder.md": "---\nname: mh-builder\ndescription: \"" + harness.BuilderDescription + "\"\n" +
+				"model: \"claude-opus-5-6\"\n" + builderEffort + "disallowedTools: Agent\n---\n\nBuild.\n",
+			".claude/agents/mh-explorer.md": "---\nname: mh-explorer\ndescription: \"" + harness.ExplorerDescription + "\"\n" +
+				"model: \"haiku\"\n" + explorerEffort + "disallowedTools: Edit, Write, NotebookEdit, Agent\n---\n\nExplore.\n",
+		}
 	}
-	for rel, w := range want {
-		if got := string(files[rel]); got != w {
-			t.Errorf("%s = %q\nwant %q", rel, got, w)
+	for _, c := range []struct{ got, want map[string]string }{
+		{definitions("", ""), want("", "")},
+		{definitions("low", ""), want("effort: \"low\"\n", "")},
+		{definitions("max", "high"), want("effort: \"max\"\n", "effort: \"high\"\n")},
+	} {
+		if !maps.Equal(c.got, c.want) {
+			t.Errorf("got  %q\nwant %q", c.got, c.want)
 		}
 	}
 }
@@ -48,7 +60,7 @@ func TestWriteTaskFiles(t *testing.T) {
 	roles := filepath.Join(filepath.Dir(e.ConfigFile), "roles")
 	write(e.ConfigFile, "[models]\ncheap = \"claude-haiku-5-5\"\n")
 	// As recorded from a profile.
-	write(task.FilePath(dir), "schema = 2\nname = \"t1\"\n[roles.coordinator]\nharness = \"claude-code\"\n[roles.builder]\nmodel = \"claude-sonnet-5-6\"\n[roles.explorer]\nmodel = \"cheap\"\n"+
+	write(task.FilePath(dir), "schema = 2\nname = \"t1\"\n[roles.coordinator]\nharness = \"claude-code\"\n[roles.builder]\nmodel = \"claude-sonnet-5-6\"\neffort = \"low\"\n[roles.explorer]\nmodel = \"cheap\"\neffort = \"max\"\n"+
 		"[[worktrees]]\ndir = \"app-dir\"\nrepo = \"app\"\nbranch = \"t1\"\nbase = \"origin/main\"\n")
 	write(filepath.Join(roles, "builder.d", "house.md"), "House rules.\n")
 	write(filepath.Join(roles, "nobody.md"), "x\n")
@@ -88,14 +100,14 @@ func TestWriteTaskFiles(t *testing.T) {
 	run(false)
 	builder, explorer := read("mh-builder.md"), read("mh-explorer.md")
 	for _, want := range []string{
-		"\nmodel: \"claude-sonnet-5-6\"\n", "\n---\n\n<!-- mh role builder, mh 1.2.3 -->\n", "`t1` in `" + dir + "`",
+		"\nmodel: \"claude-sonnet-5-6\"\neffort: \"low\"\n", "\n---\n\n<!-- mh role builder, mh 1.2.3 -->\n", "`t1` in `" + dir + "`",
 		"the notes file your brief names", "\n- **Worktree:** the brief names it.\n", "\n<!-- from roles/builder.d/house.md -->\nHouse rules.\n",
 	} {
 		if !strings.Contains(builder, want) {
 			t.Errorf("the builder lacks %q:\n%s", want, builder)
 		}
 	}
-	if !strings.Contains(explorer, "\nmodel: \"claude-haiku-5-5\"\n") || !strings.Contains(explorer, "<!-- mh role explorer, mh 1.2.3 -->") ||
+	if !strings.Contains(explorer, "\nmodel: \"claude-haiku-5-5\"\neffort: \"max\"\n") || !strings.Contains(explorer, "<!-- mh role explorer, mh 1.2.3 -->") ||
 		strings.Contains(explorer, "House rules") {
 		t.Errorf("explorer:\n%s", explorer)
 	}

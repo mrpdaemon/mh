@@ -79,6 +79,7 @@ func TestCoordinator(t *testing.T) {
 	t.Cleanup(config.RegisterInteractive("stub", config.InteractiveHarness{
 		Rule:         func(m string) (string, error) { return m, nil },
 		DefaultModel: "stub-model",
+		Subagents:    true,
 	}))
 	ctx := context.Background()
 	l, err := config.Load(ctx, config.Options{})
@@ -219,6 +220,98 @@ func TestCoordinator(t *testing.T) {
 		writeTask(t, dir, content)
 		if _, _, err := Coordinator(ctx, l, in, true); err == nil || !strings.Contains(err.Error(), task.FilePath(dir)) {
 			t.Errorf("%q: %v", content, err)
+		}
+	}
+}
+
+// Roles that mh can't run yet stop a launch before anything is written, but not
+// a window without a coordinator.
+func TestRolesThatMhCantRunYet(t *testing.T) {
+	testutil.Env(t)
+	ctx := context.Background()
+	h := &stubHarness{}
+	t.Cleanup(Register(h))
+	t.Cleanup(config.RegisterInteractive("stub", config.InteractiveHarness{
+		Rule:      func(m string) (string, error) { return m, nil },
+		Subagents: true,
+	}))
+	l, err := config.Load(ctx, config.Options{Sets: []string{"roles.explorer.harness=fake"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\n[roles.builder]\nharness = \"fake\"\n")
+	in := harness.Launch{Task: "x", TaskDir: dir}
+	const want = `roles.builder: mh can't run the builder as a separate process yet (roles.builder.harness = "fake" from task x; roles.coordinator.harness = "stub" from task x)` + "\n" +
+		`roles.explorer: mh can't run the explorer as a separate process yet (roles.explorer.harness = "fake" from --set; roles.coordinator.harness = "stub" from task x)`
+	starts := map[string]func() error{
+		"Coordinator":    func() error { _, _, err := Coordinator(ctx, l, in, true); return err },
+		"WriteTaskFiles": func() error { _, err := WriteTaskFiles(ctx, l, in); return err },
+		"CheckTaskFiles": func() error { _, _, err := CheckTaskFiles(ctx, l, in); return err },
+	}
+	for name, start := range starts {
+		if err := start(); err == nil || err.Error() != want {
+			t.Errorf("%s: %v\nwant %s", name, err, want)
+		}
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("calls = %v", h.calls)
+	}
+	if spec, err := Idle(ctx, l, in); err != nil || spec.TaskDir != dir {
+		t.Errorf("Idle: %+v, %v", spec, err)
+	}
+
+	t.Cleanup(config.AllowPending())
+	for name, start := range starts {
+		if err := start(); err != nil {
+			t.Errorf("%s, once mh can run them: %v", name, err)
+		}
+	}
+}
+
+// The generated files depend on what a subagent's role comes to, not on how it's written.
+func TestTaskFilesWithTheRolesWrittenOut(t *testing.T) {
+	e := testutil.Env(t)
+	ctx := context.Background()
+	for _, name := range config.InteractiveHarnesses() {
+		dir := t.TempDir()
+		writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n")
+		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
+		files := func(cfg string) (stale []string) {
+			t.Helper()
+			if err := os.WriteFile(e.ConfigFile, []byte(cfg), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			l, err := config.Load(ctx, config.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stale, _, err = CheckTaskFiles(ctx, l, in); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := WriteTaskFiles(ctx, l, in); err != nil {
+				t.Fatal(err)
+			}
+			return stale
+		}
+		if stale := files(""); len(stale) == 0 {
+			t.Errorf("%s: nothing was generated", name)
+		}
+		cfg := "[roles]\ncoordinator.harness = \"" + name + "\"\n"
+		for _, role := range []string{"builder", "explorer"} {
+			cfg += role + " = {harness = \"" + name + "\", effort = \"\", run_as = \"subagent\", timeout = \"1m\", permissions = \"auto\"}\n"
+		}
+		if stale := files(cfg); len(stale) > 0 {
+			t.Errorf("%s: changed %q", name, stale)
+		}
+		// Only a harness whose subagents take an effort gets it, and only in that role's definition.
+		stale := files(strings.Replace(cfg, `effort = ""`, `effort = "low"`, 1))
+		if config.SubagentEffort(name) {
+			if len(stale) != 1 || filepath.Base(stale[0]) != harness.BuilderAgent+".md" {
+				t.Errorf("%s: a builder's effort changed %q, want only its definition", name, stale)
+			}
+		} else if len(stale) > 0 {
+			t.Errorf("%s: a builder's effort changed %q, want nothing", name, stale)
 		}
 	}
 }

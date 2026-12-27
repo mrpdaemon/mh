@@ -70,23 +70,27 @@ type Repo struct {
 }
 
 type Roles struct {
-	Coordinator Role         `toml:"coordinator"`
-	Builder     SubagentRole `toml:"builder"`
-	Explorer    SubagentRole `toml:"explorer"`
-	Reviewer    Role         `toml:"reviewer"`
+	Coordinator CoordinatorRole `toml:"coordinator"`
+	Builder     Role            `toml:"builder"`
+	Explorer    Role            `toml:"explorer"`
+	Reviewer    Role            `toml:"reviewer"`
 }
 
-// Role is a role that runs in its own harness.
-type Role struct {
+type CoordinatorRole struct {
 	Harness string `toml:"harness"`
 	Model   string `toml:"model"`
 	Effort  string `toml:"effort"`
-	Timeout string `toml:"timeout"`
 }
 
-// SubagentRole runs as a subagent of the coordinator's harness.
-type SubagentRole struct {
-	Model string `toml:"model"`
+// Role is a role other than the coordinator (design M2.5 §5.1). An empty
+// Harness means the coordinator's; see Config.RoleHarness.
+type Role struct {
+	Harness     string `toml:"harness"`
+	Model       string `toml:"model"`
+	Effort      string `toml:"effort"`
+	RunAs       string `toml:"run_as"`
+	Timeout     string `toml:"timeout"`
+	Permissions string `toml:"permissions"`
 }
 
 // Profile is a named set of role overrides a task can be created with.
@@ -181,6 +185,14 @@ const (
 const (
 	SplitSideBySide = "side-by-side"
 	SplitStacked    = "stacked"
+)
+
+// Values of roles.<role>.run_as and roles.<role>.permissions.
+const (
+	RunSubagent     = "subagent"
+	RunProcess      = "process"
+	PermissionsAuto = "auto"
+	PermissionsFull = "full"
 )
 
 // Built-in harness and role names.

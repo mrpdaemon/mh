@@ -149,7 +149,7 @@ func TestConfigGet(t *testing.T) {
 		{`repos."my.repo".scoping`, "true", "default"},
 		{"harnesses.agy.headless.max_arg_bytes", "100000", "default"},
 		{"runner.pinned", "[]", "default"},
-		{"roles.coordinator.timeout", "", "default"}, // config show leaves it out
+		{"roles.builder.harness", "", "default"}, // config show leaves it out
 	} {
 		code, out, errOut := run(t, "config", "get", tt.key, "--set", "runner.home_session=flag")
 		if code != ExitOK || out != tt.value+"\n" {
@@ -422,7 +422,7 @@ func TestConfigSetRefuses(t *testing.T) {
 		{"models.fast", "opus", "models is an inline table; use mh config edit"},
 		{"runner.pinned", "[]", "[[runner.pinned]] is an array of tables; use mh config edit"},
 		{"tracker.kind", "jira", "the config is invalid:\ntracker.kind (from " + c.path("config.toml") + "): \"jira\""},
-		{"roles.coordinator.harness", "agy", "To change several keys at once, use mh config edit"},
+		{"roles.builder.model", "flash", "To change several keys at once, use mh config edit"},
 		{"repos.a.path", "relative", "must be an absolute path"},
 	} {
 		c.refuses(t, ExitFailure, tt.want, tt.key, tt.value)

@@ -22,7 +22,14 @@ const (
 	SourceDefault = "default"
 	SourceEnv     = "MH_SET"
 	SourceFlag    = "--set"
+
+	resetSource = SourceDefault + " for " // and the harness, for a model from withResets
 )
+
+// IsDefault reports whether a source is mh itself, a model reset included.
+func IsDefault(source string) bool {
+	return source == SourceDefault || strings.HasPrefix(source, resetSource)
+}
 
 // Options are the inputs to Load that don't come from the environment.
 type Options struct {
@@ -42,7 +49,8 @@ type Loaded struct {
 	Warnings   []Warning
 	ConfigFile string // config.toml, or $MH_CONFIG; may not exist
 	ReposFile  string // config.d/repos.toml next to ConfigFile
-	// Models holds the subagent models as the coordinator's harness names them.
+	// Models holds the builder's and explorer's models as the coordinator's
+	// harness names them, or as configured for one that runs as a process.
 	Models SubagentModels
 	// DefinitionModels holds them as configured, with aliases resolved, for the
 	// generated subagent definitions, which also take full model IDs.
@@ -114,7 +122,7 @@ func parse(opts Options) (*Loaded, error) {
 	if err := parsed.readLayers(opts); err != nil {
 		return nil, err
 	}
-	l, err := parsed.combine(parsed.files, parsed.sets)
+	l, err := parsed.combine(withResets(parsed.files, parsed.sets), parsed.sets)
 	if err != nil {
 		return nil, err
 	}

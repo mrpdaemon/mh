@@ -79,6 +79,12 @@ func TestDefaults(t *testing.T) {
 	if want := (config.SubagentModels{Builder: "opus", Explorer: "opus"}); l.Models != want || l.DefinitionModels != want {
 		t.Errorf("models = %+v, %+v", l.Models, l.DefinitionModels)
 	}
+	if want := (config.Role{Model: "strongest", Timeout: "2h"}); c.Roles.Builder != want {
+		t.Errorf("builder = %+v", c.Roles.Builder)
+	}
+	if want := (config.Role{Model: "strongest", Timeout: "30m"}); c.Roles.Explorer != want {
+		t.Errorf("explorer = %+v", c.Roles.Explorer)
+	}
 	for _, h := range []string{"claude-code", "agy", "fake"} {
 		if c.Harnesses[h] == nil {
 			t.Errorf("harness %s missing", h)
@@ -251,15 +257,15 @@ colour = "blue"
 [repos.r]
 path = "/nonexistent/r"
 nope = true
-[roles.builder]
-harness = "agy"
+[roles.coordinator]
+timeout = "1h"
 `})
 	l := mustLoad(t, "runner.shape=round")
 	for _, w := range []string{
 		e.ConfigFile + ": unknown key bogus",
 		e.ConfigFile + ": unknown key runner.colour",
 		e.ConfigFile + ": unknown key repos.r.nope",
-		e.ConfigFile + ": unknown key roles.builder.harness",
+		e.ConfigFile + ": unknown key roles.coordinator.timeout",
 		"--set: unknown key runner.shape",
 	} {
 		if !hasWarning(l, w) {
@@ -419,8 +425,8 @@ func TestValues(t *testing.T) {
 			t.Errorf("%s = %+v, want %v", key, v, want)
 		}
 	}
-	if _, ok := byKey["roles.coordinator.timeout"]; ok {
-		t.Error("an unset key that doesn't apply is listed")
+	if _, ok := byKey["roles.builder.harness"]; ok {
+		t.Error("an unset key is listed")
 	}
 }
 
@@ -624,8 +630,8 @@ func TestValidation(t *testing.T) {
 		sets []string
 		want string
 	}{
-		{[]string{"models.strongest=gemini-3-pro"}, `roles.builder.model (from default): "gemini-3-pro" (alias models.strongest, from --set) isn't a Claude model`},
-		{[]string{"roles.explorer.model=gpt-9"}, `roles.explorer.model (from --set): "gpt-9" isn't a Claude model`},
+		{[]string{"models.strongest=gemini-3-pro"}, `roles.builder: can't be a subagent, since its model "gemini-3-pro" isn't a Claude model`},
+		{[]string{"roles.explorer.model=gpt-9"}, `roles.explorer: can't be a subagent, since its model "gpt-9" isn't a Claude model`},
 		{[]string{"roles.coordinator.harness=fake"}, `"fake" can't run the coordinator; interactive harnesses: agy, claude-code`},
 		{[]string{"roles.reviewer.harness=nope"}, `no harness named "nope"`},
 		{[]string{"roles.reviewer.timeout=soon"}, "roles.reviewer.timeout"},
@@ -667,7 +673,7 @@ func TestValidation(t *testing.T) {
 		{[]string{"harnesses.x.launch_args=[]"}, "harnesses.x (from default): needs a headless table (harnesses.x.headless)"},
 		{[]string{"harnesses.x.headless.prompt_via=arg"}, "harnesses.x.headless.argv"},
 		{[]string{"harnesses.claude-code.headless.prompt_via=arg"}, `harnesses.claude-code.headless.argv (from default): prompt_via "arg" needs {prompt} in argv`},
-		{[]string{"roles.builder.model="}, `roles.builder.model (from --set): "" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…`},
+		{[]string{"roles.builder.model="}, `roles.builder: can't be a subagent, since its model "" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…`},
 		{[]string{"harnesses.fake.launch_args=[\"x\"]"}, "harnesses.fake.launch_args (from --set): only applies to interactive harnesses (agy, claude-code)"},
 		{[]string{`harnesses.agy.unset_env=["A=B"]`}, `harnesses.agy.unset_env (from --set): "A=B" is not a variable name`},
 		{[]string{`harnesses.agy.unset_env=["OK", ""]`}, `harnesses.agy.unset_env (from --set): "" is not a variable name`},
@@ -745,7 +751,7 @@ func TestUnsetEnv(t *testing.T) {
 
 func TestInteractiveCapability(t *testing.T) {
 	setup(t, nil)
-	remove := config.RegisterInteractive("stub", config.InteractiveHarness{Rule: func(model string) (string, error) {
+	remove := config.RegisterInteractive("stub", config.InteractiveHarness{Subagents: true, Rule: func(model string) (string, error) {
 		if model == "" {
 			return "", errors.New("is empty")
 		}
@@ -762,7 +768,7 @@ func TestInteractiveCapability(t *testing.T) {
 	if l.Models != (config.SubagentModels{Builder: "gemini-3-pro", Explorer: "opus"}) {
 		t.Errorf("models = %+v", l.Models)
 	}
-	loadErr(t, `roles.builder.model (from --set): "" is empty`, coordinator, "roles.builder.model=")
+	loadErr(t, `roles.builder: can't be a subagent, since its model "" is empty`, coordinator, "roles.builder.model=")
 	loadErr(t, `"gemini-3-pro" isn't a Claude model`, "roles.builder.model=gemini-3-pro")
 	loadErr(t, "only applies to interactive harnesses (agy, claude-code, stub)", `harnesses.fake.launch_args=["x"]`)
 	loadErr(t, `"stub" isn't headless`, `harnesses.stub.launch_args=["--x"]`, "roles.reviewer.harness=stub")
@@ -825,21 +831,26 @@ func TestAgyModels(t *testing.T) {
 		}
 	}
 	for _, m := range []string{"opus", "claude-opus-5-5", "Flash", "gemini", "gemini-4-neon-low"} {
-		want := fmt.Sprintf("(from --set): %q isn't a model agy subagents take; use inherit, flash_lite, flash, pro, or an empty value", m)
-		loadErr(t, "roles.builder.model "+want, set(m, "")...)
-		loadErr(t, "roles.explorer.model "+want, set("", m)...)
+		want := fmt.Sprintf(": can't be a subagent, since its model %q isn't a model agy subagents take; use inherit, flash_lite, flash, pro, or an empty value", m)
+		loadErr(t, "roles.builder"+want, set(m, "")...)
+		loadErr(t, "roles.explorer"+want, set("", m)...)
 	}
-	loadErr(t, `roles.builder.model (from default): "opus" (alias models.strongest, from default) isn't a model agy subagents take`, coordinator)
+	loadErr(t, `roles.builder: can't be a subagent, since its model "opus" isn't a model agy subagents take`, coordinator)
 }
 
 func TestNonInteractiveCoordinatorSkipsModels(t *testing.T) {
 	setup(t, nil)
 	l, err := config.Load(ctx, config.Options{Sets: []string{"roles.coordinator.harness=fake", "roles.builder.model=gemini-3-pro"}})
-	if err == nil || strings.Contains(err.Error(), "roles.builder.model") {
+	if err == nil || strings.Contains(err.Error(), "roles.builder") {
 		t.Errorf("error = %v, want only the coordinator's", err)
 	}
 	if l.Models != (config.SubagentModels{}) || l.DefinitionModels != (config.SubagentModels{}) {
 		t.Errorf("models = %+v, %+v", l.Models, l.DefinitionModels)
+	}
+	// Nor is it the roles' fault that they follow one that isn't headless.
+	_, err = config.Load(ctx, config.Options{Sets: []string{`harnesses.mine.unset_env=["X"]`, "roles.coordinator.harness=mine", "roles.reviewer.harness="}})
+	if err == nil || !strings.Contains(err.Error(), `"mine" can't run the coordinator`) || strings.Contains(err.Error(), "separate process") {
+		t.Errorf("error = %v, want only the coordinator's and the harness's", err)
 	}
 }
 
@@ -987,7 +998,7 @@ path = "relative"
 [repos.gone]
 path = "/nonexistent/gone"
 [profiles.p.roles.builder]
-effort = "low"
+timeout = "1h"
 [profiles.q.roles.coordinator]
 harness = "nope"
 `})
@@ -999,7 +1010,7 @@ harness = "nope"
 	want := []struct{ key, source, text string }{
 		{"runner.kind", e.ConfigFile, "runner.kind (from " + e.ConfigFile + `): "screen" must be one of tmux, terminal`},
 		{`repos."my.app".path`, e.ConfigFile, `repos."my.app".path (from ` + e.ConfigFile + `): "relative" must be an absolute path or start with ~ or {code_dir}`},
-		{"profiles.p.roles.builder.effort", e.ConfigFile, "profiles.p.roles.builder.effort (from " + e.ConfigFile + "): can't be overridden; for the builder, only model can"},
+		{"profiles.p.roles.builder.timeout", e.ConfigFile, "profiles.p.roles.builder.timeout (from " + e.ConfigFile + "): can't be overridden; for the builder, only harness, model, effort, run_as, permissions can"},
 		{"profiles.q.roles.coordinator.harness", e.ConfigFile, "profiles.q.roles.coordinator.harness (from " + e.ConfigFile + `): "nope" can't run the coordinator; interactive harnesses: agy, claude-code`},
 	}
 	errs := joined.Unwrap()
