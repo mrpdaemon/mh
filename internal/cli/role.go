@@ -103,6 +103,11 @@ func newRoleCmd(version string) *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: recording the loaded phase: %v\n", err)
 				}
 				if !cmd.Flags().Changed("phase") {
+					if self.RolesChanged {
+						if err := clearRolesChanged(d.Task.Dir, self.ID); err != nil {
+							fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: recording that the changed roles are loaded: %v\n", err)
+						}
+					}
 					return updateTaskFiles(cmd, l, d, warnings)
 				}
 			}
@@ -116,6 +121,15 @@ func newRoleCmd(version string) *cobra.Command {
 	_ = cmd.RegisterFlagCompletionFunc("task", completeTaskNames)
 	_ = cmd.RegisterFlagCompletionFunc("phase", cobra.FixedCompletions(phaseValues(), cobra.ShellCompDirectiveNoFileComp))
 	return cmd
+}
+
+// clearRolesChanged keeps the hooks from telling a session that the task's roles
+// changed, now that it has loaded its instructions again.
+func clearRolesChanged(taskDir, id string) error {
+	return session.Update(taskDir, id, func(r *session.Record, exists bool) (bool, error) {
+		r.RolesChanged = false
+		return exists, nil
+	})
 }
 
 // updateTaskFiles writes the harness's files in the task folder, so that /clear

@@ -46,6 +46,18 @@ func (d IssuesAddedData) MarshalJSON() ([]byte, error) {
 	return marshal(plain(d))
 }
 
+// RolesChangedData is roles.changed's data.
+type RolesChangedData struct {
+	From RecordedRoles `json:"from"`
+	To   RecordedRoles `json:"to"`
+}
+
+// RecordedRoles are a task's profile and role overrides, by role and key.
+type RecordedRoles struct {
+	Profile string                       `json:"profile"`
+	Roles   map[string]map[string]string `json:"roles"`
+}
+
 // SessionStartedData is session.started's data. PID is the harness process, or
 // 0 when it wasn't found; Pane is its tmux pane, if any.
 type SessionStartedData struct {

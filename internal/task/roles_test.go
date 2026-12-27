@@ -3,6 +3,8 @@ package task
 import (
 	"bytes"
 	"context"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -523,7 +526,7 @@ func TestNewRerunRoles(t *testing.T) {
 			testutil.Git(t, f.app, "worktree", "remove", "--force", filepath.Join(dir, "app"))
 			continue
 		}
-		for _, want := range append(tc.want, "roles are fixed when the task is created", FilePath(dir), "nothing was changed") {
+		for _, want := range append(tc.want, "mh task roles t1 changes them", FilePath(dir), "nothing was changed") {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s: %v, want %q", tc.name, err, want)
 			}
@@ -534,5 +537,273 @@ func TestNewRerunRoles(t *testing.T) {
 		if string(b) != tc.content || exists(filepath.Join(dir, "app")) {
 			t.Errorf("%s: the task changed:\n%s", tc.name, b)
 		}
+	}
+}
+
+// taskWithRoles records a task with these roles, as given.
+func (f *fixture) taskWithRoles(name, profile string, roles config.RoleOverrides) (dir string) {
+	f.t.Helper()
+	dir = filepath.Join(f.tasks, name)
+	mkdir(f.t, filepath.Join(dir, MetaDir))
+	if err := Save(dir, &File{Name: name, FullName: name, Profile: profile, Roles: roles}); err != nil {
+		f.t.Fatal(err)
+	}
+	return dir
+}
+
+func noCoordinator() error { return nil }
+
+func TestChangeRoles(t *testing.T) {
+	t.Cleanup(config.AllowPending())
+	f := rolesFixture(t)
+	type roles = config.RoleOverrides
+	// Follows the coordinator, which runs in another harness than the config's.
+	followers := roles{
+		"coordinator": {"harness": "other", "model": "big", "effort": "max"},
+		"builder":     {"harness": "", "model": "small", "effort": "low"},
+		"explorer":    {"harness": "fake", "model": "m1"},
+		"reviewer":    {"harness": "fake", "model": "m2"},
+	}
+	// A profile whose builder follows the coordinator's harness that it names.
+	const pinned = "profiles.pinned.roles.coordinator.harness=claude-code;profiles.pinned.roles.builder.model=sonnet;profiles.pinned.roles.builder.effort=low"
+	pinnedRoles := roles{"coordinator": {"harness": "claude-code"}, "builder": {"harness": "", "model": "sonnet", "effort": "low"}}
+	for i, tc := range []struct {
+		name, set   string
+		flag        []string // --set
+		oldProfile  string
+		old         roles
+		o           ChangeOptions
+		wantProfile string
+		want        roles
+	}{
+		{name: "a model brings its harness", old: claudeOnly(), o: ChangeOptions{Roles: roles{"builder": {"model": "sonnet"}, "reviewer": {"model": "gemini"}}},
+			want: roles{"coordinator": {"harness": "claude-code"}, "builder": {"harness": "", "model": "sonnet"}, "reviewer": {"harness": "agy", "model": "gemini"}}},
+		{name: "a model keeps the recorded harness", old: followers, oldProfile: "other", o: ChangeOptions{Roles: roles{"reviewer": {"model": "m3"}}}, wantProfile: "other",
+			want: roles{"coordinator": followers["coordinator"], "builder": followers["builder"], "explorer": followers["explorer"], "reviewer": {"harness": "fake", "model": "m3"}}},
+		{name: "a harness drops the model", old: followers, o: ChangeOptions{Roles: roles{"reviewer": {"harness": "agy"}}},
+			want: roles{"coordinator": followers["coordinator"], "builder": followers["builder"], "explorer": followers["explorer"], "reviewer": {"harness": "agy"}}},
+		{name: "a harness with a model", old: followers, o: ChangeOptions{Roles: roles{"reviewer": {"harness": "agy", "model": "m2"}}},
+			want: roles{"coordinator": followers["coordinator"], "builder": followers["builder"], "explorer": followers["explorer"], "reviewer": {"harness": "agy", "model": "m2"}}},
+		{name: "the same harness keeps the model", old: followers, o: ChangeOptions{Roles: roles{"reviewer": {"harness": "fake", "effort": "low"}}},
+			want: roles{"coordinator": followers["coordinator"], "builder": followers["builder"], "explorer": followers["explorer"], "reviewer": {"harness": "fake", "model": "m2", "effort": "low"}}},
+		{name: "the coordinator's harness moves the roles that follow it", old: followers, oldProfile: "other", o: ChangeOptions{Roles: roles{"coordinator": {"harness": "claude-code"}}}, wantProfile: "other",
+			want: roles{"coordinator": {"harness": "claude-code", "effort": "max"}, "builder": {"harness": "", "effort": "low"}, "explorer": followers["explorer"], "reviewer": followers["reviewer"]}},
+		{name: "the same with a model for one that follows", old: followers, o: ChangeOptions{Roles: roles{"coordinator": {"harness": "claude-code"}, "builder": {"model": "opus"}}},
+			want: roles{"coordinator": {"harness": "claude-code", "effort": "max"}, "builder": {"harness": "", "model": "opus", "effort": "low"}, "explorer": followers["explorer"], "reviewer": followers["reviewer"]}},
+		{name: "a model without a harness, from an older mh", old: roles{"coordinator": {"harness": "claude-code"}, "builder": {"model": "opus"}}, o: ChangeOptions{Roles: roles{"explorer": {"effort": "low"}}},
+			want: roles{"coordinator": {"harness": "claude-code"}, "builder": {"model": "opus"}, "explorer": {"effort": "low"}}},
+
+		{name: "reset", old: followers, oldProfile: "other", o: ChangeOptions{Reset: []string{"reviewer", "explorer"}}, wantProfile: "other",
+			want: roles{"coordinator": followers["coordinator"], "builder": followers["builder"]}},
+		{name: "reset, then a value", old: followers, o: ChangeOptions{Reset: []string{"reviewer"}, Roles: roles{"reviewer": {"effort": "low"}}},
+			want: roles{"coordinator": followers["coordinator"], "builder": followers["builder"], "explorer": followers["explorer"], "reviewer": {"effort": "low"}}},
+		{name: "reset the coordinator", old: followers, o: ChangeOptions{Reset: []string{"coordinator"}},
+			want: roles{"coordinator": {"harness": "claude-code"}, "builder": {"harness": "", "effort": "low"}, "explorer": followers["explorer"], "reviewer": followers["reviewer"]}},
+		{name: "reset the coordinator to the harness it had", old: followers, o: ChangeOptions{Reset: []string{"coordinator"}, Roles: roles{"coordinator": {"harness": "other"}}},
+			want: roles{"coordinator": {"harness": "other"}, "builder": followers["builder"], "explorer": followers["explorer"], "reviewer": followers["reviewer"]}},
+		{name: "reset the last role", oldProfile: "quick", old: roles{"coordinator": {"harness": "claude-code"}, "reviewer": {"effort": "low"}}, o: ChangeOptions{Reset: []string{"reviewer"}},
+			want: claudeOnly()},
+		{name: "reset everything", oldProfile: "other", old: followers, o: ChangeOptions{Reset: config.RoleNames}, want: claudeOnly()},
+
+		{name: "profile", oldProfile: "other", old: followers, o: ChangeOptions{Profile: "quick"}, wantProfile: "quick", want: roles{
+			"coordinator": {"harness": "claude-code", "model": "sonnet"}, "reviewer": {"harness": "agy", "model": "reviewer", "effort": "low"}}},
+		{name: "profile with a harness", old: claudeOnly(), o: ChangeOptions{Profile: "other"}, wantProfile: "other", want: roles{
+			"coordinator": {"harness": "other", "model": "big", "effort": "max"}, "builder": {"harness": "", "model": "small"}, "reviewer": {"harness": "fake"}}},
+		{name: "profile, then a harness", old: followers, o: ChangeOptions{Profile: "other", Roles: roles{"coordinator": {"harness": "claude-code"}}}, wantProfile: "other", want: roles{
+			"coordinator": {"harness": "claude-code", "effort": "max"}, "reviewer": {"harness": "fake"}}},
+		{name: "profile, reset and role", old: followers, o: ChangeOptions{Profile: "other", Reset: []string{"coordinator"}, Roles: roles{"reviewer": {"model": "m1"}}}, wantProfile: "other", want: roles{
+			"coordinator": {"harness": "claude-code"}, "reviewer": {"harness": "fake", "model": "m1"}}},
+		{name: "an empty profile keeps its name", oldProfile: "other", old: followers, o: ChangeOptions{Profile: "empty"}, wantProfile: "empty", want: claudeOnly()},
+		{name: "a profile that's reset", old: followers, o: ChangeOptions{Profile: "quick", Reset: []string{"coordinator", "reviewer"}}, want: claudeOnly()},
+		{name: "another harness than an otherwise empty profile's", oldProfile: "bare", old: roles{"coordinator": {"harness": "other"}},
+			o: ChangeOptions{Roles: roles{"coordinator": {"harness": "claude-code"}}}, want: claudeOnly()},
+
+		{name: "MH_SET doesn't change what's recorded", set: "roles.coordinator.harness=other;roles.reviewer.harness=agy", oldProfile: "quick",
+			old:         roles{"coordinator": {"harness": "claude-code", "model": "sonnet"}, "builder": {"harness": "", "model": "opus"}, "reviewer": {"harness": "fake", "model": "m2"}},
+			o:           ChangeOptions{Roles: roles{"explorer": {"effort": "low"}}},
+			wantProfile: "quick",
+			want: roles{"coordinator": {"harness": "claude-code", "model": "sonnet"}, "builder": {"harness": "", "model": "opus"}, "reviewer": {"harness": "fake", "model": "m2"},
+				"explorer": {"effort": "low"}}},
+		{name: "MH_SET gives a new model's harness", set: "roles.reviewer.harness=fake", old: claudeOnly(), o: ChangeOptions{Roles: roles{"reviewer": {"model": "m1"}}},
+			want: roles{"coordinator": {"harness": "claude-code"}, "reviewer": {"harness": "fake", "model": "m1"}}},
+		{name: "--role beats MH_SET", set: "roles.coordinator.harness=other", old: claudeOnly(), o: ChangeOptions{Roles: roles{"coordinator": {"harness": "claude-code", "effort": "low"}}},
+			want: roles{"coordinator": {"harness": "claude-code", "effort": "low"}}},
+		{name: "a profile's harness beats MH_SET", set: "roles.coordinator.harness=other;profiles.empty.roles.coordinator.harness=claude-code", old: followers,
+			o: ChangeOptions{Profile: "empty"}, wantProfile: "empty", want: claudeOnly()},
+		{name: "a reset takes the harness from MH_SET", set: "roles.coordinator.harness=other", old: roles{"coordinator": {"harness": "claude-code", "model": "opus"}}, o: ChangeOptions{Reset: []string{"coordinator"}},
+			want: roles{"coordinator": {"harness": "other"}}},
+		{name: "MH_SET changes the harness of a profile's model", set: "roles.reviewer.harness=fake", old: claudeOnly(), o: ChangeOptions{Profile: "quick"}, wantProfile: "quick", want: roles{
+			"coordinator": {"harness": "claude-code", "model": "sonnet"}, "reviewer": {"effort": "low"}}},
+		// The profile's models were chosen for the harness that's recorded, whatever MH_SET and --set say.
+		{name: "MH_SET keeps a follower's model with a profile's harness", set: "roles.coordinator.harness=other;" + pinned, old: followers,
+			o: ChangeOptions{Profile: "pinned"}, wantProfile: "pinned", want: pinnedRoles},
+		{name: "--set does too", set: pinned, flag: []string{"roles.coordinator.harness=other"}, old: followers,
+			o: ChangeOptions{Profile: "pinned"}, wantProfile: "pinned", want: pinnedRoles},
+		{name: "the same with other models in MH_SET", set: "roles.coordinator.harness=claude-code;roles.builder.model=opus;roles.explorer.model=opus", old: claudeOnly(),
+			o: ChangeOptions{Profile: "other"}, wantProfile: "other", want: roles{
+				"coordinator": {"harness": "other", "model": "big", "effort": "max"}, "builder": {"harness": "", "model": "small"}, "reviewer": {"harness": "fake"}}},
+		{name: "--role names the harness that the profile leaves to the config", set: "roles.coordinator.harness=other;profiles.empty.roles.builder.model=sonnet", old: followers,
+			o: ChangeOptions{Profile: "empty", Roles: roles{"coordinator": {"harness": "claude-code"}}}, wantProfile: "empty", want: roles{
+				"coordinator": {"harness": "claude-code"}, "builder": {"harness": "", "model": "sonnet"}}},
+		{name: "--role names another harness than the profile", set: "roles.coordinator.harness=other;" + pinned, old: claudeOnly(),
+			o: ChangeOptions{Profile: "pinned", Roles: roles{"coordinator": {"harness": "agy"}}}, wantProfile: "pinned", want: roles{
+				"coordinator": {"harness": "agy"}, "builder": {"effort": "low"}}},
+		{name: "MH_SET gives the harness that the profile leaves to the config", set: "roles.coordinator.harness=other;profiles.empty.roles.builder.model=sonnet;profiles.empty.roles.builder.effort=low", old: claudeOnly(),
+			o: ChangeOptions{Profile: "empty"}, wantProfile: "empty", want: roles{"coordinator": {"harness": "other"}, "builder": {"effort": "low"}}},
+		{name: "MH_SET gives the follower its own harness", set: "roles.coordinator.harness=other;roles.builder.harness=fake;" + pinned, old: followers,
+			o: ChangeOptions{Profile: "pinned"}, wantProfile: "pinned", want: roles{"coordinator": {"harness": "claude-code"}, "builder": {"effort": "low"}}},
+	} {
+		t.Setenv("MH_SET", tc.set)
+		f.reload()
+		if tc.flag != nil {
+			var err error
+			if f.l, err = config.Load(context.Background(), config.Options{Sets: tc.flag}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dir := f.taskWithRoles("t"+strconv.Itoa(i), tc.oldProfile, tc.old)
+		checked := false
+		tc.o.CheckHarness = func() error { checked = true; return nil }
+		res, err := ChangeRoles(context.Background(), f.l, dir, tc.o)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		tf, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tf.Profile != tc.wantProfile || !reflect.DeepEqual(tf.Roles, tc.want) || !res.Changed || !reflect.DeepEqual(res.File, tf) {
+			t.Errorf("%s: recorded %q, %v\nwant %q, %v", tc.name, tf.Profile, tf.Roles, tc.wantProfile, tc.want)
+		}
+		oldHarness := ""
+		if h := tc.old["coordinator"]["harness"]; h != tc.want["coordinator"]["harness"] {
+			oldHarness = h
+		}
+		if res.OldHarness != oldHarness || checked != (oldHarness != "") {
+			t.Errorf("%s: old harness %q, want %q; checked %v", tc.name, res.OldHarness, oldHarness, checked)
+		}
+
+		// The same change again does nothing, unless it depends on what was recorded.
+		before, _ := os.ReadFile(FilePath(dir))
+		if res, err := ChangeRoles(context.Background(), f.l, dir, tc.o); err != nil || res.Changed {
+			t.Errorf("%s, again: %+v, %v", tc.name, res, err)
+		}
+		if after, _ := os.ReadFile(FilePath(dir)); !bytes.Equal(before, after) {
+			t.Errorf("%s, again: wrote %s", tc.name, after)
+		}
+	}
+}
+
+func TestChangeRolesResult(t *testing.T) {
+	f := rolesFixture(t)
+	const asProcess = ", as a separate process (another harness than the coordinator's)"
+	dir := f.taskWithRoles("t1", "", claudeOnly())
+	reviewer := RoleChange{"reviewer", "agy, its default model, effort high" + asProcess, "agy, its default model, effort low" + asProcess}
+	coordinator := RoleChange{"coordinator", "claude-code, model opus (alias strongest), effort high", "claude-code, model sonnet, effort high"}
+	for _, tc := range []struct {
+		name                string
+		roles               config.RoleOverrides
+		want                []RoleChange
+		coordinator, others bool
+	}{
+		{"the coordinator", config.RoleOverrides{"coordinator": {"model": "sonnet"}}, []RoleChange{coordinator}, true, false},
+		{"another role", config.RoleOverrides{"reviewer": {"effort": "low"}}, []RoleChange{reviewer}, false, true},
+		{"the config's value", config.RoleOverrides{"explorer": {"model": "strongest"}}, nil, false, false},
+	} {
+		res, err := ChangeRoles(context.Background(), f.l, dir, ChangeOptions{Roles: tc.roles, CheckHarness: noCoordinator})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.Changed || !reflect.DeepEqual(res.Roles, tc.want) || res.CoordinatorChanged() != tc.coordinator || res.OthersChanged() != tc.others || res.SharedHarness != "" {
+			t.Errorf("%s: %+v", tc.name, res)
+		}
+	}
+
+	res, err := ChangeRoles(context.Background(), f.l, dir, ChangeOptions{Profile: "quick", Roles: config.RoleOverrides{"reviewer": {"harness": "claude-code"}}, CheckHarness: noCoordinator})
+	if err != nil || res.SharedHarness != "claude-code" {
+		t.Fatalf("shared harness: %+v, %v", res, err)
+	}
+	read, err := events.Read(dir, 3)
+	if err != nil || len(read.Events) != 1 {
+		t.Fatalf("events: %+v, %v", read, err)
+	}
+	want := `{"from":{"profile":"","roles":{"coordinator":{"harness":"claude-code","model":"sonnet"},"explorer":{"harness":"","model":"strongest"},"reviewer":{"effort":"low"}}},` +
+		`"to":{"profile":"quick","roles":{"coordinator":{"harness":"claude-code","model":"sonnet"},"reviewer":{"effort":"low","harness":"claude-code"}}}}`
+	if ev := read.Events[0]; ev.Type != events.RolesChanged || ev.Task != "t1" || ev.Session != "" || string(ev.Data) != want {
+		t.Errorf("event %+v with %s\nwant %s", ev, ev.Data, want)
+	}
+}
+
+func TestChangeRolesSchema1(t *testing.T) {
+	f := rolesFixture(t)
+	dir := filepath.Join(f.tasks, "t1")
+	const schema1 = "schema = 1\nname = \"t1\"\n"
+	writeTaskFile(t, dir, schema1)
+	same := ChangeOptions{Roles: config.RoleOverrides{"coordinator": {"harness": "claude-code"}}, CheckHarness: noCoordinator}
+	if res, err := ChangeRoles(context.Background(), f.l, dir, same); err != nil || res.Changed {
+		t.Errorf("no change: %+v, %v", res, err)
+	}
+	if b, _ := os.ReadFile(FilePath(dir)); string(b) != schema1 {
+		t.Errorf("no change wrote %s", b)
+	}
+	if _, err := ChangeRoles(context.Background(), f.l, dir, ChangeOptions{Profile: "other", CheckHarness: noCoordinator}); err != nil {
+		t.Fatal(err)
+	}
+	if tf, err := Load(dir); err != nil || tf.Schema != 2 || tf.Profile != "other" || tf.Roles["coordinator"]["harness"] != "other" {
+		t.Errorf("recorded %+v, %v", tf, err)
+	}
+}
+
+func TestChangeRolesRefuses(t *testing.T) {
+	f := rolesFixture(t)
+	type roles = config.RoleOverrides
+	dir := f.taskWithRoles("t1", "quick", roles{"coordinator": {"harness": "claude-code"}, "reviewer": {"effort": "low"}})
+	if err := Update(dir, func(*File) error { return nil }); err != nil { // creates the lock file
+		t.Fatal(err)
+	}
+	before := testutil.Tree(t, dir)
+	running := errors.New("a coordinator is running")
+	for _, tc := range []struct {
+		name string
+		o    ChangeOptions
+		want string
+	}{
+		{"profile", ChangeOptions{Profile: "nope"}, `no profile named "nope"; want one of empty, other, quick`},
+		{"harness", ChangeOptions{Roles: roles{"reviewer": {"harness": "gone"}}}, `invalid roles for t1:` + "\n" + `roles.reviewer.harness (from task t1): no harness named "gone"`},
+		{"empty coordinator harness", ChangeOptions{Roles: roles{"coordinator": {"harness": ""}}}, `"" can't run the coordinator`},
+		{"builder model", ChangeOptions{Roles: roles{"builder": {"model": "gemini"}}}, "isn't a Claude model"},
+		{"not yet", ChangeOptions{Roles: roles{"builder": {"harness": "fake"}}}, "t1 can't run with these roles:\nroles.builder: mh can't run the builder as a separate process yet"},
+		{"live coordinator", ChangeOptions{Roles: roles{"coordinator": {"harness": "other"}}}, running.Error()},
+		{"live coordinator, by a profile", ChangeOptions{Profile: "other"}, running.Error()},
+	} {
+		tc.o.CheckHarness = func() error { return running }
+		if _, err := ChangeRoles(context.Background(), f.l, dir, tc.o); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+		if after := testutil.Tree(t, dir); !maps.Equal(before, after) {
+			t.Errorf("%s: the task folder changed: %v", tc.name, after)
+		}
+	}
+	// Everything but the harness can change while a coordinator runs.
+	o := ChangeOptions{Roles: roles{"coordinator": {"model": "sonnet", "effort": "low"}}, CheckHarness: func() error { return running }}
+	if res, err := ChangeRoles(context.Background(), f.l, dir, o); err != nil || !res.Changed {
+		t.Errorf("model and effort: %+v, %v", res, err)
+	}
+}
+
+// The command is the way to repair a task whose roles no longer fit the config.
+func TestChangeRolesRepairs(t *testing.T) {
+	f := rolesFixture(t)
+	dir := f.taskWithRoles("t1", "", config.RoleOverrides{"coordinator": {"harness": "gone", "model": "x"}, "reviewer": {"harness": "gone"}})
+	if _, err := ChangeRoles(context.Background(), f.l, dir, ChangeOptions{Reset: []string{"reviewer"}, CheckHarness: noCoordinator}); err == nil {
+		t.Error("an invalid result was recorded")
+	}
+	res, err := ChangeRoles(context.Background(), f.l, dir, ChangeOptions{Reset: []string{"reviewer", "coordinator"}, CheckHarness: noCoordinator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OldHarness != "gone" || res.Old.Config.Roles.Coordinator.Harness != "gone" || !reflect.DeepEqual(f.entry("t1").File.Roles, claudeOnly()) {
+		t.Errorf("result %+v", res)
 	}
 }

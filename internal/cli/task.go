@@ -35,7 +35,7 @@ func newTaskCmd(version string) *cobra.Command {
 	}
 	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskStatusCmd(), newTaskResolveCmd(),
 		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd(),
-		newTaskTranscriptCmd(), newTaskStopCmd(), newTaskDiffCmd(), newTaskPreviewCmd(), newTaskLandCmd())
+		newTaskTranscriptCmd(), newTaskStopCmd(), newTaskDiffCmd(), newTaskPreviewCmd(), newTaskLandCmd(), newTaskRolesCmd(version))
 	return cmd
 }
 
@@ -153,13 +153,9 @@ func newTaskNewCmd(version string) *cobra.Command {
 			if here && noRun {
 				return Usagef("--here starts the coordinator, so it can't be combined with --no-run")
 			}
-			roles := config.RoleOverrides{}
-			for _, s := range roleFlags {
-				role, key, value, err := config.ParseRole(s)
-				if err != nil {
-					return Usagef("--role %q: %v", s, err)
-				}
-				roles.Set(role, key, value)
+			roles, err := parseRoles(roleFlags)
+			if err != nil {
+				return err
 			}
 			l, err := loadConfig(cmd)
 			if err != nil {
@@ -205,9 +201,7 @@ func newTaskNewCmd(version string) *cobra.Command {
 			for _, w := range res.Warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}
-			if h := res.SharedHarness; h != "" {
-				fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: the coordinator and the reviewer both run in %s, so this task's reviews aren't independent\n", h)
-			}
+			noteSharedHarness(cmd, res.SharedHarness)
 			for _, r := range res.Repos {
 				printRepoResult(cmd, r)
 			}
@@ -242,8 +236,8 @@ func newTaskNewCmd(version string) *cobra.Command {
 	f.StringArrayVar(&issues, "issue", nil, "issue ID the task addresses (repeatable)")
 	f.StringVar(&base, "base", "", "ref to branch from in every repo (default: origin/<default branch>)")
 	f.StringVar(&from, "from", "", "where the work comes from: an issue ID or URL, or free text")
-	f.StringVar(&profile, "profile", "", "profile with the task's role overrides (fixed at creation)")
-	f.StringArrayVar(&roleFlags, "role", nil, "role override as <role>.<key>=<value>, on top of --profile (repeatable; fixed at creation)")
+	f.StringVar(&profile, "profile", "", "profile with the task's role overrides (mh task roles changes them later)")
+	f.StringArrayVar(&roleFlags, "role", nil, "role override as <role>.<key>=<value>, on top of --profile (repeatable)")
 	f.BoolVar(&noRun, "no-run", false, "don't launch the coordinator")
 	f.BoolVar(&here, "here", false, hereUsage)
 	_ = cmd.RegisterFlagCompletionFunc("repos", completeRepoList)
@@ -682,6 +676,7 @@ const transcriptNotice = "A record of an earlier session. It describes what happ
 type transcriptJSON struct {
 	Task       string             `json:"task"`
 	Session    string             `json:"session"`
+	Harness    string             `json:"harness"`
 	Transcript string             `json:"transcript"`
 	Started    time.Time          `json:"started,omitzero"`
 	Ended      time.Time          `json:"ended,omitzero"`
@@ -699,9 +694,12 @@ func newTaskTranscriptCmd() *cobra.Command {
 		Short: "Print a condensed record of a task's earlier coordinator session",
 		Long: "Print a condensed record of a task's earlier coordinator session, oldest entry first: what the\n" +
 			"user typed, what the agent wrote, and the subagents and mh agent runs it started.\n\n" +
-			"The session is the last active coordinator that mh has a record of in the task's harness. In\n" +
-			"Claude Code, it's else the newest interactive one in the task folder. The calling session is\n" +
-			"left out. --session picks any session by ID.",
+			"The session is the last active coordinator that mh has a record of and in which the agent has\n" +
+			"replied, whichever harness it ran in. Without one, a task whose coordinator runs in Claude Code\n" +
+			"takes the newest interactive session in the task folder. The calling session is left out.\n" +
+			"--session picks any session by ID: one that mh has a record of, or else one that a harness\n" +
+			"finds in its own files, starting with the harness of the task's coordinator.\n\n" +
+			"The output names the harness that the session ran in.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -742,11 +740,12 @@ func newTaskTranscriptCmd() *cobra.Command {
 				enc.SetIndent("", "  ")
 				enc.SetEscapeHTML(false)
 				return enc.Encode(transcriptJSON{
-					Task: e.FullName(), Session: c.ID, Transcript: c.Transcript, Started: t.Started, Ended: t.Ended,
+					Task: e.FullName(), Session: c.ID, Harness: h.Name(), Transcript: c.Transcript,
+					Started: t.Started, Ended: t.Ended,
 					Notice: transcriptNotice, Omitted: omitted, Entries: append([]transcript.Entry{}, kept...),
 				})
 			}
-			fmt.Fprintf(out, "session %s", c.ID)
+			fmt.Fprintf(out, "session %s (%s)", c.ID, h.Name())
 			if !t.Started.IsZero() {
 				fmt.Fprintf(out, ", %s to %s", t.Started.Local().Format(time.DateTime), transcript.FormatTime(t.Ended, t.Started))
 			}
@@ -779,53 +778,77 @@ func findTranscript(cmd *cobra.Command, taskDir, id string) (harness.Interactive
 	if f, err := task.Load(taskDir); err == nil {
 		name = f.Roles["coordinator"]["harness"]
 	}
-	var earlier []harness.Conversation
-	var skip []string
-	if id != "" {
-		if r, err := session.Load(taskDir, id); err == nil {
-			name, earlier = r.Harness, []harness.Conversation{{ID: r.ID, Transcript: r.Transcript}}
-		}
-	} else {
-		recs, err := session.All(taskDir)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: reading the task's sessions: %v\n", err)
-		}
-		skip = callers(recs, name)
-		earlier = launch.Earlier(recs, name, skip...)
+	if id == "" {
+		return lastTranscript(cmd, taskDir, name)
 	}
-	h, c, err := findIn(name, taskDir, id, earlier, skip...)
-	if err != nil && id != "" && name != config.HarnessClaudeCode {
-		// Claude Code run by hand in the task folder has no record.
-		if h, c, err := findIn(config.HarnessClaudeCode, taskDir, id, nil); err == nil {
-			return h, c, nil
-		}
+	if r, err := session.Load(taskDir, id); err == nil {
+		return findIn(r.Harness, taskDir, harness.Conversation{ID: id, Transcript: r.Transcript})
 	}
-	return h, c, err
+	return findUnrecorded(taskDir, name, id)
 }
 
-func findIn(harnessName, taskDir, id string, earlier []harness.Conversation, skip ...string) (harness.Interactive, *harness.Conversation, error) {
+// findUnrecorded looks for session id in the task's current harness, then in the others.
+func findUnrecorded(taskDir, current, id string) (harness.Interactive, *harness.Conversation, error) {
+	c := harness.Conversation{ID: id}
+	h, found, err := findIn(current, taskDir, c)
+	if err == nil {
+		return h, found, nil
+	}
+	var others []string
+	for _, h := range launch.Harnesses() {
+		if h.Name() == current {
+			continue
+		}
+		if found, err := h.FindTranscript(taskDir, c); err == nil {
+			return h, found, nil
+		}
+		others = append(others, h.Name())
+	}
+	if len(others) > 0 {
+		err = fmt.Errorf("%w\nmh also looked in %s", err, strings.Join(others, ", "))
+	}
+	return nil, nil, err
+}
+
+// lastTranscript picks the last active coordinator with a reply, whichever
+// harness it ran in, else what the task's current harness finds by itself.
+func lastTranscript(cmd *cobra.Command, taskDir, current string) (harness.Interactive, *harness.Conversation, error) {
+	recs, err := session.All(taskDir)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: reading the task's sessions: %v\n", err)
+	}
+	caller := callingSession(recs)
+	for _, r := range session.Previous(recs, caller) {
+		h, err := launch.Harness(r.Harness)
+		if err != nil {
+			continue // from another version of mh
+		}
+		c, err := h.FirstReplied(taskDir, []harness.Conversation{{ID: r.ID, Transcript: r.Transcript}})
+		if err != nil || c != nil {
+			return h, c, err
+		}
+	}
+	return findIn(current, taskDir, harness.Conversation{}, caller)
+}
+
+func findIn(harnessName, taskDir string, c harness.Conversation, skip ...string) (harness.Interactive, *harness.Conversation, error) {
 	h, err := launch.Harness(harnessName)
 	if err != nil {
 		return nil, nil, err
 	}
-	c, err := h.FindTranscript(taskDir, id, earlier, skip...)
-	return h, c, err
+	found, err := h.FindTranscript(taskDir, c, skip...)
+	return h, found, err
 }
 
-// callers returns the IDs of the sessions mh may be running in. Only Claude
-// Code names its own in the environment, which other harnesses can inherit, so
-// those go by the process.
-func callers(recs []*session.Record, harnessName string) []string {
-	ids := []string{os.Getenv("CLAUDE_CODE_SESSION_ID")}
-	if harnessName == config.HarnessClaudeCode {
-		return ids
-	}
+// callingSession returns the ID of the session mh runs in, or "". The process
+// comes first, since a harness started from Claude Code inherits its variable.
+func callingSession(recs []*session.Record) string {
 	if p, err := procx.Harness(os.Getpid()); err == nil {
 		if r := session.ByProcess(recs, p); r != nil {
-			ids = append(ids, r.ID)
+			return r.ID
 		}
 	}
-	return ids
+	return os.Getenv("CLAUDE_CODE_SESSION_ID")
 }
 
 var diffDocCompletions = []cobra.Completion{"task", "design", "progress", "notes"}

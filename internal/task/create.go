@@ -84,9 +84,7 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 				return fmt.Errorf("%s was removed during the run; try again", FilePath(dir))
 			}
 			f.Profile, f.Roles = o.Profile, roles
-			if h := merged.Config.Roles.Coordinator.Harness; h == merged.Config.RoleHarness("reviewer") {
-				res.SharedHarness = h
-			}
+			res.SharedHarness = sharedHarness(merged)
 			res.Roles = changedRoles(l, merged)
 		} else if err := checkRoles(dir, f, o); err != nil {
 			return err

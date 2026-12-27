@@ -71,7 +71,7 @@ func readAgy(in io.Reader) payload {
 // agyPipelines has what agy does differently. It has no prompt-submit, but
 // reports each model call.
 var agyPipelines = map[string]pipeline{
-	"model-call": {steps: []step{replaceStale, startTurn, remindReload, surfaceEdits}, unneeded: startsNoTurn},
+	"model-call": {steps: []step{replaceStale, startTurn, remindReload, remindRoles, surfaceEdits}, unneeded: startsNoTurn},
 	"compacted":  {steps: []step{replaceStale, noteCompaction}},
 }
 

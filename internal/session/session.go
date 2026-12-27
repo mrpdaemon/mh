@@ -3,7 +3,7 @@
 //
 // Every write holds .mh/sessions/lock. flock isn't re-entrant, so a function
 // passed to Update must not call back into this package's locking functions:
-// Update, EndStale, List, Claim and Stop. All and Live are safe there. It may
+// Update, EndStale, List, Claim, MarkRolesChanged and Stop. All and Live are safe there. It may
 // append events: the lock order is sessions/lock, then events.lock, never the
 // reverse.
 package session
@@ -63,6 +63,7 @@ type Record struct {
 	PromptTool      string `toml:"prompt_tool"` // "" when mh doesn't know who asked
 
 	RemindedPhase string `toml:"reminded_phase"`
+	RolesChanged  bool   `toml:"roles_changed,omitempty"` // the task's roles, and the coordinator isn't told yet
 
 	// Only for a harness that doesn't tell a prompt from a wake-up, or announce a compaction.
 	LastInput string `toml:"last_input,omitempty"` // SHA-256 of the last prompt the user typed

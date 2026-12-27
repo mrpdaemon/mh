@@ -7,5 +7,6 @@ These actions need the user's explicit yes, given for that action, before you ta
 - **Posting:** opening PRs, PR reviews and comments, issue comments, chat messages, status updates: anything others will read.
 - **Creating issues,** or editing existing ones.
 - **Deleting branches,** removing worktrees, discarding uncommitted changes, or force-pushing anything. For branches and worktrees that no active task owns, use `mh cleanup delete`, which refuses to lose commits or uncommitted changes. Ignored files such as `.env` still go with a worktree, so show the user which ones first. Its `--force` needs a yes of its own.
+- **Changing the task's roles** with `mh task roles`: only when the user asks for it. Never do it on your own initiative, whether to save money or to get past a failure. You can suggest a change, and run the command without flags to see what each role runs on.
 
 Show exactly what you're about to do (the commits, the text, the list), so the user can approve, edit or decline it. Archiving or deleting the task is never yours to do: the user runs `mh task archive` or `mh task delete`.

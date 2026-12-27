@@ -395,13 +395,13 @@ func TestAgentUnset(t *testing.T) {
 }
 
 func TestHarnessesMatchConfig(t *testing.T) {
-	if got, want := slices.Sorted(maps.Keys(harnesses)), config.InteractiveHarnesses(); !slices.Equal(got, want) {
-		t.Errorf("launch has %v, config has %v", got, want)
+	var got []string
+	for _, h := range Harnesses() {
+		got = append(got, h.Name())
 	}
-	for name, h := range harnesses {
-		if h.Name() != name {
-			t.Errorf("%q is registered as %q", h.Name(), name)
-		}
+	slices.Sort(got)
+	if want := config.InteractiveHarnesses(); !slices.Equal(got, want) {
+		t.Errorf("launch has %v, config has %v", got, want)
 	}
 }
 
@@ -444,7 +444,7 @@ func TestPathWarning(t *testing.T) {
 }
 
 func TestHarness(t *testing.T) {
-	for name := range harnesses {
+	for _, name := range config.InteractiveHarnesses() {
 		if h, err := Harness(name); err != nil || h.Name() != name {
 			t.Errorf("%s: %v, %v", name, h, err)
 		}
@@ -489,6 +489,111 @@ func TestInteractiveCommand(t *testing.T) {
 		argv, err := h.Command(l, harness.Launch{Task: "x", TaskDir: t.TempDir()})
 		if err != nil || argv[0] != config.InteractiveCommand(name) {
 			t.Errorf("%s runs %q, %v; config says %q", name, argv, err, config.InteractiveCommand(name))
+		}
+	}
+}
+
+// Each harness's files go once the task has another one, whether or not mh has a
+// record of them, although task.toml no longer has the roles they were made with.
+func TestRemoveTaskFiles(t *testing.T) {
+	e := testutil.Env(t)
+	ctx := context.Background()
+	const builder = "[roles.builder]\nmodel = \"special\"\n"
+	names := config.InteractiveHarnesses()
+	for i, name := range names {
+		other := names[(i+1)%len(names)]
+		for _, tt := range []struct {
+			name    string
+			change  func(dir, record string) error
+			version string // that removes the files
+			kept    int    // how many files stay
+		}{
+			{"recorded", nil, "1.2.3", 0},
+			{"written by an older mh", nil, "1.2.4", 0},
+			{"not recorded", func(_, record string) error { return os.Remove(record) }, "1.2.3", 0},
+			{"not recorded, by an older mh", func(_, record string) error { return os.Remove(record) }, "1.2.4", 2},
+			{"broken customization", func(string, string) error {
+				return os.WriteFile(filepath.Join(filepath.Dir(e.ConfigFile), "roles", "builder.d"), []byte("not a folder"), 0o644)
+			}, "1.2.3", 0},
+		} {
+			roles := filepath.Join(filepath.Dir(e.ConfigFile), "roles")
+			if err := errors.Join(os.RemoveAll(roles), os.MkdirAll(roles, 0o755)); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n"+builder)
+			l, err := config.Load(ctx, config.Options{Sets: []string{"models.special=" + config.DefaultModel(name)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
+			want, _, err := CheckTaskFiles(ctx, l, in)
+			if err != nil || len(want) < 3 {
+				t.Fatalf("%s: to write: %q, %v", name, want, err)
+			}
+			if files, err := WriteTaskFiles(ctx, l, in); err != nil || len(files.Warnings) > 0 {
+				t.Fatalf("%s: %+v, %v", name, files, err)
+			}
+			f, err := task.Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old, err := task.Config(ctx, l, dir, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := Harness(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			generated, err := h.GeneratedFiles(ctx, old, in)
+			if got := slices.Sorted(maps.Keys(generated)); err != nil || !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+				t.Errorf("%s: GeneratedFiles has %q, %v; WriteTaskFiles wrote %q", name, got, err, want)
+			}
+
+			writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+other+"\"\n")
+			if tt.change != nil {
+				if err := tt.change(dir, filepath.Join(dir, task.MetaDir, "cache", "generated.toml")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			in.Version = tt.version
+			removed, warnings := RemoveTaskFiles(ctx, old, in, name)
+			if len(removed) != len(want)-tt.kept || len(warnings) != tt.kept {
+				t.Errorf("%s, %s: removed %q, warnings %q; want %d of %q kept", name, tt.name, removed, warnings, tt.kept, want)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil || tt.kept == 0 && len(entries) != 1 {
+				t.Errorf("%s, %s: left %v, %v", name, tt.name, entries, err)
+			}
+		}
+	}
+	if removed, warnings := RemoveTaskFiles(ctx, nil, harness.Launch{TaskDir: t.TempDir()}, "gone"); removed != nil || len(warnings) != 1 || !strings.Contains(warnings[0], `"gone"`) {
+		t.Errorf("an unknown harness: removed %q, warnings %q", removed, warnings)
+	}
+}
+
+// A record that can't be saved is one warning, and the files are still written.
+func TestTaskFilesWithoutRecord(t *testing.T) {
+	testutil.Env(t)
+	ctx := context.Background()
+	l, err := config.Load(ctx, config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range config.InteractiveHarnesses() {
+		dir := t.TempDir()
+		writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n")
+		if err := os.WriteFile(filepath.Join(dir, task.MetaDir, "cache"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
+		_, warnings, err := Coordinator(ctx, l, in, true)
+		if err != nil || len(warnings) != 1 || !strings.HasPrefix(warnings[0], "mh couldn't record the files it generated in ") {
+			t.Errorf("%s: warnings %q, %v", name, warnings, err)
+		}
+		if stale, _, err := CheckTaskFiles(ctx, l, in); err != nil || len(stale) > 0 {
+			t.Errorf("%s: not written: %q, %v", name, stale, err)
 		}
 	}
 }

@@ -2,6 +2,8 @@ package claudecode
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -31,6 +33,12 @@ const (
 }
 `
 )
+
+func generatedPath(taskDir string) string {
+	return filepath.Join(taskDir, ".mh", "cache", "generated.toml")
+}
+
+func hash(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
 func TestSettings(t *testing.T) {
 	for gatesPushes, want := range map[bool]string{true: wantSettings, false: strings.Replace(wantSettings, pushRules, "", 1)} {
@@ -91,7 +99,7 @@ func TestWriteSettings(t *testing.T) {
 			if warning != c.warning {
 				t.Errorf("%s: the check says %q, the writer %q", tt.name, c.warning, warning)
 			}
-			wantDisk, wantRecord := want, "# SHA-256 of the files mh generated and may overwrite while they're unchanged.\n"+record(want)
+			wantDisk, wantRecord := want, "# SHA-256 of the files mh generated, to tell whether they've changed since.\n"+record(want)
 			if tt.record == record(want) {
 				wantRecord = tt.record
 			}
@@ -196,6 +204,13 @@ func TestWriteTaskFilesSettings(t *testing.T) {
 	writeTo(t, generatedPath(dir), "[files]\n\""+settingsFile+"\" = \""+hash([]byte(old))+"\"\n")
 	if res := run("m"); len(res.Warnings) != 0 || readFrom(t, path) != wantSettings {
 		t.Errorf("an older mh's file: warnings %q, settings.json:\n%s", res.Warnings, readFrom(t, path))
+	}
+
+	record := harness.LoadGenerated(dir)
+	for _, rel := range []string{settingsFile, ".claude/agents/mh-builder.md", ".claude/agents/mh-explorer.md"} {
+		if !record.Has(rel, []byte(readFrom(t, filepath.Join(dir, rel)))) {
+			t.Errorf("a record with only settings.json: %s isn't added: %v", rel, record.Files)
+		}
 	}
 
 	writeTo(t, path, "mine")

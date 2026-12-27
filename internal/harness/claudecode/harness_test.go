@@ -103,7 +103,7 @@ func TestContinueCommand(t *testing.T) {
 	}
 }
 
-func TestFindTranscript(t *testing.T) {
+func TestFirstRepliedAndFindTranscript(t *testing.T) {
 	e := testutil.Env(t)
 	taskDir := filepath.Join(e.Root, "tasks", "t1")
 	dir := filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(taskDir))
@@ -122,26 +122,36 @@ func TestFindTranscript(t *testing.T) {
 	one, sub := harness.Conversation{ID: "s-1"}, harness.Conversation{ID: "s-sub", Transcript: TranscriptPath(elsewhere, "s-sub")}
 	gone, clearedOne := harness.Conversation{ID: "s-gone"}, harness.Conversation{ID: "s-cleared"}
 	for _, tc := range []struct {
-		id      string
-		earlier []harness.Conversation
-		want    string
+		conversations []harness.Conversation
+		want          string // "" for none
 	}{
-		{"", []harness.Conversation{gone, clearedOne, one, sub}, TranscriptPath(dir, "s-1")},
-		{"", []harness.Conversation{sub, one}, sub.Transcript},
-		{"", []harness.Conversation{gone, clearedOne}, TranscriptPath(dir, "s-hand")},
-		{"", nil, TranscriptPath(dir, "s-hand")},
-		{"s-cleared", []harness.Conversation{one}, TranscriptPath(dir, "s-cleared")},
-		{"s-sub", []harness.Conversation{sub}, sub.Transcript},
-		{"s-1", []harness.Conversation{one}, TranscriptPath(dir, "s-1")},
-		{"s-1", []harness.Conversation{{ID: "s-1", Transcript: filepath.Join(elsewhere, "gone.jsonl")}}, TranscriptPath(dir, "s-1")},
-		{"s-1", []harness.Conversation{{ID: "s-1", Transcript: elsewhere}}, TranscriptPath(dir, "s-1")},
+		{[]harness.Conversation{gone, clearedOne, one, sub}, TranscriptPath(dir, "s-1")},
+		{[]harness.Conversation{sub, one}, sub.Transcript},
+		{[]harness.Conversation{gone, clearedOne}, ""},
+		{nil, ""},
 	} {
-		c, err := Harness{}.FindTranscript(taskDir, tc.id, tc.earlier, "s-caller")
-		if err != nil || c.Transcript != tc.want || c.ID+".jsonl" != filepath.Base(tc.want) {
-			t.Errorf("%q, %v: %+v, %v; want %s", tc.id, tc.earlier, c, err, tc.want)
+		c, err := Harness{}.FirstReplied(taskDir, tc.conversations)
+		if err != nil || (c == nil) != (tc.want == "") || c != nil && (c.Transcript != tc.want || c.ID+".jsonl" != filepath.Base(tc.want)) {
+			t.Errorf("FirstReplied(%v) = %+v, %v; want %q", tc.conversations, c, err, tc.want)
 		}
 	}
-	if c, err := (Harness{}).FindTranscript(taskDir, "s-nope", []harness.Conversation{one}); c != nil || err == nil || !strings.Contains(err.Error(), "no session s-nope") {
+	for _, tc := range []struct {
+		c    harness.Conversation
+		want string
+	}{
+		{harness.Conversation{}, TranscriptPath(dir, "s-hand")},
+		{clearedOne, TranscriptPath(dir, "s-cleared")},
+		{sub, sub.Transcript},
+		{one, TranscriptPath(dir, "s-1")},
+		{harness.Conversation{ID: "s-1", Transcript: filepath.Join(elsewhere, "gone.jsonl")}, TranscriptPath(dir, "s-1")},
+		{harness.Conversation{ID: "s-1", Transcript: elsewhere}, TranscriptPath(dir, "s-1")},
+	} {
+		c, err := Harness{}.FindTranscript(taskDir, tc.c, "s-caller")
+		if err != nil || c.Transcript != tc.want || c.ID+".jsonl" != filepath.Base(tc.want) {
+			t.Errorf("FindTranscript(%+v) = %+v, %v; want %s", tc.c, c, err, tc.want)
+		}
+	}
+	if c, err := (Harness{}).FindTranscript(taskDir, harness.Conversation{ID: "s-nope"}); c != nil || err == nil || !strings.Contains(err.Error(), "no session s-nope") {
 		t.Errorf("unknown ID: %+v, %v", c, err)
 	}
 }

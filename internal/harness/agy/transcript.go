@@ -18,39 +18,29 @@ import (
 // texts and encodes tool arguments twice.
 const transcriptName = "transcript_full.jsonl"
 
-// FindTranscript needs an id or a recorded conversation: agy keeps those of
-// all folders together, so there's nowhere to search for the task's.
-func (Harness) FindTranscript(_, id string, earlier []harness.Conversation, _ ...string) (*harness.Conversation, error) {
-	if id == "" {
-		c, err := firstReplied(earlier)
-		if err == nil && c == nil {
-			err = errors.New("no record of an earlier agy conversation in this task; mh task transcript --session <id> reads one by its ID")
-		}
-		return c, err
-	}
-	c := harness.Conversation{ID: id}
-	for _, e := range earlier {
-		if e.ID == id {
-			c = e
-		}
+// FindTranscript needs an ID: agy keeps the conversations of all folders
+// together, so there's nowhere to search for the task's.
+func (Harness) FindTranscript(_ string, c harness.Conversation, _ ...string) (*harness.Conversation, error) {
+	if c.ID == "" {
+		return nil, errors.New("no record of an earlier coordinator conversation with a reply in this task; mh task transcript --session <id> reads one by its ID")
 	}
 	path, err := transcriptFile(c)
 	if err != nil {
 		return nil, err
 	}
 	if path == "" {
-		dir, err := logDir(id)
+		dir, err := logDir(c.ID)
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("no agy conversation %s: there's no %s in %s", id, transcriptName, dir)
+		return nil, fmt.Errorf("no agy conversation %s: there's no %s in %s", c.ID, transcriptName, dir)
 	}
 	c.Transcript = path
 	return &c, nil
 }
 
-// firstReplied returns the first conversation in which the model has replied, with the file to read, or nil.
-func firstReplied(conversations []harness.Conversation) (*harness.Conversation, error) {
+// FirstReplied looks for each transcript where it was recorded, then in agy's folder.
+func (Harness) FirstReplied(_ string, conversations []harness.Conversation) (*harness.Conversation, error) {
 	for _, c := range conversations {
 		path, err := transcriptFile(c)
 		if err != nil {

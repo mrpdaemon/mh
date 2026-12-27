@@ -5,6 +5,10 @@ import (
 	"strings"
 )
 
+// RolesNotice tells the coordinator that `mh task roles` changed other roles
+// than its own.
+const RolesNotice = "The task's roles have changed. Run `mh role coordinator` to load your instructions again before you go on."
+
 // Notice tells the agent of an extra session not to coordinate the task with
 // full name task. holder is the live coordinator, or nil if it has ended since.
 func Notice(task string, holder *Record) string {

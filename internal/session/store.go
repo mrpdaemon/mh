@@ -140,6 +140,43 @@ func Claim(taskDir, task, id string) (holder *Record, err error) {
 	return holder, err
 }
 
+// MarkRolesChanged has the hooks tell the task's coordinator sessions that its
+// roles changed. Ended ones count, since they can be reopened. It returns the live
+// coordinator, or nil. One that runs in process caller isn't marked, and self is
+// true, even with an error: the caller can tell it directly.
+func MarkRolesChanged(taskDir string, caller procx.Proc) (live *Record, self bool, err error) {
+	recs, err := All(taskDir)
+	if err != nil {
+		return nil, false, err
+	}
+	live = Coordinator(recs)
+	callerID := ""
+	// By session, since the process may have run others before, such as before /clear.
+	if own := ByProcess(recs, caller); own != nil && own.Role == RoleCoordinator {
+		live, self, callerID = own, true, own.ID
+	}
+	unmarked := func(r *Record) bool {
+		return r.Role == RoleCoordinator && r.ID != callerID && !r.RolesChanged
+	}
+	if !slices.ContainsFunc(recs, unmarked) {
+		return live, self, nil
+	}
+	return live, self, withLock(taskDir, func() error {
+		recs, err := All(taskDir)
+		if err != nil {
+			return err
+		}
+		var errs []error
+		for _, r := range recs {
+			if unmarked(r) {
+				r.RolesChanged = true
+				errs = append(errs, write(taskDir, r))
+			}
+		}
+		return errors.Join(errs...)
+	})
+}
+
 // List returns the task's sessions, newest first, after ending the dead ones.
 // task is the full name, for the events. If that sweep fails, List returns the
 // error along with the records, which are still good to use.

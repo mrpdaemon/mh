@@ -5,6 +5,7 @@ package harness
 import (
 	"context"
 	"io"
+	"slices"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/transcript"
@@ -31,6 +32,13 @@ type TaskFiles struct {
 	DefinitionsChanged bool
 }
 
+// Warn adds a warning, unless it's empty or already there.
+func (f *TaskFiles) Warn(text string) {
+	if text != "" && !slices.Contains(f.Warnings, text) {
+		f.Warnings = append(f.Warnings, text)
+	}
+}
+
 // FileWarning is about a file that mh leaves alone, although it would generate it.
 type FileWarning struct {
 	Text       string
@@ -55,6 +63,11 @@ type Interactive interface {
 	// problems with the user's customizations. It writes nothing. The result is
 	// valid along with an error, for what could be checked.
 	CheckTaskFiles(ctx context.Context, l *config.Loaded, in Launch) (stale []string, warnings []FileWarning, err error)
+	// GeneratedFiles returns every file that WriteTaskFiles can write, by path
+	// relative to the task folder, with the content it would write now. That's nil
+	// for a file it can't render, and the error says why. The paths are valid along
+	// with an error. It uses the roles in l, not those in task.toml, and writes nothing.
+	GeneratedFiles(ctx context.Context, l *config.Loaded, in Launch) (map[string][]byte, error)
 	// Command returns the coordinator's argv.
 	Command(l *config.Loaded, in Launch) ([]string, error)
 	// ContinueCommand returns the argv that reopens the coordinator's last
@@ -62,11 +75,13 @@ type Interactive interface {
 	// run, latest first. live are the IDs of those of any role that do, which it
 	// must not reopen. It runs before Prepare, and writes nothing.
 	ContinueCommand(l *config.Loaded, in Launch, earlier []Conversation, live []string) ([]string, error)
-	// FindTranscript picks conversation id if given, else the first of earlier
-	// that holds a conversation, else what the harness finds in its own files,
-	// leaving out skip. The result's Transcript is the file to read. With an id,
-	// earlier only tells where id's transcript is.
-	FindTranscript(taskDir, id string, earlier []Conversation, skip ...string) (*Conversation, error)
+	// FirstReplied returns the first of conversations in which the agent has
+	// replied, or nil. The result's Transcript is the file to read.
+	FirstReplied(taskDir string, conversations []Conversation) (*Conversation, error)
+	// FindTranscript finds the file to read for c, at its recorded path or in the
+	// harness's own files. If c has no ID, it picks a conversation of the task from
+	// those files, leaving out the IDs in skip.
+	FindTranscript(taskDir string, c Conversation, skip ...string) (*Conversation, error)
 	// Condense reads a transcript and keeps what a later session needs to know.
 	Condense(r io.Reader) (*transcript.Transcript, error)
 }

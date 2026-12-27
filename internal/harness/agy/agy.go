@@ -38,14 +38,17 @@ func (Harness) WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 	res := harness.TaskFiles{Warnings: warnings}
 	if err == nil {
 		var replaced []string
-		replaced, err = harness.WriteFiles(in.TaskDir, defs)
+		var warning string
+		replaced, warning, err = harness.WriteFiles(in.TaskDir, defs)
 		res.DefinitionsChanged = len(replaced) > 0
+		res.Warn(warning)
 	}
 	if err != nil {
 		err = fmt.Errorf("generating agy's subagent definitions: %w", err)
 	}
 	// Even if the definitions failed, since a running session goes on without them.
-	_, fixedErr := harness.WriteFiles(in.TaskDir, fixedFiles())
+	_, warning, fixedErr := harness.WriteFiles(in.TaskDir, fixedFiles())
+	res.Warn(warning)
 	if fixedErr != nil {
 		fixedErr = fmt.Errorf("generating agy's hooks and skill: %w", fixedErr)
 	}
@@ -63,6 +66,16 @@ func (Harness) CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 	return harness.StaleFiles(in.TaskDir, files), nil, err
 }
 
+func (Harness) GeneratedFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (map[string][]byte, error) {
+	files := fixedFiles()
+	for rel := range Definitions(harness.Subagents{}) {
+		files[rel] = nil
+	}
+	defs, _, err := renderDefinitions(ctx, l, in)
+	maps.Copy(files, defs)
+	return files, err
+}
+
 func renderDefinitions(ctx context.Context, l *config.Loaded, in harness.Launch) (files map[string][]byte, warnings []string, err error) {
 	agents, warnings, err := harness.LoadSubagents(ctx, l, in)
 	if err != nil {
@@ -78,8 +91,8 @@ func (Harness) Command(l *config.Loaded, in harness.Launch) ([]string, error) {
 
 // ContinueCommand reopens the first of earlier in which the model has replied.
 // It checks here, since agy opens an empty conversation for an ID it doesn't know.
-func (Harness) ContinueCommand(l *config.Loaded, in harness.Launch, earlier []harness.Conversation, _ []string) ([]string, error) {
-	c, err := firstReplied(earlier)
+func (h Harness) ContinueCommand(l *config.Loaded, in harness.Launch, earlier []harness.Conversation, _ []string) ([]string, error) {
+	c, err := h.FirstReplied(in.TaskDir, earlier)
 	if err != nil {
 		return nil, err
 	}

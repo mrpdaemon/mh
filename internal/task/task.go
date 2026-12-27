@@ -95,15 +95,19 @@ func Load(taskDir string) (*File, error) {
 // where f is taskDir's task.toml. Like config.Load, it returns the config along
 // with validation errors.
 func Config(ctx context.Context, l *config.Loaded, taskDir string, f *File) (*config.Loaded, error) {
-	name := f.FullName
-	if name == "" {
-		name = filepath.Base(taskDir)
-	}
-	t, err := l.WithTask(ctx, name, f.Roles)
+	t, err := l.WithTask(ctx, f.nameIn(taskDir), f.Roles)
 	if err != nil {
 		err = fmt.Errorf("invalid config with the roles in %s:\n%w", FilePath(taskDir), err)
 	}
 	return t, err
+}
+
+// nameIn is the full name of the task in taskDir, for messages.
+func (f *File) nameIn(taskDir string) string {
+	if f.FullName == "" {
+		return filepath.Base(taskDir)
+	}
+	return f.FullName
 }
 
 // Containing returns the task folder that contains dir: the direct child of

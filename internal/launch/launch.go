@@ -19,29 +19,37 @@ import (
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
-// harnesses holds the implementations by name; config lists the same names.
-var harnesses = map[string]harness.Interactive{
-	config.HarnessClaudeCode: claudecode.Harness{},
-	config.HarnessAgy:        agy.Harness{},
-}
+// harnesses holds the implementations; config lists the same names.
+var harnesses = []harness.Interactive{claudecode.Harness{}, agy.Harness{}}
+
+// Harnesses returns every interactive harness, always in the same order.
+func Harnesses() []harness.Interactive { return slices.Clone(harnesses) }
 
 // Register adds an implementation and returns a function that removes it. For tests.
 func Register(h harness.Interactive) (remove func()) {
 	name := h.Name()
-	if _, ok := harnesses[name]; ok {
+	if indexOf(name) >= 0 {
 		panic("launch: harness " + name + " is already registered")
 	}
-	harnesses[name] = h
-	return func() { delete(harnesses, name) }
+	harnesses = append(harnesses, h)
+	return func() {
+		if i := indexOf(name); i >= 0 {
+			harnesses = slices.Delete(harnesses, i, i+1)
+		}
+	}
 }
 
 // Harness returns the implementation of an interactive harness.
 func Harness(name string) (harness.Interactive, error) {
-	h, ok := harnesses[name]
-	if !ok {
+	i := indexOf(name)
+	if i < 0 {
 		return nil, fmt.Errorf("mh can't run a coordinator in harness %q", name)
 	}
-	return h, nil
+	return harnesses[i], nil
+}
+
+func indexOf(name string) int {
+	return slices.IndexFunc(harnesses, func(h harness.Interactive) bool { return h.Name() == name })
 }
 
 // Earlier returns the conversations in recs of coordinators that ran in the
@@ -115,6 +123,21 @@ func CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (s
 		return nil, nil, err
 	}
 	return h.CheckTaskFiles(ctx, l, in)
+}
+
+// RemoveTaskFiles removes the files mh generated in the task folder for a
+// coordinator in the named harness, if they're still as mh wrote them, and the
+// folders this leaves empty (design M2.5 §12). It returns the removed paths, and
+// warnings for the user about problems and files left alone. l has the roles the
+// files were made with: unlike the other functions here, this one doesn't take
+// them from task.toml, which may already have new ones.
+func RemoveTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch, harnessName string) (removed, warnings []string) {
+	h, err := Harness(harnessName)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("%v, so it left the files of that harness in the task folder", err)}
+	}
+	files, err := h.GeneratedFiles(ctx, l, in)
+	return harness.RemoveGenerated(in.TaskDir, files, err)
 }
 
 func continueCommand(h harness.Interactive, l *config.Loaded, in harness.Launch) ([]string, error) {

@@ -356,7 +356,8 @@ func TestTaskRunContinue(t *testing.T) {
 }
 
 // TestTaskRunContinueAgy reopens the last agy conversation, not the Claude Code
-// session that ran in the task after it, and brings agy's files up to date.
+// session that ran in the task after it, and brings agy's files up to date. After
+// a change to Claude Code, it's the other way round.
 func TestTaskRunContinueAgy(t *testing.T) {
 	e, tasks := taskSetup(t)
 	dir := filepath.Join(tasks, "t1")
@@ -393,6 +394,16 @@ func TestTaskRunContinueAgy(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".agents", "hooks.json")); err != nil {
 		t.Error(err)
+	}
+
+	testutil.StubClaude(t)
+	if code, _, errOut := run(t, "task", "roles", "t1", "--role", "coordinator.harness=claude-code"); code != ExitOK {
+		t.Fatalf("task roles: %s", errOut)
+	}
+	ended("c-1", config.HarnessAgy, time.Now().Add(time.Minute))
+	code, _, errOut = run(t, "task", "run", "--continue", "t1", "--set", "runner.kind=terminal")
+	if code != ExitOK || len(argv) < 2 || argv[0] != "claude" || !slices.Equal(argv[len(argv)-2:], []string{"--resume", "coord"}) {
+		t.Errorf("back in Claude Code: exit %d, argv %q, stderr %q", code, argv, errOut)
 	}
 }
 

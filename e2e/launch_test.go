@@ -188,10 +188,10 @@ func TestTaskNewLaunchAgy(t *testing.T) {
 	}
 	runAgyHooks(t, e, dir)
 
-	// The launch adds only .agents and the runner's record of the window.
+	// The launch adds only .agents, and mh's records of its files and the window.
 	mustMH(t, e.Root, "task", "new", "t2", "--repos", "app", "--profile", "agy", "--no-run")
 	wantFiles := append(taskFiles(t, filepath.Join(codeDir, "tasks", "t2")),
-		".mh/runner.toml", ".agents/agents/mh-builder.md", ".agents/agents/mh-explorer.md", ".agents/hooks.json", ".agents/skills/mh-new-task/SKILL.md")
+		".mh/runner.toml", ".mh/cache/generated.toml", ".agents/agents/mh-builder.md", ".agents/agents/mh-explorer.md", ".agents/hooks.json", ".agents/skills/mh-new-task/SKILL.md")
 	slices.Sort(wantFiles)
 	if got := taskFiles(t, dir); !slices.Equal(got, wantFiles) {
 		t.Errorf("task folder has %q\nwant %q", got, wantFiles)

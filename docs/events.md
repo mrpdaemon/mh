@@ -66,6 +66,7 @@ release; they're listed so readers can rely on their names and fields.
 | `task.created` | `source`, `issues`, `playbook` | `mh task new`, when it creates the task |
 | `worktree.added` | `dir`, `repo`, `branch`, `base` (optional), `base_sha` (optional), `outcome` | `mh task new`, `add-repo`, `add-worktree` |
 | `issues.added` | `ids` | `mh task add-issue`, and `mh task new` when re-run with new issues |
+| `roles.changed` | `from`, `to` | `mh task roles`, when it changes the task's roles |
 | `run.waiting` | `role`, `out`, `service`, `reason`, `pid` | `mh agent run`, when it starts to wait for a service that the run needs |
 | `run.started` | `role`, `harness`, `model`, `brief`, `out`, `resume`, `pid` | `mh agent run`, just before the harness starts |
 | `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `usage` (optional) | `mh agent run`, when the run succeeds |
@@ -95,6 +96,12 @@ release; they're listed so readers can rely on their names and fields.
   is `ready` (a new worktree), `reused` (an existing branch checked out) or
   `adopted` (an existing worktree recorded as is, which has no base).
 - **`issues.added`:** `ids` are the newly added issue IDs, in order.
+- **`roles.changed`:** `from` and `to` are what `task.toml` recorded before and
+  after. Each has `profile`, a name or `""`, and `roles`, an object with the
+  recorded keys of each role, such as
+  `{"coordinator":{"harness":"agy"},"reviewer":{"effort":"low"}}`. Model aliases
+  are as written. What isn't recorded follows the config, so changing the config
+  logs nothing.
 - **`run.waiting`:** the run waits for a service of the config before its harness
   starts. `role`, `out` and `pid` are as in `run.started`, and `service` is the
   service's name. `reason` is `place` when as many processes use the service as
@@ -164,8 +171,9 @@ Code:
     `mh task stop --force` also logs it for a session whose process mh can't
     identify, which may still run.
 - **`turn.ended`:** left out when the turn is interrupted, fails with an API
-  error, or goes on because the front matter is invalid or the coordinator hasn't
-  loaded the current phase's instructions. In agy, `/compact` isn't a turn, and
+  error, or goes on because the front matter is invalid, the coordinator hasn't
+  loaded the current phase's instructions, or it has to load them all again after
+  `mh task roles` changed another role. In agy, `/compact` isn't a turn, and
   neither is a conversation that background work wakes after `/clear` has replaced
   it.
 - **`permission.requested`:** never logged for agy. `message` is Claude Code's

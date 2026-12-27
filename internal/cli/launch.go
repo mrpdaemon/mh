@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 
@@ -164,14 +165,31 @@ func checkTerminal(cmd *cobra.Command, c *config.Config, in harness.Launch, here
 	if !terminal {
 		return &noTerminalError{command: taskRunCommand(in.Task, in.Continue, here)}
 	}
-	if windows != nil && !tmux.InAgentPane(in.TaskDir) {
-		command, ok, err := windows.AgentCommand(cmd.Context(), in.Task, in.TaskDir)
-		warnTmux(cmd, err)
-		if ok && !procx.IsShell(command) {
-			return refusedError(fmt.Sprintf("nothing was started: %s is running in the coordinator's pane; mh task run %s goes to it", printable(command), in.Task))
+	if windows != nil {
+		if program := agentPaneProgram(cmd, windows, in.Task, in.TaskDir); program != "" {
+			return refusedError(fmt.Sprintf("nothing was started: %s is running in the coordinator's pane; mh task run %s goes to it", program, in.Task))
 		}
 	}
 	return nil
+}
+
+// agentPaneProgram returns the name of the program in the task's recorded
+// coordinator pane, or "" for a shell or no such pane. The program may be a
+// coordinator that mh has no record of. In that pane itself, mh is what runs
+// there, so only a harness that runs mh counts. A failed lookup is a warning.
+func agentPaneProgram(cmd *cobra.Command, r *tmux.Runner, name, taskDir string) string {
+	if tmux.InAgentPane(taskDir) {
+		if p, err := procx.Harness(os.Getpid()); isHarness(p, err) {
+			return printable(p.Name)
+		}
+		return ""
+	}
+	command, ok, err := r.AgentCommand(cmd.Context(), name, taskDir)
+	warnTmux(cmd, err)
+	if !ok || procx.IsShell(command) {
+		return ""
+	}
+	return printable(command)
 }
 
 // warnTmux reports a failed lookup of the task's window, unless tmux isn't

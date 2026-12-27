@@ -47,62 +47,61 @@ func (Harness) Command(l *config.Loaded, in harness.Launch) ([]string, error) {
 // the newest interactive one in the task folder, not `claude --continue`,
 // which could pick a headless review. It ignores recorded paths, since
 // `claude --resume` finds only sessions of the task folder.
-func (Harness) ContinueCommand(l *config.Loaded, in harness.Launch, earlier []harness.Conversation, live []string) ([]string, error) {
+func (h Harness) ContinueCommand(l *config.Loaded, in harness.Launch, earlier []harness.Conversation, live []string) ([]string, error) {
 	plugin, err := PluginDir()
 	if err != nil {
 		return nil, err
 	}
-	dir, err := transcriptDir(in.TaskDir)
-	if err != nil {
-		return nil, err
-	}
-	var sessions []*Session
+	var inTask []harness.Conversation
 	for _, c := range earlier {
-		sessions = append(sessions, &Session{ID: c.ID, Path: TranscriptPath(dir, c.ID)})
+		inTask = append(inTask, harness.Conversation{ID: c.ID})
 	}
-	s, err := FirstInteractive(sessions)
+	c, err := h.FirstReplied(in.TaskDir, inTask)
 	if err != nil {
 		return nil, err
 	}
-	if s == nil {
+	if c == nil {
 		skip := append(slices.Clone(live), os.Getenv("CLAUDE_CODE_SESSION_ID"))
-		if s, err = FindSession(dir, "", skip...); err != nil {
+		if c, err = h.FindTranscript(in.TaskDir, harness.Conversation{}, skip...); err != nil {
 			return nil, fmt.Errorf("nothing to continue: %w; mh task run %s starts a new conversation from the task's files", err, in.Task)
 		}
 	}
-	return append(baseCommand(l.Config, plugin), "--resume", s.ID), nil
+	return append(baseCommand(l.Config, plugin), "--resume", c.ID), nil
 }
 
-// FindTranscript looks for id at its recorded path, then in the task folder's
-// transcripts. Without an id, it takes the newest interactive one there if none
-// of earlier will do.
-func (Harness) FindTranscript(taskDir, id string, earlier []harness.Conversation, skip ...string) (*harness.Conversation, error) {
+// FirstReplied reads each transcript where it was recorded, or in the task
+// folder's transcripts if it has no recorded path. It passes over headless sessions.
+func (Harness) FirstReplied(taskDir string, conversations []harness.Conversation) (*harness.Conversation, error) {
 	dir, err := transcriptDir(taskDir)
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range earlier {
-		if id == "" || c.ID != id || c.Transcript == "" {
-			continue
-		}
+	var sessions []*Session
+	for _, c := range conversations {
+		sessions = append(sessions, &Session{ID: c.ID, Path: cmp.Or(c.Transcript, TranscriptPath(dir, c.ID))})
+	}
+	s, err := FirstInteractive(sessions)
+	if err != nil || s == nil {
+		return nil, err
+	}
+	return &harness.Conversation{ID: s.ID, Transcript: s.Path}, nil
+}
+
+// FindTranscript looks for c at its recorded path, then in the task folder's
+// transcripts. Without an ID, it takes the newest interactive one there.
+func (Harness) FindTranscript(taskDir string, c harness.Conversation, skip ...string) (*harness.Conversation, error) {
+	if c.ID != "" && c.Transcript != "" {
 		if fi, err := os.Stat(c.Transcript); err == nil && fi.Mode().IsRegular() {
 			return &c, nil
 		}
 	}
-	var s *Session
-	if id == "" {
-		var sessions []*Session
-		for _, c := range earlier {
-			sessions = append(sessions, &Session{ID: c.ID, Path: cmp.Or(c.Transcript, TranscriptPath(dir, c.ID))})
-		}
-		if s, err = FirstInteractive(sessions); err != nil {
-			return nil, err
-		}
+	dir, err := transcriptDir(taskDir)
+	if err != nil {
+		return nil, err
 	}
-	if s == nil {
-		if s, err = FindSession(dir, id, skip...); err != nil {
-			return nil, err
-		}
+	s, err := FindSession(dir, c.ID, skip...)
+	if err != nil {
+		return nil, err
 	}
 	return &harness.Conversation{ID: s.ID, Transcript: s.Path}, nil
 }

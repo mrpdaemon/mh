@@ -17,6 +17,7 @@ type Request struct {
 	Step          int
 	Phase         string // --phase, for the coordinator: print only this phase, or PhaseAll
 	Definition    bool   // for a generated subagent definition
+	HasRoles      bool   // the config already has the task's roles, so don't take them from task.toml
 	TaskDir       string // a known task folder, e.g. from mh agent run's --out
 	Task          string // --task: a name or issue ID that must match one managed task
 	EnvTask       string // $MH_TASK: like Task, but only matching no task is an error
@@ -90,7 +91,7 @@ func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, e
 				res = &task.Resolution{Status: task.None, Matches: []*task.Match{}}
 			}
 		}
-		if res.Status == task.Found {
+		if res.Status == task.Found && !r.HasRoles {
 			e := res.Matches[0].Entry
 			if l, err = task.Config(ctx, l, e.Dir, e.File); err != nil {
 				return nil, nil, err

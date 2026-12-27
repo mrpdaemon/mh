@@ -260,6 +260,33 @@ func remindReload(r *run) error {
 	return nil
 }
 
+// remindRoles tells the coordinator at a prompt that the task's roles changed.
+func remindRoles(r *run) error {
+	if r.takeRolesChanged() {
+		r.addContext(session.RolesNotice)
+	}
+	return nil
+}
+
+// blockForRoles is remindRoles for the end of a turn. One that a hook already
+// continued can't be blocked again, which leaves it to the next prompt.
+func blockForRoles(r *run) error {
+	if !r.payload.StopHookActive && r.takeRolesChanged() {
+		r.block(session.RolesNotice)
+	}
+	return nil
+}
+
+// takeRolesChanged reports whether the coordinator has to be told that the
+// task's roles changed, and clears the mark if so.
+func (r *run) takeRolesChanged() bool {
+	if r.record == nil || !r.record.RolesChanged || !r.coordinator() {
+		return false
+	}
+	r.change(func(rec *session.Record) error { rec.RolesChanged = false; return nil })
+	return true
+}
+
 // surfaceEdits checks whether the user edited task.md or design.md since the
 // last snapshot, surfaces the diff as added context, logs docs.edited, and
 // snapshots those edits as "user-edit".
@@ -346,7 +373,8 @@ func checkFrontmatter(r *run) error {
 			}
 		}
 		const fix = "\nFix the front matter in progress.md, then end your turn."
-		r.block(events.Truncate(strings.Join(all, "\n"), maxText-len(fix)) + fix)
+		const room = maxText - len(fix) - len(session.RolesNotice) - 2 // blockForRoles can add its text
+		r.block(events.Truncate(strings.Join(all, "\n"), room) + fix)
 		return r.emit(events.FrontmatterInvalid, events.FrontmatterInvalidData{Errors: logged})
 	case frontmatter.OK:
 		r.phase = res.FrontMatter.Phase
@@ -499,7 +527,8 @@ func remindPhase(r *run) error {
 		remind("") // so that coming back to an earlier phase can remind again
 		return nil
 	}
-	if r.payload.StopHookActive || r.record != nil && r.record.RemindedPhase == r.phase {
+	// If blockForRoles just told it to load everything, that includes the phase.
+	if r.payload.StopHookActive || r.blocked() || r.record != nil && r.record.RemindedPhase == r.phase {
 		return nil
 	}
 	if fullyReplaced() {

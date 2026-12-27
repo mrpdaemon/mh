@@ -2,8 +2,6 @@ package claudecode
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,11 +11,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/gates"
-	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/harness"
 )
 
 const settingsFile = ".claude/settings.json"
@@ -59,39 +55,18 @@ func rules(cmds []gates.Command) []string {
 	return rs
 }
 
-// generated is .mh/cache/generated.toml: under [files], the SHA-256 in hex of
-// each generated file that could also be the user's own, as mh last wrote it,
-// keyed by its slash-separated path relative to the task folder. A file with
-// another hash isn't mh's to overwrite (design M2 §8.3).
-type generated struct {
-	Files map[string]string `toml:"files"`
-}
-
-func generatedPath(taskDir string) string {
-	return filepath.Join(taskDir, task.MetaDir, "cache", "generated.toml")
-}
-
-func hash(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
 // settingsCheck is what to do about a task's settings.json. With neither stale
 // nor a warning, its content is up to date.
 type settingsCheck struct {
 	path       string
-	stale      bool      // missing, or as mh last wrote it but out of date: mh may write it
-	warning    string    // why mh must leave the file alone
-	unreadable bool      // that's because mh can't read it
-	record     generated // as read, so possibly without the file's current hash
+	stale      bool   // missing, or as mh last wrote it but out of date: mh may write it
+	warning    string // why mh must leave the file alone
+	unreadable bool   // that's because mh can't read it
 }
 
 // checkSettings compares the task's settings.json with want. It writes nothing.
 func checkSettings(taskDir string, want []byte) settingsCheck {
 	c := settingsCheck{path: filepath.Join(taskDir, filepath.FromSlash(settingsFile))}
-	if _, err := toml.DecodeFile(generatedPath(taskDir), &c.record); err != nil {
-		c.record = generated{} // missing or unreadable: nothing is known to be mh's
-	}
 	have, readErr := os.ReadFile(c.path)
 	missing := errors.Is(readErr, fs.ErrNotExist)
 	if missing {
@@ -100,7 +75,7 @@ func checkSettings(taskDir string, want []byte) settingsCheck {
 	}
 	switch {
 	case readErr == nil && bytes.Equal(have, want):
-	case missing, readErr == nil && hash(have) == c.record.Files[settingsFile]:
+	case missing, readErr == nil && harness.LoadGenerated(taskDir).Has(settingsFile, have):
 		c.stale = true
 	case readErr != nil:
 		c.unreadable = true
@@ -114,6 +89,7 @@ func checkSettings(taskDir string, want []byte) settingsCheck {
 
 // writeSettings brings the task's settings.json up to date with want, unless
 // it's not as mh last wrote it. It then leaves the file alone and returns a warning.
+// It also warns if it can't record what it wrote.
 func writeSettings(taskDir string, want []byte) (warning string, err error) {
 	c := checkSettings(taskDir, want)
 	if c.warning != "" {
@@ -127,29 +103,5 @@ func writeSettings(taskDir string, want []byte) (warning string, err error) {
 			return "", err
 		}
 	}
-	rec := c.record
-	if rec.Files[settingsFile] == hash(want) {
-		return "", nil
-	}
-	if rec.Files == nil {
-		rec.Files = map[string]string{}
-	}
-	rec.Files[settingsFile] = hash(want)
-	return "", saveGenerated(taskDir, rec)
-}
-
-func saveGenerated(taskDir string, rec generated) error {
-	var b bytes.Buffer
-	b.WriteString("# SHA-256 of the files mh generated and may overwrite while they're unchanged.\n")
-	enc := toml.NewEncoder(&b)
-	enc.Indent = ""
-	if err := enc.Encode(rec); err != nil {
-		return err
-	}
-	path := generatedPath(taskDir)
-	// Not .mh/ itself: a folder that has one counts as a managed task.
-	if err := os.Mkdir(filepath.Dir(path), 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
-	}
-	return fsx.WriteFileAtomic(path, b.Bytes(), 0o644)
+	return harness.RecordGenerated(taskDir, map[string][]byte{settingsFile: want}), nil
 }

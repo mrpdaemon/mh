@@ -1,0 +1,278 @@
+package cli
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/harness"
+	"github.com/mrpdaemon/mh/internal/launch"
+	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/task"
+)
+
+func newTaskRolesCmd(version string) *cobra.Command {
+	var profile string
+	var roleFlags, reset []string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "roles [<task>]",
+		Short: "Show or change the harness, model and effort of a task's roles",
+		Long: "Show or change the harness, model and effort of a task's roles.\n\n" +
+			"Without --profile, --role and --reset, it prints what each role runs on, with the source of\n" +
+			"each value, and changes nothing. With them, it changes what the task records: first --profile,\n" +
+			"then --reset, then --role. The coordinator's harness can change only while no coordinator runs.",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: completeArgs(completeTaskNames),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("profile") && profile == "" {
+				return Usagef("--profile needs a profile name")
+			}
+			roles, err := parseRoles(roleFlags)
+			if err != nil {
+				return err
+			}
+			for _, r := range reset {
+				if !slices.Contains(config.RoleNames, r) {
+					return Usagef("--reset: unknown role %q; want one of %s", r, strings.Join(config.RoleNames, ", "))
+				}
+			}
+			if profile == "" && len(roles) == 0 && len(reset) == 0 {
+				return showRoles(cmd, firstArg(args), asJSON)
+			}
+			o := task.ChangeOptions{Profile: profile, Reset: reset, Roles: roles}
+			return changeRoles(cmd, version, firstArg(args), o, asJSON)
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&profile, "profile", "", "replace the recorded roles with this profile's")
+	f.StringArrayVar(&roleFlags, "role", nil, "change one value, as <role>.<key>=<value> (repeatable)")
+	f.StringArrayVar(&reset, "reset", nil, "drop what's recorded for this role, so that it follows the config (repeatable)")
+	f.BoolVar(&asJSON, "json", false, "print JSON")
+	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
+	_ = cmd.RegisterFlagCompletionFunc("reset", cobra.FixedCompletions(config.RoleNames, cobra.ShellCompDirectiveNoFileComp))
+	return cmd
+}
+
+// parseRoles reads --role values, of which the last one for a key wins.
+func parseRoles(flags []string) (config.RoleOverrides, error) {
+	roles := config.RoleOverrides{}
+	for _, s := range flags {
+		role, key, value, err := config.ParseRole(s)
+		if err != nil {
+			return nil, Usagef("--role %q: %v", s, err)
+		}
+		roles.Set(role, key, value)
+	}
+	return roles, nil
+}
+
+func showRoles(cmd *cobra.Command, hint string, asJSON bool) error {
+	l, err := loadConfig(cmd)
+	if l == nil {
+		return err
+	}
+	e, terr := findManagedTask(cmd, l.Config, hint)
+	if terr != nil {
+		return errors.Join(err, terr)
+	}
+	merged, terr := task.Config(cmd.Context(), l, e.Dir, e.File)
+	if merged == nil {
+		return errors.Join(err, terr)
+	}
+	write := writeRoles
+	if asJSON {
+		write = writeRolesJSON
+	}
+	werr := write(cmd.OutOrStdout(), merged, e.FullName(), e.File)
+	return cmp.Or(terr, err, werr)
+}
+
+func changeRoles(cmd *cobra.Command, version, hint string, o task.ChangeOptions, asJSON bool) error {
+	if err := refuseAgentProcess(); err != nil {
+		return unchanged(err)
+	}
+	l, err := loadConfig(cmd)
+	if err != nil {
+		return unchanged(err)
+	}
+	e, err := findManagedTask(cmd, l.Config, hint)
+	if err != nil {
+		return unchanged(err)
+	}
+	name := e.FullName()
+	o.CheckHarness = func() error { return checkNoCoordinator(cmd, l.Config, name, e.Dir) }
+	res, err := task.ChangeRoles(cmd.Context(), l, e.Dir, o)
+	if err != nil {
+		return unchanged(err)
+	}
+	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	if !res.Changed {
+		merged, err := task.Config(cmd.Context(), l, e.Dir, res.File)
+		if !asJSON {
+			fmt.Fprintln(out, "nothing to change")
+		} else if merged != nil {
+			err = cmp.Or(err, writeRolesJSON(out, merged, name, res.File))
+		}
+		return err // the recorded roles may not fit the config
+	}
+	warnings := res.Warnings
+	if res.OldHarness != "" {
+		_, removal := launch.RemoveTaskFiles(cmd.Context(), res.Old, harness.Launch{Task: name, TaskDir: e.Dir, Version: version}, res.OldHarness)
+		warnings = append(warnings, removal...)
+	}
+	for _, w := range warnings {
+		fmt.Fprintf(errOut, "mh: warning: %s\n", w)
+	}
+	noteSharedHarness(cmd, res.SharedHarness)
+	othersApply, self := "changes to other roles apply from their next run", false
+	if res.OthersChanged() {
+		var coordinator *session.Record
+		caller, _ := procx.Harness(os.Getpid()) // the zero Proc outside a harness
+		coordinator, self, err = session.MarkRolesChanged(e.Dir, caller)
+		if err != nil {
+			fmt.Fprintf(errOut, "mh: warning: telling the coordinator's sessions: %v; ask one that runs, or that you reopen, to run mh role coordinator\n", err)
+		} else if coordinator != nil && !self {
+			othersApply += "; the running coordinator is told to load its instructions again, at its next prompt or when its turn ends"
+		}
+	}
+	if asJSON {
+		if self {
+			fmt.Fprintf(errOut, "mh: note: %s\n", session.RolesNotice)
+		}
+		return writeRolesJSON(out, res.New, name, res.File)
+	}
+	for _, r := range res.Roles {
+		fmt.Fprintf(out, "%s: %s -> %s\n", r.Role, r.Old, r.New)
+	}
+	if res.CoordinatorChanged() {
+		fmt.Fprintf(out, "the coordinator's change applies the next time it starts: %s\n", taskRunCommand(name, false, false))
+	}
+	if res.OthersChanged() {
+		fmt.Fprintln(out, othersApply)
+	}
+	if self {
+		fmt.Fprintln(out, session.RolesNotice)
+	}
+	if len(res.Roles) == 0 {
+		fmt.Fprintln(out, "recorded, but every role runs as before")
+	}
+	return nil
+}
+
+// unchanged adds to a refusal that nothing was changed.
+func unchanged(err error) error {
+	if _, ok := errors.AsType[*UsageError](err); ok {
+		return err
+	}
+	return fmt.Errorf("%w (nothing was changed)", err)
+}
+
+// refuseAgentProcess refuses a change from a builder, explorer or reviewer that
+// runs as a process of its own (design M2.5 §6.3).
+func refuseAgentProcess() error {
+	if role := os.Getenv("MH_ROLE"); slices.Contains(config.RoleNames[1:], role) {
+		return fmt.Errorf("the %s can't change the task's roles", role)
+	}
+	return nil
+}
+
+// checkNoCoordinator returns why the coordinator's harness can't change: a
+// coordinator is live, or may be.
+func checkNoCoordinator(cmd *cobra.Command, c *config.Config, name, taskDir string) error {
+	recs, err := session.Live(taskDir)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: checking the task's sessions: %v\n", err)
+	}
+	start := taskRunCommand(name, false, false)
+	if live := session.Coordinator(recs); live != nil {
+		return fmt.Errorf("the coordinator of %s is running in %s (%s), so its harness can't change; run mh task stop %s, then this command again, then %s",
+			name, live.Harness, live.Process(), name, start)
+	}
+	if c.Runner.InTerminal() {
+		return nil
+	}
+	if program := agentPaneProgram(cmd, newTmuxRunner(cmd, c), name, taskDir); program != "" {
+		return fmt.Errorf("%s is running in the coordinator's pane, so the coordinator's harness can't change; end it, then run this command again, then %s",
+			program, start)
+	}
+	return nil
+}
+
+// noteSharedHarness tells the user if the coordinator and the reviewer share a
+// harness. An empty h means that they don't.
+func noteSharedHarness(cmd *cobra.Command, h string) {
+	if h != "" {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: the coordinator and the reviewer both run in %s, so this task's reviews aren't independent\n", h)
+	}
+}
+
+// roleValues returns the keys of a role that mh config show prints.
+func roleValues(l *config.Loaded, role string) []config.Value {
+	return slices.DeleteFunc(l.Values(), func(v config.Value) bool { return v.Path[0] != "roles" || v.Path[1] != role })
+}
+
+func writeRoles(w io.Writer, l *config.Loaded, name string, f *task.File) error {
+	var b strings.Builder
+	profile := "no profile"
+	if f.Profile != "" {
+		profile = "profile " + f.Profile
+	}
+	fmt.Fprintf(&b, "task %s, %s\n", name, profile)
+	for _, role := range config.RoleNames {
+		text := l.DescribeRole(role)
+		if role != "coordinator" {
+			if pending := l.RunMode(role).Pending; pending != "" {
+				text += "; " + pending
+			}
+		}
+		fmt.Fprintf(&b, "%s: %s\n", role, text)
+		for _, v := range roleValues(l, role) {
+			fmt.Fprintf(&b, "  %s = %s  # %s\n", v.Path[2], v.TOML(), v.Source)
+		}
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+type taskRolesJSON struct {
+	Task     string               `json:"task"`
+	Profile  string               `json:"profile"`
+	Recorded config.RoleOverrides `json:"recorded"`
+	Roles    map[string]roleJSON  `json:"roles"`
+}
+
+type roleJSON struct {
+	Harness string            `json:"harness"`
+	Model   string            `json:"model"`
+	Effort  string            `json:"effort"`
+	RunAs   string            `json:"run_as,omitempty"`
+	Why     string            `json:"why,omitempty"`
+	Pending string            `json:"pending,omitempty"`
+	Sources map[string]string `json:"sources"`
+}
+
+func writeRolesJSON(w io.Writer, l *config.Loaded, name string, f *task.File) error {
+	j := taskRolesJSON{Task: name, Profile: f.Profile, Recorded: f.Roles, Roles: map[string]roleJSON{}}
+	for _, role := range config.RoleNames {
+		c := l.Config.Role(role)
+		r := roleJSON{Harness: l.Config.RoleHarness(role), Model: l.Config.ResolveModel(c.Model), Effort: c.Effort, Sources: map[string]string{}}
+		if role != "coordinator" {
+			mode := l.RunMode(role)
+			r.RunAs, r.Why, r.Pending = mode.As, mode.Why, mode.Pending
+		}
+		for _, v := range roleValues(l, role) {
+			r.Sources[v.Path[2]] = v.Source
+		}
+		j.Roles[role] = r
+	}
+	return writeJSON(w, j)
+}

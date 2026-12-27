@@ -29,11 +29,11 @@ type Subagent struct{ Model, Effort, Prompt string }
 type Subagents struct{ Builder, Explorer Subagent }
 
 // LoadSubagents returns the task's subagents with their full prompts
-// (design M2 §8.1), and warnings for the user.
+// (design M2 §8.1), and warnings for the user. l has the task's roles.
 func LoadSubagents(ctx context.Context, l *config.Loaded, in Launch) (Subagents, []string, error) {
 	var warnings []string
 	render := func(role string) (string, error) {
-		d, ws, err := prompt.Build(ctx, l, prompt.Request{Role: role, Version: in.Version, TaskDir: in.TaskDir, Definition: true})
+		d, ws, err := prompt.Build(ctx, l, prompt.Request{Role: role, Version: in.Version, TaskDir: in.TaskDir, HasRoles: true, Definition: true})
 		if err != nil {
 			return "", err
 		}
@@ -81,21 +81,30 @@ func StaleFiles(dir string, files map[string][]byte) []string {
 	return stale
 }
 
-// WriteFiles writes the StaleFiles. It returns the ones that existed with other
-// content, also along with an error.
-func WriteFiles(dir string, files map[string][]byte) (replaced []string, err error) {
-	for _, rel := range StaleFiles(dir, files) {
-		path := filepath.Join(dir, rel)
-		_, readErr := os.ReadFile(path)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return replaced, err
+// WriteFiles writes the StaleFiles, and records all files as generated. It
+// returns the ones that existed with other content, also along with an error,
+// and a warning if it couldn't record them.
+func WriteFiles(taskDir string, files map[string][]byte) (replaced []string, warning string, err error) {
+	current := maps.Clone(files)
+	for _, rel := range StaleFiles(taskDir, files) {
+		if err == nil {
+			var existed bool
+			if existed, err = writeFile(filepath.Join(taskDir, rel), files[rel]); err == nil {
+				if existed {
+					replaced = append(replaced, rel)
+				}
+				continue
+			}
 		}
-		if err := fsx.WriteFileAtomic(path, files[rel], 0o644); err != nil {
-			return replaced, err
-		}
-		if readErr == nil {
-			replaced = append(replaced, rel)
-		}
+		delete(current, rel)
 	}
-	return replaced, nil
+	return replaced, RecordGenerated(taskDir, current), err
+}
+
+func writeFile(path string, content []byte) (existed bool, err error) {
+	_, readErr := os.ReadFile(path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return false, err
+	}
+	return readErr == nil, fsx.WriteFileAtomic(path, content, 0o644)
 }

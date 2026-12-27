@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strconv"
 
@@ -47,8 +48,10 @@ func (Harness) WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 	res := harness.TaskFiles{Warnings: warnings}
 	if err == nil {
 		var replaced []string
-		replaced, err = harness.WriteFiles(in.TaskDir, defs)
+		var warning string
+		replaced, warning, err = harness.WriteFiles(in.TaskDir, defs)
 		res.DefinitionsChanged = len(replaced) > 0
+		res.Warn(warning)
 	}
 	if err != nil {
 		err = fmt.Errorf("generating Claude Code's subagent definitions: %w", err)
@@ -59,9 +62,7 @@ func (Harness) WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 	if settingsErr == nil {
 		warning, settingsErr = writeSettings(in.TaskDir, want)
 	}
-	if warning != "" {
-		res.Warnings = append(res.Warnings, warning)
-	}
+	res.Warn(warning)
 	if settingsErr != nil {
 		settingsErr = fmt.Errorf("generating Claude Code's gate rules: %w", settingsErr)
 	}
@@ -88,6 +89,18 @@ func (Harness) CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 		warnings = append(warnings, harness.FileWarning{Text: c.warning, Unreadable: c.unreadable})
 	}
 	return stale, warnings, err
+}
+
+func (Harness) GeneratedFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	for rel := range Definitions(harness.Subagents{}) {
+		files[rel] = nil
+	}
+	defs, _, err := renderDefinitions(ctx, l, in)
+	maps.Copy(files, defs)
+	settings, settingsErr := wantedSettings(l, in.TaskDir)
+	files[filepath.FromSlash(settingsFile)] = settings
+	return files, errors.Join(err, settingsErr)
 }
 
 func renderDefinitions(ctx context.Context, l *config.Loaded, in harness.Launch) (files map[string][]byte, warnings []string, err error) {

@@ -185,6 +185,7 @@ mh task add-issue [<task>] <ID>... [--json]
 mh task list [--verbose] [--json]
 mh task status [<task>] [--json]             # also: mh task show
 mh task resolve [hint] [--json]
+mh task roles [<task>] [--profile <name>] [--role <role>.<key>=<value>]... [--reset <role>]... [--json]
 mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
 mh task diff [<task>] [task|design|progress|notes|<path>]... [--since turn|approval|<rev>] [--stat]
 mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
@@ -249,6 +250,9 @@ and `-`, starting with a letter or digit.
     which the agent has replied. Without one, Claude Code takes the newest such
     session in the task folder that no longer runs, never a review. If there's
     nothing to continue, it changes nothing and exits 1.
+  - If the task has [run in another harness](#profiles-and-per-task-roles) since,
+    the reopened conversation doesn't know what happened there. Leave out
+    `--continue` then, so that a new one starts from the task's files.
   - After `--continue` in agy, `mh task status` shows no running coordinator
     until you type a prompt, since agy runs no hook before that.
 - `task add-repo` does the same for one more repo of an existing task.
@@ -333,6 +337,33 @@ and `-`, starting with a letter or digit.
 - `task resolve` finds a task by name, issue ID, or the current directory, and
   prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
   directory point at different tasks). It exits 0 only for `found`.
+- `task roles` shows or changes what each role of the task runs on (see
+  [Profiles and per-task roles](#profiles-and-per-task-roles)). Without `--profile`,
+  `--role` and `--reset`, it changes nothing, and prints a line per role followed by
+  its values, with the same sources as `mh config show --task`:
+
+  ```
+  task fix-login, no profile
+  coordinator: claude-code, model opus (alias strongest), effort high
+    harness = "claude-code"  # task fix-login
+    model = "strongest"  # default
+    effort = "high"  # default
+  builder: claude-code, model sonnet, as a subagent (the coordinator's harness)
+    harness = ""  # task fix-login
+    model = "sonnet"  # task fix-login
+    timeout = "2h"  # default
+  …
+  ```
+
+  - The line of a role that mh can't [run that way yet](#how-roles-run) ends by
+    saying so.
+  - If the recorded roles no longer fit the config, it prints them all the same,
+    then the error, and exits 1.
+  - `--json` prints `task`, `profile`, `recorded` (the overrides in `task.toml`) and
+    `roles`, an object by role. Each has the `harness` it runs in, its `model` with
+    an alias resolved, `effort`, and `sources`, by key. All but the coordinator also
+    have `run_as` (`subagent` or `process`) and `why`, and `pending` if mh can't run
+    the role that way yet. A change prints the same object, with the new values.
 - `task events` prints the task's event log, oldest first: one line per event
   with its seq, local time, type and data. `--since <seq>` prints only the
   events after that seq, and `--type` (repeatable) keeps only those types.
@@ -355,25 +386,32 @@ and `-`, starting with a letter or digit.
   session: what you typed, what the agent wrote, the subagents it started and
   the messages it sent them, and its `mh agent run` commands with their exit
   status.
-  - The session is the last active coordinator in the task's harness that the
-    [hooks](#hooks) recorded and in which the agent has replied. The
-    session the command runs in is left out.
+  - The session is the last active coordinator that the [hooks](#hooks) recorded
+    and in which the agent has replied, whichever harness it ran in. The session
+    the command runs in is left out. Without such a session, it depends on the
+    harness that the task's coordinator uses now.
   - **Claude Code** transcripts are in the task's folder under
-    `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects`. Without such a
+    `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects`. Without a recorded
     session, mh takes the newest one there, leaving out headless ones, such as
-    reviews. `--session <id>` picks any session in that folder, or one that the
-    hooks recorded elsewhere; an unknown ID lists the ones in the folder.
+    reviews.
   - **agy** conversations are in `~/.gemini/antigravity-cli/brain`, those of all
     folders together, so mh can't search them for the task's. For a conversation
     that the hooks didn't record, use `--session <id>`.
+  - `--session <id>` picks any session, whichever harness the task's coordinator
+    uses now. One that the hooks recorded is read by its own harness. For another
+    ID, mh looks in the current harness first, then in the others: in Claude
+    Code's folder for the task, and in all of agy's conversations, also those of
+    other folders. If none has it, mh says where it looked, and in a Claude Code
+    task it lists the sessions in the folder.
+  - The header names the session, its harness, and when it started and ended.
   - Only the end of the record is printed, at most `--max-bytes` (default
     20000), not counting the header.
-  - `--json` prints one object: `task`, `session`, `transcript` (the file's
-    path), `started`, `ended`, `notice`, `omitted` (how many earlier entries were
-    left out) and `entries`. Each entry has `time` (if known), `kind` (`prompt`,
-    `assistant`, `dispatch`, `message`, `agent-run` or `marker`) and `text`, plus
-    `to` for a message, `description` for a dispatch, and `status` for an agent
-    run.
+  - `--json` prints one object: `task`, `session`, `harness`, `transcript` (the
+    file's path), `started`, `ended`, `notice`, `omitted` (how many earlier
+    entries were left out) and `entries`. Each entry has `time` (if known), `kind`
+    (`prompt`, `assistant`, `dispatch`, `message`, `agent-run` or `marker`) and
+    `text`, plus `to` for a message, `description` for a dispatch, and `status`
+    for an agent run.
 - `task preview` shows, for each repo of the task (or those given with `--repo`),
   what landing it would push to the default branch, from the worktree
   `<task>/<repo>`: the branch and its HEAD, the commits with their full messages,
@@ -866,7 +904,9 @@ mh writes the definitions if they're missing or out of date: at each launch, and
 when the coordinator runs `mh role coordinator`, as `/mh:new-task` does. Your
 changes to them are overwritten; other files in `.claude/` and `.agents/` are left
 alone, apart from those that mh generates itself, such as the
-[gate rules](#gate-rules). Claude Code doesn't notice a changed definition during a session. If
+[gate rules](#gate-rules). When you [change the coordinator's
+harness](#profiles-and-per-task-roles), mh removes the files it generated for the
+old one. Claude Code doesn't notice a changed definition during a session. If
 `/mh:new-task` changes one, for example after you upgraded mh or edited the config,
 the coordinator asks you to run `/reload-plugins`.
 
@@ -1034,6 +1074,10 @@ each shell command, and when a turn ends. In a task's folder, they:
   `mh role coordinator` before, as `/mh:new-task` does. After a compaction, the
   coordinator is told to run it again: at once in Claude Code, and in agy at the
   start of the turn after `/compact`;
+- tell the coordinator to load its instructions again after `mh task roles` [changed
+  another role](#profiles-and-per-task-roles): with the next prompt, or by continuing
+  its turn once when that ends. A conversation that was closed at the time is told
+  when you reopen it, with the first prompt;
 - snapshot `task.md`, `design.md`, `progress.md` and `notes/` into
   `<task>/.mh/history/` when the coordinator ends its turn (creating the private
   history repository on the first snapshot, without adding `.git` to the task
@@ -1508,14 +1552,65 @@ mh task new fix-login --repos myapp --profile quick --role reviewer.model=<model
   records the coordinator's harness, and records another role's whenever it
   records that role's model, since a model only suits its own harness. An empty
   one means the coordinator's. Everything else follows the config.
-- Roles are fixed at creation. Running `task new` again for the task accepts the
-  recorded values, or no flags at all, and refuses any others without changing
-  anything.
+- Running `task new` again for the task accepts the recorded values, or no flags at
+  all, and refuses any others without changing anything. `mh task roles` changes
+  them.
 - If the coordinator and the reviewer run in the same harness, `task new` prints
   a note that the task's reviews aren't independent.
 
-`mh task status` prints what's recorded, and `mh config show --task` the config
-that results from it.
+`mh task status` prints what's recorded, `mh task roles` what each role runs on as a
+result, and `mh config show --task` the whole config.
+
+**Changing them later.** `mh task roles` changes what the task records:
+
+```sh
+mh task roles fix-login --role builder.model=sonnet
+mh task roles fix-login --reset builder            # back to the config
+mh task roles fix-login --profile agy              # instead of everything recorded
+```
+
+- The flags apply in a fixed order, whatever their order on the command line: first
+  `--profile`, then `--reset`, then `--role`, which works as in `task new`.
+  `--reset coordinator` records the config's harness, and so does a profile that
+  doesn't name one for the coordinator.
+- If a role ends up in another harness, its recorded model is dropped, unless you
+  give one in the same command. That includes a role that follows the coordinator's
+  harness.
+- mh checks the result like `task new` does. If it refuses a change, nothing was
+  changed. This also works if the recorded roles no longer fit the config.
+- It prints a line per role that now runs on something else, and when that takes
+  effect. The coordinator's changes apply the next time it starts, the others' from
+  the role's next run. Subagents and reviews that are running aren't touched.
+- If another role than the coordinator changed, mh tells a running coordinator to
+  load its instructions again with `mh role coordinator`. The [hooks](#hooks) do
+  that at its next prompt or when its turn ends, whichever comes first. If the
+  coordinator ran `mh task roles` itself, the command tells it, with `--json` on
+  stderr.
+- The task's earlier coordinator sessions that mh has a record of are told too, if you
+  reopen them, with `--continue` or in the harness: once, at the first prompt. A new
+  coordinator loads the current instructions anyway.
+- The coordinator's instructions let it change roles only when you ask for it. It may
+  suggest a change.
+- **The coordinator's harness can't change while a coordinator is running,** or, with
+  the tmux runner, while a program other than a shell runs in its pane, since that
+  may be one that mh has no record of. Its model and effort can. To switch:
+
+  ```sh
+  mh task stop fix-login
+  mh task roles fix-login --role coordinator.harness=agy
+  mh task run fix-login
+  ```
+
+  The new coordinator picks up from the task's files. mh removes the files it
+  generated in `.claude/` or `.agents/` for the old harness, if they're still as mh
+  wrote them, and the folders that are empty after that. It warns about any that it
+  leaves. The next launch writes those for the new harness.
+
+  After switching back, `mh task run --continue` reopens the last conversation in
+  that harness, which doesn't know what happened since. A plain `mh task run` is
+  better then.
+- A builder, explorer or reviewer that runs as a separate process can't change
+  roles: `mh task roles` refuses if `MH_ROLE` is one of those.
 
 ### Coordinators in agy
 

@@ -432,3 +432,130 @@ func TestConcurrentUpdates(t *testing.T) {
 		t.Errorf("lost updates: %q", r.Transcript)
 	}
 }
+
+func TestMarkRolesChanged(t *testing.T) {
+	dir := newTask(t)
+	mark := func(caller procx.Proc, wantID string, wantSelf bool) {
+		t.Helper()
+		c, self, err := MarkRolesChanged(dir, caller)
+		if err != nil || self != wantSelf || (c != nil) != (wantID != "") || c != nil && c.ID != wantID {
+			t.Errorf("got %+v, %v, %v; want %q, %v", c, self, err, wantID, wantSelf)
+		}
+	}
+	// wantMarked checks which sessions are marked, and that nothing else
+	// changed, then clears the marks.
+	before := map[string]Record{}
+	wantMarked := func(want string) {
+		t.Helper()
+		recs, err := All(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var marked []*Record
+		for _, r := range recs {
+			if r.RolesChanged {
+				marked = append(marked, r)
+			}
+			r.RolesChanged = false
+			if *r != before[r.ID] {
+				t.Errorf("%s changed to %+v, was %+v", r.ID, *r, before[r.ID])
+			}
+			if err := write(dir, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := ids(marked); got != want {
+			t.Errorf("marked %q, want %q", got, want)
+		}
+	}
+	add := func(id, role string, started time.Time, p procx.Proc, change func(r *Record)) {
+		t.Helper()
+		put(t, dir, id, started, p)
+		err := Update(dir, id, func(r *Record, _ bool) (bool, error) {
+			r.Role, r.ActivitySince = role, started
+			change(r)
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[id] = *load(t, dir, id)
+	}
+	running := func(*Record) {}
+	ended := func(r *Record) { r.End("prompt_input_exit", r.Started.Add(time.Minute)) }
+
+	mark(procx.Proc{}, "", false)
+	if _, err := os.Stat(folder(dir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("without sessions, the folder is there: %v", err)
+	}
+	add("other", RoleExtra, t0.Add(5*time.Hour), self(t), running)
+	add("none", "", t0.Add(4*time.Hour), self(t), ended)
+	mark(self(t), "", false)
+	wantMarked("")
+
+	add("dead", RoleCoordinator, t0.Add(3*time.Hour), procx.Proc{}, running)
+	add("agy", RoleCoordinator, t0.Add(time.Hour), procx.Proc{}, func(r *Record) {
+		ended(r)
+		r.Harness, r.ActivitySince = "agy", t0.Add(4*time.Hour)
+	})
+	add("old", RoleCoordinator, t0, procx.Proc{}, ended)
+	mark(procx.Proc{}, "", false)
+	wantMarked("dead agy old")
+	mark(self(t), "", false) // an extra session ran the command
+	wantMarked("dead agy old")
+
+	// The last active session of the caller's process is the caller, not the ones
+	// before it, whether or not mh saw their end.
+	delete(before, "other")
+	if err := os.Remove(filepath.Join(folder(dir), "other"+ext)); err != nil {
+		t.Fatal(err)
+	}
+	add("cleared", RoleCoordinator, t0.Add(5*time.Hour), self(t), ended)
+	add("missed", RoleCoordinator, t0.Add(6*time.Hour), self(t), running)
+	add("coord", RoleCoordinator, t0.Add(2*time.Hour), self(t), func(r *Record) { r.ActivitySince = t0.Add(7 * time.Hour) })
+	mark(self(t), "coord", true)
+	wantMarked("missed cleared dead agy old")
+	add("missed", RoleCoordinator, t0.Add(6*time.Hour), self(t), ended)
+	mark(procx.Proc{}, "coord", false)
+	mark(procx.Proc{}, "coord", false)
+	order := func() string {
+		t.Helper()
+		recs, err := All(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids(Previous(recs, ""))
+	}
+	if got, want := order(), "coord missed cleared agy dead old"; got != want {
+		t.Errorf("order with marks %q, want %q", got, want)
+	}
+	wantMarked("missed cleared dead coord agy old")
+
+	// An unknown process isn't the caller, whose own is unknown too.
+	raw(t, dir, "coord", "role = \"coordinator\"\nstarted = 2026-12-20T18:00:00Z\n")
+	mark(procx.Proc{}, "coord", false)
+	if !load(t, dir, "coord").RolesChanged {
+		t.Error("a session with an unknown process isn't marked")
+	}
+}
+
+// The caller is told by the command, whether or not its earlier sessions can be marked.
+func TestMarkRolesChangedFails(t *testing.T) {
+	dir := newTask(t)
+	put(t, dir, "coord", t0, self(t))
+	setRole(t, dir, "coord", RoleCoordinator)
+	lock := filepath.Join(folder(dir), lockName)
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if c, own, err := MarkRolesChanged(dir, self(t)); c == nil || !own || err != nil {
+		t.Errorf("nothing to mark: %+v, %v, %v", c, own, err)
+	}
+	raw(t, dir, "old", "role = \"coordinator\"\nstarted = 2026-12-20T18:00:00Z\nended = 2026-12-20T19:00:00Z\n")
+	if c, own, err := MarkRolesChanged(dir, self(t)); c == nil || !own || err == nil {
+		t.Errorf("no lock: %+v, %v, %v", c, own, err)
+	}
+}

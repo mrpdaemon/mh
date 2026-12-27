@@ -218,7 +218,7 @@ func conv(id, transcript string) harness.Conversation {
 	return harness.Conversation{ID: id, Transcript: transcript}
 }
 
-func TestFindTranscript(t *testing.T) {
+func TestFirstRepliedAndFindTranscript(t *testing.T) {
 	e := testutil.Env(t)
 	const shortened = "transcript.jsonl"
 	one := writeTranscript(t, inBrain(e, "c-1", transcriptName), typed("hi"), reply("ok"))
@@ -230,28 +230,43 @@ func TestFindTranscript(t *testing.T) {
 	recordedShort := writeTranscript(t, filepath.Join(e.Root, "short", shortened), typed("hi"), reply("ok"))
 
 	for _, tc := range []struct {
-		name, id string
-		earlier  []harness.Conversation
-		want     harness.Conversation
+		name          string
+		conversations []harness.Conversation
+		want          harness.Conversation
 	}{
-		{"first with a reply", "", []harness.Conversation{conv("c-gone", ""), conv("c-cleared", ""), conv("c-short", ""), conv("c-1", ""), conv("c-2", "")}, conv("c-1", one)},
-		{"recorded elsewhere", "", []harness.Conversation{conv("c-1", recorded)}, conv("c-1", recorded)},
-		{"shortened one recorded", "", []harness.Conversation{conv("c-1", inBrain(e, "c-1", shortened))}, conv("c-1", one)},
-		{"only the shortened one where it was recorded", "", []harness.Conversation{conv("c-1", recordedShort)}, conv("c-1", one)},
-		{"recorded, but gone", "", []harness.Conversation{conv("c-1", filepath.Join(e.Root, "gone", transcriptName))}, conv("c-1", one)},
-		{"by ID", "c-2", []harness.Conversation{conv("c-1", "")}, conv("c-2", two)},
-		{"by ID, recorded", "c-9", []harness.Conversation{conv("c-9", recorded)}, conv("c-9", recorded)},
-		{"by ID, without a reply", "c-cleared", nil, conv("c-cleared", cleared)},
+		{"first with a reply", []harness.Conversation{conv("c-gone", ""), conv("c-cleared", ""), conv("c-short", ""), conv("c-1", ""), conv("c-2", "")}, conv("c-1", one)},
+		{"recorded elsewhere", []harness.Conversation{conv("c-1", recorded)}, conv("c-1", recorded)},
+		{"shortened one recorded", []harness.Conversation{conv("c-1", inBrain(e, "c-1", shortened))}, conv("c-1", one)},
+		{"only the shortened one where it was recorded", []harness.Conversation{conv("c-1", recordedShort)}, conv("c-1", one)},
+		{"recorded, but gone", []harness.Conversation{conv("c-1", filepath.Join(e.Root, "gone", transcriptName))}, conv("c-1", one)},
 	} {
-		c, err := Harness{}.FindTranscript(e.Root, tc.id, tc.earlier)
+		c, err := Harness{}.FirstReplied(e.Root, tc.conversations)
+		if err != nil || c == nil || *c != tc.want {
+			t.Errorf("%s: %+v, %v; want %+v", tc.name, c, err, tc.want)
+		}
+	}
+	for _, none := range [][]harness.Conversation{nil, {conv("c-gone", ""), conv("c-cleared", "")}} {
+		if c, err := (Harness{}).FirstReplied(e.Root, none); c != nil || err != nil {
+			t.Errorf("FirstReplied(%v) = %+v, %v", none, c, err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		c, want harness.Conversation
+	}{
+		{"by ID", conv("c-2", ""), conv("c-2", two)},
+		{"by ID, recorded", conv("c-9", recorded), conv("c-9", recorded)},
+		{"by ID, without a reply", conv("c-cleared", ""), conv("c-cleared", cleared)},
+	} {
+		c, err := Harness{}.FindTranscript(e.Root, tc.c)
 		if err != nil || *c != tc.want {
 			t.Errorf("%s: %+v, %v; want %+v", tc.name, c, err, tc.want)
 		}
 	}
 	for id, want := range map[string]string{
-		"": "no record of an earlier agy conversation", "c-gone": "no agy conversation c-gone: ", "c-short": "no agy conversation c-short: ",
+		"": "no record of an earlier coordinator conversation", "c-gone": "no agy conversation c-gone: ", "c-short": "no agy conversation c-short: ",
 	} {
-		if c, err := (Harness{}).FindTranscript(e.Root, id, []harness.Conversation{conv("c-cleared", "")}); c != nil || err == nil || !strings.Contains(err.Error(), want) {
+		if c, err := (Harness{}).FindTranscript(e.Root, conv(id, "")); c != nil || err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %+v, %v", id, c, err)
 		}
 	}
