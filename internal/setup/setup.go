@@ -356,10 +356,8 @@ func (w *wizard) askReviewer(ctx context.Context) error {
 		w.notef("no harness that can run the reviewer is on PATH; it stays %s", roles.Reviewer.Harness)
 		err = use(roles.Reviewer.Harness)
 	} else {
-		def := names[0]
-		if i := slices.IndexFunc(names, func(n string) bool { return n != coordinator }); i >= 0 {
-			def = names[i]
-		}
+		var def string
+		names, def = w.reviewerDefault(names, coordinator, roles.Reviewer.Harness)
 		err = w.choose("Reviewer's harness", names, def, use)
 	}
 	if err != nil {
@@ -373,6 +371,28 @@ func (w *wizard) askReviewer(ctx context.Context) error {
 		w.notef("mh has no read-only arguments for %s, so reviews being read-only rests on the reviewer's prompt and on mh's check of the worktrees", reviewer)
 	}
 	return nil
+}
+
+// reviewerDefault picks the default among names: another harness than the
+// coordinator's, for independent reviews, but only if it offers the reviewer's
+// usual permissions. Otherwise it's the coordinator's, or else the current one,
+// which it adds to names.
+func (w *wizard) reviewerDefault(names []string, coordinator, current string) (choices []string, def string) {
+	usual := config.UsualPermissions("reviewer")
+	for _, name := range names {
+		if name != coordinator && w.cur.Config.Harnesses[name].Headless.Offers(usual) {
+			return names, name
+		}
+	}
+	if slices.Contains(names, coordinator) {
+		return names, coordinator
+	}
+	if !slices.Contains(names, current) {
+		w.notef("no harness on PATH can run the reviewer with %s permissions; the default stays %s, which isn't on PATH", usual, current)
+		names = append(names, current)
+		slices.Sort(names)
+	}
+	return names, current
 }
 
 var teamKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)

@@ -1,0 +1,9 @@
+Notes before the summary.
+
+## Summary
+- Findings: 1 high, 0 medium, 0 low
+
+## Findings
+### 1. [high] The last item is skipped
+The loop stops one short.
+

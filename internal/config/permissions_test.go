@@ -66,13 +66,7 @@ func TestPermissions(t *testing.T) {
 }
 
 func TestDescribePermissions(t *testing.T) {
-	setup(t, map[string]string{"config.toml": `
-[harnesses.pi.headless]
-argv = ["pi", "@access"]
-access.full = []
-prompt_via = "stdin"
-output.format = "text"
-`})
+	setup(t, nil)
 	for _, c := range []struct {
 		role string
 		sets []string
@@ -84,6 +78,7 @@ output.format = "text"
 		{"reviewer", []string{"roles.reviewer.harness=pi", "roles.reviewer.permissions=full"}, withFull},
 		{"reviewer", []string{`harnesses.agy.headless.argv=["agy", "-p", "{prompt}"]`}, ", with the permissions that the argv of agy sets"},
 		{"explorer", []string{"roles.explorer.harness=agy"}, withAuto},
+		{"explorer", []string{"roles.explorer.harness=pi"}, withFull + ", since pi doesn't offer auto"},
 		{"builder", []string{"roles.builder.harness=pi"}, withFull},
 		{"reviewer", []string{"roles.reviewer.harness=fx"}, withAuto},
 		{"explorer", []string{"roles.explorer.harness=fx"}, withAuto},
@@ -99,10 +94,15 @@ output.format = "text"
 // The error lists the settings that make the role a process with that value,
 // and a value from one layer meets the harness of another.
 func TestPermissionsErrors(t *testing.T) {
-	const pi = "[harnesses.pi.headless]\nargv = ['pi', '@access']\naccess.full = []\nprompt_via = 'stdin'\noutput.format = 'text'\n"
-	e := setup(t, map[string]string{"config.toml": pi + "[roles.reviewer]\npermissions = 'auto'\n[profiles.p.roles.reviewer]\nharness = 'pi'\n"})
+	e := setup(t, map[string]string{"config.toml": "[roles.reviewer]\npermissions = 'auto'\n[profiles.p.roles.reviewer]\nharness = 'pi'\n"})
 	loadErr(t, `profiles.p: the reviewer can't be a separate process with permissions = "auto", since "pi" has no harnesses.pi.headless.access.auto `+
 		`(roles.reviewer.permissions = "auto" from `+e.ConfigFile+`; roles.reviewer.harness = "pi" from profile p; roles.coordinator.harness = "claude-code" from default)`)
+
+	setup(t, nil)
+	for _, role := range []string{"builder", "explorer", "reviewer"} {
+		loadErr(t, "roles."+role+`: can't be a separate process with permissions = "auto", since "pi" has no harnesses.pi.headless.access.auto`,
+			"roles."+role+".harness=pi", "roles."+role+".permissions=auto")
+	}
 
 	// A subagent's permissions don't matter, and an error of the harness isn't repeated for the role.
 	setup(t, map[string]string{"config.toml": "[harnesses.claude-code.headless]\nargv = ['claude']\n"})

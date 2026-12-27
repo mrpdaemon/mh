@@ -279,6 +279,17 @@ func (v *validator) harnesses() {
 		if need != "" && !slices.ContainsFunc(hl.Argv, func(a string) bool { return strings.Contains(a, need) }) {
 			v.errorf(key("headless", "argv"), "prompt_via %q needs %s in argv", hl.PromptVia, need)
 		}
+		if hl.Session != "" {
+			v.oneOf(key("headless", "session"), hl.Session, SessionGiven)
+		}
+		if hl.Session == SessionGiven {
+			if !hl.UsesSession() {
+				v.errorf(key("headless", "argv"), "session %q needs {session} in argv, or in a group that argv names", SessionGiven)
+			}
+			if hl.Output.Session != "" {
+				v.errorf(key("headless", "session"), "%q can't be combined with %s", SessionGiven, key("headless", "output", "session"))
+			}
+		}
 		for _, a := range hl.Argv {
 			if g, ok := strings.CutPrefix(a, "@"); ok {
 				_, ok := hl.Groups[g]

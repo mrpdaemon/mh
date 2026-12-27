@@ -75,7 +75,7 @@ func (r *run) checkLastRun(last lastRun) error {
 		}
 		return fmt.Errorf("--resume: the last run for %s was %s, and this one is %s; run without --resume, and name the earlier %s in the brief", name, was, now, earlier)
 	}
-	if !usesSession(r.adapter) {
+	if !r.adapter.UsesSession() {
 		return fmt.Errorf("--resume: harness %q never passes {session}, so it can't resume a run", r.harnessName)
 	}
 	s, err := os.ReadFile(r.paths.Session)

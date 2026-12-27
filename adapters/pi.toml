@@ -1,0 +1,15 @@
+[harnesses.pi.headless]
+argv = ["pi", "-p", "--no-approve", "@access", "@read_only", "@model", "@effort", "--session-id", "{session}"]
+prompt_via = "stdin"
+session = "given"
+# Changes pi's selection of tools: a plain list would also drop MCP and extension tools. Shell commands can still write.
+read_only = ["--tools", "+grep,+find,+ls,-edit,-write"]
+# pi never asks, so there's no auto.
+access.full = []
+
+[harnesses.pi.headless.groups]
+model = ["--model", "{model}"]
+effort = ["--thinking", "{effort}"]
+
+[harnesses.pi.headless.output]
+format = "text"

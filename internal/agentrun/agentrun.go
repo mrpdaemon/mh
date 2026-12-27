@@ -6,6 +6,7 @@ package agentrun
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,7 +141,7 @@ type run struct {
 	timeout               time.Duration
 	paths                 Paths
 	taskName              string // the event log envelope's task
-	session               string // the session to resume
+	session               string // the session to resume, or a fresh run's given one
 	briefText, promptText string
 }
 
@@ -164,6 +165,9 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 	}
 	if err := r.checkLastRun(last); err != nil {
 		return nil, err
+	}
+	if r.givesNewSession() {
+		r.session = newSessionID()
 	}
 	if r.env, err = r.environ(ctx); err != nil {
 		return nil, err
@@ -234,6 +238,9 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 		if res.Output != nil {
 			rec.Usage = string(res.Output.Usage)
 			o.Session = res.Output.Session
+		}
+		if r.adapter.Session == config.SessionGiven {
+			o.Session = r.session
 		}
 		if err := r.saveSession(o.Session); err != nil {
 			o.Warnings = append(o.Warnings, "couldn't save the session: "+err.Error())
@@ -341,7 +348,8 @@ func (r *run) logEvent(o *Outcome, typ string, data any) {
 
 // saveSession records the session of a run whose harness started. A fresh
 // run without one drops the old session, so --resume never continues an
-// older conversation; a run that never started leaves it alone.
+// older conversation; a run that never started leaves it alone, unless mh had
+// already replaced it with a given one.
 func (r *run) saveSession(session string) error {
 	if session != "" {
 		return fsx.WriteFileAtomic(r.paths.Session, []byte(session+"\n"), 0o644)
@@ -357,6 +365,20 @@ func (r *run) removeSession() error {
 		return err
 	}
 	return nil
+}
+
+// givesNewSession reports whether mh picks the session ID of this run.
+func (r *run) givesNewSession() bool {
+	return r.adapter.Session == config.SessionGiven && !r.req.Resume
+}
+
+// newSessionID returns a random version-4 UUID.
+func newSessionID() string {
+	var b [16]byte
+	rand.Read(b[:]) // never fails
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) {
@@ -443,22 +465,6 @@ func roleHarness(l *config.Loaded, role string) (string, *config.Headless, error
 	return name, h.Headless, nil
 }
 
-// usesSession reports whether the adapter's argv passes {session}, directly or through a group.
-func usesSession(h *config.Headless) bool {
-	for _, a := range h.Argv {
-		args := []string{a}
-		if name, ok := strings.CutPrefix(a, "@"); ok {
-			args = h.Groups[name]
-		}
-		for _, g := range args {
-			if strings.Contains(g, "{session}") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func abs(cwd, p string) string {
 	if filepath.IsAbs(p) {
 		return filepath.Clean(p)
@@ -524,13 +530,23 @@ func (r *run) invoke(ctx context.Context) (*headless.Result, error) {
 		return nil, err
 	}
 	defer stderr.Close()
-	return headless.Run(ctx, r.adapter, headless.Invocation{
+	if r.givesNewSession() {
+		// Saved now, so that a run that's killed can still be resumed.
+		if err := r.saveSession(r.session); err != nil {
+			return nil, fmt.Errorf("saving the session: %w", err)
+		}
+	}
+	res, err := headless.Run(ctx, r.adapter, headless.Invocation{
 		Prompt: r.promptText, Model: r.model, Effort: r.effort, Session: r.session,
 		Access: r.access, ReadOnly: r.req.Role != prompt.RoleBuilder,
 		PromptFile: r.paths.Prompt, MH: r.req.MH, Dir: r.taskDir,
 		UnsetEnv: r.unsetEnv, Env: r.env,
 		Timeout: r.timeout, KillGrace: r.req.KillGrace, Stdout: stdout, Stderr: stderr,
 	})
+	if err != nil && r.givesNewSession() {
+		err = errors.Join(err, r.removeSession())
+	}
+	return res, err
 }
 
 func writeRecord(path string, rec *Record) error {

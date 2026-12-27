@@ -52,6 +52,10 @@ func defaultPermissions(role string) []string {
 	return []string{PermissionsAuto, PermissionsFull}
 }
 
+// UsualPermissions returns what a role runs with if permissions is unset and its
+// harness offers every value.
+func UsualPermissions(role string) string { return defaultPermissions(role)[0] }
+
 // Permissions returns what a role runs with as a process, and where that's from,
 // as in Sources. The value is empty if only the harness's argv decides.
 func (l *Loaded) Permissions(role string) (value, source string) {
@@ -71,7 +75,7 @@ func (l *Loaded) Permissions(role string) (value, source string) {
 // describePermissions completes DescribeRole for a process.
 func (l *Loaded) describePermissions(role string) string {
 	value, source := l.Permissions(role)
-	usual, harness := defaultPermissions(role)[0], l.Config.RoleHarness(role)
+	usual, harness := UsualPermissions(role), l.Config.RoleHarness(role)
 	switch {
 	case value == "":
 		return "with the permissions that the argv of " + harness + " sets"

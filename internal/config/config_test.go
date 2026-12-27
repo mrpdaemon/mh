@@ -85,7 +85,7 @@ func TestDefaults(t *testing.T) {
 	if want := (config.Role{Model: "strongest", Timeout: "30m"}); c.Roles.Explorer != want {
 		t.Errorf("explorer = %+v", c.Roles.Explorer)
 	}
-	for _, h := range []string{"claude-code", "agy", "fake", "fx"} {
+	for _, h := range []string{"claude-code", "agy", "fake", "fx", "pi"} {
 		if c.Harnesses[h] == nil {
 			t.Errorf("harness %s missing", h)
 		}
@@ -93,7 +93,7 @@ func TestDefaults(t *testing.T) {
 	if agy := c.Harnesses["agy"].Headless; agy.MaxArgBytes != 100000 || agy.Argv[len(agy.Argv)-2] != "-p" {
 		t.Errorf("agy = %+v", agy)
 	}
-	for name, want := range map[string][]string{"agy": {"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"}, "claude-code": nil, "fake": nil, "fx": nil} {
+	for name, want := range map[string][]string{"agy": {"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"}, "claude-code": nil, "fake": nil, "fx": nil, "pi": nil} {
 		if got := c.Harnesses[name].UnsetEnv; !slices.Equal(got, want) {
 			t.Errorf("%s: unset_env = %q, want %q", name, got, want)
 		}
@@ -688,6 +688,7 @@ func TestValidation(t *testing.T) {
 		{[]string{"models.strongest=gemini-3-pro"}, `roles.builder: can't be a subagent, since its model "gemini-3-pro" isn't a Claude model`},
 		{[]string{"roles.explorer.model=gpt-9"}, `roles.explorer: can't be a subagent, since its model "gpt-9" isn't a Claude model`},
 		{[]string{"roles.coordinator.harness=fake"}, `"fake" can't run the coordinator; interactive harnesses: agy, claude-code`},
+		{[]string{"roles.coordinator.harness=pi"}, `"pi" can't run the coordinator; interactive harnesses: agy, claude-code`},
 		{[]string{"roles.reviewer.harness=nope"}, `no harness named "nope"`},
 		{[]string{"roles.reviewer.timeout=soon"}, "roles.reviewer.timeout"},
 		{[]string{"roles.reviewer.timeout=-1m"}, "roles.reviewer.timeout"},
@@ -751,6 +752,10 @@ func TestValidation(t *testing.T) {
 		{[]string{`harnesses.agy.headless.access.full=["{bogus}"]`}, "harnesses.agy.headless.access.full (from --set): unknown variable {bogus}"},
 		{[]string{`harnesses.agy.headless.read_only=["{bogus}"]`}, "harnesses.agy.headless.read_only (from --set): unknown variable {bogus}"},
 		{[]string{"harnesses.agy.headless.output.format=xml"}, "output.format"},
+		{[]string{"harnesses.agy.headless.session=random"}, `harnesses.agy.headless.session (from --set): "random" must be one of given`},
+		{[]string{"harnesses.agy.headless.session=given"}, `harnesses.agy.headless.session (from --set): "given" can't be combined with harnesses.agy.headless.output.session`},
+		{[]string{"harnesses.x.headless.session=given", `harnesses.x.headless.argv=["x", "@model"]`, `harnesses.x.headless.groups.resume=["{session}"]`},
+			`harnesses.x.headless.argv (from --set): session "given" needs {session} in argv, or in a group that argv names`},
 		{[]string{"harnesses.agy.headless.output.response=[]"}, "must not be empty for json output"},
 	} {
 		_, err := config.Load(ctx, config.Options{Sets: c.sets})
@@ -763,6 +768,28 @@ func TestValidation(t *testing.T) {
 	l, err := config.Load(ctx, config.Options{Sets: []string{"tracker.kind=x", "runner.kind=y"}})
 	if l == nil || err == nil || !strings.Contains(err.Error(), "tracker.kind") || !strings.Contains(err.Error(), "runner.kind") {
 		t.Errorf("l = %v, err = %v", l != nil, err)
+	}
+}
+
+func TestGivenSession(t *testing.T) {
+	const adapter = "[harnesses.x.headless]\nprompt_via = 'stdin'\nsession = 'given'\noutput.format = 'text'\n"
+	for _, argv := range []string{"argv = ['x', '--id={session}']\n", "argv = ['x', '@id']\ngroups.id = ['--id', '{session}']\n"} {
+		setup(t, map[string]string{"config.toml": adapter + argv})
+		if got := mustLoad(t).Config.Harnesses["x"].Headless.Session; got != config.SessionGiven {
+			t.Errorf("%s: session = %q", argv, got)
+		}
+	}
+}
+
+// A pi adapter of the user's own, from before the built-in one, works again with session = "".
+func TestOwnPiAdapter(t *testing.T) {
+	const own = "[harnesses.pi.headless]\nargv = ['pi', '--mode', 'json', '@resume']\nprompt_via = 'stdin'\ngroups.resume = ['--session', '{session}']\n" +
+		"output = {format = 'json', response = ['text'], session = 'id'}\n"
+	setup(t, map[string]string{"config.toml": own})
+	loadErr(t, "output.session", "roles.reviewer.harness=pi")
+	setup(t, map[string]string{"config.toml": own + "session = ''\n"})
+	if h := mustLoad(t, "roles.reviewer.harness=pi").Config.Harnesses["pi"].Headless; h.Session != "" || h.Output.Session != "id" || h.Argv[1] != "--mode" {
+		t.Errorf("adapter %+v", h)
 	}
 }
 
@@ -788,7 +815,7 @@ format = "text"
 	}
 	setup(t, nil)
 	l := mustLoad(t)
-	for _, name := range []string{"claude-code", "agy", "fake", "fx"} {
+	for _, name := range []string{"claude-code", "agy", "fake", "fx", "pi"} {
 		if !l.Config.Harnesses[name].IsHeadless() {
 			t.Errorf("built-in %s isn't headless", name)
 		}

@@ -301,6 +301,7 @@ func TestRoleHarnesses(t *testing.T) {
 	const myagent = "[harnesses.myagent.headless]\nargv = [\"myagent\", \"@access\", \"{prompt}\"]\naccess.full = []\nprompt_via = \"arg\"\noutput.format = \"text\"\n"
 	for _, tc := range []struct {
 		name, dropIn              string
+		path                      []string // on PATH, besides the usual ones
 		answers                   []string
 		coordinator               string
 		builder, explorer         string   // as written, empty if not
@@ -334,10 +335,18 @@ func TestRoleHarnesses(t *testing.T) {
 			answers: []string{"", "", ""}, coordinator: "claude-code",
 			builderMenu: []string{"agy", "claude-code", "fx", "myagent"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent", "zagent"},
 		},
+		{
+			name: "pi, by default", path: []string{"pi"}, answers: []string{"", "", ""}, coordinator: "claude-code",
+			builderMenu: []string{"agy", "claude-code", "fx", "myagent", "pi"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent", "pi"},
+		},
+		{
+			name: "pi, chosen", path: []string{"pi"}, answers: []string{"", "pi", "5"}, coordinator: "claude-code", builder: "pi", explorer: "pi",
+			builderMenu: []string{"agy", "claude-code", "fx", "myagent", "pi"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent", "pi"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			f.path = append(f.path, "fx", "myagent", "zagent")
+			f.path = append(f.path, append(tc.path, "fx", "myagent", "zagent")...)
 			write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"), myagent+tc.dropIn)
 			// The folders; after the roles, the reviewer, tracker, branch template and confirmation.
 			out := f.mustRun(t, false, slices.Concat(enter(2), tc.answers, enter(4))...)
@@ -421,13 +430,43 @@ func TestHarnessesOnPath(t *testing.T) {
 		{[]string{"claude", "fx"}, "claude-code", "fx", "mh has no read-only arguments for fx"},
 		{nil, "claude-code", "agy", "is on PATH (agy, claude)"},
 		{nil, "claude-code", "agy", "no harness that can run the reviewer is on PATH; it stays agy"},
+		// pi offers only full permissions, so it's never the default.
+		{[]string{"claude", "pi"}, "claude-code", "claude-code", "reviews won't be independent"},
+		{[]string{"agy", "pi"}, "agy", "agy", "reviews won't be independent"},
+		{[]string{"claude", "agy", "pi"}, "claude-code", "agy", ""},
+		{[]string{"pi"}, "claude-code", "agy", "no harness on PATH can run the reviewer with auto permissions; the default stays agy, which isn't on PATH"},
 	} {
 		t.Run(strings.Join(tc.path, ","), func(t *testing.T) {
 			f := newFixture(t)
 			f.path = append(tc.path, "tmux")
 			out := f.mustRun(t, true)
 			contains(t, out, tc.note)
-			if r := load(t).Roles; r.Coordinator.Harness != tc.coordinator || r.Reviewer.Harness != tc.reviewer {
+			if r := load(t).Roles; r.Coordinator.Harness != tc.coordinator || r.Reviewer.Harness != tc.reviewer || r.Builder.Harness+r.Explorer.Harness != "" {
+				t.Errorf("roles %+v", r)
+			}
+		})
+	}
+}
+
+func TestReviewerMenuWithPi(t *testing.T) {
+	for _, tc := range []struct {
+		path           []string
+		menu           []string
+		answer, prompt string
+		reviewer       string
+	}{
+		{[]string{"claude", "pi"}, []string{"claude-code", "pi"}, "", "[claude-code]", "claude-code"},
+		{[]string{"claude", "pi"}, []string{"claude-code", "pi"}, "pi", "[claude-code]", "pi"},
+		{[]string{"pi"}, []string{"agy", "pi"}, "", "[agy]", "agy"},
+		{[]string{"pi"}, []string{"agy", "pi"}, "2", "[agy]", "pi"},
+	} {
+		t.Run(strings.Join(tc.path, ",")+" "+tc.answer, func(t *testing.T) {
+			f := newFixture(t)
+			f.path = append(tc.path, "tmux")
+			// The folders, coordinator, builder and explorer; then the tracker, branch template and confirmation.
+			out := f.mustRun(t, false, slices.Concat(enter(5), []string{tc.answer}, enter(3))...)
+			contains(t, out, menuOf("Reviewer", tc.menu...)+"Number or name "+tc.prompt)
+			if r := load(t).Roles; r.Reviewer.Harness != tc.reviewer || r.Builder.Harness+r.Explorer.Harness != "" {
 				t.Errorf("roles %+v", r)
 			}
 		})

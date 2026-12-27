@@ -211,6 +211,7 @@ type Harness struct {
 type Headless struct {
 	Argv        []string            `toml:"argv"`
 	PromptVia   string              `toml:"prompt_via"`
+	Session     string              `toml:"session"` // SessionGiven, or empty: the harness picks its ID
 	MaxArgBytes int                 `toml:"max_arg_bytes"`
 	Access      Access              `toml:"access"`
 	ReadOnly    []string            `toml:"read_only"`
@@ -261,6 +262,9 @@ const (
 	PermissionsAuto = "auto"
 	PermissionsFull = "full"
 )
+
+// SessionGiven as harnesses.<h>.headless.session means that mh picks the session ID.
+const SessionGiven = "given"
 
 // Built-in harness and role names.
 const (

@@ -97,6 +97,22 @@ func RegisterInteractive(name string, h InteractiveHarness) (remove func()) {
 // IsHeadless reports whether the harness has a headless table. Nil-safe.
 func (h *Harness) IsHeadless() bool { return h != nil && h.Headless != nil }
 
+// UsesSession reports whether the adapter's argv passes {session}, directly or through a group.
+func (h *Headless) UsesSession() bool {
+	for _, a := range h.Argv {
+		args := []string{a}
+		if name, ok := strings.CutPrefix(a, "@"); ok {
+			args = h.Groups[name]
+		}
+		for _, g := range args {
+			if strings.Contains(g, "{session}") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Claude model families, the only model names Claude Code subagents accept.
 var claudeFamilies = []string{"opus", "sonnet", "haiku", "fable"}
 

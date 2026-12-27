@@ -29,8 +29,9 @@ releases. Expect rough edges and breaking changes. The design is in
   which runs the coordinator and its subagents by default, or `agy` 1.6.2 or
   later (see [Coordinators in agy](#coordinators-in-agy))
 - an agent CLI with a [headless adapter](#headless-harnesses) for reviews and
-  other roles that run as processes: `agy` by default (`roles.reviewer.harness`);
-  [fx](#roles-in-fx), tested with 0.0.21, is another one
+  other roles that run as processes: `agy` by default (`roles.reviewer.harness`).
+  [fx](#roles-in-fx), tested with 0.0.21, and [pi](#pi) also work, for every role
+  but the coordinator; pi's section says which version it needs
 
 ## Building
 
@@ -104,9 +105,10 @@ mh doctor [--json]                           # check the setup, and say how to f
     [permissions](#how-roles-run)). Choosing the coordinator's leaves the key
     unset so the role keeps following it.
   - The reviewer defaults to the first headless harness on `PATH`, by name, other
-    than the coordinator's, and to the coordinator's own if there's no other. If mh
-    has no read-only arguments for the reviewer's harness, as for
-    [fx](#roles-in-fx), a note says so.
+    than the coordinator's, that offers `auto` [permissions](#how-roles-run), which
+    [pi](#pi) doesn't. If there's none, it defaults to the coordinator's own, or to
+    `agy` if the coordinator's isn't on `PATH`. If mh has no read-only arguments for
+    the reviewer's harness, as for [fx](#roles-in-fx), a note says so.
   - For Linear, it asks for the issue URL template, since
     `task new --from <issue URL>` only records the issue's ID with one.
   - If tmux isn't installed, it first recommends installing it, and only goes on
@@ -826,7 +828,10 @@ same `--out`, sending the brief as a follow-up round.
   stdout (`.json`) and stderr (`.log`), the prompt sent (`.prompt.md`), and a
   record of the run (`.toml`), plus `worktree-<dir>.lock` while a builder runs.
   A fresh run that started but reported no session discards the saved one, so it
-  leaves nothing to `--resume`.
+  leaves nothing to `--resume`. If [mh picks the session ID](#headless-harnesses),
+  `.session` has it from the harness's start, and a fresh run whose harness
+  command can't be started leaves none. A run that fails on a service leaves the
+  earlier session as it was, whoever picks the ID.
 
 ### Running the coordinator
 
@@ -1393,7 +1398,7 @@ tools
 | Group | Checks |
 |---|---|
 | `config` | the config files, `MH_SET` and `--set` are valid; no unknown or renamed keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered |
-| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH`. fx's version is shown next to the one its adapter was tested with, and any version is ok |
+| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH`. fx's version is shown next to the one its adapter was tested with, and any version is ok. [pi's](#pi) isn't checked |
 | `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks). A role that mh can't run that way yet (a reviewer as a subagent) is a failure, or a warning if a profile makes it so. It also warns about `permissions` set on a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
@@ -1428,7 +1433,7 @@ tools
 `mh` reads its config in layers, each overriding the one before:
 
 1. built-in defaults, including the built-in harnesses (`agy`, `claude-code`,
-   and `fake` for tests);
+   `fx`, `pi`, and `fake` for tests);
 2. `~/.config/mh/config.toml` (or `$XDG_CONFIG_HOME/mh/config.toml`), or the
    file named by `$MH_CONFIG`;
 3. `config.d/*.toml` next to that file, in file-name order. `repos.toml` there
@@ -1584,7 +1589,8 @@ or as a **separate process** in a [headless harness](#headless-harnesses):
 
 1. `roles.<role>.run_as` decides, if it's set.
 2. Otherwise, a role in the coordinator's harness is a subagent, if that harness
-   has them. `claude-code` and `agy` do.
+   has them. `claude-code` and `agy` do. fx and pi have none, and can't be the
+   coordinator's harness.
 3. Otherwise it's a process.
 
 `run_as = "subagent"` is an error in another harness than the coordinator's, and so
@@ -1613,7 +1619,9 @@ prompt inside a process, so `permissions` says what happens instead (`auto` or
 When `permissions` is unset (empty), mh computes the default from what the
 harness offers: `full` for builders, and `auto` for reviewers and explorers,
 falling back to the other if the harness offers only one (`mh doctor` says so).
-Setting a value that the harness doesn't offer is a config error. For adapters
+Setting a value that the harness doesn't offer is a config error. pi never asks
+before it acts, so it offers only `full`: a pi reviewer or explorer, too, can run
+any command. For adapters
 without `@access`, and how `read_only` applies to reviewers and explorers under
 either value, see [Headless harnesses](#headless-harnesses). Process prompts
 also tell all three roles not to start agents of their own and to use MCP
@@ -1914,14 +1922,15 @@ without it, after agy asked for permission. That was one harmless command, not
 
 A role that runs as a separate process (the reviewer, or a builder or explorer
 configured as a process) runs through a declarative adapter: the harness's
-`headless` table. `agy`, `claude-code`, `fx` and `fake` have built-in ones; you
-can override their keys or add your own harness:
+`headless` table. `agy`, `claude-code`, `fx`, `pi` and `fake` have built-in ones;
+you can override their keys or add your own harness:
 
 ```toml
 [harnesses.myagent.headless]
 argv          = ["myagent", "--json", "@model", "@access", "@read_only", "@resume", "-p", "{prompt}"]
 prompt_via    = "arg"                # arg | stdin | file
 max_arg_bytes = 100000               # arg mode refuses larger prompts
+# session     = "given"              # optional; mh picks the session ID, see below
 read_only     = ["--read-only"]      # optional; passed for @read_only on reviewers and explorers
 
 [harnesses.myagent.headless.access]  # "@access" expands to one of these, by roles.<role>.permissions
@@ -1943,7 +1952,8 @@ usage    = "usage"                   # optional; recorded as is
 ```
 
 Placeholders are `{prompt}` (arg mode), `{prompt_file}` (file mode), `{model}`,
-`{effort}`, `{session}` (empty on a fresh run) and `{mh}` (the running mh).
+`{effort}`, `{session}` (empty on a fresh run, unless `session = "given"`) and
+`{mh}` (the running mh).
 Other braces are passed through as written, so arguments may hold inline JSON.
 Point a role at it with `roles.<role>.harness = "myagent"`. Having the table is
 what makes a harness headless; `kind = "headless"` is optional, and the only
@@ -1956,6 +1966,15 @@ value `kind` takes.
   adding arguments. Unlike groups (which drop when a placeholder is empty), a
   placeholder without a value inside `access` or `read_only` fails the run so
   permissions can't silently change.
+- **`session = "given"`** is for a harness that takes a session ID instead of
+  reporting one. mh passes a new random UUID as `{session}` on every fresh run,
+  and the same one again with `--resume`. It's saved before the harness starts, so
+  a run that was killed can be resumed too. `{session}` has to be in `argv` or in a
+  group that `argv` names, and `output.session` can't be set as well. Don't put it
+  in a group with `{model}` or `{effort}`: if the role has no model or effort, the
+  whole group is dropped, so the harness never gets the ID and `--resume` starts a
+  new conversation. mh doesn't check for that. Without this key, the session is the
+  one that the output reports in `output.session`.
 - **To run a builder as a process,** an adapter needs `@access` in `argv` and at
   least one `access` list (otherwise a builder process is a config error that
   says what to add). An `argv` override without `@access` keeps working for
@@ -1999,11 +2018,12 @@ value `kind` takes.
   README, remove it so the built-in `argv` applies.
 - **fx** (tested with 0.0.21): passes `--auto` for `auto` and `--full-access` for
   `full`. See [Roles in fx](#roles-in-fx).
-- **Reviews default to `auto` in every harness,** instead of skipping permission
-  checks (agy) or using a fixed four-tool list (Claude Code). If `auto` refuses
-  something a reviewer needs, its summary lists it under `Checks not run:`, and
-  setting `roles.reviewer.permissions = "full"` lifts approval checks while
-  keeping `read_only`, in harnesses that have one.
+- **pi** (1.1.0 or later, tested with 1.12.0): see [pi](#pi).
+- **Reviews default to `auto` in every harness that offers it,** which is all but
+  pi, instead of skipping permission checks (agy) or using a fixed four-tool list
+  (Claude Code). If `auto` refuses something a reviewer needs, its summary lists
+  it under `Checks not run:`, and setting `roles.reviewer.permissions = "full"`
+  lifts approval checks while keeping `read_only`, in harnesses that have one.
 
 #### Roles in fx
 
@@ -2049,6 +2069,74 @@ model   = "deepseek/deepseek-v4.1-flash-1214"   # an ID from `fx models`; empty 
 - **Updates:** any fx release may change its flags or its output, and fx updates
   itself. To turn that off, run `fx config set auto_upgrade false`, or set
   `FX_AUTO_UPGRADE=0` in the environment.
+
+#### pi
+
+pi can run builders, explorers and reviewers, also on a local model. mh runs it as
+`pi -p --no-approve`, with the prompt on stdin and the role's model and effort as
+`--model` and `--thinking`. An empty one is left out, so pi uses its own default.
+
+- **Version:** pi 1.1.0 or later, tested with 1.12.0. The `+name` and `-name` form of
+  `--tools`, which mh uses for reviewers and explorers, came with 1.1.0. Nothing older
+  than 1.12.0 was tried.
+- **In `mh init`,** pi is a choice for these roles, but never the default. For the
+  reviewer, that goes for every harness other than the coordinator's that doesn't
+  offer `auto`, your own included.
+- **Tools:** reviewers and explorers lose pi's `edit` and `write`, and get `grep`,
+  `find` and `ls`. They keep the shell, your MCP servers and the tools of your pi
+  extensions, including any that edit files. Builders have everything that you have
+  in pi. `permissions` is always [`full`](#how-roles-run).
+- **Your pi setup applies:** your settings, extensions, MCP servers and `AGENTS.md`
+  files load. With `--no-approve`, pi ignores the settings and extensions of the
+  folder that it runs in, instead of trusting them. `launch_args` is only for
+  coordinators, so it can't be set for pi.
+- **Sessions:** mh picks the session ID (`session = "given"`). pi keeps the session
+  in its own store, under the task folder's path.
+- **Model:** use `<provider>/<model>`, as in `pi --list-models`. pi sends a model name
+  that it doesn't know to the provider anyway, so a typo only fails if the provider
+  refuses it.
+- **Effort:** `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. pi adjusts it
+  to what the model supports. For any other word it only prints a warning, which ends
+  up in the run's log, and runs at its default level.
+- **`empty response`** as the reason of a failed run can mean that the model's context
+  was full, or that the response was cut off. pi then exits 0 and doesn't say why.
+- **Token usage** isn't recorded, since pi's text output has none.
+- **If your config already has a `harnesses.pi`,** its keys are now merged with the
+  built-in ones. Remove it, or set `session = ""` in its `headless` table to keep
+  your own `argv` and output settings.
+
+This runs pi on a model behind a local server, which mh starts when a role needs it
+(see [Services](#services)):
+
+```toml
+[services.llama]
+check         = "curl -sSf http://127.0.0.1:8080/health"
+start         = "llama-server --model ~/models/<file>.gguf --port 8080 --parallel 1"
+ready_timeout = "5m"
+max_parallel  = 1                    # a second run waits for the first to end
+
+[models]
+local = { id = "<provider>/<model>", needs = ["llama"] }    # the provider's name in pi
+
+[profiles.local.roles.builder]
+harness = "pi"
+model   = "local"
+effort  = "high"
+
+[profiles.local.roles.reviewer]
+harness = "pi"
+model   = "local"
+effort  = "high"
+
+[roles.builder]                      # a profile can't set timeouts
+timeout = "6h"                       # a slow model may need more than the default 2h
+
+[roles.reviewer]
+timeout = "2h"                       # instead of 30m
+```
+
+`mh task new <name> --profile local` then uses it for one task. pi has to know the
+server as a provider, for example from its `models.json`.
 
 #### agy's login and SSH
 
