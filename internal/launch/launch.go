@@ -77,12 +77,7 @@ func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submi
 		return runner.SessionSpec{}, nil, err
 	}
 	// Before the files are written, so that nothing is written when there's nothing to continue.
-	if in.Continue {
-		spec.AgentCommand, err = continueCommand(h, l, in)
-	} else {
-		spec.AgentCommand, err = h.Command(l, in)
-	}
-	if err != nil {
+	if spec.AgentCommand, err = command(h, l, in); err != nil {
 		return runner.SessionSpec{}, nil, err
 	}
 	if err := h.Prepare(ctx, l, in); err != nil {
@@ -138,6 +133,24 @@ func RemoveTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch, h
 	}
 	files, err := h.GeneratedFiles(ctx, l, in)
 	return harness.RemoveGenerated(in.TaskDir, files, err)
+}
+
+// Command returns the command that Coordinator would run, or why there's none, such
+// as nothing to continue. It takes the coordinator's harness from l, not from
+// task.toml, and writes nothing.
+func Command(l *config.Loaded, in harness.Launch) ([]string, error) {
+	h, err := Harness(l.Config.Roles.Coordinator.Harness)
+	if err != nil {
+		return nil, err
+	}
+	return command(h, l, in)
+}
+
+func command(h harness.Interactive, l *config.Loaded, in harness.Launch) ([]string, error) {
+	if in.Continue {
+		return continueCommand(h, l, in)
+	}
+	return h.Command(l, in)
 }
 
 func continueCommand(h harness.Interactive, l *config.Loaded, in harness.Launch) ([]string, error) {

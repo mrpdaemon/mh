@@ -24,12 +24,17 @@ type Runner struct {
 
 func (r *Runner) Name() string { return "terminal" }
 
+// LookUp returns the path of the program that Open runs for the agent command argv.
+func LookUp(argv []string) (string, error) {
+	if len(argv) == 0 {
+		return "", errors.New("no agent command")
+	}
+	return exec.LookPath(argv[0])
+}
+
 // Open execs the agent command and only returns on failure.
 func (r *Runner) Open(_ context.Context, s runner.SessionSpec) (runner.Handle, error) {
-	if len(s.AgentCommand) == 0 {
-		return runner.Handle{}, errors.New("no agent command")
-	}
-	path, err := exec.LookPath(s.AgentCommand[0])
+	path, err := LookUp(s.AgentCommand)
 	if err != nil {
 		return runner.Handle{}, err
 	}

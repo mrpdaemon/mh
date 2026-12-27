@@ -110,20 +110,51 @@ func changeRoles(cmd *cobra.Command, version, hint string, o task.ChangeOptions,
 		return unchanged(err)
 	}
 	name := e.FullName()
-	o.CheckHarness = func() error { return checkNoCoordinator(cmd, l.Config, name, e.Dir) }
-	res, err := task.ChangeRoles(cmd.Context(), l, e.Dir, o)
+	change, err := saveRoles(cmd, version, l, e, o, ", then "+taskRunCommand(name, runFlags{}))
 	if err != nil {
-		return unchanged(err)
+		return err
 	}
-	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
-	if !res.Changed {
-		merged, err := task.Config(cmd.Context(), l, e.Dir, res.File)
+	out := cmd.OutOrStdout()
+	if !change.Changed {
+		merged, err := task.Config(cmd.Context(), l, e.Dir, change.File)
 		if !asJSON {
 			fmt.Fprintln(out, "nothing to change")
 		} else if merged != nil {
-			err = cmp.Or(err, writeRolesJSON(out, merged, name, res.File))
+			err = cmp.Or(err, writeRolesJSON(out, merged, name, change.File))
 		}
 		return err // the recorded roles may not fit the config
+	}
+	if asJSON {
+		if change.self {
+			fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s\n", session.RolesNotice)
+		}
+		return writeRolesJSON(out, change.New, name, change.File)
+	}
+	printRoleChange(out, name, change, true)
+	return nil
+}
+
+// roleChange is a change that saveRoles made, and how the coordinator learns of it.
+type roleChange struct {
+	*task.ChangeResult
+	told bool // a running coordinator's hooks tell it
+	self bool // it ran this command itself
+}
+
+// saveRoles changes the roles that the task records, unless o's checks or a
+// running coordinator are in the way. It then removes the old harness's files,
+// marks the coordinator's sessions and prints warnings. next ends the advice in a
+// refusal to change the coordinator's harness, after "this command again".
+func saveRoles(cmd *cobra.Command, version string, l *config.Loaded, e *task.Entry, o task.ChangeOptions, next string) (*roleChange, error) {
+	name, errOut := e.FullName(), cmd.ErrOrStderr()
+	o.CheckHarness = func() error { return checkNoCoordinator(cmd, l.Config, name, e.Dir, next) }
+	res, err := task.ChangeRoles(cmd.Context(), l, e.Dir, o)
+	if err != nil {
+		return nil, unchanged(err)
+	}
+	change := &roleChange{ChangeResult: res}
+	if !res.Changed {
+		return change, nil
 	}
 	warnings := res.Warnings
 	if res.OldHarness != "" {
@@ -134,67 +165,70 @@ func changeRoles(cmd *cobra.Command, version, hint string, o task.ChangeOptions,
 		fmt.Fprintf(errOut, "mh: warning: %s\n", w)
 	}
 	noteSharedHarness(cmd, res.SharedHarness)
-	othersApply, self := "changes to other roles apply from their next run", false
 	if res.OthersChanged() {
-		var coordinator *session.Record
 		caller, _ := procx.Harness(os.Getpid()) // the zero Proc outside a harness
-		coordinator, self, err = session.MarkRolesChanged(e.Dir, caller)
+		coordinator, self, err := session.MarkRolesChanged(e.Dir, caller)
 		if err != nil {
 			fmt.Fprintf(errOut, "mh: warning: telling the coordinator's sessions: %v; ask one that runs, or that you reopen, to run mh role coordinator\n", err)
-		} else if coordinator != nil && !self {
-			othersApply += "; the running coordinator is told to load its instructions again, at its next prompt or when its turn ends"
 		}
+		change.told, change.self = err == nil && coordinator != nil && !self, self
 	}
-	if asJSON {
-		if self {
-			fmt.Fprintf(errOut, "mh: note: %s\n", session.RolesNotice)
-		}
-		return writeRolesJSON(out, res.New, name, res.File)
-	}
-	for _, r := range res.Roles {
-		fmt.Fprintf(out, "%s: %s -> %s\n", r.Role, r.Old, r.New)
-	}
-	if res.CoordinatorChanged() {
-		fmt.Fprintf(out, "the coordinator's change applies the next time it starts: %s\n", taskRunCommand(name, false, false))
-	}
-	if res.OthersChanged() {
-		fmt.Fprintln(out, othersApply)
-	}
-	if self {
-		fmt.Fprintln(out, session.RolesNotice)
-	}
-	if len(res.Roles) == 0 {
-		fmt.Fprintln(out, "recorded, but every role runs as before")
-	}
-	return nil
+	return change, nil
 }
 
-// unchanged adds to a refusal that nothing was changed.
+// printRoleChange prints what a change did. nextStart adds that a change of the
+// coordinator waits for its next start.
+func printRoleChange(out io.Writer, name string, change *roleChange, nextStart bool) {
+	for _, r := range change.Roles {
+		fmt.Fprintf(out, "%s: %s -> %s\n", r.Role, r.Old, r.New)
+	}
+	if change.CoordinatorChanged() && nextStart {
+		fmt.Fprintf(out, "the coordinator's change applies the next time it starts: %s\n", taskRunCommand(name, runFlags{}))
+	}
+	if change.OthersChanged() {
+		told := ""
+		if change.told {
+			told = "; the running coordinator is told to load its instructions again, at its next prompt or when its turn ends"
+		}
+		fmt.Fprintf(out, "changes to other roles apply from their next run%s\n", told)
+	}
+	if change.self {
+		fmt.Fprintln(out, session.RolesNotice)
+	}
+	if len(change.Roles) == 0 {
+		fmt.Fprintln(out, "recorded, but every role runs as before")
+	}
+}
+
+// unchanged adds to a refusal that nothing was changed, unless it says already
+// that nothing was started.
 func unchanged(err error) error {
-	if _, ok := errors.AsType[*UsageError](err); ok {
+	_, usage := errors.AsType[*UsageError](err)
+	_, refused := errors.AsType[refusedError](err)
+	_, noTerminal := errors.AsType[*noTerminalError](err)
+	if usage || refused || noTerminal {
 		return err
 	}
 	return fmt.Errorf("%w (nothing was changed)", err)
 }
 
 // checkNoCoordinator returns why the coordinator's harness can't change: a
-// coordinator is live, or may be.
-func checkNoCoordinator(cmd *cobra.Command, c *config.Config, name, taskDir string) error {
+// coordinator is live, or may be. next is as in saveRoles.
+func checkNoCoordinator(cmd *cobra.Command, c *config.Config, name, taskDir, next string) error {
 	recs, err := session.Live(taskDir)
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: checking the task's sessions: %v\n", err)
 	}
-	start := taskRunCommand(name, false, false)
 	if live := session.Coordinator(recs); live != nil {
-		return fmt.Errorf("the coordinator of %s is running in %s (%s), so its harness can't change; run mh task stop %s, then this command again, then %s",
-			name, live.Harness, live.Process(), name, start)
+		return fmt.Errorf("the coordinator of %s is running in %s (%s), so its harness can't change; run mh task stop %s, then this command again%s",
+			name, live.Harness, live.Process(), name, next)
 	}
 	if c.Runner.InTerminal() {
 		return nil
 	}
 	if program := agentPaneProgram(cmd, newTmuxRunner(cmd, c), name, taskDir); program != "" {
-		return fmt.Errorf("%s is running in the coordinator's pane, so the coordinator's harness can't change; end it, then run this command again, then %s",
-			program, start)
+		return fmt.Errorf("%s is running in the coordinator's pane, so the coordinator's harness can't change; end it, then run this command again%s",
+			program, next)
 	}
 	return nil
 }

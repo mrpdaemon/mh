@@ -131,7 +131,7 @@ func coordinatorHint(cmd *cobra.Command) error {
 	if task == "" || os.Getenv("MH_ROLE") != "coordinator" || !atTerminal(cmd) {
 		return nil
 	}
-	return tryAgain(task, taskRunCommand(task, false, false))
+	return tryAgain(task, taskRunCommand(task, runFlags{}))
 }
 
 func newServiceStopCmd() *cobra.Command {

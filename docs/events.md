@@ -66,7 +66,7 @@ release; they're listed so readers can rely on their names and fields.
 | `task.created` | `source`, `issues`, `playbook` | `mh task new`, when it creates the task |
 | `worktree.added` | `dir`, `repo`, `branch`, `base` (optional), `base_sha` (optional), `outcome` | `mh task new`, `add-repo`, `add-worktree` |
 | `issues.added` | `ids` | `mh task add-issue`, and `mh task new` when re-run with new issues |
-| `roles.changed` | `from`, `to` | `mh task roles`, when it changes the task's roles |
+| `roles.changed` | `from`, `to` | `mh task roles`, or `mh task run` with `--profile` or `--role`, when it changes the task's roles |
 | `run.waiting` | `role`, `out`, `service`, `reason`, `pid` | `mh agent run`, when it starts to wait for a service that the run needs |
 | `run.started` | `role`, `run_as` (optional), `harness`, `model`, `brief`, `out`, `resume`, `worktree` (optional), `step` (optional), `pid` | `mh agent run`, just before the harness starts |
 | `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `commits` (optional), `usage` (optional) | `mh agent run`, when the run succeeds |

@@ -18,6 +18,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/gates"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/history"
 	"github.com/mrpdaemon/mh/internal/launch"
@@ -207,7 +208,7 @@ func newTaskNewCmd(version string) *cobra.Command {
 			}
 			if err := failures(res.Repos); err != nil {
 				if !noRun {
-					fmt.Fprintf(cmd.ErrOrStderr(), "mh: not starting the coordinator; fix the failures, then run: %s\n", taskRunCommand(args[0], false, here))
+					fmt.Fprintf(cmd.ErrOrStderr(), "mh: not starting the coordinator; fix the failures, then run: %s\n", taskRunCommand(args[0], runFlags{here: here}))
 				}
 				return err
 			}
@@ -219,13 +220,13 @@ func newTaskNewCmd(version string) *cobra.Command {
 				name = f.FullName
 			}
 			// The task exists either way, so a launch failure is only a warning (§10.1).
-			err = startCoordinator(cmd, l, harness.Launch{Task: name, TaskDir: res.Dir, Source: from, Version: version}, here)
+			err = startCoordinator(cmd, l, harness.Launch{Task: name, TaskDir: res.Dir, Source: from, Version: version}, runFlags{here: here})
 			if _, ok := errors.AsType[*noTerminalError](err); ok {
 				fmt.Fprintln(out, err)
 			} else if err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err)
 				if _, ok := errors.AsType[refusedError](err); !ok {
-					fmt.Fprintf(cmd.ErrOrStderr(), "mh: start it later with: %s\n", taskRunCommand(args[0], false, here))
+					fmt.Fprintf(cmd.ErrOrStderr(), "mh: start it later with: %s\n", taskRunCommand(args[0], runFlags{here: here}))
 				}
 			}
 			return nil
@@ -334,13 +335,30 @@ func failures(results []*task.RepoResult) error {
 const hereUsage = "start the coordinator in this terminal, whatever runner.kind is"
 
 func newTaskRunCmd(version string) *cobra.Command {
-	var cont, here bool
+	var flags runFlags
 	cmd := &cobra.Command{
-		Use:               "run [<task>]",
-		Short:             "Focus the task's coordinator window, or start the coordinator",
+		Use:   "run [<task>]",
+		Short: "Focus the task's coordinator window, or start the coordinator",
+		Long: "Focus the task's coordinator window, or start the coordinator.\n\n" +
+			"With --profile or --role, it first changes what the task records, as mh task roles does. If the\n" +
+			"coordinator then can't be started or reached, as far as mh can tell beforehand, nothing changes.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			changesRoles := cmd.Flags().Changed("profile") || cmd.Flags().Changed("role")
+			var roles config.RoleOverrides
+			if changesRoles {
+				err := gates.Refused(cmd.CommandPath() + " with --profile or --role")
+				if err != nil {
+					return err
+				}
+				if cmd.Flags().Changed("profile") && flags.profile == "" {
+					return Usagef("--profile needs a profile name")
+				}
+				if roles, err = parseRoles(flags.roles); err != nil {
+					return err
+				}
+			}
 			l, err := loadConfig(cmd)
 			if err != nil {
 				return err
@@ -349,16 +367,53 @@ func newTaskRunCmd(version string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			err = startCoordinator(cmd, l, harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: version, Continue: cont}, here)
+			in := harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: version, Continue: flags.cont}
+			changed := false
+			if changesRoles {
+				if changed, err = changeRolesToRun(cmd, l, e, in, roles, flags); err != nil {
+					return err
+				}
+			}
+			err = startCoordinator(cmd, l, in, flags)
+			if err != nil && changed {
+				err = errors.Join(err, fmt.Errorf("the roles of %s were changed", in.Task))
+			}
 			if _, ok := errors.AsType[*serviceError](err); ok {
-				return errors.Join(err, tryAgain(e.FullName(), taskRunCommand(e.FullName(), cont, here)))
+				return errors.Join(err, tryAgain(in.Task, taskRunCommand(in.Task, flags.withoutRoles())))
 			}
 			return err
 		},
 	}
-	cmd.Flags().BoolVar(&cont, "continue", false, "if the coordinator isn't running, reopen its last conversation instead of starting a new one")
-	cmd.Flags().BoolVar(&here, "here", false, hereUsage)
+	f := cmd.Flags()
+	f.BoolVar(&flags.cont, "continue", false, "if the coordinator isn't running, reopen its last conversation instead of starting a new one")
+	f.BoolVar(&flags.here, "here", false, hereUsage)
+	f.StringVar(&flags.profile, "profile", "", "replace the recorded roles with this profile's")
+	f.StringArrayVar(&flags.roles, "role", nil, "change one value, as <role>.<key>=<value> (repeatable)")
+	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
 	return cmd
+}
+
+// changeRolesToRun changes the task's roles before the coordinator starts or gets
+// the focus, and reports whether they weren't recorded already. It refuses if
+// that launch would fail.
+func changeRolesToRun(cmd *cobra.Command, l *config.Loaded, e *task.Entry, in harness.Launch, roles config.RoleOverrides, flags runFlags) (changed bool, err error) {
+	var starts bool
+	change, err := saveRoles(cmd, in.Version, l, e, task.ChangeOptions{
+		Profile: flags.profile, Roles: roles,
+		CheckLaunch: func(merged *config.Loaded) (err error) {
+			starts, err = checkLaunch(cmd, merged, in, flags)
+			return err
+		},
+	}, "")
+	if err != nil {
+		return false, err
+	}
+	if !change.Changed {
+		fmt.Fprintln(cmd.OutOrStdout(), "roles: nothing to change")
+		return false, nil
+	}
+	printRoleChange(cmd.OutOrStdout(), in.Task, change, !starts)
+	return true, nil
 }
 
 func orDash(s string) string {

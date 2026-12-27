@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -801,5 +802,55 @@ func TestChangeRolesRepairs(t *testing.T) {
 	}
 	if res.OldHarness != "gone" || res.Old.Config.Roles.Coordinator.Harness != "gone" || !reflect.DeepEqual(f.entry("t1").File.Roles, claudeOnly()) {
 		t.Errorf("result %+v", res)
+	}
+}
+
+func TestChangeRolesCheckLaunch(t *testing.T) {
+	f := rolesFixture(t)
+	type roles = config.RoleOverrides
+	dir := f.taskWithRoles("t1", "", claudeOnly())
+	if err := Update(dir, func(*File) error { return nil }); err != nil { // creates the lock file
+		t.Fatal(err)
+	}
+	var calls []string
+	var harnessErr, launchErr error
+	change := func(r roles) (*ChangeResult, error) {
+		calls = nil
+		return ChangeRoles(context.Background(), f.l, dir, ChangeOptions{
+			Roles:        r,
+			CheckHarness: func() error { calls = append(calls, "harness"); return harnessErr },
+			CheckLaunch: func(merged *config.Loaded) error {
+				calls = append(calls, "launch in "+merged.Config.Roles.Coordinator.Harness)
+				return launchErr
+			},
+		})
+	}
+	other := roles{"coordinator": {"harness": "other"}}
+	before := testutil.Tree(t, dir)
+	running := errors.New("a coordinator is running")
+	launchErr = errors.New("no terminal")
+	for _, tc := range []struct {
+		name       string
+		roles      roles
+		harnessErr error
+		want       error
+		calls      []string
+	}{
+		{"launch", other, nil, launchErr, []string{"harness", "launch in other"}},
+		{"launch, the same harness", roles{"reviewer": {"effort": "low"}}, nil, launchErr, []string{"launch in claude-code"}},
+		{"harness", other, running, running, []string{"harness"}},
+		{"nothing new", claudeOnly(), nil, nil, nil},
+	} {
+		harnessErr = tc.harnessErr
+		if _, err := change(tc.roles); !errors.Is(err, tc.want) || !slices.Equal(calls, tc.calls) {
+			t.Errorf("%s: %v, want %v; calls %q, want %q", tc.name, err, tc.want, calls, tc.calls)
+		}
+		if after := testutil.Tree(t, dir); !maps.Equal(before, after) {
+			t.Errorf("%s: the task folder changed: %v", tc.name, after)
+		}
+	}
+	harnessErr, launchErr = nil, nil
+	if res, err := change(other); err != nil || !res.Changed || !slices.Equal(calls, []string{"harness", "launch in other"}) {
+		t.Errorf("allowed: %+v, %v, calls %q", res, err, calls)
 	}
 }

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,16 +61,7 @@ func TestSwitchHarness(t *testing.T) {
 		if r := mh(t, e.Root, nil, to...); r.code != 1 || !strings.Contains(r.stderr, " is running in the coordinator's pane, so ") {
 			t.Errorf("without a record of %s: %+v", tc.harness, r)
 		}
-		var pid int
-		lines := waitLines(t, pids, i+1)
-		if _, err := fmt.Sscan(lines[i], &pid); err != nil {
-			t.Fatal(err)
-		}
-		id := fmt.Sprintf("s-%d", i)
-		sessiontest.Put(t, dir, id, session.RoleCoordinator, pid)
-		if err := session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) { r.Harness = tc.harness; return true, nil }); err != nil {
-			t.Fatal(err)
-		}
+		pid := recordStub(t, dir, tc.harness, waitLines(t, pids, i+1)[i])
 		want := fmt.Sprintf("mh: the coordinator of t1 is running in %s (process %d), so its harness can't change; ", tc.harness, pid)
 		if r := mh(t, e.Root, nil, to...); r.code != 1 || !strings.HasPrefix(r.stderr, want) {
 			t.Errorf("while %s runs: %+v", tc.harness, r)
@@ -99,6 +91,21 @@ func TestSwitchHarness(t *testing.T) {
 	}
 }
 
+// recordStub records the session of a coordinator stub, as its hooks would, from
+// the line that it added to $STUB_STAY.
+func recordStub(t *testing.T, dir, harness, line string) (pid int) {
+	t.Helper()
+	if _, err := fmt.Sscan(line, &pid); err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("s-%d", pid)
+	sessiontest.Put(t, dir, id, session.RoleCoordinator, pid)
+	if err := session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) { r.Harness = harness; return true, nil }); err != nil {
+		t.Fatal(err)
+	}
+	return pid
+}
+
 // waitLines waits until path has n lines and returns them.
 func waitLines(t *testing.T, path string, n int) []string {
 	t.Helper()
@@ -112,6 +119,60 @@ func waitLines(t *testing.T, path string, n int) []string {
 		lines = lines[:len(lines)-1] // empty, or still being written
 	}
 	return lines
+}
+
+// TestRunWithProfile moves a stopped task to a profile with another coordinator
+// harness and a run_as, and starts it there, with one command.
+func TestRunWithProfile(t *testing.T) {
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	testutil.StubClaude(t)
+	log := testutil.StubAgent(t, "agy") // both write to this one
+	pids := filepath.Join(e.Root, "pids")
+	t.Setenv("STUB_STAY", pids)
+	// Without the run_as, the builder would be a subagent.
+	dir := filepath.Join(terminalSetup(t, e, "tmux.socket = \""+sock+"\"\n[profiles.other.roles]\ncoordinator.harness = \"agy\"\nbuilder.run_as = \"process\""), "t1")
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app")
+	recordStub(t, dir, "claude-code", waitLines(t, pids, 1)[0])
+	run := []string{"task", "run", "t1", "--profile", "other"}
+	if r := mh(t, e.Root, nil, run...); r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, "; run mh task stop t1, then this command again (nothing was changed)\n") {
+		t.Errorf("while claude-code runs: %+v", r)
+	}
+	mustMH(t, e.Root, "task", "stop", "t1")
+	waitShell(t, sock, "=home:t1.1")
+
+	r := mustMH(t, e.Root, run...)
+	if !strings.HasPrefix(r.stdout, "coordinator: claude-code, ") || !strings.Contains(r.stdout, "\ncoordinator started in tmux session home, window t1\n") || strings.Contains(r.stderr, "warning") {
+		t.Errorf("task run: %+v", r)
+	}
+	pane := tmuxOut(t, sock, "display-message", "-p", "-t", "=home:t1.1", "#{pane_id}")
+	if line := waitLines(t, pids, 2)[1]; !strings.HasSuffix(line, " "+pane+"\n") {
+		t.Errorf("the coordinator started as %q, want pane %s", line, pane)
+	}
+	if b, err := os.ReadFile(log); err != nil || !strings.HasSuffix(string(b), " [/mh-new-task]\nPWD "+dir+"\nENV coordinator t1\n") {
+		t.Errorf("log = %q, %v", b, err)
+	}
+	if exists(filepath.Join(dir, ".claude")) || !exists(filepath.Join(dir, ".agents", "hooks.json")) {
+		t.Errorf("the task has %q", taskFiles(t, dir))
+	}
+
+	var got struct {
+		Profile string
+		Roles   map[string]struct {
+			Harness string
+			RunAs   string `json:"run_as"`
+		}
+	}
+	if err := json.Unmarshal([]byte(mustMH(t, e.Root, "task", "roles", "t1", "--json").stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	if b := got.Roles["builder"]; got.Profile != "other" || got.Roles["coordinator"].Harness != "agy" || b.Harness != "agy" || b.RunAs != "process" || got.Roles["explorer"].RunAs != "subagent" {
+		t.Errorf("task roles: %+v", got)
+	}
+	changes := slices.DeleteFunc(eventTypes(readEvents(t, dir)), func(s string) bool { return s != "roles.changed" })
+	if len(changes) != 1 {
+		t.Errorf("%d changes logged", len(changes))
+	}
 }
 
 // TestSwitchHarnessInOwnPane changes the harness from the coordinator's own

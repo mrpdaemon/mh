@@ -101,8 +101,8 @@ func changedRoles(l, merged *config.Loaded) []RoleLine {
 	return lines
 }
 
-// ChangeOptions are the inputs of `mh task roles` (design M2.5 §12). They apply
-// in the order of the fields.
+// ChangeOptions are the inputs of `mh task roles` (design M2.5 §12), and of `mh
+// task run` with role flags. They apply in the order of the fields.
 type ChangeOptions struct {
 	Profile string   // replaces what's recorded; "" keeps it
 	Reset   []string // roles that go back to the config
@@ -110,6 +110,9 @@ type ChangeOptions struct {
 	// CheckHarness is called before the coordinator's recorded harness changes.
 	// An error from it refuses the change.
 	CheckHarness func() error
+	// CheckLaunch, if set, is called with the config that has the new roles, once
+	// they're checked and before they're saved. An error from it refuses the change.
+	CheckLaunch func(merged *config.Loaded) error
 }
 
 // RoleChange says what a role ran on before a change, and what it runs on now.
@@ -169,6 +172,11 @@ func ChangeRoles(ctx context.Context, l *config.Loaded, taskDir string, o Change
 		if old := f.Roles["coordinator"]["harness"]; old != roles["coordinator"]["harness"] {
 			res.OldHarness = old
 			if err := o.CheckHarness(); err != nil {
+				return err
+			}
+		}
+		if o.CheckLaunch != nil {
+			if err := o.CheckLaunch(res.New); err != nil {
 				return err
 			}
 		}

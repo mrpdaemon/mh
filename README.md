@@ -182,7 +182,7 @@ mh repo init
 ```sh
 mh task new <name> [--repos a,b] [--issue ID]... [--base <ref>] [--from <source>] [--no-run | --here]
                    [--profile <name>] [--role <role>.<key>=<value>]...
-mh task run [--continue] [--here] [<task>]
+mh task run [--continue] [--here] [--profile <name>] [--role <role>.<key>=<value>]... [<task>]
 mh task add-repo <task> <repo>
 mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
 mh task add-issue [<task>] <ID>... [--json]
@@ -259,6 +259,12 @@ and `-`, starting with a letter or digit.
     `--continue` then, so that a new one starts from the task's files.
   - After `--continue` in agy, `mh task status` shows no running coordinator
     until you type a prompt, since agy runs no hook before that.
+  - With `--profile` or `--role`, it first [changes the task's
+    roles](#profiles-and-per-task-roles) as `mh task roles` does, then starts the
+    coordinator or goes to it. If mh can tell beforehand that this would fail, it
+    leaves the roles as they were and exits 1. A running coordinator is told about
+    changes to the other roles. Its own model and effort apply the next time it
+    starts, and another harness for it is refused.
 - `task add-repo` does the same for one more repo of an existing task.
 - `task add-worktree` adds the parallel worktree `<repo>-<x>` on branch
   `<task branch>-<x>`, starting from the task's branch for that repo (else
@@ -938,6 +944,9 @@ terminal runner does the same every time.
   not started: there's no terminal here. In a terminal, run:
     mh task run fix-login
   ```
+
+  The command repeats `--continue`, `--here`, `--profile` and `--role` if you gave
+  them. The task's roles weren't changed either.
 
   `mh task new` still creates the task and exits 0; `mh task run` exits 1. mh needs a
   terminal for both input and output. One that a coordinator's harness, `claude` or
@@ -1630,7 +1639,8 @@ in any harness — has two blocks set by mh itself:
   `mh task roles` and `mh cleanup delete` refuse with exit 1 when `MH_ROLE` is
   `builder`, `explorer` or `reviewer`, printing
   `<command> is refused for the <role> (MH_ROLE=<role>); only the coordinator does this`.
-  `mh task roles` does so even if it would only show the roles.
+  `mh task roles` does so even if it would only show the roles. `mh task run` is
+  refused in the same way with `--profile` or `--role`, but not without them.
 - **Pushes:** mh adds `GIT_CONFIG_*` entries to the process's environment
   (preserving any that are already there) for every remote of each of the task's
   repos, `pr` repos included. A `git push` to any of them — by remote name or
@@ -1760,7 +1770,45 @@ mh task roles fix-login --profile agy              # instead of everything recor
   that harness, which doesn't know what happened since. A plain `mh task run` is
   better then.
 - A builder, explorer or reviewer that runs as a separate process
-  [can't use](#what-mh-blocks) `mh task roles`.
+  [can't use](#what-mh-blocks) `mh task roles`, or `mh task run` with `--profile` or
+  `--role`.
+
+**Changing them and starting the task in one command.** `mh task run` takes
+`--profile` and `--role` too. With this profile, a stopped task goes on with an agy
+coordinator and a Claude Code builder in a process of its own:
+
+```toml
+[profiles.local]
+roles.coordinator.harness = "agy"
+roles.builder.harness = "claude-code"
+roles.builder.run_as = "process"
+```
+
+```sh
+mh task run fix-login --profile local --role reviewer.model=<model>
+```
+
+- The change is saved to the task, not used for this launch only, and the rules are
+  those of `mh task roles`. There's no `--reset`.
+- **It's saved only if the coordinator can then be started or reached,** as far as mh
+  can tell beforehand. For example, nothing changes if there's no terminal to start
+  it in, if `--here` is refused, or if `--continue` finds no conversation in the
+  harness that the change leads to. Nothing changes either if the coordinator would
+  start in the current terminal, but its harness's program isn't on your `PATH`. In
+  another tmux pane, mh types the command without checking that.
+- **If the launch fails after that,** the error says that the roles were changed. The
+  exception is a failure in the coordinator's tmux pane, such as a
+  [service](#services) that doesn't start or a missing program: that shows only in
+  the pane, after `mh task run` has ended. The task has the new roles by then, so
+  the command to try again that mh prints there for a service uses them.
+- **If the coordinator is running,** mh changes the roles and goes to its window. With
+  the terminal runner, which has no window to go to, the command is refused; use
+  `mh task roles` there.
+- If something else runs in the coordinator's pane, or mh doesn't know the pane, the
+  roles are changed, but nothing is started. A change of the coordinator's own then
+  applies the next time it starts.
+- If the task has these roles already, mh says `roles: nothing to change` and starts
+  the coordinator.
 
 ### Coordinators in agy
 

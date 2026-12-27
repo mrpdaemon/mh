@@ -61,22 +61,38 @@ func tryAgain(name, command string) error {
 	return fmt.Errorf("the coordinator of %s wasn't started; to try again: %s", name, command)
 }
 
-func taskRunCommand(name string, cont, here bool) string {
+// runFlags are the flags of mh task run.
+type runFlags struct {
+	cont, here bool
+	profile    string
+	roles      []string
+}
+
+// withoutRoles returns the flags for a task that has the roles recorded already.
+func (f runFlags) withoutRoles() runFlags { return runFlags{cont: f.cont, here: f.here} }
+
+func taskRunCommand(name string, flags runFlags) string {
 	argv := []string{"mh", "task", "run"}
-	if cont {
+	if flags.cont {
 		argv = append(argv, "--continue")
 	}
-	if here {
+	if flags.here {
 		argv = append(argv, "--here")
+	}
+	if flags.profile != "" {
+		argv = append(argv, "--profile", flags.profile)
+	}
+	for _, r := range flags.roles {
+		argv = append(argv, "--role", r)
 	}
 	return runner.Quote(append(argv, name))
 }
 
 // startCoordinator goes to the task's coordinator if one is live. Otherwise it
 // starts one, in the task's window if that's open and its agent pane is free,
-// else in a new window, and focuses it. With here or the terminal runner, it
+// else in a new window, and focuses it. With --here or the terminal runner, it
 // starts one in the current terminal instead.
-func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, here bool) error {
+func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, flags runFlags) error {
 	var warned []string // a launch that waits for services builds twice
 	build := func() (runner.SessionSpec, error) {
 		spec, warnings, err := launch.Coordinator(cmd.Context(), l, in, true)
@@ -88,9 +104,9 @@ func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, h
 		warned = append(warned, warnings...)
 		return spec, err
 	}
-	if here || l.Config.Runner.InTerminal() {
+	if flags.here || l.Config.Runner.InTerminal() {
 		blocked := func() (bool, error) {
-			err := checkTerminal(cmd, l.Config, in, here)
+			err := checkTerminal(cmd, l.Config, in, flags)
 			return err != nil, err
 		}
 		if stop, err := blocked(); stop {
@@ -134,9 +150,69 @@ func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, h
 	return r.Focus(cmd.Context(), h)
 }
 
+// errPaneFree keeps a relaunch that only looks at the pane from starting anything.
+var errPaneFree = errors.New("the coordinator's pane is free")
+
+// checkLaunch returns why startCoordinator would fail, as far as mh can tell before
+// it writes anything, or else whether it would start a coordinator and not just
+// focus a window. merged has the roles that aren't recorded yet.
+func checkLaunch(cmd *cobra.Command, merged *config.Loaded, in harness.Launch, flags runFlags) (starts bool, err error) {
+	c := merged.Config
+	inTerminal := flags.here || c.Runner.InTerminal()
+	if inTerminal {
+		err := checkTerminal(cmd, c, in, flags)
+		// Without --here, only a live coordinator is refused.
+		if refused, ok := errors.AsType[refusedError](err); ok && !flags.here {
+			return false, refusedError(fmt.Sprintf("%s, and mh task roles %s changes the task's roles while it runs", refused, in.Task))
+		}
+		if err != nil {
+			return false, err
+		}
+	} else if starts, inTerminal, err = startsInTmux(cmd, newTmuxRunner(cmd, c), in); err != nil || !starts {
+		return false, err
+	}
+	argv, err := launch.Command(merged, in)
+	if err != nil {
+		return false, err
+	}
+	// In another tmux pane, the shell there reports a missing program.
+	if inTerminal {
+		if _, err := terminal.LookUp(argv); err != nil {
+			return false, fmt.Errorf("terminal runner: %w", err)
+		}
+	}
+	return true, nil
+}
+
+// startsInTmux is the part of checkLaunch for the tmux runner. own means that the
+// coordinator would start in the current terminal, since that's its pane.
+func startsInTmux(cmd *cobra.Command, r *tmux.Runner, in harness.Launch) (starts, own bool, err error) {
+	recs, _ := session.Live(in.TaskDir) // startCoordinator reports the error
+	if c := session.Coordinator(recs); c != nil {
+		_, err := findCoordinator(cmd, r, in.Task, c)
+		return false, false, err
+	}
+	h, open, err := r.Find(cmd.Context(), in.Task, in.TaskDir)
+	if err != nil {
+		return false, false, fmt.Errorf("%s runner: %w", r.Name(), err)
+	}
+	if !open {
+		return true, false, nil
+	}
+	res, err := r.Relaunch(cmd.Context(), h, in.TaskDir, func() (runner.SessionSpec, error) { return runner.SessionSpec{}, errPaneFree })
+	if errors.Is(err, errPaneFree) {
+		return true, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("%s runner: %w", r.Name(), err)
+	}
+	own = res.Outcome == runner.PaneOwn && atTerminal(cmd)
+	return own, own, nil
+}
+
 // checkTerminal returns why the coordinator can't start in the current terminal:
 // there's none, or a coordinator is live or may be.
-func checkTerminal(cmd *cobra.Command, c *config.Config, in harness.Launch, here bool) error {
+func checkTerminal(cmd *cobra.Command, c *config.Config, in harness.Launch, flags runFlags) error {
 	terminal := atTerminal(cmd)
 	var recs []*session.Record
 	var err error
@@ -149,7 +225,7 @@ func checkTerminal(cmd *cobra.Command, c *config.Config, in harness.Launch, here
 		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: checking the task's sessions: %v\n", err)
 	}
 	var windows *tmux.Runner // where else a coordinator may be
-	if here && !c.Runner.InTerminal() {
+	if flags.here && !c.Runner.InTerminal() {
 		windows = newTmuxRunner(cmd, c)
 	}
 	if live := session.Coordinator(recs); live != nil {
@@ -163,7 +239,7 @@ func checkTerminal(cmd *cobra.Command, c *config.Config, in harness.Launch, here
 		return refusedError(fmt.Sprintf("the coordinator of %s is already running (%s); mh task stop %s ends it", in.Task, live.Process(), in.Task))
 	}
 	if !terminal {
-		return &noTerminalError{command: taskRunCommand(in.Task, in.Continue, here)}
+		return &noTerminalError{command: taskRunCommand(in.Task, flags)}
 	}
 	if windows != nil {
 		if program := agentPaneProgram(cmd, windows, in.Task, in.TaskDir); program != "" {
@@ -228,13 +304,22 @@ func execCoordinator(cmd *cobra.Command, c *config.Config, build func() (runner.
 	return nil
 }
 
-func focusCoordinator(cmd *cobra.Command, r runner.Runner, name string, c *session.Record) error {
+// findCoordinator returns the window of the live coordinator c.
+func findCoordinator(cmd *cobra.Command, r runner.Runner, name string, c *session.Record) (runner.Handle, error) {
 	h, found, err := r.FindPane(cmd.Context(), c.TmuxPane)
 	if err != nil {
-		return fmt.Errorf("%s runner: %w", r.Name(), err)
+		return h, fmt.Errorf("%s runner: %w", r.Name(), err)
 	}
 	if !found {
-		return refusedError(fmt.Sprintf("the coordinator of %s is already running outside tmux windows mh can see (%s); mh task stop %s ends it", name, c.Process(), name))
+		return h, refusedError(fmt.Sprintf("the coordinator of %s is already running outside tmux windows mh can see (%s); mh task stop %s ends it", name, c.Process(), name))
+	}
+	return h, nil
+}
+
+func focusCoordinator(cmd *cobra.Command, r runner.Runner, name string, c *session.Record) error {
+	h, err := findCoordinator(cmd, r, name, c)
+	if err != nil {
+		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "coordinator already running in tmux session %s (%s)\n", h.Session, c.Process())
 	return r.Focus(cmd.Context(), h)
