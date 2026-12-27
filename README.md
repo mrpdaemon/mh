@@ -30,8 +30,8 @@ releases. Expect rough edges and breaking changes. The design is in
   later (see [Coordinators in agy](#coordinators-in-agy))
 - an agent CLI with a [headless adapter](#headless-harnesses) for reviews and
   other roles that run as processes: `agy` by default (`roles.reviewer.harness`).
-  [fx](#roles-in-fx), tested with 0.0.21, and [pi](#pi) also work, for every role
-  but the coordinator; pi's section says which version it needs
+  [fx](#roles-in-fx), tested with 0.0.21, and [pi](#pi), tested with 1.12.0,
+  also work, for every role but the coordinator; mh needs pi 1.1.0 or later
 
 ## Building
 
@@ -1130,7 +1130,8 @@ starts those that aren't up:
 - **`check`** exits 0 once the service is ready, and has 5 seconds for that. It should
   pass only when the model is loaded, or the first request fails. Both examples do
   that: `llama-server` answers `/health` with an error while it loads the model, and
-  `vllm serve` doesn't answer at all.
+  `vllm serve` doesn't answer at all. The exception is a server that loads a model at
+  its first request, which then [takes that much longer](#pi).
 - **`start`** has to stay in the foreground, since mh takes the end of its process for
   the end of the service. So leave out options such as `docker run -d`, and use
   `llama-server`, not `llama serve`, which hands the model to a server in the
@@ -1418,7 +1419,7 @@ tools
 | Group | Checks |
 |---|---|
 | `config` | the config files, `MH_SET` and `--set` are valid; no unknown or renamed keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered |
-| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH`. fx's version is shown next to the one its adapter was tested with, and any version is ok. [pi's](#pi) isn't checked |
+| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH`. fx's version is shown next to the one its adapter was tested with, and any version is ok. [pi's](#pi) must be 1.1.0 or later, and its version is shown next to the one its adapter was tested with |
 | `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks). A role that mh can't run that way yet (a reviewer as a subagent) is a failure, or a warning if a profile makes it so. It also warns about `permissions` set on a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
@@ -2174,6 +2175,12 @@ timeout = "2h"                       # instead of 30m
 
 `mh task new <name> --profile local` then uses it for one task. pi has to know the
 server as a provider, for example from its `models.json`.
+
+In this example, the server loads its model when it starts, so `ready_timeout` has to
+cover that. A server that loads a model at its first request passes `check` before any
+model is loaded, so `ready_timeout` only covers the server's own start. The load is
+then part of pi's first request, under pi's own timeout: `httpIdleTimeoutMs` in pi's
+settings, 5 minutes by default.
 
 #### agy's login and SSH
 

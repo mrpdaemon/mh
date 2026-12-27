@@ -93,6 +93,35 @@ func TestFxTool(t *testing.T) {
 	}
 }
 
+// pi fails below its minimum, and says the version its adapter was tested with.
+func TestPiTool(t *testing.T) {
+	const instead = ", or change roles.reviewer.harness]"
+	for _, tc := range []struct {
+		name string
+		body string // "" removes pi
+		want string
+	}{
+		{"minimum", "echo 1.1.0", "ok pi: 1.1.0 (needs 1.1.0; the adapter was tested with 1.12.0)"},
+		{"newer", "echo 1.12.0", "ok pi: 1.12.0 (needs 1.1.0; the adapter was tested with 1.12.0)"},
+		{"older", "echo 1.0.0", "fail pi: 1.0.0 is older than the 1.1.0 that mh needs; needed by the reviewer [upgrade to pi 1.1.0 or later" + instead},
+		{"missing", "", "fail pi: not found on PATH; needed by the reviewer [install pi 1.1.0 or later" + instead},
+		{"no version", "echo pi master", `warn pi: can't find a version in what pi --version prints: "pi master" [check that it's pi 1.1.0 or later]`},
+		{"doesn't run", "echo broken >&2; exit 3", "fail pi: pi --version failed: exit status 3: broken; needed by the reviewer [install a working pi 1.1.0 or later" + instead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, bin := setup(t, "roles.reviewer.harness = \"pi\"\n")
+			if tc.body == "" {
+				remove(t, filepath.Join(bin, "pi"))
+			} else {
+				script(t, bin, "pi", tc.body)
+			}
+			if got := toolLine(t, "pi"); got != tc.want {
+				t.Error(got)
+			}
+		})
+	}
+}
+
 // toolLine returns the only tools finding about name.
 func toolLine(t *testing.T, name string, sets ...string) string {
 	t.Helper()
