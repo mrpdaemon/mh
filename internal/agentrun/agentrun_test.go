@@ -25,7 +25,7 @@ import (
 )
 
 // The test binary stands in for mh when the fake adapter runs it as
-// `{mh} internal fake-agent [--session S]`, and when a service starts as
+// `{mh} internal fake-agent …`, and when a service starts as
 // `mh internal run-service <file>`.
 func TestMain(m *testing.M) {
 	if len(os.Args) == 4 && os.Args[1] == "internal" && os.Args[2] == "run-service" {
@@ -37,11 +37,7 @@ func TestMain(m *testing.M) {
 		if len(args) < 2 || args[0] != "internal" || args[1] != "fake-agent" {
 			os.Exit(99)
 		}
-		session := ""
-		if len(args) == 4 && args[2] == "--session" {
-			session = args[3]
-		}
-		os.Exit(fakeagent.Run(session, os.Stdin, os.Stdout, os.Stderr))
+		os.Exit(fakeagent.Run(args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())
 }
@@ -104,11 +100,14 @@ func (f *fixture) runCtx(ctx context.Context, script string, resume bool) (*Outc
 	f.t.Helper()
 	scriptFile := filepath.Join(f.root, "script.json")
 	write(f.t, scriptFile, script)
-	return Run(ctx, f.l, Request{
-		Role: "reviewer", Brief: "notes/brief.md", Out: "notes/review.md", Resume: resume,
-		Cwd: f.taskDir, Version: "1.2.3-test", KillGrace: time.Second, ServiceInterval: interval,
-		Env: []string{"MH_TEST_FAKEAGENT=1", "MH_FAKE_SCRIPT=" + scriptFile, "MH_FAKE_RECORD=" + f.record},
-	})
+	return Run(ctx, f.l, f.request(Request{Role: "reviewer", Out: "notes/review.md", Resume: resume}, scriptFile))
+}
+
+// request completes a request with the fixture's brief and the fake agent's environment.
+func (f *fixture) request(req Request, scriptFile string) Request {
+	req.Brief, req.Cwd, req.Version, req.KillGrace, req.ServiceInterval = "notes/brief.md", f.taskDir, "1.2.3-test", time.Second, interval
+	req.Env = []string{"MH_TEST_FAKEAGENT=1", "MH_FAKE_SCRIPT=" + scriptFile, "MH_FAKE_RECORD=" + f.record}
+	return req
 }
 
 func (f *fixture) mustRun(script string, resume bool) *Outcome {
@@ -178,7 +177,8 @@ func TestSuccess(t *testing.T) {
 		t.Errorf("saved prompt differs from the one sent:\n%s\n---\n%s", saved, sent)
 	}
 	for _, want := range []string{"<!-- mh role reviewer, mh 1.2.3-test -->", "## Facts", "## Brief",
-		"- Task folder: " + f.taskDir, f.out(), "Review commit abc in app/."} {
+		"- Task folder: " + f.taskDir, "- Findings file, which mh writes from your final response: " + f.out(), "Review commit abc in app/.",
+		"Don't start any agents of your own."} {
 		if !strings.Contains(sent, want) {
 			t.Errorf("prompt lacks %q", want)
 		}
@@ -190,7 +190,7 @@ func TestSuccess(t *testing.T) {
 		t.Errorf(".json %q", j)
 	}
 	r := readRecord(t, p.Record)
-	if r.Role != "reviewer" || r.Harness != "fake" || r.ExitCode != 0 || r.Session != "s-1" || r.Resume ||
+	if r.Role != "reviewer" || r.Harness != "fake" || r.Permissions != "auto" || r.Worktree != "" || r.Commits != nil || r.ExitCode != 0 || r.Session != "s-1" || r.Resume ||
 		r.Failure != "" || !strings.Contains(r.Usage, "input_tokens") || r.Started.IsZero() || r.Finished.Before(r.Started) {
 		t.Errorf("record %+v", r)
 	}
@@ -534,7 +534,7 @@ func TestValidation(t *testing.T) {
 		{"missing brief", "reviewer", "notes/nope.md", "notes/r.md", "--brief notes/nope.md: no such file"},
 		{"brief is a folder", "reviewer", "notes", "notes/r.md", "no such file"},
 		{"interactive role", "coordinator", "notes/brief.md", "notes/r.md", "runs interactively"},
-		{"subagent role", "builder", "notes/brief.md", "notes/r.md", "mh can't run the builder as a separate process yet"},
+		{"subagent role", "builder", "notes/brief.md", "notes/r.md", "the builder runs as a subagent (the coordinator's harness), so the coordinator starts it, not mh agent run; roles.builder.run_as = \"process\" makes it a separate process"},
 		{"prompt-only role", "task-summary", "notes/brief.md", "notes/r.md", "runs in the session that asks for it"},
 		{"find-task-repos role", "find-task-repos", "notes/brief.md", "notes/r.md", "runs in the session that asks for it"},
 	} {
@@ -597,13 +597,13 @@ format = "text"
 func TestRoleHarnessNeedsHeadlessTable(t *testing.T) {
 	hl := &config.Headless{Argv: []string{"claude", "-p", "{prompt}"}}
 	h := &config.Harness{Headless: hl}
-	c := &config.Config{Harnesses: map[string]*config.Harness{config.HarnessClaudeCode: h}}
-	c.Roles.Reviewer.Harness = config.HarnessClaudeCode
-	if name, got, err := roleHarness(c, "reviewer"); err != nil || name != config.HarnessClaudeCode || got != hl {
+	l := &config.Loaded{Config: &config.Config{Harnesses: map[string]*config.Harness{config.HarnessClaudeCode: h}}}
+	l.Config.Roles.Reviewer.Harness = config.HarnessClaudeCode
+	if name, got, err := roleHarness(l, "reviewer"); err != nil || name != config.HarnessClaudeCode || got != hl {
 		t.Errorf("with a headless table: %q, %v, %v", name, got, err)
 	}
 	h.Headless = nil
-	if _, _, err := roleHarness(c, "reviewer"); err == nil || !strings.Contains(err.Error(), `harness "claude-code" isn't headless`) {
+	if _, _, err := roleHarness(l, "reviewer"); err == nil || !strings.Contains(err.Error(), `harness "claude-code" isn't headless`) {
 		t.Errorf("without a headless table: %v", err)
 	}
 }
@@ -633,19 +633,69 @@ func TestAgyReview(t *testing.T) {
 	result := filepath.Join(f.root, "result.json")
 	write(t, result, `{"response":"## Summary\n- Findings: none","conversation_id":"c-1","status":"SUCCESS"}`)
 	t.Setenv("STUB_RESULT", result)
+	const readOnly = ` [--settings] [{"permissions":{"deny":["write_file(*)"]}}]`
 	for _, c := range []struct {
-		set  string
-		want bool
-	}{{"", false}, {";harnesses.agy.unset_env=[]", true}} {
+		set     string
+		resume  bool
+		args    string // between the effort and the prompt
+		sshVars bool
+	}{
+		{"", false, " [--mode] [auto]" + readOnly, false},
+		{"", true, " [--mode] [auto]" + readOnly + " [--conversation] [c-1]", false},
+		{";roles.reviewer.permissions=full", false, " [--dangerously-skip-permissions]" + readOnly, false},
+		{";harnesses.agy.unset_env=[]", false, " [--mode] [auto]" + readOnly, true},
+	} {
 		f.set("roles.reviewer.harness=agy" + c.set)
-		o := f.mustRun("{}", false)
+		write(t, log, "")
+		o := f.mustRun("{}", c.resume)
 		if o.Failure != "" || o.Session != "c-1" {
 			t.Fatalf("%q: outcome %+v", c.set, o)
 		}
+		want := "ARGS [--output-format] [json] [--effort] [high]" + c.args + " [-p] [" + read(t, f.paths().Prompt) + "]\nPWD "
+		if got := read(t, log); !strings.HasPrefix(got, want) {
+			t.Errorf("%q, resume %v: argv\n got %s\nwant %s", c.set, c.resume, got, want)
+		}
 		env := read(t, log+".env")
-		testutil.CheckSSHVars(t, "agy"+c.set, env, c.want)
+		testutil.CheckSSHVars(t, "agy"+c.set, env, c.sshVars)
 		if !strings.Contains(env, "MH_ROLE=reviewer\n") {
 			t.Errorf("%q: MH_ROLE isn't the run's role", c.set)
 		}
+	}
+}
+
+func TestPermissions(t *testing.T) {
+	f := newFixture(t, "")
+	args := filepath.Join(f.root, "args.txt")
+	t.Setenv(fakeagent.EnvArgs, args)
+	for _, tc := range []struct{ set, want string }{
+		{"", "--permissions auto --read-only\n"},
+		{"roles.reviewer.permissions=full", "--permissions full --read-only\n"},
+		{`harnesses.fake.headless.argv=["{mh}", "internal", "fake-agent", "@resume"]`, "\n"},
+	} {
+		f.set(tc.set)
+		if o := f.mustRun(`{}`, false); o.Failure != "" {
+			t.Fatalf("%q: %+v", tc.set, o)
+		}
+		if got := read(t, args); got != tc.want {
+			t.Errorf("%q: arguments %q, want %q", tc.set, got, tc.want)
+		}
+	}
+	f.set("roles.reviewer.permissions=full")
+	f.mustRun(`{}`, true)
+	if got, want := read(t, args), "--session fake-session --permissions full --read-only\n"; got != want {
+		t.Errorf("resumed: arguments %q, want %q", got, want)
+	}
+
+	// The task's value beats the config files'.
+	f.set("")
+	if err := task.Update(f.taskDir, func(tf *task.File) error {
+		tf.Roles.Set("reviewer", "permissions", "full")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.mustRun(`{}`, false)
+	if got, want := read(t, args), "--permissions full --read-only\n"; got != want {
+		t.Errorf("the task's: arguments %q, want %q", got, want)
 	}
 }

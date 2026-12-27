@@ -1,5 +1,5 @@
 // Package agentrun is `mh agent run` (design §13.3): it runs a role through
-// its headless harness against a brief, and turns the response into a
+// its headless harness against a brief, and turns the response into a report or
 // findings file next to the brief in the task's notes/ folder.
 package agentrun
 
@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,13 +22,16 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/fsx"
+	"github.com/mrpdaemon/mh/internal/gates"
+	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/harness/headless"
 	"github.com/mrpdaemon/mh/internal/prompt"
+	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/service"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
-// NotesDir is the task subfolder findings files must live in.
+// NotesDir is the task subfolder that --out must be in.
 const NotesDir = "notes"
 
 const (
@@ -35,9 +39,11 @@ const (
 	maxReason = 1024 // bytes of a failure kept in run.failed and RunStatus
 )
 
-// Request is one `mh agent run`. Brief and Out are resolved against Cwd.
+// Request is one `mh agent run`. Brief, Out and Worktree are resolved against Cwd.
 type Request struct {
 	Role, Brief, Out string
+	Worktree         string // for a builder only
+	Step             int    // for a builder only: a step of design.md, or 0
 	Resume           bool
 	Cwd, Version     string
 	// Progress, if set, gets a line for each step of a wait for a service.
@@ -56,20 +62,25 @@ type Request struct {
 
 // Outcome is what a run that started produced. Failure is "" on success.
 type Outcome struct {
-	Out      string // absolute findings path
-	Session  string
-	Warnings []string
-	Summary  string // the findings' ## Summary section, on success
-	Failure  string
-	Service  string   // the service that the run failed on, if its harness never started because of one
-	Log      string   // the harness's stderr log, or "" if the run ended before the harness's turn
-	LogTail  []string // the last lines of Log or of Service's output, ANSI codes stripped, on failure
+	Role         string
+	Out          string // absolute path of the findings or report
+	Session      string
+	Warnings     []string
+	Summary      string        // a reviewer's ## Summary section, on success
+	Report       string        // another role's whole response, on success
+	Worktree     string        // a builder's, by folder name
+	Commits      []gitx.Commit // a builder's, oldest first
+	CommitsKnown bool          // false if mh can't tell, which is a warning
+	Failure      string
+	Service      string   // the service that the run failed on, if its harness never started because of one
+	Log          string   // the harness's stderr log, or "" if the run ended before the harness's turn
+	LogTail      []string // the last lines of Log or of Service's output, ANSI codes stripped, on failure
 }
 
-// Paths are a run's state files in <task>/.mh/runs/, keyed by the findings file name.
+// Paths are a run's state files in <task>/.mh/runs/, keyed by the name of --out.
 type Paths struct{ Session, JSON, Log, Prompt, Record string }
 
-// StatePaths returns the state files for findings file out of the task in taskDir.
+// StatePaths returns the state files for --out of the task in taskDir.
 func StatePaths(taskDir, out string) Paths {
 	base := filepath.Join(runsDir(taskDir), filepath.Base(out))
 	return Paths{
@@ -85,21 +96,25 @@ func runsDir(taskDir string) string { return filepath.Join(taskDir, task.MetaDir
 
 // Record is the run record in <out-basename>.toml.
 type Record struct {
-	Role     string    `toml:"role"`
-	Harness  string    `toml:"harness"`
-	Model    string    `toml:"model"`
-	Effort   string    `toml:"effort"`
-	Resume   bool      `toml:"resume"`
-	Brief    string    `toml:"brief"`
-	Out      string    `toml:"out"`
-	Session  string    `toml:"session"`
-	Started  time.Time `toml:"started"`
-	Finished time.Time `toml:"finished"`
-	Duration string    `toml:"duration"`
-	ExitCode int       `toml:"exit_code"`
-	Failure  string    `toml:"failure,omitempty"`
-	Warnings []string  `toml:"warnings,omitempty"`
-	Usage    string    `toml:"usage,omitempty"` // raw JSON as the harness reported it
+	Role        string    `toml:"role"`
+	Harness     string    `toml:"harness"`
+	Model       string    `toml:"model"`
+	Effort      string    `toml:"effort"`
+	Permissions string    `toml:"permissions"`        // empty if only the harness's argv decided
+	Worktree    string    `toml:"worktree,omitempty"` // a builder's
+	Step        int       `toml:"step,omitzero"`
+	Resume      bool      `toml:"resume"`
+	Brief       string    `toml:"brief"`
+	Out         string    `toml:"out"`
+	Session     string    `toml:"session"`
+	Started     time.Time `toml:"started"`
+	Finished    time.Time `toml:"finished"`
+	Duration    string    `toml:"duration"`
+	ExitCode    int       `toml:"exit_code"`
+	Failure     string    `toml:"failure,omitempty"`
+	Warnings    []string  `toml:"warnings,omitempty"`
+	Commits     *int      `toml:"commits,omitempty"` // a builder's; nil if mh couldn't tell
+	Usage       string    `toml:"usage,omitempty"`   // raw JSON as the harness reported it
 	// Worktrees has each readable worktree as it was before the run, by folder name.
 	Worktrees map[string]WorktreeHead `toml:"worktrees,omitempty"`
 }
@@ -114,12 +129,14 @@ type WorktreeHead struct {
 type run struct {
 	req                   Request
 	brief, out, taskDir   string
+	worktree              string // a builder's, by folder name
 	harnessName           string
 	adapter               *config.Headless
-	unsetEnv              []string
+	unsetEnv, env         []string
 	config                *config.Config // with the task's roles
 	needs                 []string       // services
 	model, effort         string
+	access                string // the value of permissions, or "" if only argv decides
 	timeout               time.Duration
 	paths                 Paths
 	taskName              string // the event log envelope's task
@@ -128,15 +145,30 @@ type run struct {
 }
 
 // Run validates the request, waits for the services it needs, runs the harness
-// and writes the findings. It returns an error when the run couldn't start: bad
-// arguments, config or state. Otherwise it returns an Outcome, failed or not,
-// also if a service failed.
+// and writes the findings or report. It returns an error when the run couldn't
+// start: bad arguments, config or state. Otherwise it returns an Outcome, failed
+// or not, also if a service failed.
 func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 	r, err := validate(ctx, l, req)
 	if err != nil {
 		return nil, err
 	}
-	o := &Outcome{Out: r.out, Log: r.paths.Log}
+	unlock, err := r.lockWorktree()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	last, err := findLastRun(r.taskDir, r.out)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.checkLastRun(last); err != nil {
+		return nil, err
+	}
+	if r.env, err = r.environ(ctx); err != nil {
+		return nil, err
+	}
+	o := &Outcome{Role: req.Role, Out: r.out, Worktree: r.worktree, Log: r.paths.Log}
 	if err := r.buildPrompt(ctx, l, o); err != nil {
 		return nil, err
 	}
@@ -148,12 +180,18 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 			return nil, err
 		}
 	}
+	if !last.sameSession(r) {
+		// The record is about to name this harness and worktree, which the old session doesn't fit.
+		if err := r.removeSession(); err != nil {
+			return nil, err
+		}
+	}
 
 	release, waitErr := r.waitForServices(ctx, o)
 	defer release()
 
-	rec := &Record{Role: req.Role, Harness: r.harnessName, Model: r.model, Effort: r.effort,
-		Resume: req.Resume, Brief: r.brief, Out: r.out, Started: time.Now().UTC()}
+	rec := &Record{Role: req.Role, Harness: r.harnessName, Model: r.model, Effort: r.effort, Permissions: r.access,
+		Worktree: r.worktree, Step: req.Step, Resume: req.Resume, Brief: r.brief, Out: r.out, Started: time.Now().UTC()}
 	if waitErr != nil {
 		rec.Finished, rec.Duration, rec.ExitCode = rec.Started, "0s", -1
 		o.Failure = failureReason(ctx.Err(), nil, waitErr)
@@ -165,17 +203,22 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 		r.finish(o, rec)
 		return o, nil
 	}
-	before, outBefore := snapshot(ctx, r.taskDir), fileState(r.out)
+	before, outBefore := snapshot(ctx, r.taskDir, r.worktree), fileState(r.out)
 	rec.Worktrees = before.heads()
-	r.logEvent(o, events.RunStarted, events.RunStartedData{Role: req.Role, Harness: r.harnessName, Model: r.model,
-		Brief: r.brief, Out: r.out, Resume: req.Resume, PID: os.Getpid()})
+	r.logEvent(o, events.RunStarted, events.RunStartedData{Role: req.Role, RunAs: config.RunProcess, Harness: r.harnessName, Model: r.model,
+		Brief: r.brief, Out: r.out, Resume: req.Resume, Worktree: r.worktree, Step: req.Step, PID: os.Getpid()})
 	res, runErr := r.invoke(ctx)
 	// A cancelled run still gets its second snapshot.
-	if changed := before.changed(snapshot(context.WithoutCancel(ctx), r.taskDir)); len(changed) > 0 {
+	after := snapshot(context.WithoutCancel(ctx), r.taskDir, r.worktree)
+	changed := slices.DeleteFunc(before.changed(after), func(dir string) bool { return dir == r.worktree })
+	if len(changed) > 0 {
 		o.Warnings = append(o.Warnings, "HEAD or status changed during the run in: "+strings.Join(changed, ", "))
 	}
 	if fileState(r.out) != outBefore {
 		o.Warnings = append(o.Warnings, r.out+" was modified during the run")
+	}
+	if req.Role == prompt.RoleBuilder {
+		r.checkWork(context.WithoutCancel(ctx), o, rec, before[r.worktree], after[r.worktree])
 	}
 	rec.Finished = time.Now().UTC()
 	rec.Duration = rec.Finished.Sub(rec.Started).Round(time.Second).String()
@@ -198,21 +241,35 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 	}
 	o.Failure = failureReason(ctx.Err(), res, runErr)
 	if o.Failure == "" {
-		findings, ok := Findings(res.Output.Response)
-		if !ok {
-			o.Warnings = append(o.Warnings, "the response has no \"## Summary\" line; saved the whole response")
-		}
-		if err := fsx.WriteFileAtomic(r.out, []byte(findings), 0o644); err != nil {
-			o.Failure = "writing the findings: " + err.Error()
-		} else {
-			o.Summary = Summary(findings)
-		}
+		r.save(o, res.Output.Response)
 	}
 	if o.Failure != "" {
 		o.LogTail = fsx.TailFile(r.paths.Log, 15)
 	}
 	r.finish(o, rec)
 	return o, nil
+}
+
+// save writes the response, or only the findings in a reviewer's, to --out.
+func (r *run) save(o *Outcome, response string) {
+	if r.req.Role != prompt.RoleReviewer {
+		report := strings.TrimRight(response, "\n") + "\n"
+		if err := fsx.WriteFileAtomic(r.out, []byte(report), 0o644); err != nil {
+			o.Failure = "writing the report: " + err.Error()
+			return
+		}
+		o.Report = report
+		return
+	}
+	findings, ok := Findings(response)
+	if !ok {
+		o.Warnings = append(o.Warnings, "the response has no \"## Summary\" line; saved the whole response")
+	}
+	if err := fsx.WriteFileAtomic(r.out, []byte(findings), 0o644); err != nil {
+		o.Failure = "writing the findings: " + err.Error()
+		return
+	}
+	o.Summary = Summary(findings)
 }
 
 // waitForServices takes a place in each service that the run needs and brings
@@ -246,7 +303,7 @@ func (r *run) waitForServices(ctx context.Context, o *Outcome) (release func(), 
 func (r *run) finish(o *Outcome, rec *Record) {
 	if o.Failure == "" {
 		d := events.RunFinishedData{Out: r.out, Session: o.Session, DurationS: int64(rec.Finished.Sub(rec.Started) / time.Second),
-			Findings: findingCounts(o.Summary)}
+			Findings: findingCounts(o.Summary), Commits: rec.Commits}
 		if rec.Usage != "" && json.Valid([]byte(rec.Usage)) {
 			d.Usage = json.RawMessage(rec.Usage)
 		}
@@ -292,6 +349,10 @@ func (r *run) saveSession(session string) error {
 	if r.req.Resume {
 		return nil
 	}
+	return r.removeSession()
+}
+
+func (r *run) removeSession() error {
 	if err := os.Remove(r.paths.Session); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -324,17 +385,23 @@ func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) 
 	}
 
 	c := l.Config
-	if r.harnessName, r.adapter, err = roleHarness(c, req.Role); err != nil {
+	if r.harnessName, r.adapter, err = roleHarness(l, req.Role); err != nil {
 		return nil, err
 	}
 	r.unsetEnv = c.Harnesses[r.harnessName].UnsetEnv
-	role := c.Roles.Reviewer
+	role := c.Role(req.Role)
 	r.model, r.effort = c.ResolveModel(role.Model), role.Effort
+	r.access, _ = l.Permissions(req.Role)
 	r.config, r.needs = c, c.Needs(r.harnessName, role.Model)
-	// Load validates the reviewer's timeout as positive; an empty one would mean none.
+	// Load validates the timeouts as positive; an empty one would mean none.
 	if role.Timeout != "" {
 		if r.timeout, err = time.ParseDuration(role.Timeout); err != nil {
 			return nil, fmt.Errorf("roles.%s.timeout: %w", req.Role, err)
+		}
+	}
+	if req.Role == prompt.RoleBuilder {
+		if r.worktree, err = findWorktree(r.taskDir, abs(req.Cwd, req.Worktree)); err != nil {
+			return nil, fmt.Errorf("--worktree %s %w", req.Worktree, err)
 		}
 	}
 
@@ -348,30 +415,20 @@ func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) 
 	}
 	r.briefText = string(b)
 
-	if req.Resume {
-		if !usesSession(r.adapter) {
-			return nil, fmt.Errorf("--resume: harness %q never passes {session}, so it can't resume a run", r.harnessName)
-		}
-		s, err := os.ReadFile(r.paths.Session)
-		if err == nil {
-			r.session = strings.TrimSpace(string(s))
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-		if r.session == "" {
-			return nil, fmt.Errorf("--resume: no saved session for %s (the earlier run may have failed); run again without --resume", filepath.Base(r.out))
-		}
-	}
 	return r, nil
 }
 
 // roleHarness returns the headless adapter a role runs with.
-func roleHarness(c *config.Config, role string) (string, *config.Headless, error) {
+func roleHarness(l *config.Loaded, role string) (string, *config.Headless, error) {
+	c := l.Config
 	switch role {
 	case prompt.RoleCoordinator:
 		return "", nil, errors.New("the coordinator runs interactively, not through mh agent run")
 	case prompt.RoleBuilder, prompt.RoleExplorer:
-		return "", nil, errors.New(config.ProcessPending(role))
+		if mode := l.RunMode(role); mode.As != config.RunProcess {
+			return "", nil, fmt.Errorf("the %s runs %s, so the coordinator starts it, not mh agent run; roles.%s.run_as = %q makes it a separate process",
+				role, mode, role, config.RunProcess)
+		}
 	case prompt.RoleTaskSummary, prompt.RoleFindTaskRepos:
 		return "", nil, fmt.Errorf("%s runs in the session that asks for it, not through mh agent run", role)
 	case prompt.RoleReviewer:
@@ -410,27 +467,50 @@ func abs(cwd, p string) string {
 }
 
 func (r *run) buildPrompt(ctx context.Context, l *config.Loaded, o *Outcome) error {
-	var b strings.Builder
+	brief := strings.TrimSpace(r.briefText)
+	worktree := ""
+	if r.worktree != "" {
+		worktree = "- Worktree: " + filepath.Join(r.taskDir, r.worktree) + "\n"
+	}
 	if r.req.Resume {
-		fmt.Fprintf(&b, "## Follow-up review round\n\n%s\n\nReply with the complete current findings; they replace `%s`.\n",
-			strings.TrimSpace(r.briefText), r.out)
-		r.promptText = b.String()
+		if r.req.Role == prompt.RoleReviewer {
+			r.promptText = fmt.Sprintf("## Follow-up review round\n\n%s\n\nReply with the complete current findings; they replace `%s`.\n", brief, r.out)
+			return nil
+		}
+		if worktree != "" {
+			worktree += "\n"
+		}
+		r.promptText = fmt.Sprintf("## Follow-up\n\n%s%s\n\nEnd with a complete report, as before; it replaces `%s`.\n", worktree, brief, r.out)
 		return nil
 	}
 	d, warnings, err := prompt.Build(ctx, l, prompt.Request{
-		Role: r.req.Role, Version: r.req.Version, TaskDir: r.taskDir, Cwd: r.req.Cwd,
+		Role: r.req.Role, Version: r.req.Version, Step: r.req.Step, Process: true, TaskDir: r.taskDir, Cwd: r.req.Cwd,
 	})
 	if err != nil {
 		return err
 	}
 	o.Warnings = append(o.Warnings, warnings...)
+	var b strings.Builder
 	if err := prompt.Render(&b, d); err != nil {
 		return err
 	}
-	fmt.Fprintf(&b, "\n\n## Brief\n\n- Task folder: %s\n- Findings file, which mh writes from your final response: %s\n\n%s\n",
-		r.taskDir, r.out, strings.TrimSpace(r.briefText))
+	file := "Report"
+	if r.req.Role == prompt.RoleReviewer {
+		file = "Findings file"
+	}
+	fmt.Fprintf(&b, "\n\n## Brief\n\n- Task folder: %s\n%s- %s, which mh writes from your final response: %s\n\n%s\n",
+		r.taskDir, worktree, file, r.out, brief)
 	r.promptText = b.String()
 	return nil
+}
+
+// environ returns the variables that the harness gets on top of mh's own.
+func (r *run) environ(ctx context.Context) ([]string, error) {
+	// The coordinator's shell passes on its own MH_ROLE, and mh's hooks would
+	// take the harness for a second coordinator.
+	env := append([]string{"MH_ROLE=" + r.req.Role}, r.req.Env...)
+	block, err := gates.PushBlock(ctx, r.config, r.taskDir, append(runner.Unset(os.Environ(), r.unsetEnv), env...))
+	return append(env, block...), err
 }
 
 func (r *run) invoke(ctx context.Context) (*headless.Result, error) {
@@ -444,13 +524,11 @@ func (r *run) invoke(ctx context.Context) (*headless.Result, error) {
 		return nil, err
 	}
 	defer stderr.Close()
-	// The coordinator's shell passes on its own MH_ROLE, and mh's hooks would
-	// take the harness for a second coordinator.
-	env := append([]string{"MH_ROLE=" + r.req.Role}, r.req.Env...)
 	return headless.Run(ctx, r.adapter, headless.Invocation{
 		Prompt: r.promptText, Model: r.model, Effort: r.effort, Session: r.session,
+		Access: r.access, ReadOnly: r.req.Role != prompt.RoleBuilder,
 		PromptFile: r.paths.Prompt, MH: r.req.MH, Dir: r.taskDir,
-		UnsetEnv: r.unsetEnv, Env: env,
+		UnsetEnv: r.unsetEnv, Env: r.env,
 		Timeout: r.timeout, KillGrace: r.req.KillGrace, Stdout: stdout, Stderr: stderr,
 	})
 }

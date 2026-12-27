@@ -356,3 +356,34 @@ func TestNeedsOfTheResolvedRole(t *testing.T) {
 		t.Errorf("outcome %+v", o)
 	}
 }
+
+// A builder has its worktree to itself from before the wait.
+func TestBuilderWaitsWithItsWorktree(t *testing.T) {
+	f := newServiceFixture(t, "exec sleep 100")
+	f.set("roles.builder.harness=fake;roles.builder.model=reviewer")
+	release, err := f.services().Acquire(context.Background(), []string{"a"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+
+	script := filepath.Join(f.root, "script.json")
+	write(t, script, "{}")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan ended, 1)
+	go func() {
+		o, err := Run(ctx, f.l, f.request(Request{Role: "builder", Out: "notes/b1.md", Worktree: "app"}, script))
+		done <- ended{o, err}
+	}()
+	f.waitEvents(1)
+	if _, err := f.runRole(Request{Role: "builder", Out: "notes/b2.md", Worktree: "app"}, "{}"); err == nil || !strings.HasPrefix(err.Error(), "another builder is running in worktree app; ") {
+		t.Errorf("a second builder during the wait: %v", err)
+	}
+	cancel()
+	var b bytes.Buffer
+	PrintFailure(&b, wait(t, done))
+	if b.String() != "RUN FAILED (builder): cancelled\n" {
+		t.Errorf("stderr %q", b.String())
+	}
+}

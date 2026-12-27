@@ -8,6 +8,9 @@ A task is a folder holding:
 - `progress.md`: where things stand. Only the coordinator writes it.
 - `notes/`: details, one file per purpose:
   - `step-N-impl.md`: the builder's hand-off notes for step N;
+{{- if .Builder.IsProcess}}
+  - `step-N-brief.md` and `step-N-report.md`: the builder's brief, and its report, written by `mh agent run` (never edit it);
+{{- end}}
   - `step-N-review-brief.md` and `step-N-rereview-brief.md`: what the reviewer should look at;
   - `step-N-review.md`: the findings, written by `mh agent run` (never edit it);
   - `final-review-brief.md` and `final-review.md`: the whole-task review before landing. `mh task land` looks for findings named `final-review*.md`.

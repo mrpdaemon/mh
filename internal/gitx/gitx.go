@@ -169,6 +169,34 @@ func RemoteURL(ctx context.Context, repo, name string) (string, error) {
 	return runLine(ctx, repo, "remote", "get-url", "--", name)
 }
 
+// RemoteURLs returns the URLs and push URLs of all remotes of the checkout at
+// dir as they are in git's config, without the user's insteadOf rules applied.
+func RemoteURLs(ctx context.Context, dir string) (urls, pushURLs []string, err error) {
+	// Without this check, git config outside a repo succeeds and finds no remotes.
+	prefix, err := runLine(ctx, dir, "rev-parse", "--show-prefix")
+	if err != nil {
+		return nil, nil, err
+	}
+	if prefix != "" {
+		return nil, nil, fmt.Errorf("%s isn't the root of a git checkout", dir)
+	}
+	out, err := run(ctx, dir, "config", "--null", "--get-regexp", `^remote\..*\.(push)?url$`)
+	if err != nil && exitCode(err) != 1 { // 1: nothing matches
+		return nil, nil, err
+	}
+	for rec := range strings.SplitSeq(out, "\x00") {
+		key, url, _ := strings.Cut(rec, "\n")
+		switch {
+		case url == "":
+		case strings.HasSuffix(key, ".pushurl"):
+			pushURLs = append(pushURLs, url)
+		default:
+			urls = append(urls, url)
+		}
+	}
+	return urls, pushURLs, nil
+}
+
 // Fetch fetches ref from origin, updating origin/<ref>. Failures are returned
 // as *FetchError.
 func Fetch(ctx context.Context, repo, ref string) error {

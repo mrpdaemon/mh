@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/gates"
 	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
 	"github.com/mrpdaemon/mh/internal/task"
@@ -31,6 +32,9 @@ func newTeardownCmd(verb, short string) *cobra.Command {
 		Args:              taskArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := gates.Refused(cmd.CommandPath()); err != nil {
+				return err
+			}
 			if cmd.Flags().Changed("absorbed-by") && absorbedBy == "" {
 				return Usagef("--absorbed-by must not be empty")
 			}

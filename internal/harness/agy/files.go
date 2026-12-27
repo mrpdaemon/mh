@@ -39,19 +39,22 @@ const (
 // Definitions returns the subagent definitions by path relative to the task folder.
 // They have no effort, since agy ignores one there.
 func Definitions(s harness.Subagents) map[string][]byte {
-	agent := func(name, description, tools string, a harness.Subagent) []byte {
+	files := map[string][]byte{}
+	add := func(name, description, tools string, a *harness.Subagent) {
+		if a == nil {
+			return
+		}
 		model := a.Model
 		// Without a model in the file, the coordinator could pick another one per call.
 		if model == "" {
 			model = "inherit"
 		}
-		return harness.Markdown(a.Prompt, "name", strconv.Quote(name), "description", strconv.Quote(description),
+		files[filepath.Join(agentsDir, name+".md")] = harness.Markdown(a.Prompt, "name", strconv.Quote(name), "description", strconv.Quote(description),
 			"model", strconv.Quote(model), "tools", tools)
 	}
-	return map[string][]byte{
-		filepath.Join(agentsDir, harness.BuilderAgent+".md"):  agent(harness.BuilderAgent, harness.BuilderDescription, builderTools, s.Builder),
-		filepath.Join(agentsDir, harness.ExplorerAgent+".md"): agent(harness.ExplorerAgent, harness.ExplorerDescription, explorerTools, s.Explorer),
-	}
+	add(harness.BuilderAgent, harness.BuilderDescription, builderTools, s.Builder)
+	add(harness.ExplorerAgent, harness.ExplorerDescription, explorerTools, s.Explorer)
+	return files
 }
 
 // fixedFiles returns the generated files that are the same for every task.

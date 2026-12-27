@@ -19,8 +19,10 @@ From mh {{.Version}} and the user's mh config. The sections above refer to these
   - `{{.Name}}`{{if ne .Label .Name}} ({{.Label}}){{end}}: `{{.Path}}`; {{.Kind}}, delivery `{{.Delivery}}`, default branch `{{or .DefaultBranch "unknown"}}`{{if .SlowInit}}; slow-init{{end}}{{if eq .Delivery "merge"}}; lands as `{{.MergeStyle}}`, final review {{if .FinalReview}}required{{else}}optional{{end}}{{end}}
 {{- else}} none registered.
 {{- end}}
-- **Reviews:** `{{.Reviewer.Command}}` runs the `{{.Reviewer.Harness}}` harness{{with .Reviewer.Model}} with model `{{.}}`{{end}}.
-- **Subagent models:** {{with .Models.Builder}}`{{.}}`{{else}}the harness's default{{end}} for builders, {{with .Models.Explorer}}`{{.}}`{{else}}the harness's default{{end}} for explorers.
+- **Roles:**
+{{- range .Agents}}
+  - {{.Role}}: `{{.Harness}}` harness, {{if .Model}}model `{{.Model}}`{{else if .IsProcess}}the harness's default model{{else}}your model{{end}}; {{if .IsProcess}}a separate process, limited to `{{.Timeout}}` per run{{else}}a subagent{{end}}
+{{- end}}
 - **Tracker:** {{if eq .Tracker.Kind "none"}}none.{{else}}`{{.Tracker.Kind}}`{{with .Tracker.DefaultTeam}}, default team `{{.}}`{{end}}; issue IDs match `{{.Tracker.IDPattern}}`{{with .Tracker.URLTemplate}}; issue URLs look like `{{.}}`{{end}}.{{end}}
 {{- with .Identity}}{{if or .DisplayName .GithubOwner .ReviewMarker}}
 - **User:**{{with .DisplayName}} {{.}}.{{end}}{{with .GithubOwner}} GitHub owner `{{.}}`.{{end}}{{with .ReviewMarker}} Review marker, which starts any review comment you post on the user's behalf: `{{.}}`.{{end}}

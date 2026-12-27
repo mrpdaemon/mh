@@ -1,6 +1,6 @@
 ## Report
 
-Return a structured report, at most about 40 lines unless the brief asks for more:
+Return a structured report{{if .Process}} as your final response, which mh saves and shows to the coordinator{{end}}, at most about 40 lines unless the brief asks for more:
 - **Answer:** the direct answer, in a few lines.
 - **Evidence:** a `path:line` reference for each claim.
 - **How it fits together:** the relevant data flow or call chain, if it matters.

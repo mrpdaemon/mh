@@ -58,8 +58,8 @@ func (f *claudeFixture) review(result string, resume bool) (o *Outcome, args, st
 	return o, args, read(f.t, f.log+".stdin")
 }
 
-const claudeFlags = " [--tools] [Bash,Read,Grep,Glob] [--permission-mode] [dontAsk] [--allowedTools] [Bash,Read,Grep,Glob]" +
-	` [--strict-mcp-config] [--settings] [{"autoMemoryEnabled":false,"verbose":false}]`
+const claudeFlags = " [--permission-mode] [auto] [--disallowedTools] [Edit,Write,NotebookEdit,Agent]" +
+	` [--settings] [{"autoMemoryEnabled":false,"verbose":false}]`
 
 func TestClaudeReview(t *testing.T) {
 	f := newClaudeFixture(t)

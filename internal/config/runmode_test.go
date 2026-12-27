@@ -18,6 +18,9 @@ const (
 	processSet  = "as a separate process (set by run_as)"
 	noReviewer  = "as a separate process (mh can't run reviewers as subagents yet)"
 
+	withAuto = ", with auto permissions"
+	withFull = ", with full permissions"
+
 	errPrefix  = "error: "
 	errOther   = errPrefix + "can't be a subagent, since it runs in"
 	errNone    = errPrefix + "can't be a subagent, since \"fake\" has none"
@@ -67,7 +70,7 @@ func TestRunModes(t *testing.T) {
 				for _, role := range []string{"builder", "explorer", "reviewer"} {
 					name := fmt.Sprintf("%s in %q, run_as %q, with %s", role, harness, runAs[i], coordinator)
 					// The other roles are subagents, or processes in fx, whatever this one does.
-					cfg := "[harnesses.fx.headless]\nargv = ['fx', '{prompt}']\nprompt_via = 'arg'\noutput.format = 'text'\n[roles]\n" +
+					cfg := "[harnesses.fx.headless]\nargv = ['fx', '@access', '{prompt}']\naccess.full = []\nprompt_via = 'arg'\noutput.format = 'text'\n[roles]\n" +
 						fmt.Sprintf("coordinator.harness = %q\n%s = {harness = %q, run_as = %q}\n", coordinator, role, harness, runAs[i])
 					for _, r := range []string{"builder", "explorer", "reviewer"} {
 						if r != role {
@@ -82,8 +85,6 @@ func TestRunModes(t *testing.T) {
 					pending := ""
 					switch {
 					case strings.HasPrefix(outcome, errPrefix):
-					case role != "reviewer" && strings.HasPrefix(outcome, "as a separate process"):
-						pending = "mh can't run the " + role + " as a separate process yet"
 					case role == "reviewer" && outcome == subagentSet:
 						pending = "mh can't run the reviewer as a subagent yet"
 					case role == "reviewer" && outcome == subagent:
@@ -131,10 +132,12 @@ func TestCheckRunnable(t *testing.T) {
 	registerOther(t)
 	e := setup(t, map[string]string{"config.toml": "[roles]\nbuilder.harness = 'fake'\nreviewer = {harness = '', run_as = 'subagent'}\n"})
 	l := mustLoad(t)
-	want := `roles.builder: mh can't run the builder as a separate process yet (roles.builder.harness = "fake" from ` + e.ConfigFile + `; roles.coordinator.harness = "claude-code" from default)` + "\n" +
-		`roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = "subagent" from ` + e.ConfigFile + ")"
+	want := `roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = "subagent" from ` + e.ConfigFile + ")"
 	if err := l.CheckRunnable(); err == nil || err.Error() != want {
 		t.Errorf("error = %v\nwant    %s", err, want)
+	}
+	if got := l.RunMode("builder"); got.As != config.RunProcess || got.Pending != "" {
+		t.Errorf("a builder in another harness: %+v", got)
 	}
 	roles := overrides{"builder": {"harness": ""}, "reviewer": {"run_as": ""}}
 	if err := withTask(t, l, roles).CheckRunnable(); err != nil {
@@ -144,11 +147,10 @@ func TestCheckRunnable(t *testing.T) {
 		t.Errorf("RunModeWith = %+v", got)
 	}
 	// The coordinator's harness can make a process of a role that names its own.
-	e = setup(t, map[string]string{"config.toml": "[roles.builder]\nharness = 'claude-code'\n"})
-	l = mustLoad(t)
-	want = `roles.builder: mh can't run the builder as a separate process yet (roles.builder.harness = "claude-code" from ` + e.ConfigFile + `; roles.coordinator.harness = "agy" from task ABC-1-x)`
-	if err := withTask(t, l, overrides{"coordinator": {"harness": "agy"}}).PendingError("builder"); err == nil || err.Error() != want {
-		t.Errorf("another coordinator: %v\nwant %s", err, want)
+	setup(t, map[string]string{"config.toml": "[roles.builder]\nharness = 'claude-code'\n"})
+	l = withTask(t, mustLoad(t), overrides{"coordinator": {"harness": "agy"}})
+	if got := l.RunMode("builder"); got.As != config.RunProcess || l.CheckRunnable() != nil {
+		t.Errorf("another coordinator: %+v, %v", got, l.CheckRunnable())
 	}
 	// --set stays on top of a task.
 	l = mustLoad(t, "roles.explorer.run_as=process")
@@ -278,14 +280,14 @@ func TestDescribeRole(t *testing.T) {
 		}
 	}
 	check(l, "coordinator", "claude-code, model opus (alias strongest), effort high")
-	check(l, "builder", "agy, its default model, effort low, "+other)
+	check(l, "builder", "agy, its default model, effort low, "+other+withFull)
 	check(l, "explorer", "claude-code, model haiku, "+subagent)
-	check(l, "reviewer", "agy, its default model, effort high, "+other)
+	check(l, "reviewer", "agy, its default model, effort high, "+other+withAuto)
 	agy := withTask(t, l, overrides{"coordinator": {"harness": "agy"}})
 	check(agy, "explorer", "agy, the coordinator's model, "+subagent)
-	check(agy, "reviewer", "agy, its default model, effort high, "+noReviewer)
+	check(agy, "reviewer", "agy, its default model, effort high, "+noReviewer+withAuto)
 
 	tables := mustLoad(t, "models.local.id=haiku", "roles.explorer.model=local", "models.own.id=", "roles.reviewer.model=own")
 	check(tables, "explorer", "claude-code, model haiku (alias local), "+subagent)
-	check(tables, "reviewer", "agy, its default model (alias own), effort high, "+other)
+	check(tables, "reviewer", "agy, its default model (alias own), effort high, "+other+withAuto)
 }

@@ -9,7 +9,7 @@ Write your hand-off notes to {{if .Step}}`{{with .Task}}{{.Dir}}/{{end}}notes/st
 
 On later rounds, update it rather than appending a log.
 
-End with a report of at most about 15 lines:
+End with a report of at most about 15 lines{{if .Process}}, as your final response. mh saves it and shows it to the coordinator{{end}}:
 - **Status:** done, blocked, or needs decision;
 - **Commits:** short SHA and subject for each;
 - **Tests:** the full suite's result, in one line;

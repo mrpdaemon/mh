@@ -28,7 +28,7 @@ const (
 	StateInterrupted = "interrupted" // ended by a signal, or started, never finished, and its process is gone
 )
 
-// RunStatus is the last known state of one findings file.
+// RunStatus is the last known state of the runs for one --out file.
 type RunStatus struct {
 	Out      string           `json:"out"` // relative to the task folder when inside it
 	Role     string           `json:"role"`
@@ -50,7 +50,7 @@ func (r RunStatus) Activity() string {
 	return r.State
 }
 
-// Runs returns the last state of each findings file, newest first, from the
+// Runs returns the last state of each --out file, newest first, from the
 // task's events and its run records, whichever is later. Records cover runs
 // from before the event log and events that couldn't be appended.
 func Runs(taskDir string, evs []events.Event) (runs []RunStatus, warnings []string) {
@@ -78,7 +78,7 @@ func Runs(taskDir string, evs []events.Event) (runs []RunStatus, warnings []stri
 	return runs, warnings
 }
 
-// loggedRuns takes the last run.* event of each findings file, keyed by file
+// loggedRuns takes the last run.* event of each --out file, keyed by file
 // name like the state files.
 func loggedRuns(taskDir string, evs []events.Event) map[string]RunStatus {
 	last := map[string]RunStatus{}

@@ -93,7 +93,8 @@ func RecordGenerated(taskDir string, files map[string][]byte) (warning string) {
 
 // RemoveGenerated removes those of files that are still as mh wrote them, and
 // the folders this leaves empty. files has what mh would write now, by path
-// relative to the task folder, or nil where renderErr kept it from telling. It
+// relative to the task folder, or nil if it wouldn't write the file or renderErr
+// kept it from telling. It
 // returns the removed paths, sorted, and a warning for each problem and each
 // file it left alone.
 func RemoveGenerated(taskDir string, files map[string][]byte, renderErr error) (removed, warnings []string) {

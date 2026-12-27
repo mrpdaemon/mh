@@ -7,4 +7,4 @@ Once you understand the ask, write `task.md` and create `progress.md` (see "Stat
 - open questions;
 - acceptance criteria.
 
-Ground it in the code: read the worktrees, and use explorer subagents for wider investigation. Keep it about the problem; the solution goes in `design.md`.
+Ground it in the code: read the worktrees, and use explorers for wider investigation (see "Starting agents"). Keep it about the problem; the solution goes in `design.md`.

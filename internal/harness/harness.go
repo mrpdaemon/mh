@@ -65,8 +65,8 @@ type Interactive interface {
 	CheckTaskFiles(ctx context.Context, l *config.Loaded, in Launch) (stale []string, warnings []FileWarning, err error)
 	// GeneratedFiles returns every file that WriteTaskFiles can write, by path
 	// relative to the task folder, with the content it would write now. That's nil
-	// for a file it can't render, and the error says why. The paths are valid along
-	// with an error. It uses the roles in l, not those in task.toml, and writes nothing.
+	// for a file it can't render, and the error says why, and for the definition of a
+	// role that's a process now. The paths are valid along with an error. It uses the roles in l, not those in task.toml, and writes nothing.
 	GeneratedFiles(ctx context.Context, l *config.Loaded, in Launch) (map[string][]byte, error)
 	// Command returns the coordinator's argv.
 	Command(l *config.Loaded, in Launch) ([]string, error)

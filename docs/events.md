@@ -68,8 +68,8 @@ release; they're listed so readers can rely on their names and fields.
 | `issues.added` | `ids` | `mh task add-issue`, and `mh task new` when re-run with new issues |
 | `roles.changed` | `from`, `to` | `mh task roles`, when it changes the task's roles |
 | `run.waiting` | `role`, `out`, `service`, `reason`, `pid` | `mh agent run`, when it starts to wait for a service that the run needs |
-| `run.started` | `role`, `harness`, `model`, `brief`, `out`, `resume`, `pid` | `mh agent run`, just before the harness starts |
-| `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `usage` (optional) | `mh agent run`, when the run succeeds |
+| `run.started` | `role`, `run_as` (optional), `harness`, `model`, `brief`, `out`, `resume`, `worktree` (optional), `step` (optional), `pid` | `mh agent run`, just before the harness starts |
+| `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `commits` (optional), `usage` (optional) | `mh agent run`, when the run succeeds |
 | `run.failed` | `out`, `reason`, `session` | `mh agent run`, when the run fails |
 | `landed` | `repo`, `worktree`, `branch`, `default_branch`, `before`, `sha`, `commits`, `approved`, `reviewed` | `mh task land`, once the work is on the default branch and recorded |
 | `archived` | `original_path`, `dest`, `absorbed_by` (optional) | `mh task archive`, appended in the moved folder |
@@ -108,17 +108,25 @@ release; they're listed so readers can rely on their names and fields.
   its `max_parallel` allows, or `start` when it isn't up yet. A run can log
   several: for each service, one of each reason at most. A run that doesn't have
   to wait logs none.
-- **`run.started`:** `role`, `harness` and `model` say what runs; `brief` and
-  `out` are the brief and findings paths; `resume` is `true` when the run
-  resumes its earlier session. `pid` is the process ID of `mh agent run` itself,
-  which lives exactly as long as the run. A run that fails validation logs
-  nothing. A run that logged `run.waiting` or `run.started` ends with
-  `run.finished` or `run.failed`, unless mh itself dies.
+- **`run.started`:** `role`, `harness` and `model` say what runs. `role` is
+  `builder`, `explorer` or `reviewer`, and `run_as` is `process`, since mh starts
+  the role as a process of its own. Events from before mh recorded that have no
+  `run_as`. `brief` and `out` are the paths of the brief and of the report, or a
+  reviewer's findings; `resume` is `true` when the run resumes its earlier
+  session. Only a builder's run has `worktree`, the folder it works in, relative
+  to the task folder, and `step`, the design step, if the command named one. `pid`
+  is the process ID of `mh agent run` itself, which lives exactly as long as the
+  run. A run that fails validation logs nothing. A run that logged `run.waiting`
+  or `run.started` ends with `run.finished` or `run.failed`, unless mh itself
+  dies.
 - **`run.finished`:** `session` is the harness session, and `duration_s` the
   run's length in whole seconds. `findings` holds `high`, `medium` and `low`
   counts, from the `- Findings: <n> high, <n> medium, <n> low` line of the
-  findings' `## Summary`; it's left out when there's no such line. `usage` is
-  the harness's usage report, as JSON, when it gave one.
+  findings' `## Summary`; it's left out when there's no such line, and for a
+  builder or explorer. `commits` is how many commits a builder's run added to its
+  worktree: those in HEAD afterwards that weren't in it before, so a rebase or an
+  amend counts too. It's left out for other roles, and if mh can't tell. `usage`
+  is the harness's usage report, as JSON, when it gave one.
 - **`run.failed`:** `reason` is why the run failed, cut to 1 KB. It's `cancelled`
   when a signal ended the run, and mh reports such a run as `interrupted`. If a
   service that the run needs can't be used, or the signal came during the wait for

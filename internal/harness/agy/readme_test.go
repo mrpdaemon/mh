@@ -43,7 +43,8 @@ func TestReadmeExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		`command(regex:mh\s+agent\s+run\s+reviewer\s+--brief\s+notes/[A-Za-z0-9._-]+\s+--out\s+notes/[A-Za-z0-9._-]+(\s+--resume)?)`,
+		`command(regex:mh\s+agent\s+run\s+(reviewer|explorer)\s+--brief\s+notes/[A-Za-z0-9._-]+\s+--out\s+notes/[A-Za-z0-9._-]+(\s+--resume)?)`,
+		`command(regex:mh\s+agent\s+run\s+builder\s+--brief\s+notes/[A-Za-z0-9._-]+\s+--out\s+notes/[A-Za-z0-9._-]+\s+--worktree\s+[A-Za-z0-9._-]+(\s+--step\s+[0-9]+)?(\s+--resume)?)`,
 		`command(regex:mh\s+role\s+(coordinator|builder|explorer)(\s+--task\s+[A-Za-z0-9._-]+)?(\s+--step\s+[0-9]+)?(\s+--phase\s+[a-z-]+)?)`,
 	}
 	if !slices.Equal(settings.Permissions.Allow, want) {
@@ -57,13 +58,35 @@ func TestReadmeExample(t *testing.T) {
 			return !strings.Contains(pattern, " ") && regexp.MustCompile("^(?:"+pattern+")$").MatchString(cmd)
 		})
 	}
-	const review = "mh agent run reviewer --brief notes/step-1-review-brief.md --out notes/step-1-review.md"
+	const (
+		review  = "mh agent run reviewer --brief notes/step-1-review-brief.md --out notes/step-1-review.md"
+		explore = "mh agent run explorer --brief notes/auth-brief.md --out notes/auth-report.md"
+		build   = "mh agent run builder --brief notes/step-1-brief.md --out notes/step-1-report.md --worktree app"
+	)
 	for cmd, want := range map[string]bool{
 		review:               true,
 		review + " --resume": true,
-		review + " --set roles.reviewer.timeout=29m":                   false,
-		review + " && echo x":                                          false,
-		"cd /tmp && " + review:                                         false,
+		review + " --set roles.reviewer.timeout=29m":  false,
+		review + " && echo x":                         false,
+		"cd /tmp && " + review:                        false,
+		explore:                                       true,
+		explore + " --resume":                         true,
+		explore + " --worktree app":                   false,
+		explore + " --step 1":                         false,
+		explore + " --set roles.explorer.timeout=29m": false,
+		explore + " && echo x":                        false,
+		"cd /tmp && " + explore:                       false,
+		build:                                         true,
+		build + " --step 1":                           true,
+		build + " --resume":                           true,
+		build + " --step 1 --resume":                  true,
+		"mh agent run builder --brief notes/step-1-brief.md --out notes/step-1-report.md":          false,
+		"mh agent run builder --brief notes/step-1-brief.md --out notes/step-1-report.md --step 1": false,
+		build + "/ --step 1":                                           false,
+		build + " --resume --step 1":                                   false,
+		build + " --set roles.builder.permissions=auto":                false,
+		build + " && echo x":                                           false,
+		"cd /tmp && " + build:                                          false,
 		"mh role coordinator":                                          true,
 		"mh role coordinator --phase implementing":                     true,
 		"mh role coordinator --task fix-foo --phase awaiting-approval": true,

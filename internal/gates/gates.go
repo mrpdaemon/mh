@@ -1,6 +1,7 @@
 // Package gates lists the commands that need the user's yes each time, for the
-// harnesses' own permission checks (design M2 §8.2). They catch the command an
-// agent normally writes. They aren't a security boundary.
+// harnesses' own permission checks (design M2 §8.2). It also has what mh itself
+// blocks in the processes of other roles than the coordinator (design M2.5 §6.3).
+// Both catch what an agent normally does. They aren't a security boundary.
 package gates
 
 import (

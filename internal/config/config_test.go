@@ -743,6 +743,13 @@ func TestValidation(t *testing.T) {
 		{[]string{`harnesses.agy.headless.argv=["agy", "{_model}", "{prompt}"]`}, "unknown variable {_model}"},
 		{[]string{`harnesses.agy.headless.groups.model=["--model", "{bogus}"]`}, "harnesses.agy.headless.groups.model (from --set): unknown variable {bogus}"},
 		{[]string{`harnesses.agy.headless.groups.model=['{"a":"{bogus}"}']`}, "unknown variable {bogus}"},
+		{[]string{`harnesses.agy.headless.groups.access=["-x"]`}, "harnesses.agy.headless.groups.access (from --set): the name is reserved: @access stands for harnesses.agy.headless.access"},
+		{[]string{`harnesses.x.headless.groups.read_only=["-x"]`, `harnesses.x.headless.argv=["x"]`}, "harnesses.x.headless.groups.read_only (from --set): the name is reserved"},
+		{[]string{`harnesses.x.headless.argv=["x", "@access"]`}, "harnesses.x.headless.argv (from --set): @access needs harnesses.x.headless.access.auto or harnesses.x.headless.access.full"},
+		{[]string{`harnesses.x.headless.argv=["x", "@read_only"]`}, "harnesses.x.headless.argv (from --set): @read_only needs harnesses.x.headless.read_only"},
+		{[]string{`harnesses.agy.headless.access.auto=["{bogus}"]`}, "harnesses.agy.headless.access.auto (from --set): unknown variable {bogus}"},
+		{[]string{`harnesses.agy.headless.access.full=["{bogus}"]`}, "harnesses.agy.headless.access.full (from --set): unknown variable {bogus}"},
+		{[]string{`harnesses.agy.headless.read_only=["{bogus}"]`}, "harnesses.agy.headless.read_only (from --set): unknown variable {bogus}"},
 		{[]string{"harnesses.agy.headless.output.format=xml"}, "output.format"},
 		{[]string{"harnesses.agy.headless.output.response=[]"}, "must not be empty for json output"},
 	} {

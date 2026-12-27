@@ -23,13 +23,16 @@ const (
 
 // DefinitionsChangedNote tells the coordinator what a changed definition needs:
 // Claude Code doesn't notice one during a session (design M2 §19).
-const DefinitionsChangedNote = "**Subagent definitions changed.** mh has just updated `" + harness.BuilderAgent + "` or `" + harness.ExplorerAgent +
-	"`, and this session may still have the old version. Ask the user to run `/reload-plugins`, and wait until they have, before you start a subagent."
+const DefinitionsChangedNote = "**Subagent definitions changed.** mh has just updated how its subagents are defined, " +
+	"and this session may still have the old version. Ask the user to run `/reload-plugins`, and wait until they have, before you start a subagent."
 
 // Definitions returns the subagent definitions by path relative to the task folder.
 func Definitions(s harness.Subagents) map[string][]byte {
 	files := map[string][]byte{}
-	add := func(name, description, denied string, a harness.Subagent) {
+	add := func(name, description, denied string, a *harness.Subagent) {
+		if a == nil {
+			return
+		}
 		fields := []string{"name", name, "description", strconv.Quote(description), "model", strconv.Quote(a.Model)}
 		if a.Effort != "" {
 			fields = append(fields, "effort", strconv.Quote(a.Effort))
@@ -93,7 +96,7 @@ func (Harness) CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 
 func (Harness) GeneratedFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (map[string][]byte, error) {
 	files := map[string][]byte{}
-	for rel := range Definitions(harness.Subagents{}) {
+	for rel := range Definitions(harness.Subagents{Builder: &harness.Subagent{}, Explorer: &harness.Subagent{}}) {
 		files[rel] = nil
 	}
 	defs, _, err := renderDefinitions(ctx, l, in)

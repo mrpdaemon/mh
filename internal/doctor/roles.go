@@ -1,7 +1,6 @@
 package doctor
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -42,14 +41,10 @@ type problem struct {
 	text    string
 	fix     string // a format for the settings to change
 	setting string // the key, or several, and where to change it
-	own     string // setting without the coordinator's harness, if that's one of several
 }
 
-// same reports whether two problems of a role have the same cause. What the role
-// itself sets counts, whatever harness the coordinator has besides.
-func (p problem) same(q problem) bool {
-	return p.text == q.text && cmp.Or(p.own, p.setting) == cmp.Or(q.own, q.setting)
-}
+// same reports whether two problems of a role have the same cause.
+func (p problem) same(q problem) bool { return p.text == q.text && p.setting == q.setting }
 
 // roleProblems returns the problems of a role in l, which may have a profile's roles.
 func (c *checker) roleProblems(l *config.Loaded, role string) []problem {
@@ -61,15 +56,15 @@ func (c *checker) roleProblems(l *config.Loaded, role string) []problem {
 		key := config.KeyPath("roles", role, "effort")
 		if source := l.Sources[key]; r.Effort != "" && !process && !config.SubagentEffort(harness) && !config.IsDefault(source) {
 			found = append(found, problem{Warn, fmt.Sprintf("effort = %q has no effect for a subagent in %s", r.Effort, harness),
-				"remove %s, unless another harness uses it", c.setting(key, source), ""})
+				"remove %s, unless another harness uses it", c.setting(key, source)})
 		}
 		if ke := l.PendingError(role); ke != nil {
-			own := slices.DeleteFunc(slices.Clone(ke.Settings), func(s config.Setting) bool { return s.Key == "roles.coordinator.harness" })
-			found = append(found, problem{Fail, ke.Message, "change %s", c.changeable(ke.Settings), c.changeable(own)})
+			found = append(found, problem{Fail, ke.Message, "change %s", c.changeable(ke.Settings)})
 		}
-		if r.Permissions != "" { // until processes follow it (design M2.5 §6.2)
+		if r.Permissions != "" && !process {
 			key := config.KeyPath("roles", role, "permissions")
-			found = append(found, problem{Warn, fmt.Sprintf("permissions = %q has no effect yet", r.Permissions), "remove %s", c.setting(key, l.Sources[key]), ""})
+			found = append(found, problem{Warn, fmt.Sprintf("permissions = %q has no effect for a subagent", r.Permissions),
+				"remove %s, unless the role is a process in some tasks", c.setting(key, l.Sources[key])})
 		}
 	}
 	if model := l.Config.ResolveModel(r.Model); process && !config.KnownModel(harness, model) {
@@ -78,7 +73,7 @@ func (c *checker) roleProblems(l *config.Loaded, role string) []problem {
 			key = l.Config.AliasKey(r.Model)
 		}
 		found = append(found, problem{Warn, fmt.Sprintf("%q is neither an alias nor a Claude model that mh knows", model),
-			"correct %s, unless Claude Code takes it", c.setting(key, l.Sources[key]), ""})
+			"correct %s, unless Claude Code takes it", c.setting(key, l.Sources[key])})
 	}
 	return found
 }

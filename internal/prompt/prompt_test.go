@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/prompts"
 )
@@ -22,6 +24,8 @@ func agySampleData(role string) *Data {
 	d := sampleData(role, true, "none")
 	d.Harness = "agy"
 	d.Models = Models{}
+	d.Builder.Harness, d.Builder.Model = "agy", ""
+	d.Explorer.Harness, d.Explorer.Model = "agy", ""
 	d.Reviewer.Harness, d.Reviewer.Model = "claude-code", "opus"
 	return d
 }
@@ -33,7 +37,9 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 		Identity: Identity{"Pat", "pat", "[agent driven review on behalf of Pat - human review to follow]"},
 		Paths:    Paths{"/code", "/code/tasks"},
 		Models:   Models{"opus", "opus"},
-		Reviewer: Reviewer{"agy", "gemini-x", ReviewerCommand, "30m"},
+		Builder:  Agent{"builder", "claude-code", "opus", "subagent", "mh agent run builder", "2h"},
+		Explorer: Agent{"explorer", "claude-code", "opus", "subagent", "mh agent run explorer", "30m"},
+		Reviewer: Agent{"reviewer", "agy", "gemini-x", "process", "mh agent run reviewer", "30m"},
 		Tracker:  Tracker{Kind: trackerKind, IDPattern: "[A-Z][A-Z0-9]+-[0-9]+"},
 		Repos: []Repo{
 			{Name: "api", Label: "API", Path: "/code/api", Kind: "github", DefaultBranch: "main", Delivery: "pr", MergeStyle: "squash", Scoping: true},
@@ -78,6 +84,22 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 // definitionData turns d into the data for a generated subagent definition.
 func definitionData(d *Data) *Data {
 	d.Definition, d.Step = true, 0
+	return d
+}
+
+// inProcess turns d into the data for a prompt that mh agent run renders.
+func inProcess(d *Data) *Data {
+	d.Process = true
+	return d
+}
+
+// withProcesses makes roles run as processes in the harness that the reviewer has.
+func withProcesses(d *Data, roles ...string) *Data {
+	for _, a := range []*Agent{&d.Builder, &d.Explorer} {
+		if slices.Contains(roles, a.Role) {
+			a.Harness, a.Model, a.RunAs = d.Reviewer.Harness, d.Reviewer.Model, config.RunProcess
+		}
+	}
 	return d
 }
 
@@ -156,6 +178,20 @@ func TestGolden(t *testing.T) {
 		golden[role+"-definition"] = definitionData(sampleData(role, true, "none"))
 		golden[role+"-definition-agy"] = definitionData(agySampleData(role))
 	}
+	for _, role := range []string{RoleBuilder, RoleExplorer, RoleReviewer} {
+		agy, claude := agySampleData(role), sampleData(role, true, "none")
+		claude.Harness = "claude-code"
+		golden[role+"-process-agy"], golden[role+"-process-claude-code"] = inProcess(agy), inProcess(claude)
+	}
+	golden["coordinator-processes"] = withProcesses(sampleData(RoleCoordinator, true, "none"), RoleBuilder, RoleExplorer)
+	golden["coordinator-processes-agy"] = withProcesses(agySampleData(RoleCoordinator), RoleBuilder, RoleExplorer)
+	// The text about how roles run is in the core, so the shortest phase has all of it.
+	for _, role := range []string{RoleBuilder, RoleExplorer} {
+		golden["coordinator-process-"+role] = withProcesses(phaseData(frontmatter.PhaseDone, false), role)
+		agy := withProcesses(agySampleData(RoleCoordinator), role)
+		agy.Phase = frontmatter.PhaseDone
+		golden["coordinator-process-"+role+"-agy"] = agy
+	}
 	for _, phase := range Phases() {
 		golden["coordinator-phase-"+phase] = phaseData(phase, false)
 		golden["coordinator-only-"+phase] = phaseData(phase, true)
@@ -211,7 +247,7 @@ func TestSectionOrder(t *testing.T) {
 	got := templatePaths(t, d)
 	want := []string{
 		"roles/coordinator/10-locate.md", "roles/coordinator/15-state.md", "roles/coordinator/20-resume.md",
-		"roles/coordinator/25-gates.md", "roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md",
+		"roles/coordinator/25-gates.md", "roles/coordinator/27-agents.md", "roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md",
 		"roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
 		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-steps.md",
 		"playbooks/coordinated/25-reviews.md", "playbooks/coordinated/30-parallelism.md",
@@ -223,8 +259,12 @@ func TestSectionOrder(t *testing.T) {
 	}
 
 	d = sampleData(RoleReviewer, true, "none")
+	if got := templatePaths(t, d); got[len(got)-2] != "harness/agy/reviewer.md" {
+		t.Errorf("reviewer (agy) lacks its harness notes: %v", got)
+	}
+	d.Harness = "claude-code"
 	if got := templatePaths(t, d); got[len(got)-2] != "roles/reviewer/40-format.md" {
-		t.Errorf("reviewer (agy) got a harness add-on: %v", got)
+		t.Errorf("reviewer (Claude Code) got harness notes: %v", got)
 	}
 
 	d = sampleData(RoleCoordinator, true, "none")
@@ -270,7 +310,7 @@ func TestVariants(t *testing.T) {
 	d.Reviewer.Model = ""
 	d.Repos = nil
 	out = render(t, d)
-	if strings.Contains(out, "**User:**") || strings.Contains(out, "with model") || !strings.Contains(out, "none registered") {
+	if strings.Contains(out, "**User:**") || strings.Contains(out, "model `gemini-x`") || !strings.Contains(out, "none registered") {
 		t.Errorf("empty identity, reviewer model or repos rendered oddly:\n%s", out[strings.Index(out, "## Facts"):])
 	}
 
@@ -314,20 +354,85 @@ func TestVariants(t *testing.T) {
 	}
 }
 
-func TestSubagentModelsFact(t *testing.T) {
+func TestRoleFacts(t *testing.T) {
+	agent := func(role, model, runAs string) Agent { return Agent{role, "h", model, runAs, "", "9m"} }
 	for _, tc := range []struct {
-		models Models
-		want   string
+		agent Agent
+		want  string
 	}{
-		{Models{"b", "e"}, "`b` for builders, `e` for explorers."},
-		{Models{"", "e"}, "the harness's default for builders, `e` for explorers."},
-		{Models{"b", ""}, "`b` for builders, the harness's default for explorers."},
-		{Models{}, "the harness's default for builders, the harness's default for explorers."},
+		{agent(RoleBuilder, "m", config.RunSubagent), "builder: `h` harness, model `m`; a subagent"},
+		{agent(RoleBuilder, "", config.RunSubagent), "builder: `h` harness, your model; a subagent"},
+		{agent(RoleBuilder, "m", config.RunProcess), "builder: `h` harness, model `m`; a separate process, limited to `9m` per run"},
+		{agent(RoleBuilder, "", config.RunProcess), "builder: `h` harness, the harness's default model; a separate process, limited to `9m` per run"},
 	} {
 		d := sampleData(RoleCoordinator, true, "none")
-		d.Models = tc.models
-		if out := render(t, d); !strings.Contains(out, "\n- **Subagent models:** "+tc.want+"\n") {
-			t.Errorf("%+v: the facts lack %q", tc.models, tc.want)
+		d.Builder = tc.agent
+		if out := render(t, d); !strings.Contains(out, "\n- **Roles:**\n  - "+tc.want+"\n  - explorer: ") {
+			t.Errorf("%+v: the facts lack %q", tc.agent, tc.want)
+		}
+	}
+}
+
+func TestRolesAs(t *testing.T) {
+	d := sampleData(RoleCoordinator, true, "none")
+	check := func(subagents, processes string) {
+		t.Helper()
+		if s, p := d.RolesAs(config.RunSubagent), d.RolesAs(config.RunProcess); s != subagents || p != processes {
+			t.Errorf("subagents %q, processes %q; want %q and %q", s, p, subagents, processes)
+		}
+	}
+	check("builders and explorers", "reviewers")
+	withProcesses(d, RoleBuilder)
+	check("explorers", "builders and reviewers")
+	withProcesses(d, RoleExplorer)
+	check("", "builders, explorers and reviewers")
+	d.Reviewer.RunAs = config.RunSubagent
+	check("", "builders and explorers")
+}
+
+// The coordinator's prompt names a harness's subagent only for a role that is one.
+func TestSubagentNames(t *testing.T) {
+	for _, base := range []func() *Data{
+		func() *Data { return sampleData(RoleCoordinator, true, "none") },
+		func() *Data { return agySampleData(RoleCoordinator) },
+	} {
+		for _, processes := range [][]string{nil, {RoleBuilder}, {RoleExplorer}, {RoleBuilder, RoleExplorer}} {
+			d := withProcesses(base(), processes...)
+			out := render(t, d)
+			for _, role := range []string{RoleBuilder, RoleExplorer} {
+				process := slices.Contains(processes, role)
+				if strings.Contains(out, "mh-"+role) == process || strings.Contains(out, "`mh agent run "+role+" --brief ") != process {
+					t.Errorf("%s, processes %q: the text about the %s is for the other run mode", d.Harness, processes, role)
+				}
+			}
+			if len(processes) == 2 && strings.Contains(out, "**Subagents**") {
+				t.Errorf("%s, processes %q: there are notes about subagents", d.Harness, processes)
+			}
+		}
+	}
+}
+
+// The config takes a reviewer that's a subagent, though mh can't run one yet.
+func TestSubagentReviewer(t *testing.T) {
+	for _, base := range []func() *Data{
+		func() *Data { return sampleData(RoleCoordinator, true, "none") },
+		func() *Data { return agySampleData(RoleCoordinator) },
+	} {
+		for _, processes := range [][]string{nil, {RoleBuilder}, {RoleExplorer}, {RoleBuilder, RoleExplorer}} {
+			d := withProcesses(base(), processes...)
+			d.Reviewer.RunAs = config.RunSubagent
+			out := render(t, d)
+			for _, bad := range []string{" as ,", "()", "For the others", "For reviews, see", "**Reviews** are separate processes"} {
+				if strings.Contains(out, bad) {
+					t.Errorf("%s, processes %q: the prompt has %q", d.Harness, processes, bad)
+				}
+			}
+			if notes := strings.Contains(out, "\n- **Subagents** ("); notes != (len(processes) < 2) {
+				t.Errorf("%s, processes %q: notes about subagents: %v", d.Harness, processes, notes)
+			}
+			if start := strings.Contains(out, "are started with `mh agent run`:\n1. "); start != (len(processes) > 0) {
+				t.Errorf("%s, processes %q: instructions for processes: %v", d.Harness, processes, start)
+			}
 		}
 	}
 }
@@ -361,20 +466,20 @@ func TestFileSet(t *testing.T) {
 	want := []string{
 		"facts/builder.md.tmpl", "facts/coordinator.md.tmpl", "facts/explorer.md.tmpl", "facts/find-task-repos.md.tmpl",
 		"facts/reviewer.md.tmpl", "facts/task-summary.md.tmpl",
-		"harness/agy/builder.md", "harness/agy/coordinator.md", "harness/agy/explorer.md",
+		"harness/agy/builder.md", "harness/agy/coordinator.md", "harness/agy/explorer.md", "harness/agy/reviewer.md",
 		"harness/claude-code/builder.md", "harness/claude-code/coordinator.md", "harness/claude-code/explorer.md",
 		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-steps.md",
 		"playbooks/coordinated/25-reviews.md", "playbooks/coordinated/30-parallelism.md",
 		"playbooks/coordinated/40-deliver.md", "playbooks/coordinated/50-delivered.md",
 		"roles/builder/10-role.md", "roles/builder/20-brief-rules.md", "roles/builder/30-handoff.md",
 		"roles/coordinator/10-locate.md", "roles/coordinator/15-state.md", "roles/coordinator/20-resume.md",
-		"roles/coordinator/25-gates.md", "roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md",
+		"roles/coordinator/25-gates.md", "roles/coordinator/27-agents.md", "roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md",
 		"roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
 		"roles/explorer/10-role.md", "roles/explorer/20-report.md",
 		"roles/find-task-repos/10-role.md",
 		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
 		"roles/task-summary/10-role.md",
-		"shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/phase.md", "shared/principles.md",
+		"shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/phase.md", "shared/principles.md", "shared/process.md",
 	}
 	_, got, err := templates()
 	if err != nil {

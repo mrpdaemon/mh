@@ -6,6 +6,7 @@ Reply with exactly the structure below. It's shown in a code fence here; don't f
 ## Summary
 - Findings: <n> high, <n> medium, <n> low
 - Design questions: none | <one line each>
+- Checks not run: none | <each check, such as the tests, that you couldn't run, and why>
 
 ## Findings
 ### 1. [high] path/to/file:123 — short title

@@ -14,6 +14,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/agentrun"
 	"github.com/mrpdaemon/mh/internal/deliver"
+	"github.com/mrpdaemon/mh/internal/gates"
 )
 
 func newTaskPreviewCmd() *cobra.Command {
@@ -91,6 +92,9 @@ func newTaskLandCmd() *cobra.Command {
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := gates.Refused(cmd.CommandPath()); err != nil {
+				return err
+			}
 			ask := !cmd.Flags().Changed("approved")
 			switch {
 			case len(args) == 1 && args[0] == "": // such as an unset shell variable

@@ -248,7 +248,6 @@ func rolesFixture(t *testing.T) *fixture {
 }
 
 func TestNewRecordsOverrides(t *testing.T) {
-	t.Cleanup(config.AllowPending())
 	f := rolesFixture(t)
 	type roles = config.RoleOverrides
 	for i, tc := range []struct {
@@ -412,9 +411,7 @@ func TestNewRefusesRoles(t *testing.T) {
 		{"reviewer can't run headless", "", roles{"reviewer": {"harness": "other"}}, `"other" isn't headless`},
 		{"builder model", "", roles{"builder": {"model": "gemini"}}, "isn't a Claude model"},
 		{"empty explorer model", "", roles{"explorer": {"model": ""}}, "isn't a Claude model"},
-		{"builder process", "", roles{"builder": {"harness": "fake"}}, "roles.builder: mh can't run the builder as a separate process yet (roles.builder.harness = \"fake\" from task "},
-		{"builder process in the coordinator's harness", "", roles{"builder": {"run_as": "process"}}, "mh can't run the builder as a separate process yet"},
-		{"reviewer subagent", "", roles{"reviewer": {"harness": "", "run_as": "subagent"}}, "mh can't run the reviewer as a subagent yet"},
+		{"reviewer subagent", "", roles{"reviewer": {"harness": "", "run_as": "subagent"}}, "roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = \"subagent\" from task "},
 	} {
 		for _, name := range []string{"t1", "v2"} {
 			_, err := New(context.Background(), f.l, NewOptions{Name: name, Repos: []string{"app"}, Profile: tc.profile, Roles: tc.given})
@@ -438,11 +435,11 @@ func TestNewRefusesRoles(t *testing.T) {
 func TestNewWithAPendingConfig(t *testing.T) {
 	f := rolesFixture(t)
 	f.new(NewOptions{Name: "t1"})
-	t.Setenv("MH_SET", "roles.explorer.harness=fake")
+	t.Setenv("MH_SET", "roles.reviewer.harness=;roles.reviewer.run_as=subagent")
 	f.reload()
 	_, err := New(context.Background(), f.l, NewOptions{Name: "t2"})
 	want := "the new task can't start with these roles (nothing was changed):\n" +
-		`roles.explorer: mh can't run the explorer as a separate process yet (roles.explorer.harness = "fake" from MH_SET; roles.coordinator.harness = "claude-code" from task t2)`
+		`roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = "subagent" from MH_SET)`
 	if err == nil || err.Error() != want || exists(filepath.Join(f.tasks, "t2")) {
 		t.Errorf("error = %v\nwant    %s", err, want)
 	}
@@ -454,7 +451,7 @@ func TestNewWithAPendingConfig(t *testing.T) {
 func TestNewDescribesChangedRoles(t *testing.T) {
 	const (
 		asSubagent = ", as a subagent (the coordinator's harness)"
-		asProcess  = ", as a separate process (another harness than the coordinator's)"
+		asProcess  = ", as a separate process (another harness than the coordinator's), with auto permissions"
 	)
 	f := rolesFixture(t)
 	for i, tc := range []struct {
@@ -554,7 +551,6 @@ func (f *fixture) taskWithRoles(name, profile string, roles config.RoleOverrides
 func noCoordinator() error { return nil }
 
 func TestChangeRoles(t *testing.T) {
-	t.Cleanup(config.AllowPending())
 	f := rolesFixture(t)
 	type roles = config.RoleOverrides
 	// Follows the coordinator, which runs in another harness than the config's.
@@ -697,7 +693,7 @@ func TestChangeRoles(t *testing.T) {
 
 func TestChangeRolesResult(t *testing.T) {
 	f := rolesFixture(t)
-	const asProcess = ", as a separate process (another harness than the coordinator's)"
+	const asProcess = ", as a separate process (another harness than the coordinator's), with auto permissions"
 	dir := f.taskWithRoles("t1", "", claudeOnly())
 	reviewer := RoleChange{"reviewer", "agy, its default model, effort high" + asProcess, "agy, its default model, effort low" + asProcess}
 	coordinator := RoleChange{"coordinator", "claude-code, model opus (alias strongest), effort high", "claude-code, model sonnet, effort high"}
@@ -773,7 +769,7 @@ func TestChangeRolesRefuses(t *testing.T) {
 		{"harness", ChangeOptions{Roles: roles{"reviewer": {"harness": "gone"}}}, `invalid roles for t1:` + "\n" + `roles.reviewer.harness (from task t1): no harness named "gone"`},
 		{"empty coordinator harness", ChangeOptions{Roles: roles{"coordinator": {"harness": ""}}}, `"" can't run the coordinator`},
 		{"builder model", ChangeOptions{Roles: roles{"builder": {"model": "gemini"}}}, "isn't a Claude model"},
-		{"not yet", ChangeOptions{Roles: roles{"builder": {"harness": "fake"}}}, "t1 can't run with these roles:\nroles.builder: mh can't run the builder as a separate process yet"},
+		{"not yet", ChangeOptions{Roles: roles{"reviewer": {"harness": "", "run_as": "subagent"}}}, "t1 can't run with these roles:\nroles.reviewer: mh can't run the reviewer as a subagent yet"},
 		{"live coordinator", ChangeOptions{Roles: roles{"coordinator": {"harness": "other"}}}, running.Error()},
 		{"live coordinator, by a profile", ChangeOptions{Profile: "other"}, running.Error()},
 	} {

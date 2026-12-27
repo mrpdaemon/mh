@@ -25,7 +25,7 @@ func TestInit(t *testing.T) {
 
 	// Folders, repos, harnesses, tracker, branch template, confirmation.
 	// agy as the coordinator, since for Claude Code the report also reads its system-wide settings.
-	r := mhInput(t, e.Root, nil, "\n\n1\nagy\n\nlinear\nabc\n\n\nwork/{task}\ny\n", "init")
+	r := mhInput(t, e.Root, nil, "\n\n1\nagy\n\n\n\nlinear\nabc\n\n\nwork/{task}\ny\n", "init")
 	if r.code != 0 || r.stderr != "" {
 		t.Fatalf("mh init: %+v", r)
 	}

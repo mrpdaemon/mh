@@ -133,7 +133,7 @@ func TestLoadLayersSymlinks(t *testing.T) {
 }
 
 func TestLayerProblems(t *testing.T) {
-	const names = "locate, resume, sources, task-doc, design, approval, coordinate, steps, reviews, parallelism, deliver, delivered"
+	const names = "locate, resume, agents, sources, task-doc, design, approval, coordinate, steps, reviews, parallelism, deliver, delivered"
 	unknownRole := func(name string) string {
 		return fmt.Sprintf("there's no role %q; use one of coordinator, reviewer, builder, explorer, task-summary, find-task-repos, or _all", name)
 	}
@@ -235,7 +235,7 @@ func TestLayersUnreadable(t *testing.T) {
 // Design M2 §7.2.
 func TestSectionNames(t *testing.T) {
 	table := map[string]string{
-		"coordinator": "locate, state*, resume, gates*, sources, task-doc, design, approval, " +
+		"coordinator": "locate, state*, resume, gates*, agents, sources, task-doc, design, approval, " +
 			"coordinate, steps, reviews, parallelism, deliver, delivered",
 		"builder":         "role, brief-rules, handoff",
 		"explorer":        "role, report",
@@ -358,6 +358,7 @@ shared principles in locate from roles/_all/sections/principles.md
 section state protected
 section resume
 section gates protected
+section agents
 section sources (outline)
 section task-doc (outline)
 section design (design awaiting-approval) from roles/coordinator/sections/design.md
@@ -384,6 +385,7 @@ addition roles/_all.d/house.md from roles/_all.d/house.md
 		RoleReviewer: `section roles/reviewer.md from roles/reviewer.md
 section read-only protected
 section format protected
+notes notes
 facts facts
 addition roles/_all.d/house.md from roles/_all.d/house.md
 addition roles/reviewer.d/more.md from roles/reviewer.d/more.md
@@ -564,7 +566,7 @@ func TestRenderFullReplacement(t *testing.T) {
 		RoleCoordinator: {"<!-- from roles/coordinator.md -->", "## State in `progress.md`", "## Approval gates",
 			"## Claude Code notes", "## Facts", "<!-- from roles/_all.d/house.md -->"},
 		RoleReviewer: {"<!-- from roles/reviewer.md -->", "## Strictly read-only", "## Output format",
-			"## Summary", "## Findings", "## Design-level questions", "## Facts", "<!-- from roles/_all.d/house.md -->"},
+			"## Summary", "## Findings", "## Design-level questions", "## agy notes", "## Facts", "<!-- from roles/_all.d/house.md -->"},
 		RoleBuilder: {"<!-- from roles/builder.md -->", "## Claude Code notes", "## Facts", "<!-- from roles/_all.d/house.md -->"},
 	} {
 		d := sampleData(role, true, "none")

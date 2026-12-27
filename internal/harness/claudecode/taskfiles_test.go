@@ -18,8 +18,8 @@ func TestDefinitions(t *testing.T) {
 	definitions := func(builderEffort, explorerEffort string) map[string]string {
 		files := map[string]string{}
 		for rel, content := range Definitions(harness.Subagents{
-			Builder:  harness.Subagent{Model: "claude-opus-5-6", Effort: builderEffort, Prompt: "Build.\n"},
-			Explorer: harness.Subagent{Model: "haiku", Effort: explorerEffort, Prompt: "Explore.\n"},
+			Builder:  &harness.Subagent{Model: "claude-opus-5-6", Effort: builderEffort, Prompt: "Build.\n"},
+			Explorer: &harness.Subagent{Model: "haiku", Effort: explorerEffort, Prompt: "Explore.\n"},
 		}) {
 			files[rel] = string(content)
 		}

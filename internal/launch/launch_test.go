@@ -246,15 +246,14 @@ func TestRolesThatMhCantRunYet(t *testing.T) {
 		Rule:      func(m string) (string, error) { return m, nil },
 		Subagents: true,
 	}))
-	l, err := config.Load(ctx, config.Options{Sets: []string{"roles.explorer.harness=fake"}})
+	l, err := config.Load(ctx, config.Options{Sets: []string{"roles.reviewer.harness=", "roles.reviewer.run_as=subagent"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\n[roles.builder]\nharness = \"fake\"\n")
 	in := harness.Launch{Task: "x", TaskDir: dir}
-	const want = `roles.builder: mh can't run the builder as a separate process yet (roles.builder.harness = "fake" from task x; roles.coordinator.harness = "stub" from task x)` + "\n" +
-		`roles.explorer: mh can't run the explorer as a separate process yet (roles.explorer.harness = "fake" from --set; roles.coordinator.harness = "stub" from task x)`
+	const want = `roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = "subagent" from --set)`
 	starts := map[string]func() error{
 		"Coordinator":    func() error { _, _, err := Coordinator(ctx, l, in, true); return err },
 		"WriteTaskFiles": func() error { _, err := WriteTaskFiles(ctx, l, in); return err },
@@ -312,10 +311,63 @@ func TestServicesByRunMode(t *testing.T) {
 	if got := services(reviewer); !slices.Equal(got, []string{"s1"}) {
 		t.Errorf("an explorer as a subagent and a reviewer as a process: %q", got)
 	}
-	t.Cleanup(config.AllowPending())
+	t.Cleanup(config.AllowPending()) // for the reviewer
 	const builder = "[roles.builder]\nharness = \"fake\"\nmodel = \"m1\"\n[roles.reviewer]\nharness = \"\"\nmodel = \"m2\"\n"
 	if got := services(builder); !slices.Equal(got, []string{"s2"}) {
 		t.Errorf("a builder as a process and a reviewer as a subagent: %q", got)
+	}
+}
+
+// A process's definition isn't written, and one from before stays as it is.
+func TestDefinitionsOnlyForSubagents(t *testing.T) {
+	testutil.Env(t)
+	ctx := context.Background()
+	folders := map[string]string{"claude-code": filepath.Join(".claude", "agents"), "agy": filepath.Join(".agents", "agents")}
+	for _, name := range config.InteractiveHarnesses() {
+		dir := t.TempDir()
+		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
+		builder, explorer := filepath.Join(dir, folders[name], "mh-builder.md"), filepath.Join(dir, folders[name], "mh-explorer.md")
+		write := func(roles string) (changed bool) {
+			t.Helper()
+			writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n"+roles)
+			l, err := config.Load(ctx, config.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := WriteTaskFiles(ctx, l, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stale, _, err := CheckTaskFiles(ctx, l, in); err != nil || len(stale) > 0 {
+				t.Errorf("%s: stale after writing: %q, %v", name, stale, err)
+			}
+			return res.DefinitionsChanged
+		}
+		exists := func(path string) bool {
+			_, err := os.Stat(path)
+			return err == nil
+		}
+		// A definition can't name this model in Claude Code.
+		const process = "harness = \"fake\"\nmodel = \"any/model\"\n"
+
+		if write("[roles.builder]\n" + process + "[roles.explorer]\n" + process); exists(builder) || exists(explorer) {
+			t.Errorf("%s: wrote a process's definition", name)
+		}
+		if write("[roles.builder]\n" + process); exists(builder) || !exists(explorer) {
+			t.Errorf("%s: want only the explorer's definition", name)
+		}
+		if err := os.WriteFile(builder, []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if write("[roles.builder]\n" + process) {
+			t.Errorf("%s: a process's definition counts as changed", name)
+		}
+		if b, err := os.ReadFile(builder); err != nil || string(b) != "old" {
+			t.Errorf("%s: a process's old definition is now %q, %v", name, b, err)
+		}
+		if !write("") {
+			t.Errorf("%s: the old definition wasn't replaced once the builder is a subagent", name)
+		}
 	}
 }
 
@@ -570,6 +622,49 @@ func TestRemoveTaskFiles(t *testing.T) {
 	}
 	if removed, warnings := RemoveTaskFiles(ctx, nil, harness.Launch{TaskDir: t.TempDir()}, "gone"); removed != nil || len(warnings) != 1 || !strings.Contains(warnings[0], `"gone"`) {
 		t.Errorf("an unknown harness: removed %q, warnings %q", removed, warnings)
+	}
+}
+
+// A definition stays when its role becomes a process, but goes with the harness's other files.
+func TestRemoveLeftoverDefinition(t *testing.T) {
+	testutil.Env(t)
+	ctx := context.Background()
+	l, err := config.Load(ctx, config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range config.InteractiveHarnesses() {
+		dir := t.TempDir()
+		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
+		var old *config.Loaded
+		var definition string
+		for _, builder := range []string{"", "[roles.builder]\nharness = \"fake\"\n"} {
+			writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n"+builder)
+			if _, err := WriteTaskFiles(ctx, l, in); err != nil {
+				t.Fatal(err)
+			}
+			f, err := task.Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if old, err = task.Config(ctx, l, dir, f); err != nil {
+				t.Fatal(err)
+			}
+			found, err := filepath.Glob(filepath.Join(dir, ".*", "agents", harness.BuilderAgent+".md"))
+			if err != nil || len(found) != 1 {
+				t.Fatalf("%s: the builder's definition: %q, %v", name, found, err)
+			}
+			if definition, err = filepath.Rel(dir, found[0]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		removed, warnings := RemoveTaskFiles(ctx, old, in, name)
+		if !slices.Contains(removed, definition) || len(warnings) > 0 {
+			t.Errorf("%s: removed %q, warnings %q; want also %s", name, removed, warnings, definition)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+			t.Errorf("%s: left %v, %v", name, entries, err)
+		}
 	}
 }
 

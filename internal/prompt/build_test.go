@@ -143,8 +143,9 @@ func TestBuild(t *testing.T) {
 		if err != nil || len(warnings) > 0 {
 			t.Fatalf("%+v: %v, %v", r, err, warnings)
 		}
-		if d.Harness != "other" || d.Models != (Models{"other/b1", "other/"}) || d.Reviewer != (Reviewer{"fake", "r1", ReviewerCommand, "30m"}) {
-			t.Errorf("%+v: harness %q, models %+v, reviewer %+v", r, d.Harness, d.Models, d.Reviewer)
+		if d.Harness != "other" || d.Models != (Models{"other/b1", "other/"}) || d.Builder != (Agent{"builder", "other", "b1", "subagent", "mh agent run builder", "2h"}) ||
+			d.Reviewer != (Agent{"reviewer", "fake", "r1", "process", "mh agent run reviewer", "30m"}) {
+			t.Errorf("%+v: harness %q, models %+v, builder %+v, reviewer %+v", r, d.Harness, d.Models, d.Builder, d.Reviewer)
 		}
 	}
 	writeFile(t, task.FilePath(roles), "schema = 2\nname = \"roles\"\n[roles.coordinator]\nharness = \"other\"\n[roles.builder]\nharness = \"fake\"\n")
@@ -158,6 +159,15 @@ func TestBuild(t *testing.T) {
 		if _, _, err := Build(context.Background(), l, r); err == nil || !strings.Contains(err.Error(), task.FilePath(roles)) {
 			t.Errorf("%+v with roles that don't fit the config: %v", r, err)
 		}
+	}
+
+	// Roles that are processes, and a prompt for one.
+	writeFile(t, task.FilePath(roles), "schema = 2\nname = \"roles\"\n[roles.coordinator]\nharness = \"claude-code\"\n[roles.builder]\nharness = \"fake\"\nmodel = \"b1\"\n[roles.explorer]\nrun_as = \"process\"\n")
+	d, _, err := Build(context.Background(), l, Request{Role: RoleBuilder, TaskDir: roles, Step: 2, Process: true})
+	if err != nil || !d.Process || d.Step != 2 || d.Harness != "fake" ||
+		d.Builder != (Agent{"builder", "fake", "b1", "process", "mh agent run builder", "2h"}) ||
+		d.Explorer != (Agent{"explorer", "claude-code", "opus", "process", "mh agent run explorer", "30m"}) {
+		t.Errorf("processes: %+v, %v", d, err)
 	}
 
 	// A known folder works outside tasks_dir, and wins over the hints.

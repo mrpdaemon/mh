@@ -18,6 +18,7 @@ type Request struct {
 	Phase         string // --phase, for the coordinator: print only this phase, or PhaseAll
 	Definition    bool   // for a generated subagent definition
 	HasRoles      bool   // the config already has the task's roles, so don't take them from task.toml
+	Process       bool   // for an agent that mh agent run starts
 	TaskDir       string // a known task folder, e.g. from mh agent run's --out
 	Task          string // --task: a name or issue ID that must match one managed task
 	EnvTask       string // $MH_TASK: like Task, but only matching no task is an error
@@ -100,7 +101,7 @@ func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, e
 		in.Resolution = res
 	}
 	d := NewData(ctx, l, in)
-	d.Definition = r.Definition
+	d.Definition, d.Process = r.Definition, r.Process
 	if d.Layers, err = LoadLayers(l.Config.Paths.RolesDir, r.Role); err != nil {
 		return nil, nil, err
 	}

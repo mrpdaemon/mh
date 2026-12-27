@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
 // run runs mh with stdin that isn't a terminal.
@@ -35,6 +37,7 @@ func TestNoArgsPrintsHelp(t *testing.T) {
 }
 
 func TestUsageErrors(t *testing.T) {
+	testutil.Env(t)
 	cases := []struct {
 		name string
 		args []string

@@ -20,18 +20,14 @@ import (
 )
 
 // The test binary stands in for mh when the fake adapter runs it as
-// `{mh} internal fake-agent [--session S]`.
+// `{mh} internal fake-agent …`.
 func TestMain(m *testing.M) {
 	if os.Getenv("MH_TEST_FAKEAGENT") == "1" {
 		args := os.Args[1:]
 		if len(args) < 2 || args[0] != "internal" || args[1] != "fake-agent" {
 			os.Exit(99)
 		}
-		session := ""
-		if len(args) == 4 && args[2] == "--session" {
-			session = args[3]
-		}
-		os.Exit(fakeagent.Run(session, os.Stdin, os.Stdout, os.Stderr))
+		os.Exit(fakeagent.Run(args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())
 }
@@ -53,45 +49,88 @@ func builtins(t *testing.T) map[string]*config.Headless {
 func TestExpandBuiltins(t *testing.T) {
 	h := builtins(t)
 	const claude = "claude -p --output-format json"
-	const claudeFlags = " --tools Bash,Read,Grep,Glob --permission-mode dontAsk --allowedTools Bash,Read,Grep,Glob" +
-		` --strict-mcp-config --settings {"autoMemoryEnabled":false,"verbose":false}`
+	const claudeSettings = ` --settings {"autoMemoryEnabled":false,"verbose":false}`
+	const claudeFlags = " --permission-mode auto --disallowedTools Edit,Write,NotebookEdit,Agent" + claudeSettings
+	const agyReadOnly = ` --settings {"permissions":{"deny":["write_file(*)"]}}`
 	for _, tc := range []struct {
-		adapter string
-		vars    map[string]string
-		want    string
+		adapter  string
+		access   string
+		readOnly bool
+		vars     map[string]string
+		want     string
 	}{
-		{"agy", map[string]string{"model": "m1", "effort": "high", "session": "s1", "prompt": "do {model} it"},
-			"agy --output-format json --model m1 --effort high --dangerously-skip-permissions --conversation s1 -p do {model} it"},
-		{"agy", map[string]string{"prompt": "p"},
-			"agy --output-format json --dangerously-skip-permissions -p p"},
-		{"claude-code", nil, claude + claudeFlags},
-		{"claude-code", map[string]string{"model": "opus"}, claude + " --model opus" + claudeFlags},
-		{"claude-code", map[string]string{"effort": "high"}, claude + " --effort high" + claudeFlags},
-		{"claude-code", map[string]string{"session": "s1"}, claude + " --resume s1" + claudeFlags},
-		{"claude-code", map[string]string{"model": "opus", "effort": "high", "session": "s1"},
+		{"agy", "auto", true, map[string]string{"model": "m1", "effort": "high", "session": "s1", "prompt": "do {model} it"},
+			"agy --output-format json --model m1 --effort high --mode auto" + agyReadOnly + " --conversation s1 -p do {model} it"},
+		{"agy", "full", true, map[string]string{"prompt": "p"},
+			"agy --output-format json --dangerously-skip-permissions" + agyReadOnly + " -p p"},
+		{"agy", "auto", false, map[string]string{"prompt": "p"}, "agy --output-format json --mode auto -p p"},
+		{"agy", "full", false, map[string]string{"prompt": "p"}, "agy --output-format json --dangerously-skip-permissions -p p"},
+		{"claude-code", "full", true, nil, claude + " --permission-mode bypassPermissions --disallowedTools Edit,Write,NotebookEdit,Agent" + claudeSettings},
+		{"claude-code", "full", false, nil, claude + " --permission-mode bypassPermissions" + claudeSettings},
+		{"claude-code", "auto", false, nil, claude + " --permission-mode auto" + claudeSettings},
+		{"claude-code", "auto", true, nil, claude + claudeFlags},
+		{"claude-code", "auto", true, map[string]string{"model": "opus"}, claude + " --model opus" + claudeFlags},
+		{"claude-code", "auto", true, map[string]string{"effort": "high"}, claude + " --effort high" + claudeFlags},
+		{"claude-code", "auto", true, map[string]string{"session": "s1"}, claude + " --resume s1" + claudeFlags},
+		{"claude-code", "auto", true, map[string]string{"model": "opus", "effort": "high", "session": "s1"},
 			claude + " --model opus --effort high --resume s1" + claudeFlags},
-		{"fake", map[string]string{"mh": "/bin/mh"}, "/bin/mh internal fake-agent"},
-		{"fake", map[string]string{"mh": "/bin/mh", "session": "s1"}, "/bin/mh internal fake-agent --session s1"},
+		{"fake", "", false, map[string]string{"mh": "/bin/mh"}, "/bin/mh internal fake-agent"},
+		{"fake", "full", true, map[string]string{"mh": "/bin/mh"}, "/bin/mh internal fake-agent --permissions full --read-only"},
+		{"fake", "auto", false, map[string]string{"mh": "/bin/mh", "session": "s1"}, "/bin/mh internal fake-agent --session s1 --permissions auto"},
 	} {
-		argv, err := Expand(h[tc.adapter], tc.vars)
+		argv, err := Expand(h[tc.adapter], tc.access, tc.readOnly, tc.vars)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := strings.Join(argv, " "); got != tc.want {
-			t.Errorf("%s %v:\n got %s\nwant %s", tc.adapter, tc.vars, got, tc.want)
+			t.Errorf("%s, access %q, read-only %v, %v:\n got %s\nwant %s", tc.adapter, tc.access, tc.readOnly, tc.vars, got, tc.want)
 		}
 	}
 	settings := `{"permissions":{"deny":["write_file(*)"]}}`
 	ro := &config.Headless{Argv: []string{"agy", "--settings", settings, "@ro", "{prompt}"},
 		Groups: map[string][]string{"ro": {"--settings", settings, "--model", "{model}"}}}
 	for model, want := range map[string]int{"": 4, "m": 8} {
-		argv, err := Expand(ro, map[string]string{"prompt": "p", "model": model})
+		argv, err := Expand(ro, "", false, map[string]string{"prompt": "p", "model": model})
 		if err != nil || len(argv) != want || argv[2] != settings || (model != "" && argv[4] != settings) {
 			t.Errorf("inline JSON argv with model %q = %q, %v", model, argv, err)
 		}
 	}
 	if len(h["agy"].Groups) == 0 || h["agy"].MaxArgBytes != 100000 {
 		t.Errorf("agy adapter %+v", h["agy"])
+	}
+}
+
+// Whatever @access and @read_only stand for is passed, or the run doesn't start.
+func TestExpandLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		h        config.Headless
+		access   string
+		readOnly bool
+		want     string // the argv, or the error if it starts with a "!"
+	}{
+		{"an empty list", config.Headless{Argv: []string{"a", "@access"}, Access: config.Access{Full: []string{}}}, "full", false, "a"},
+		{"a value that isn't offered", config.Headless{Argv: []string{"a", "@access"}, Access: config.Access{Full: []string{}}}, "auto", false,
+			`!the adapter doesn't offer "auto" permissions`},
+		{"no @access", config.Headless{Argv: []string{"a"}, Access: config.Access{Auto: []string{"b"}}}, "auto", false,
+			`!the adapter doesn't offer "auto" permissions`},
+		{"placeholders", config.Headless{Argv: []string{"a", "@access", "@read_only"}, Access: config.Access{Auto: []string{"{model}"}}, ReadOnly: []string{"x{model}"}},
+			"auto", true, "a m xm"},
+		{"an empty placeholder in access", config.Headless{Argv: []string{"a", "@access"}, Access: config.Access{Auto: []string{"{effort}"}}}, "auto", false,
+			"!@access needs a value for {effort}"},
+		{"an empty placeholder in read_only", config.Headless{Argv: []string{"a", "@read_only"}, ReadOnly: []string{"{effort}"}}, "", true,
+			"!@read_only needs a value for {effort}"},
+		{"argv alone", config.Headless{Argv: []string{"a", "b"}}, "", true, "a b"},
+		{"no read_only list", config.Headless{Argv: []string{"a", "@read_only"}}, "", true, "!argv uses undefined group @read_only"},
+	} {
+		argv, err := Expand(&tc.h, tc.access, tc.readOnly, map[string]string{"model": "m"})
+		got := strings.Join(argv, " ")
+		if err != nil {
+			got = "!" + err.Error()
+		}
+		if got != tc.want {
+			t.Errorf("%s: %s\nwant %s", tc.name, got, tc.want)
+		}
 	}
 }
 

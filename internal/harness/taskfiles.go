@@ -26,16 +26,21 @@ const (
 // configured, with aliases resolved, and may be empty.
 type Subagent struct{ Model, Effort, Prompt string }
 
-type Subagents struct{ Builder, Explorer Subagent }
+// Subagents are the roles that run as the coordinator's subagents. One that's a
+// process is nil: a definition may not be able to name its model.
+type Subagents struct{ Builder, Explorer *Subagent }
 
 // LoadSubagents returns the task's subagents with their full prompts
 // (design M2 §8.1), and warnings for the user. l has the task's roles.
 func LoadSubagents(ctx context.Context, l *config.Loaded, in Launch) (Subagents, []string, error) {
 	var warnings []string
-	render := func(role string) (string, error) {
+	load := func(role, model, effort string) (*Subagent, error) {
+		if l.RunMode(role).As != config.RunSubagent {
+			return nil, nil
+		}
 		d, ws, err := prompt.Build(ctx, l, prompt.Request{Role: role, Version: in.Version, TaskDir: in.TaskDir, HasRoles: true, Definition: true})
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		for _, w := range ws {
 			if !slices.Contains(warnings, w) {
@@ -44,16 +49,13 @@ func LoadSubagents(ctx context.Context, l *config.Loaded, in Launch) (Subagents,
 		}
 		var b strings.Builder
 		err = prompt.Render(&b, d)
-		return b.String(), err
+		return &Subagent{Model: model, Effort: effort, Prompt: b.String()}, err
 	}
-	roles := l.Config.Roles
-	s := Subagents{
-		Builder:  Subagent{Model: l.DefinitionModels.Builder, Effort: roles.Builder.Effort},
-		Explorer: Subagent{Model: l.DefinitionModels.Explorer, Effort: roles.Explorer.Effort},
-	}
+	var s Subagents
 	var err error
-	if s.Builder.Prompt, err = render(prompt.RoleBuilder); err == nil {
-		s.Explorer.Prompt, err = render(prompt.RoleExplorer)
+	roles := l.Config.Roles
+	if s.Builder, err = load(prompt.RoleBuilder, l.DefinitionModels.Builder, roles.Builder.Effort); err == nil {
+		s.Explorer, err = load(prompt.RoleExplorer, l.DefinitionModels.Explorer, roles.Explorer.Effort)
 	}
 	return s, warnings, err
 }

@@ -42,6 +42,8 @@ var DebugOut io.Writer = os.Stderr
 type Invocation struct {
 	Prompt                 string
 	Model, Effort, Session string // empty values drop the groups that use them
+	Access                 string // the value of permissions; empty drops @access
+	ReadOnly               bool   // fills @read_only
 	PromptFile             string // where file mode writes the prompt
 	MH                     string // {mh}; defaults to the running executable
 	Dir                    string
@@ -120,9 +122,12 @@ func (r *Result) message() string {
 var placeholder = regexp.MustCompile(`\{([a-z_]+)\}`)
 
 // Expand renders the adapter's argv. "@name" becomes the group's arguments
-// when every placeholder in them is non-empty, and nothing otherwise.
-// Substitution is one pass, so values are never expanded again.
-func Expand(h *config.Headless, vars map[string]string) ([]string, error) {
+// when every placeholder in them is non-empty, and nothing otherwise. @access
+// becomes those for access, and @read_only the read-only ones if readOnly is set.
+// Without a value for a placeholder, these two are an error: dropping them would
+// change what the harness may do. Substitution is one pass, so values are never
+// expanded again.
+func Expand(h *config.Headless, access string, readOnly bool, vars map[string]string) ([]string, error) {
 	sub := func(s string) string {
 		return placeholder.ReplaceAllStringFunc(s, func(m string) string {
 			if v, ok := vars[m[1:len(m)-1]]; ok {
@@ -131,6 +136,9 @@ func Expand(h *config.Headless, vars map[string]string) ([]string, error) {
 			return m
 		})
 	}
+	if access != "" && !h.Offers(access) {
+		return nil, fmt.Errorf("the adapter doesn't offer %q permissions", access)
+	}
 	var argv []string
 	for _, a := range h.Argv {
 		name, isGroup := strings.CutPrefix(a, "@")
@@ -138,7 +146,10 @@ func Expand(h *config.Headless, vars map[string]string) ([]string, error) {
 			argv = append(argv, sub(a))
 			continue
 		}
-		group, ok := h.Groups[name]
+		if name == config.ArgAccess && access == "" || name == config.ArgReadOnly && !readOnly {
+			continue
+		}
+		group, ok := h.Group(name, access)
 		if !ok {
 			return nil, fmt.Errorf("argv uses undefined group %s", a)
 		}
@@ -146,6 +157,9 @@ func Expand(h *config.Headless, vars map[string]string) ([]string, error) {
 		for _, g := range group {
 			for _, m := range placeholder.FindAllStringSubmatch(g, -1) {
 				if vars[m[1]] == "" {
+					if name == config.ArgAccess || name == config.ArgReadOnly {
+						return nil, fmt.Errorf("%s needs a value for %s", a, m[0])
+					}
 					complete = false
 				}
 			}
@@ -194,7 +208,7 @@ func Run(ctx context.Context, h *config.Headless, inv Invocation) (*Result, erro
 	default:
 		return nil, fmt.Errorf("unknown prompt_via %q", h.PromptVia)
 	}
-	argv, err := Expand(h, vars)
+	argv, err := Expand(h, inv.Access, inv.ReadOnly, vars)
 	if err != nil {
 		return nil, err
 	}

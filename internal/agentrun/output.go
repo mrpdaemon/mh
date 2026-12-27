@@ -1,6 +1,7 @@
 package agentrun
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"regexp"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/prompt"
 )
 
 var (
@@ -66,22 +68,69 @@ func findingCounts(summary string) *events.Findings {
 	return &events.Findings{High: n[0], Medium: n[1], Low: n[2]}
 }
 
-// PrintSuccess writes the success report (design §13.3 step 10).
+// What PrintSuccess shows of a report and of a builder's commits.
+const (
+	maxReportLines = 60
+	maxCommits     = 20
+)
+
+// PrintSuccess writes the success report (design §13.3 step 10, and M2.5 §6.1).
 func PrintSuccess(w io.Writer, o *Outcome) {
-	session := o.Session
-	if session == "" {
-		session = "none"
+	what := "report"
+	if o.Role == prompt.RoleReviewer {
+		what = "findings"
 	}
-	fmt.Fprintf(w, "findings: %s\nsession: %s\n", o.Out, session)
+	fmt.Fprintf(w, "%s: %s\nsession: %s\n", what, o.Out, cmp.Or(o.Session, "none"))
 	printWarnings(w, o)
+	if o.CommitsKnown {
+		printCommits(w, o)
+	}
 	if o.Summary != "" {
 		fmt.Fprintf(w, "\n%s", o.Summary)
 	}
+	if o.Report != "" {
+		fmt.Fprintln(w)
+		printReport(w, o)
+	}
+}
+
+// printCommits lists a builder's commits, only the last ones if a rebase or merge added many.
+func printCommits(w io.Writer, o *Outcome) {
+	fmt.Fprintf(w, "commits: %d in %s\n", len(o.Commits), o.Worktree)
+	commits := o.Commits
+	if n := len(commits) - maxCommits; n > 0 {
+		fmt.Fprintf(w, "  … %d earlier\n", n)
+		commits = commits[n:]
+	}
+	for _, c := range commits {
+		subject, _, _ := strings.Cut(c.Message, "\n")
+		fmt.Fprintf(w, "  %s %s\n", short(c.SHA), subject)
+	}
+}
+
+func short(sha string) string { return sha[:min(7, len(sha))] }
+
+func printReport(w io.Writer, o *Outcome) {
+	lines := strings.SplitAfter(strings.TrimSuffix(o.Report, "\n"), "\n")
+	more := len(lines) - maxReportLines
+	if more <= 0 {
+		fmt.Fprint(w, o.Report)
+		return
+	}
+	noun := "lines"
+	if more == 1 {
+		noun = "line"
+	}
+	fmt.Fprintf(w, "%s… %d more %s in %s\n", strings.Join(lines[:maxReportLines], ""), more, noun, o.Out)
 }
 
 // PrintFailure writes the failure report: the reason, any warnings, and the tail of the log or of the service's output.
 func PrintFailure(w io.Writer, o *Outcome) {
-	fmt.Fprintf(w, "REVIEW FAILED: %s\n", o.Failure)
+	failed := "RUN FAILED (" + o.Role + ")"
+	if o.Role == prompt.RoleReviewer {
+		failed = "REVIEW FAILED"
+	}
+	fmt.Fprintf(w, "%s: %s\n", failed, o.Failure)
 	printWarnings(w, o)
 	if o.Session != "" {
 		fmt.Fprintf(w, "session: %s\n", o.Session)

@@ -25,9 +25,9 @@ func newTaskStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "status [<task>]",
 		Aliases: []string{"show"},
-		Short:   "Show where a task stands: what it needs, its phase and steps, reviews and worktrees",
+		Short:   "Show where a task stands: what it needs, its phase and steps, agent runs and worktrees",
 		Long: "Show where a task stands: whether it needs you, its phase and steps, its coordinator and\n" +
-			"reviews, and its worktrees' git state. Nothing is fetched.\n\n" +
+			"agent runs, and its worktrees' git state. Nothing is fetched.\n\n" +
 			"<task> defaults to the task containing the current directory, else $MH_TASK.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),

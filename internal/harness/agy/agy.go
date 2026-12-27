@@ -68,7 +68,7 @@ func (Harness) CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 
 func (Harness) GeneratedFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (map[string][]byte, error) {
 	files := fixedFiles()
-	for rel := range Definitions(harness.Subagents{}) {
+	for rel := range Definitions(harness.Subagents{Builder: &harness.Subagent{}, Explorer: &harness.Subagent{}}) {
 		files[rel] = nil
 	}
 	defs, _, err := renderDefinitions(ctx, l, in)

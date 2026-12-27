@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/gates"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/procx"
@@ -33,6 +34,9 @@ func newTaskRolesCmd(version string) *cobra.Command {
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := gates.Refused(cmd.CommandPath()); err != nil {
+				return err
+			}
 			if cmd.Flags().Changed("profile") && profile == "" {
 				return Usagef("--profile needs a profile name")
 			}
@@ -97,9 +101,6 @@ func showRoles(cmd *cobra.Command, hint string, asJSON bool) error {
 }
 
 func changeRoles(cmd *cobra.Command, version, hint string, o task.ChangeOptions, asJSON bool) error {
-	if err := refuseAgentProcess(); err != nil {
-		return unchanged(err)
-	}
 	l, err := loadConfig(cmd)
 	if err != nil {
 		return unchanged(err)
@@ -174,15 +175,6 @@ func unchanged(err error) error {
 		return err
 	}
 	return fmt.Errorf("%w (nothing was changed)", err)
-}
-
-// refuseAgentProcess refuses a change from a builder, explorer or reviewer that
-// runs as a process of its own (design M2.5 §6.3).
-func refuseAgentProcess() error {
-	if role := os.Getenv("MH_ROLE"); slices.Contains(config.RoleNames[1:], role) {
-		return fmt.Errorf("the %s can't change the task's roles", role)
-	}
-	return nil
 }
 
 // checkNoCoordinator returns why the coordinator's harness can't change: a

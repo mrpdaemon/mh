@@ -212,8 +212,17 @@ type Headless struct {
 	Argv        []string            `toml:"argv"`
 	PromptVia   string              `toml:"prompt_via"`
 	MaxArgBytes int                 `toml:"max_arg_bytes"`
+	Access      Access              `toml:"access"`
+	ReadOnly    []string            `toml:"read_only"`
 	Groups      map[string][]string `toml:"groups"`
 	Output      Output              `toml:"output"`
+}
+
+// Access has the arguments for each value of permissions, which @access in argv
+// stands for. A nil list means that the harness doesn't offer the value.
+type Access struct {
+	Auto []string `toml:"auto"`
+	Full []string `toml:"full"`
 }
 
 type Output struct {

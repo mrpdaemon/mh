@@ -5,6 +5,7 @@ package prompt
 import (
 	"context"
 	"path/filepath"
+	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/repo"
@@ -27,8 +28,8 @@ var Roles = []string{RoleCoordinator, RoleReviewer, RoleBuilder, RoleExplorer, R
 // DefaultPlaybook is used when a task doesn't name one.
 const DefaultPlaybook = "coordinated"
 
-// ReviewerCommand is how agents start a review (design §13.3).
-const ReviewerCommand = "mh agent run reviewer"
+// agentCommand is how the coordinator starts a role as a process (design M2.5 §6.1).
+const agentCommand = "mh agent run "
 
 // Data is the template data contract (design §11.3).
 type Data struct {
@@ -37,7 +38,9 @@ type Data struct {
 	Identity   Identity
 	Paths      Paths
 	Models     Models
-	Reviewer   Reviewer
+	Builder    Agent
+	Explorer   Agent
+	Reviewer   Agent
 	Tracker    Tracker
 	Repos      []Repo
 	Resolution Resolution
@@ -46,6 +49,7 @@ type Data struct {
 	Harness    string
 	Layers     *Layers // the user's customizations; nil means none
 	Definition bool    // for a generated subagent definition, which outlives changes to the worktrees
+	Process    bool    // for an agent that mh agent run starts
 
 	// For the coordinator only: a phase or PhaseAll, whether to leave out the
 	// core, and why the phase is unknown, if it is.
@@ -58,10 +62,15 @@ type Identity struct{ DisplayName, GithubOwner, ReviewMarker string }
 
 type Paths struct{ CodeDir, TasksDir string }
 
-// Models are the subagent models as the coordinator's harness names them.
+// Models are the subagent models as the coordinator's harness names them. They
+// mean nothing for a role that's a process.
 type Models struct{ Builder, Explorer string }
 
-type Reviewer struct{ Harness, Model, Command, Timeout string }
+// Agent is how a role that the coordinator starts runs. Model is as configured,
+// with aliases resolved. Command and Timeout are for processes.
+type Agent struct{ Role, Harness, Model, RunAs, Command, Timeout string }
+
+func (a Agent) IsProcess() bool { return a.RunAs == config.RunProcess }
 
 type Tracker struct{ Kind, DefaultTeam, IDPattern, URLTemplate string }
 
@@ -102,17 +111,14 @@ type Input struct {
 func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 	c := l.Config
 	d := &Data{
-		Role:     in.Role,
-		Version:  in.Version,
-		Identity: Identity{c.Identity.DisplayName, c.Identity.GithubOwner, c.Identity.ReviewMarker},
-		Paths:    Paths{c.Paths.CodeDir, c.Paths.TasksDir},
-		Models:   Models{l.Models.Builder, l.Models.Explorer},
-		Reviewer: Reviewer{
-			Harness: c.RoleHarness(RoleReviewer),
-			Model:   c.ResolveModel(c.Roles.Reviewer.Model),
-			Command: ReviewerCommand,
-			Timeout: c.Roles.Reviewer.Timeout,
-		},
+		Role:       in.Role,
+		Version:    in.Version,
+		Identity:   Identity{c.Identity.DisplayName, c.Identity.GithubOwner, c.Identity.ReviewMarker},
+		Paths:      Paths{c.Paths.CodeDir, c.Paths.TasksDir},
+		Models:     Models{l.Models.Builder, l.Models.Explorer},
+		Builder:    newAgent(l, RoleBuilder),
+		Explorer:   newAgent(l, RoleExplorer),
+		Reviewer:   newAgent(l, RoleReviewer),
 		Tracker:    Tracker{c.Tracker.Kind, c.Tracker.DefaultTeam, c.Tracker.IDPattern, c.Tracker.URLTemplate},
 		Resolution: Resolution{Status: task.None, Cwd: in.Cwd},
 		Step:       in.Step,
@@ -163,6 +169,33 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 	}
 	d.Task = t
 	return d
+}
+
+func newAgent(l *config.Loaded, role string) Agent {
+	r := l.Config.Role(role)
+	return Agent{
+		Role: role, Harness: l.Config.RoleHarness(role), Model: l.Config.ResolveModel(r.Model),
+		RunAs: l.RunMode(role).As, Command: agentCommand + role, Timeout: r.Timeout,
+	}
+}
+
+// Agents returns the roles that the coordinator starts.
+func (d Data) Agents() []Agent { return []Agent{d.Builder, d.Explorer, d.Reviewer} }
+
+// RolesAs names the roles that run as runAs, as in "builders and explorers", or
+// returns "" if there are none. It leaves out a reviewer that's a subagent, since
+// the prompts can't say yet how to start one (design M2.5's item AJ).
+func (d Data) RolesAs(runAs string) string {
+	var names []string
+	for _, a := range d.Agents() {
+		if a.RunAs == runAs && (a.Role != RoleReviewer || a.IsProcess()) {
+			names = append(names, a.Role+"s")
+		}
+	}
+	if n := len(names); n > 1 {
+		return strings.Join(names[:n-1], ", ") + " and " + names[n-1]
+	}
+	return strings.Join(names, "")
 }
 
 // ScopingRepos returns registered repos included in scoping, preserving order.

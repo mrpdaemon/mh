@@ -13,7 +13,7 @@ Run `mh task status <name or ID> --json`. It fails if no task matches, or more t
 
 ## Read
 
-The output of `mh task status` is the live check: the task's worktrees, front matter, sessions and review runs, and what it needs. It also gives the task's folder, `dir`. Read these files there, by absolute path, even if you've seen them before: the current folder and this session may hold another task's files with the same names.
+The output of `mh task status` is the live check: the task's worktrees, front matter, sessions and agent runs, and what it needs. It also gives the task's folder, `dir`. Read these files there, by absolute path, even if you've seen them before: the current folder and this session may hold another task's files with the same names.
 
 - **`task.md` and `progress.md`,** in full. Without `progress.md`, summarize `task.md` alone, and say that no progress is recorded. Without either, the task hasn't started: give its issues and source.
 - **`design.md`:** its headings, and the sections `progress.md` points to.

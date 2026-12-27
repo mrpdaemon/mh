@@ -50,7 +50,7 @@ func TestManifest(t *testing.T) {
 }
 
 func TestSectionsByPhase(t *testing.T) {
-	core := []string{"10-locate.md", "15-state.md", "20-resume.md", "25-gates.md"}
+	core := []string{"10-locate.md", "15-state.md", "20-resume.md", "25-gates.md", "27-agents.md"}
 	notes := []string{"coordinator.md", "coordinator.md.tmpl"}
 	deliver := []string{"10-coordinate.md", "25-reviews.md", "40-deliver.md", "50-delivered.md"}
 	for phase, want := range map[string][]string{
@@ -85,14 +85,19 @@ func TestSectionsByPhase(t *testing.T) {
 
 // Design M1 §12.1. A phase alone has to fit in the reason of a blocked turn end.
 func TestCoordinatorLength(t *testing.T) {
+	longest := 0
 	for _, phase := range append(Phases(), PhaseAll) {
 		limit := 400
 		if phase == PhaseAll {
 			limit = 600
 		}
 		d := largeData(phase)
-		if n := strings.Count(render(t, d), "\n"); n >= limit {
-			t.Errorf("%s renders to %d lines, want under %d", phase, n, limit)
+		for _, processes := range [][]string{nil, {RoleBuilder}, {RoleExplorer}, {RoleBuilder, RoleExplorer}} {
+			n := strings.Count(render(t, withProcesses(largeData(phase), processes...)), "\n")
+			if n >= limit {
+				t.Errorf("%s with processes %q renders to %d lines, want under %d", phase, processes, n, limit)
+			}
+			longest = max(longest, n)
 		}
 		if phase == PhaseAll {
 			continue
@@ -102,6 +107,7 @@ func TestCoordinatorLength(t *testing.T) {
 			t.Errorf("%s alone renders to %d bytes, want under 8500", phase, n)
 		}
 	}
+	t.Logf("the longest is %d lines", longest)
 }
 
 var (
@@ -133,12 +139,14 @@ func TestCrossReferences(t *testing.T) {
 		}
 	}
 	for _, phase := range Phases() {
-		out := render(t, phaseData(phase, false))
-		for _, line := range strings.Split(out, "\n") {
-			for _, m := range quotedRef.FindAllStringSubmatch(line, -1) {
-				heading := regexp.MustCompile(`(?m)^#+ ` + regexp.QuoteMeta(m[1]) + `$`)
-				if !heading.MatchString(out) && !strings.Contains(line, "`implementing` and `delivering` phases") {
-					t.Errorf("%s refers to %q, which it doesn't contain", phase, m[1])
+		for _, d := range []*Data{phaseData(phase, false), withProcesses(phaseData(phase, false), RoleBuilder, RoleExplorer)} {
+			out := render(t, d)
+			for _, line := range strings.Split(out, "\n") {
+				for _, m := range quotedRef.FindAllStringSubmatch(line, -1) {
+					heading := regexp.MustCompile(`(?m)^#+ ` + regexp.QuoteMeta(m[1]) + `$`)
+					if !heading.MatchString(out) && !strings.Contains(line, "`implementing` and `delivering` phases") {
+						t.Errorf("%s refers to %q, which it doesn't contain", phase, m[1])
+					}
 				}
 			}
 		}

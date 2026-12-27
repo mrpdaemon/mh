@@ -301,8 +301,8 @@ func TestStartWithPendingRole(t *testing.T) {
 	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
 		t.Fatalf("task new: %s", errOut)
 	}
-	const refused = "roles.builder: mh can't run the builder as a separate process yet (roles.builder.run_as = \"process\" from --set)\n"
-	set := []string{"--set", "runner.tmux.socket=" + sock, "--set", "roles.builder.run_as=process"}
+	const refused = "roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = \"subagent\" from --set)\n"
+	set := []string{"--set", "runner.tmux.socket=" + sock, "--set", "roles.reviewer.harness=", "--set", "roles.reviewer.run_as=subagent"}
 	for _, tt := range []struct {
 		terminal bool
 		flags    []string

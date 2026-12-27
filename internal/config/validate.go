@@ -281,17 +281,36 @@ func (v *validator) harnesses() {
 		}
 		for _, a := range hl.Argv {
 			if g, ok := strings.CutPrefix(a, "@"); ok {
-				if _, ok := hl.Groups[g]; !ok {
+				_, ok := hl.Groups[g]
+				switch {
+				case g == ArgAccess:
+					if hl.Access.Auto == nil && hl.Access.Full == nil {
+						v.errorf(key("headless", "argv"), "@access needs %s or %s", key("headless", "access", "auto"), key("headless", "access", "full"))
+					}
+				case g == ArgReadOnly:
+					if hl.ReadOnly == nil {
+						v.errorf(key("headless", "argv"), "@read_only needs %s", key("headless", "read_only"))
+					}
+				case !ok:
 					v.errorf(key("headless", "argv"), "group %s is not defined", a)
 				}
 				continue
 			}
 			v.argVars(key("headless", "argv"), a)
 		}
-		for _, g := range sortedKeys(hl.Groups) {
-			for _, a := range hl.Groups[g] {
-				v.argVars(key("headless", "groups", g), a)
+		argList := func(args []string, k ...string) {
+			for _, a := range args {
+				v.argVars(key(append([]string{"headless"}, k...)...), a)
 			}
+		}
+		argList(hl.Access.Auto, "access", "auto")
+		argList(hl.Access.Full, "access", "full")
+		argList(hl.ReadOnly, "read_only")
+		for _, g := range sortedKeys(hl.Groups) {
+			if g == ArgAccess || g == ArgReadOnly {
+				v.errorf(key("headless", "groups", g), "the name is reserved: @%s stands for %s", g, key("headless", g))
+			}
+			argList(hl.Groups[g], "groups", g)
 		}
 		v.oneOf(key("headless", "output", "format"), hl.Output.Format, "json", "text")
 		if hl.Output.Format == "json" && len(hl.Output.Response) == 0 {

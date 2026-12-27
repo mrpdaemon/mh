@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-// Every run sets the reviewer harness to the fake adapter; nothing here may reach a real harness.
+// Every run sets the harnesses to the fake adapter; nothing here may reach a real harness.
 func agentRun(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
-	return run(t, append([]string{"agent", "run", "--set", "roles.reviewer.harness=fake"}, args...)...)
+	return run(t, append([]string{"agent", "run", "--set", "roles.reviewer.harness=fake", "--set", "roles.builder.harness=fake"}, args...)...)
 }
 
 func TestAgentRun(t *testing.T) {
@@ -27,13 +27,20 @@ func TestAgentRun(t *testing.T) {
 	t.Chdir(filepath.Join(tasks, "t1"))
 	writeTestFile(t, filepath.Join(tasks, "t1", "notes", "b.md"), "Review it.\n")
 
+	files := []string{"--brief", "notes/b.md", "--out", "notes/r.md"}
 	for _, args := range [][]string{
 		{"reviewer", "--out", "notes/r.md"},
 		{"reviewer", "--brief", "notes/b.md"},
-		{"nobody", "--brief", "notes/b.md", "--out", "notes/r.md"},
-		{"--brief", "notes/b.md", "--out", "notes/r.md"},
-		{"builder", "--brief", "notes/b.md", "--out", "notes/r.md"},
-		{"explorer", "--brief", "notes/b.md", "--out", "notes/r.md"},
+		append(files, "nobody"),
+		files,
+		append(files, "builder"),
+		append(files, "builder", "--worktree", ""),
+		append(files, "builder", "--worktree", "app", "--step", "0"),
+		append(files, "builder", "--worktree", "app", "--step", "-1"),
+		append(files, "builder", "--worktree", "app", "--step", "x"),
+		append(files, "explorer", "--worktree", "app"),
+		append(files, "reviewer", "--worktree", ""),
+		append(files, "reviewer", "--step", "1"),
 	} {
 		if code, _, errOut := agentRun(t, args...); code != ExitUsage {
 			t.Errorf("%v: exit %d, stderr %q", args, code, errOut)
@@ -54,6 +61,14 @@ func TestAgentRun(t *testing.T) {
 		t.Errorf("out outside notes: exit %d, stderr %q", code, errOut)
 	}
 
+	want := "mh: the explorer runs as a subagent (the coordinator's harness), so the coordinator starts it, not mh agent run; roles.explorer.run_as = \"process\" makes it a separate process\n"
+	if code, _, errOut := agentRun(t, append(files, "explorer")...); code != ExitFailure || errOut != want {
+		t.Errorf("a subagent: exit %d, stderr %q", code, errOut)
+	}
+	if code, _, errOut := agentRun(t, append(files, "builder", "--worktree", "notes")...); code != ExitFailure || !strings.Contains(errOut, "isn't one of the task's worktrees: app") {
+		t.Errorf("another folder: exit %d, stderr %q", code, errOut)
+	}
+
 	code, out, errOut := agentRun(t, "reviewer", "--brief", "notes/b.md", "--out", "notes/r.md")
 	r := filepath.Join(tasks, "t1", "notes", "r.md")
 	if code != ExitOK || !strings.HasPrefix(out, "findings: "+r+"\nsession: fake-session\n\n## Summary\n- Findings: 0 high") || strings.Contains(out, "## Findings") {
@@ -69,5 +84,16 @@ func TestAgentRun(t *testing.T) {
 	code, out, errOut = agentRun(t, "reviewer", "--brief", "notes/b.md", "--out", "notes/r.md", "--resume")
 	if code != ExitFailure || out != "" || !strings.HasPrefix(errOut, "REVIEW FAILED: exit status 4: no quota left\n") || !strings.Contains(errOut, "  boom\n") {
 		t.Errorf("failed run: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+
+	b := filepath.Join(tasks, "t1", "notes", "b-report.md")
+	if code, _, errOut := agentRun(t, "builder", "--brief", "notes/b.md", "--out", b, "--worktree", "app", "--step", "3"); code != ExitFailure ||
+		!strings.HasPrefix(errOut, "RUN FAILED (builder): exit status 4: no quota left\n") {
+		t.Errorf("failed builder: exit %d, stderr %q", code, errOut)
+	}
+	writeTestFile(t, script, `{"response":"Done."}`)
+	code, out, errOut = agentRun(t, "builder", "--brief", "notes/b.md", "--out", b, "--worktree", "app", "--step", "3")
+	if want := "report: " + b + "\nsession: fake-session\ncommits: 0 in app\n\nDone.\n"; code != ExitOK || out != want {
+		t.Errorf("builder: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }

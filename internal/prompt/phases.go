@@ -27,6 +27,7 @@ var sectionPhases = map[string][]string{
 	"roles/coordinator/15-state.md":    nil,
 	"roles/coordinator/20-resume.md":   nil,
 	"roles/coordinator/25-gates.md":    nil,
+	"roles/coordinator/27-agents.md":   nil,
 	"roles/coordinator/30-sources.md":  outlinePhase,
 	"roles/coordinator/40-task-doc.md": outlinePhase,
 	"roles/coordinator/50-design.md":   designPhases,

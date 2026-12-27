@@ -263,7 +263,7 @@ func headlessCommand(h *config.Harness) string {
 		return ""
 	}
 	const mh = "{mh}"
-	argv, err := headless.Expand(h.Headless, map[string]string{"mh": mh})
+	argv, err := headless.Expand(h.Headless, "", false, map[string]string{"mh": mh})
 	if err != nil || strings.Contains(argv[0], mh) {
 		return ""
 	}

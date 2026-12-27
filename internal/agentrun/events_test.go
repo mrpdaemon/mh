@@ -48,7 +48,7 @@ func TestRunEvents(t *testing.T) {
 		t.Errorf("envelope %+v", evs[0])
 	}
 	started := decode[events.RunStartedData](t, evs[0])
-	want := events.RunStartedData{Role: "reviewer", Harness: "fake", Model: f.l.Config.ResolveModel(f.l.Config.Roles.Reviewer.Model),
+	want := events.RunStartedData{Role: "reviewer", RunAs: "process", Harness: "fake", Model: f.l.Config.ResolveModel(f.l.Config.Roles.Reviewer.Model),
 		Brief: filepath.Join(f.taskDir, "notes", "brief.md"), Out: f.out(), PID: os.Getpid()}
 	if started != want {
 		t.Errorf("run.started %+v, want %+v", started, want)

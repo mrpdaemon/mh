@@ -69,7 +69,9 @@ base = "origin/main"
 
 	d := NewData(context.Background(), l, Input{Role: RoleBuilder, Version: "v1", Step: 2, Cwd: "/x", Resolution: res})
 	if d.Harness != "claude-code" || d.Models.Builder != "sonnet" || d.Models.Explorer != "opus" ||
-		d.Reviewer != (Reviewer{"agy", "gemini-x", ReviewerCommand, "45m"}) || d.Identity.DisplayName != "Pat" || d.Step != 2 {
+		d.Builder != (Agent{"builder", "claude-code", "claude-sonnet-9", "subagent", "mh agent run builder", "2h"}) ||
+		d.Explorer != (Agent{"explorer", "claude-code", "opus", "subagent", "mh agent run explorer", "30m"}) ||
+		d.Reviewer != (Agent{"reviewer", "agy", "gemini-x", "process", "mh agent run reviewer", "45m"}) || d.Identity.DisplayName != "Pat" || d.Step != 2 {
 		t.Errorf("data %+v", d)
 	}
 	if d.Resolution.Status != "found" || d.Resolution.Cwd != "/x" || len(d.Resolution.Matches) != 1 {

@@ -217,7 +217,7 @@ func TestTaskNewRoles(t *testing.T) {
 	const changed = "(created)\n  role coordinator: stub, its default model, effort high\n" +
 		"  role builder: stub, model stub-model, as a subagent (the coordinator's harness)\n" +
 		"  role explorer: stub, model stub-model, as a subagent (the coordinator's harness)\n" +
-		"  role reviewer: fake, model m2, effort high, as a separate process (another harness than the coordinator's)\n  app: ready"
+		"  role reviewer: fake, model m2, effort high, as a separate process (another harness than the coordinator's), with auto permissions\n  app: ready"
 	for _, state := range []string{changed, "(existing task)\n  app: "} {
 		if code, out, errOut := newTask(flags...); code != ExitOK || !strings.Contains(out, state) || errOut != "" {
 			t.Fatalf("%s: exit %d, stdout %q, stderr %q", state, code, out, errOut)

@@ -150,7 +150,7 @@ func enter(n int) []string { return make([]string, n) }
 func TestDefaults(t *testing.T) {
 	f := newFixture(t)
 	f.repo(t, "app")
-	out := f.mustRun(t, false, enter(8)...)
+	out := f.mustRun(t, false, enter(10)...)
 	check(t, f.ConfigFile, defaultConfig)
 	check(t, f.reposFile, "")
 	contains(t, out, "1) app (git, delivery merge)", f.code+"/tasks doesn't exist yet",
@@ -184,7 +184,7 @@ func TestRepos(t *testing.T) {
 			for _, name := range []string{"gh", "app", "b.c", "not valid"} {
 				f.repo(t, name)
 			}
-			answers := slices.Concat(enter(2), strings.Split(answer, "\n"), enter(5))
+			answers := slices.Concat(enter(2), strings.Split(answer, "\n"), enter(7))
 			out := f.mustRun(t, false, answers...)
 			check(t, f.reposFile, want)
 			contains(t, out, "3) gh (github, delivery pr)", "left out "+f.code+"/not valid: invalid repo name")
@@ -203,7 +203,7 @@ func TestPaths(t *testing.T) {
 	write(t, filepath.Join(f.Home, "file"), "")
 	src := filepath.Join(f.Home, "src")
 	testutil.Git(t, f.Root, "init", "--quiet", filepath.Join(src, "app"))
-	out := f.mustRun(t, false, slices.Concat([]string{"src", "~/file", "~/src", "{nope}/x", "~/tasks", "app"}, enter(5))...)
+	out := f.mustRun(t, false, slices.Concat([]string{"src", "~/file", "~/src", "{nope}/x", "~/tasks", "app"}, enter(7))...)
 	contains(t, out, `"src" must be an absolute path`, f.Home+"/file isn't a folder", "unknown variable {nope}")
 	if c := load(t); c.Paths.CodeDir != src || c.Paths.TasksDir != filepath.Join(f.Home, "tasks") || c.Repos["app"].Path != filepath.Join(src, "app") {
 		t.Errorf("paths %+v, repo %+v", c.Paths, c.Repos["app"])
@@ -212,7 +212,7 @@ func TestPaths(t *testing.T) {
 
 func TestAgyCoordinator(t *testing.T) {
 	f := newFixture(t)
-	out := f.mustRun(t, false, "", "", "agy", "", "", "", "")
+	out := f.mustRun(t, false, "", "", "agy", "", "", "", "", "", "")
 	c := load(t)
 	if c.Roles.Coordinator.Harness != "agy" || c.Roles.Reviewer.Harness != "claude-code" ||
 		c.Roles.Coordinator.Model != "" || c.Roles.Builder.Model != "" || c.Roles.Explorer.Model != "" {
@@ -229,7 +229,7 @@ func TestAgyCoordinatorWithDropIn(t *testing.T) {
 	f := newFixture(t)
 	mine := filepath.Join(filepath.Dir(f.reposFile), "mine.toml")
 	write(t, mine, "[roles.coordinator]\nmodel = \"mine\"\n[roles.builder]\nharness = \"claude-code\"\nmodel = \"sonnet\"\n")
-	out := f.mustRun(t, false, "", "", "agy", "", "", "", "")
+	out := f.mustRun(t, false, "", "", "agy", "", "", "", "", "")
 	contains(t, out, "roles.builder.harness is already set in "+mine)
 	r := load(t).Roles
 	if r.Coordinator.Harness != "agy" || r.Coordinator.Model != "mine" ||
@@ -255,10 +255,10 @@ func TestCoordinatorThatDoesntFit(t *testing.T) {
 		asks         bool
 		notes        []string
 	}{
-		{"only agy", model, []string{"agy"}, 6, false, []string{noModel, `roles.builder.model = "haiku" from `, stays}},
-		{"only agy, reviewer as a subagent", subagent, []string{"agy"}, 5, false, []string{"left out agy: roles.reviewer: can't be a subagent", stays}},
-		{"both", model, []string{"claude", "agy"}, 7, true, []string{noModel}},
-		{"both, alias table", alias, []string{"claude", "agy"}, 7, true, []string{noModel, `roles.builder.model = "local" from `, `models.local.id = "haiku" from `}},
+		{"only agy", model, []string{"agy"}, 8, false, []string{noModel, `roles.builder.model = "haiku" from `, stays}},
+		{"only agy, reviewer as a subagent", subagent, []string{"agy"}, 7, false, []string{"left out agy: roles.reviewer: can't be a subagent", stays}},
+		{"both", model, []string{"claude", "agy"}, 9, true, []string{noModel}},
+		{"both, alias table", alias, []string{"claude", "agy"}, 9, true, []string{noModel, `roles.builder.model = "local" from `, `models.local.id = "haiku" from `}},
 		{"none", model, nil, 6, true, []string{noModel, "is on PATH (agy, claude)"}},
 	} {
 		for _, yes := range []bool{true, false} {
@@ -297,10 +297,9 @@ func menuOf(title string, names ...string) string {
 }
 
 func TestRoleHarnesses(t *testing.T) {
-	const myagent = "[harnesses.myagent.headless]\nargv = [\"myagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n"
+	const myagent = "[harnesses.myagent.headless]\nargv = [\"myagent\", \"@access\", \"{prompt}\"]\naccess.full = []\nprompt_via = \"arg\"\noutput.format = \"text\"\n"
 	for _, tc := range []struct {
 		name, dropIn              string
-		pending                   bool // without AllowPending
 		answers                   []string
 		coordinator               string
 		builder, explorer         string   // as written, empty if not
@@ -328,14 +327,16 @@ func TestRoleHarnesses(t *testing.T) {
 			answers: []string{"", ""}, coordinator: "claude-code",
 			builderMenu: []string{"agy", "claude-code", "myagent"},
 		},
-		{name: "pending", pending: true, answers: []string{""}, coordinator: "claude-code"},
+		{
+			name:    "a harness that doesn't say what a builder may do",
+			dropIn:  "[harnesses.zagent.headless]\nargv = [\"zagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n",
+			answers: []string{"", "", ""}, coordinator: "claude-code",
+			builderMenu: []string{"agy", "claude-code", "myagent"}, explorerMenu: []string{"agy", "claude-code", "myagent", "zagent"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			if !tc.pending {
-				t.Cleanup(config.AllowPending())
-			}
-			f.path = append(f.path, "myagent")
+			f.path = append(f.path, "myagent", "zagent")
 			write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"), myagent+tc.dropIn)
 			// The folders; after the roles, the reviewer, tracker, branch template and confirmation.
 			out := f.mustRun(t, false, slices.Concat(enter(2), tc.answers, enter(4))...)
@@ -403,7 +404,6 @@ func TestReviewerAsSubagent(t *testing.T) {
 
 func TestYesWithEveryHarness(t *testing.T) {
 	f := newFixture(t)
-	t.Cleanup(config.AllowPending())
 	f.mustRun(t, true)
 	check(t, f.ConfigFile, defaultConfig)
 }
@@ -434,7 +434,7 @@ func TestHarnessesOnPath(t *testing.T) {
 func TestLinear(t *testing.T) {
 	f := newFixture(t)
 	const url = "https://linear.app/acme/issue/{id}"
-	out := f.mustRun(t, false, "", "", "", "", "2", "a b", "1a", "abc", "[", "", "https://linear.app/acme", url, "", "")
+	out := f.mustRun(t, false, "", "", "", "", "", "", "2", "a b", "1a", "abc", "[", "", "https://linear.app/acme", url, "", "")
 	contains(t, out, `"a b" isn't a team key`, `"1a" isn't a team key: a letter, then letters and digits`, "[ABC-[0-9]+]", `invalid regular expression "["`, "must contain {id}")
 	want := config.Tracker{Kind: "linear", DefaultTeam: "ABC", IDPattern: "ABC-[0-9]+", URLTemplate: url}
 	if c := load(t); c.Tracker != want {
@@ -444,7 +444,7 @@ func TestLinear(t *testing.T) {
 
 func TestLinearDefaults(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun(t, false, slices.Concat(enter(4), []string{"linear"}, enter(5))...)
+	f.mustRun(t, false, slices.Concat(enter(6), []string{"linear"}, enter(5))...)
 	check(t, f.ConfigFile, strings.Replace(defaultConfig, `kind = "none"
 `, `kind = "linear"
 default_team = ""
@@ -456,8 +456,8 @@ func TestNothingWritten(t *testing.T) {
 	for name, answers := range map[string][]string{
 		"no input":        nil,
 		"ends early":      enter(4),
-		"ends at the end": enter(6),
-		"no":              append(enter(6), "maybe", "n"),
+		"ends at the end": enter(8),
+		"no":              append(enter(8), "maybe", "n"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -482,7 +482,7 @@ func TestPartialLastLine(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			in := io.MultiReader(strings.NewReader(strings.Repeat("\n", 6)+"y"), tc.end)
+			in := io.MultiReader(strings.NewReader(strings.Repeat("\n", 8)+"y"), tc.end)
 			err := Run(context.Background(), Options{In: in, Out: new(bytes.Buffer), LookPath: exec.LookPath})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
@@ -548,7 +548,7 @@ func TestExistingDropIns(t *testing.T) {
 	write(t, mine, "[paths]\ntasks_dir = \"~/tasks\"\n[tracker]\nkind = \"linear\"\ndefault_team = \"XY\"\n[roles.builder]\nmodel = \"opus\"\n")
 
 	// agy doesn't take the builder's model, so it isn't offered.
-	out := f.mustRun(t, false, "", "all", "agy", "", "", "", "", "", "")
+	out := f.mustRun(t, false, "", "all", "agy", "", "", "", "", "", "", "", "")
 	contains(t, out, "paths.tasks_dir is already set in "+mine, "1) new", `"opus" isn't a model agy subagents take`,
 		menuOf("Coordinator", "claude-code"), `"agy" isn't in the list`, "[XY-[0-9]+]")
 	check(t, f.ConfigFile, header+`
@@ -576,7 +576,7 @@ func TestMissingMHConfig(t *testing.T) {
 	f.repo(t, "app")
 	custom := filepath.Join(f.Root, "custom", "mh.toml")
 	t.Setenv("MH_CONFIG", custom)
-	f.mustRun(t, false, slices.Concat(enter(2), []string{"app"}, enter(5))...)
+	f.mustRun(t, false, slices.Concat(enter(2), []string{"app"}, enter(7))...)
 	check(t, custom, defaultConfig)
 	check(t, filepath.Join(f.Root, "custom", "config.d", "repos.toml"), "[repos.app]\nkind = \"git\"\n")
 	check(t, f.ConfigFile, "")
@@ -608,7 +608,7 @@ func (r writeOnRead) Read(p []byte) (int, error) {
 
 func TestConfigAppearsMeanwhile(t *testing.T) {
 	f := newFixture(t)
-	in := writeOnRead{strings.NewReader(strings.Repeat("\n", 7)), func() { write(t, f.ConfigFile, "# other\n") }}
+	in := writeOnRead{strings.NewReader(strings.Repeat("\n", 9)), func() { write(t, f.ConfigFile, "# other\n") }}
 	err := Run(context.Background(), Options{In: in, Out: new(bytes.Buffer), LookPath: exec.LookPath})
 	if err == nil || !strings.Contains(err.Error(), "changed in the meantime") {
 		t.Errorf("err = %v", err)
@@ -635,14 +635,14 @@ func TestWithoutTmux(t *testing.T) {
 		err     string // "" if mh is set up
 		asks    bool
 	}{
-		{name: "yes", answers: append([]string{"y"}, enter(8)...), asks: true},
-		{name: "yes, on the second try", answers: append([]string{"sure", "YES"}, enter(8)...), asks: true},
-		{name: "no", answers: append([]string{"n"}, enter(8)...), err: again, asks: true},
+		{name: "yes", answers: append([]string{"y"}, enter(10)...), asks: true},
+		{name: "yes, on the second try", answers: append([]string{"sure", "YES"}, enter(10)...), asks: true},
+		{name: "no", answers: append([]string{"n"}, enter(10)...), err: again, asks: true},
 		{name: "Enter", answers: enter(9), err: again, asks: true},
 		{name: "end of input", err: again, asks: true},
 		{name: "--yes", yes: true, err: "add --without-tmux; nothing was written"},
 		{name: "--yes with answers", yes: true, answers: []string{"y"}, err: "add --without-tmux; nothing was written"},
-		{name: "--without-tmux", flag: true, answers: enter(8)},
+		{name: "--without-tmux", flag: true, answers: enter(10)},
 		{name: "--yes --without-tmux", flag: true, yes: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -35,7 +35,7 @@ You must not change anything:
 - no pushes, and no posting anywhere;
 - no `mh` commands that change state.
 
-You may run focused tests only if they write nothing outside ignored build and cache directories. If unsure, don't run them. mh records every worktree's HEAD and status before and after your run, and reports any change.
+You may run focused tests only if they write nothing outside ignored build and cache directories. If unsure, don't run them. Say in the summary which checks you couldn't run, and why. mh records every worktree's HEAD and status before and after your run, and reports any change.
 
 ## Output format
 
@@ -45,6 +45,7 @@ Reply with exactly the structure below. It's shown in a code fence here; don't f
 ## Summary
 - Findings: <n> high, <n> medium, <n> low
 - Design questions: none | <one line each>
+- Checks not run: none | <each check, such as the tests, that you couldn't run, and why>
 
 ## Findings
 ### 1. [high] path/to/file:123 — short title
@@ -60,6 +61,11 @@ Number the findings, most severe first. Severity:
 - **low:** minor.
 
 If nothing is wrong, keep the structure: zero counts, "None." under Findings, and "None." under Design-level questions.
+
+## agy notes
+
+- **Sandbox.** Run every `mh` and git command with `BypassSandbox: true`: the sandbox hides mh's config and the repos' main checkouts. Leave tests and other checks in the sandbox, unless they need the network or a container; those need `BypassSandbox: true` too. If a check fails because the sandbox hides something, run it again that way before you report it as not run.
+- **Long output.** When a command's output is cut, read the saved file before relying on it.
 
 ## Facts
 

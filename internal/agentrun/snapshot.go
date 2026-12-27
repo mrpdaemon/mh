@@ -24,9 +24,25 @@ type worktreeState struct {
 	unreadable string // why the rest couldn't be read
 }
 
-// snapshot records every worktree of the task: those task.toml records and
-// unrecorded linked worktrees in the folder, the set `mh task show` lists.
-func snapshot(ctx context.Context, taskDir string) state {
+// snapshot records every worktree of the task, and a builder's even if it's gone:
+// worktreeDirs leaves out an unrecorded one without its .git file.
+func snapshot(ctx context.Context, taskDir string, builders ...string) state {
+	s := state{}
+	dirs := worktreeDirs(taskDir)
+	for _, d := range builders {
+		if d != "" && !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	for _, d := range dirs {
+		s[d] = readWorktree(ctx, filepath.Join(taskDir, d))
+	}
+	return s
+}
+
+// worktreeDirs returns the folders of the worktrees that task.toml records and of
+// unrecorded linked ones in the task folder, the set `mh task show` lists.
+func worktreeDirs(taskDir string) []string {
 	var dirs []string
 	if f, err := task.Load(taskDir); err == nil {
 		for _, w := range f.Worktrees {
@@ -34,15 +50,12 @@ func snapshot(ctx context.Context, taskDir string) state {
 		}
 	}
 	found, _ := task.WorktreeDirs(taskDir)
-	dirs = append(dirs, found...)
-
-	s := state{}
-	for _, d := range dirs {
-		if _, ok := s[d]; !ok {
-			s[d] = readWorktree(ctx, filepath.Join(taskDir, d))
+	for _, d := range found {
+		if !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
 		}
 	}
-	return s
+	return dirs
 }
 
 func readWorktree(ctx context.Context, dir string) worktreeState {

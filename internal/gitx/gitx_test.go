@@ -1058,3 +1058,33 @@ func TestCheckWorktree(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteURLs(t *testing.T) {
+	origin, clone := setup(t)
+	testutil.Git(t, clone, "config", "--global", "url./elsewhere.insteadOf", origin)
+	testutil.Git(t, clone, "remote", "add", "a.B", "https://example.com/x y")
+	testutil.Git(t, clone, "config", "--add", "remote.a.B.url", "second")
+	testutil.Git(t, clone, "config", "remote.origin.pushurl", "push=1")
+	testutil.Git(t, clone, "config", "--add", "remote.origin.pushurl", "")
+	testutil.Git(t, clone, "config", "remote.pushDefault", "url")
+	urls, pushURLs, err := gitx.RemoteURLs(ctx, clone)
+	if err != nil || !slices.Equal(urls, []string{origin, "https://example.com/x y", "second"}) || !slices.Equal(pushURLs, []string{"push=1"}) {
+		t.Errorf("%q, %q, %v", urls, pushURLs, err)
+	}
+
+	empty := t.TempDir()
+	if _, _, err := gitx.RemoteURLs(ctx, empty); err == nil {
+		t.Error("no error outside a repo")
+	}
+	testutil.Git(t, empty, "init", "--quiet")
+	if urls, pushURLs, err := gitx.RemoteURLs(ctx, empty); err != nil || urls != nil || pushURLs != nil {
+		t.Errorf("without remotes: %q, %q, %v", urls, pushURLs, err)
+	}
+	sub := filepath.Join(empty, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := gitx.RemoteURLs(ctx, sub); err == nil || !strings.Contains(err.Error(), "isn't the root of a git checkout") {
+		t.Errorf("in a subfolder: %v", err)
+	}
+}

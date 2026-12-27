@@ -128,24 +128,30 @@ type RunWaitingData struct {
 	PID     int    `json:"pid"`
 }
 
-// RunStartedData is run.started's data. PID is the mh agent run process's own.
+// RunStartedData is run.started's data. Worktree and Step are a builder's, and
+// PID is the mh agent run process's own.
 type RunStartedData struct {
-	Role    string `json:"role"`
-	Harness string `json:"harness"`
-	Model   string `json:"model"`
-	Brief   string `json:"brief"`
-	Out     string `json:"out"`
-	Resume  bool   `json:"resume"`
-	PID     int    `json:"pid"`
+	Role     string `json:"role"`
+	RunAs    string `json:"run_as,omitempty"`
+	Harness  string `json:"harness"`
+	Model    string `json:"model"`
+	Brief    string `json:"brief"`
+	Out      string `json:"out"`
+	Resume   bool   `json:"resume"`
+	Worktree string `json:"worktree,omitempty"`
+	Step     int    `json:"step,omitempty"`
+	PID      int    `json:"pid"`
 }
 
 // RunFinishedData is run.finished's data. Findings is nil when the summary
-// has no counts line, and Usage is the harness's raw usage JSON, if any.
+// has no counts line, Commits is nil unless a builder ran, and Usage is the
+// harness's raw usage JSON, if any.
 type RunFinishedData struct {
 	Out       string          `json:"out"`
 	Session   string          `json:"session"`
 	DurationS int64           `json:"duration_s"`
 	Findings  *Findings       `json:"findings,omitempty"`
+	Commits   *int            `json:"commits,omitempty"`
 	Usage     json.RawMessage `json:"usage,omitempty"`
 }
 

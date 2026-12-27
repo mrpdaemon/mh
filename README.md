@@ -3,8 +3,8 @@
 `mh` runs software work as **tasks**: one folder per task, one git worktree per
 repo it touches, and plain files (`task.md`, `design.md`, `progress.md`,
 `notes/`) as the agents' memory. A coordinator agent turns a source into a
-design, gets your approval, then drives builder subagents and an independent
-reviewer until the work is delivered.
+design, gets your approval, then drives builders (subagents by default, or
+separate processes) and an independent reviewer until the work is delivered.
 
 **Status:** milestones M1 and M2 are done: `mh` tracks where every task stands,
 resumes your tasks after a reboot, lands work itself, and can be set up, checked
@@ -28,8 +28,8 @@ releases. Expect rough edges and breaking changes. The design is in
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) 2.1.357 or later,
   which runs the coordinator and its subagents by default, or `agy` 1.6.2 or
   later (see [Coordinators in agy](#coordinators-in-agy))
-- an agent CLI with a [headless adapter](#headless-harnesses) for reviews: `agy`
-  by default (`roles.reviewer.harness`)
+- an agent CLI with a [headless adapter](#headless-harnesses) for reviews and
+  other roles that run as processes: `agy` by default (`roles.reviewer.harness`)
 
 ## Building
 
@@ -61,9 +61,10 @@ any time. `mh repo add <path|url>` registers more repos later.
 `task new` creates `{tasks_dir}/fix-login` with a worktree of `myapp` on branch
 `fix-login`, then opens a tmux window with a shell and a Claude Code
 coordinator. The coordinator reads the source, writes `task.md` and
-`design.md`, and waits for you to approve the design. It then has builder
-subagents implement it step by step and runs the reviewer
-(`mh agent run reviewer`) on each step. For `merge` repos it lands the work on
+`design.md`, and waits for you to approve the design. It then has builders
+implement it step by step (as subagents by default, or as separate processes)
+and runs the reviewer (`mh agent run reviewer`) on each step. For `merge` repos
+it lands the work on
 the default branch once you approve the landing; for `pr` repos it opens pull
 requests (untested until a later milestone). `mh task run fix-login` reopens
 a task's coordinator, which picks up from its files. When it's done:
@@ -90,14 +91,17 @@ mh doctor [--json]                           # check the setup, and say how to f
 ```
 
 - `init` asks for the code and tasks folders, the repos to register, the
-  coordinator's and the reviewer's harness, the issue tracker and the branch
-  template. Then it shows the files it would write, `config.toml` and
-  `config.d/repos.toml`, and asks before writing them.
+  harnesses for each role, the issue tracker and the branch template. Then it
+  shows the files it would write, `config.toml` and `config.d/repos.toml`, and
+  asks before writing them.
   - It offers the main checkouts directly in the code folder, and the harnesses
     on your `PATH` that fit the files in `config.d/`. If one doesn't fit as the
     coordinator's, it says why. It doesn't ask for what a file there already sets.
-  - Builders and explorers follow the coordinator's harness. It would ask for
-    theirs too if they could run in another one, but [they can't yet](#how-roles-run).
+  - Builders and explorers default to the coordinator's harness. `init` asks for
+    theirs when another headless harness on `PATH` can run them (for a builder,
+    one whose [adapter](#headless-harnesses) offers
+    [permissions](#how-roles-run)). Choosing the coordinator's leaves the key
+    unset so the role keeps following it.
   - For Linear, it asks for the issue URL template, since
     `task new --from <issue URL>` only records the issue's ID with one.
   - If tmux isn't installed, it first recommends installing it, and only goes on
@@ -248,8 +252,8 @@ and `-`, starting with a letter or digit.
     conversation instead of starting a new one. That's the last active
     coordinator session in the task's harness that the hooks recorded and in
     which the agent has replied. Without one, Claude Code takes the newest such
-    session in the task folder that no longer runs, never a review. If there's
-    nothing to continue, it changes nothing and exits 1.
+    session in the task folder that no longer runs, never a headless run. If
+    there's nothing to continue, it changes nothing and exits 1.
   - If the task has [run in another harness](#profiles-and-per-task-roles) since,
     the reopened conversation doesn't know what happened there. Leave out
     `--continue` then, so that a new one starts from the task's files.
@@ -283,8 +287,9 @@ and `-`, starting with a letter or digit.
     changes, and commits ahead and behind `origin/<default>`.
   - `--json` prints an array of the objects that `task status --json` prints.
 - `task status` (or `task show`) prints one task in full: what it needs, its phase
-  and steps, its coordinator, the last run for each findings file, and its
-  worktrees. It also has the profile and the roles that `task.toml` records.
+  and steps, its coordinator, the last `mh agent run` for each output file (under
+  `runs:`, covering builders, explorers and reviewers), and its worktrees. It
+  also has the profile and the roles that `task.toml` records.
   Git state comes from local refs; nothing is fetched. What a task needs is the
   first of these that applies:
   - `ready to archive`: the phase is `done`, and everything is clean and has
@@ -297,10 +302,10 @@ and `-`, starting with a letter or digit.
     that subagent's next tool call finishes or the subagent ends, since Claude
     Code doesn't report the denial;
   - `working`: the coordinator is;
-  - `waiting on agents`: the coordinator is idle, while a review or one of its
-    subagents runs, or a review waits for a [service](#services). If mh doesn't
-    know about the subagents, as after an interrupted turn, a step being
-    implemented, reviewed or fixed counts as one;
+  - `waiting on agents`: the coordinator is idle, while an `mh agent run` process
+    or one of its subagents runs, or a run waits for a [service](#services). If
+    mh doesn't know about the subagents, as after an interrupted turn, a step
+    being implemented, reviewed or fixed counts as one;
   - `idle`: the coordinator is, with no agent running;
   - `unknown`: mh can't tell whether a coordinator runs, because its harness has
     no [hooks](#hooks), or `task.toml` can't be read;
@@ -453,7 +458,9 @@ and `-`, starting with a letter or digit.
   - `--worktree` lands from another worktree of the task, given by its folder
     name, such as `myapp-step`.
   - Run by a coordinator or one of its subagents, it brings up a permission
-    prompt, also in auto mode (see [Gate rules](#gate-rules)).
+    prompt, also in auto mode (see [Gate rules](#gate-rules)). Run inside a
+    builder, explorer or reviewer process, mh refuses it (see
+    [What mh blocks](#what-mh-blocks)).
   - `--unreviewed` skips the `final-review` check, for a landing that can't wait
     for a review.
   - If the default branch has moved, rebase, run the repo's checks, and land
@@ -577,7 +584,8 @@ mean that a sandbox hides mh's config. Other problems with `$MH_TASK` or the
 current directory print a warning, and the prompt prints without a task.
 `--step` is for the builder and explorer. mh prints those two roles' prompts for
 debugging: the coordinator's subagents get theirs from
-[generated definitions](#subagent-definitions).
+[generated definitions](#subagent-definitions), and separate processes get
+theirs from `mh agent run`.
 
 The coordinator gets its instructions phase by phase, which keeps its context
 small. By default it gets a core that's the same in every phase, plus the
@@ -634,7 +642,7 @@ additions still apply.
 
 | Role | Sections |
 |---|---|
-| coordinator | `locate`, `state`\*, `resume`, `gates`\*, `sources`, `task-doc`, `design`, `approval`, `coordinate`, `steps`, `reviews`, `parallelism`, `deliver`, `delivered` |
+| coordinator | `locate`, `state`\*, `resume`, `gates`\*, `agents`, `sources`, `task-doc`, `design`, `approval`, `coordinate`, `steps`, `reviews`, `parallelism`, `deliver`, `delivered` |
 | builder | `role`, `brief-rules`, `handoff` |
 | explorer | `role`, `report` |
 | reviewer | `role`, `scope`, `read-only`\*, `format`\* |
@@ -669,7 +677,10 @@ or `--step`. It doesn't make the session the task's coordinator.
 - **A replaced section also loses the shared texts inside it.** Replacing `locate`
   drops the principles and the rules for the task's files, replacing `deliver`
   drops the commit-message rules, and replacing the builder's `role` drops the
-  principles and the commit-message rules.
+  principles and the commit-message rules. For a process, replacing `role` for a
+  builder or explorer also drops the rules against starting agents and writing
+  through MCP servers; for a reviewer, those live in the protected `read-only`
+  section.
 - **A full replacement** (`roles/<role>.md`) keeps only the protected sections, the
   harness notes, the facts and your additions. A full `coordinator.md` loses the
   whole workflow, playbook included, and has no phases: `--phase <phase>` only says
@@ -680,8 +691,14 @@ or `--step`. It doesn't make the session the task's coordinator.
   section, an empty replacement, section files next to a `<role>.md`, a top-level
   `_all.md` (use `_all.d/`), and files or folders for a role that doesn't exist.
 - **Builder and explorer customizations** go into the
-  [generated definitions](#subagent-definitions), which mh updates at each launch
-  and each `/mh:new-task`.
+  [generated definitions](#subagent-definitions) (updated at each launch and
+  each `/mh:new-task`) for subagents, and are read on each `mh agent run` for
+  separate processes.
+- **Upgrading replaced coordinator sections:** if you replaced `coordinate` or
+  `reviews` from an earlier version, compare with the built-in text.
+  `coordinate` is now mode-neutral and points to `agents`, while `reviews` moved
+  the rule against substituting another role or harness to `agents` and added
+  handling for `Checks not run` and `--resume` after a harness change.
 - **A file that can't be read is an error:** `mh role` prints no prompt, and
   `mh agent run` doesn't start, since skipping the file could drop a rule you rely
   on. A coordinator doesn't start either if the file is for its subagents. That
@@ -692,57 +709,101 @@ or `--step`. It doesn't make the session the task's coordinator.
 ### Headless agents
 
 ```sh
-mh agent run <role> --brief <file> --out <file> [--resume]
+mh agent run builder  --brief <file> --out <file> --worktree <dir> [--step <n>] [--resume]
+mh agent run explorer --brief <file> --out <file> [--resume]
+mh agent run reviewer --brief <file> --out <file> [--resume]
 ```
 
-Runs a role through its headless harness and saves what it found. The role is
-the reviewer, with `roles.reviewer.harness`; the others are refused, since the
-coordinator runs interactively, mh can't run
-[builders and explorers as processes](#how-roles-run) yet, and `task-summary` and `find-task-repos` run in the session that asks for them.
-`--out` must be in the `notes/` folder of a task made with `mh task new`, and
-the harness runs from that task folder, with `MH_ROLE` set to the role. A fresh
-run sends the role's prompt and then the brief. `--resume` continues the session
-saved by the last run for the same `--out`, sending the brief as a follow-up
-round.
+Runs a role through its headless harness and saves its report or findings. The
+role is the reviewer, or a builder or explorer configured to run
+[as a separate process](#how-roles-run), each with its own harness, model,
+effort, timeout, permissions and services. `coordinator`, `task-summary` and
+`find-task-repos` are usage errors (exit 2), since the coordinator runs
+interactively and the other two run in the session that asks for them. A builder
+or explorer configured as a subagent is refused (exit 1), naming
+`roles.<role>.run_as = "process"`, so the command never runs a role differently
+from what the prompts say.
 
-- If the reviewer's model or harness [needs services](#services), mh first takes a
+`--out` must be in the `notes/` folder of a task made with `mh task new`, and
+the harness runs from that task folder, with `MH_ROLE` set to the role and
+[mh's blocks](#what-mh-blocks) in place. A fresh run sends the role's prompt and
+then the brief. `--resume` continues the session saved by the last run for the
+same `--out`, sending the brief as a follow-up round.
+
+- **`--worktree` and `--step`** are for a builder only. `--worktree <dir>` is
+  required and must point to one of the task's worktrees (recorded or unrecorded;
+  symlinks work, subfolders don't). `--step <n>` is an optional positive number
+  passed to the prompt as in `mh role builder --step`. Missing `--worktree`,
+  either flag for another role, or `--step` below 1 is a usage error (exit 2); a
+  path that isn't one of the task's worktrees exits 1.
+- **One builder per worktree:** mh holds a lock on
+  `.mh/runs/worktree-<dir>.lock` from before waiting for services until the run
+  is recorded, and refuses a second builder process in the same worktree
+  (exit 1). The kernel releases the lock if mh dies (if killed with SIGKILL, the
+  harness process may keep running).
+- **One role per `--out`, and `--resume`:** if the last run for `--out` had
+  another role, mh refuses (fresh or resumed) and says to pick another file
+  name. `--resume` also refuses if the last run was in another harness or, for a
+  builder, in another worktree (telling you to run without `--resume` and name
+  the earlier report or findings in the brief), if there's no saved session, or
+  if the adapter never passes `{session}`. A fresh run in another harness or
+  worktree drops the saved session before starting, so a failure before the
+  harness starts can't leave an old session paired with a record for the new one.
+- If the role's model or harness [needs services](#services), mh first takes a
   place in each and starts those that aren't up. The run waits while all
   `max_parallel` places of a service are taken, and keeps its own until it has
-  ended. What mh waits for goes to stderr, and `mh task status` shows it. The wait
-  doesn't count towards `roles.<role>.timeout`.
+  ended. What mh waits for goes to stderr, and `mh task status` shows it. The
+  wait doesn't count towards `roles.<role>.timeout` (`2h` for builders, `30m`
+  for explorers and reviewers).
 - mh records every worktree's HEAD and status before and after the run, and
-  warns `HEAD or status changed during the run in: <dirs>` if any changed. It
+  warns `HEAD or status changed during the run in: <dirs>` if any changed — for
+  a builder, only *other* worktrees trigger that warning. For a builder's own
+  worktree, mh warns if uncommitted changes remain after the run (even if they
+  were there before), if history was rewritten (the old HEAD isn't an ancestor
+  of the new one), or if the worktree can't be read or its commits listed. It
   also warns if `--out` itself changed during the run.
-- A review whose `--out` matches `notes/final-review*.md` is a **final review**,
-  and landing relies on that name. A repo with `final_review` on (see
+- A **reviewer** run whose `--out` matches `notes/final-review*.md` is a
+  **final review**, and landing relies on that name. A builder's report with a
+  matching name, such as `notes/final-review-fixes-report.md`, does not count as
+  a final review. A repo with `final_review` on (see
   [Configuration](#configuration)) needs the task's last final review to have
   finished, and to cover the commit to land, unless `mh task land` gets
   `--unreviewed`. It covers the HEAD that the worktree had when the review
-  started, after any wait for a service, if there were no uncommitted changes, and
-  the same change after a squash or a clean rebase. `mh task preview` shows whether
-  it does.
+  started, after any wait for a service, if there were no uncommitted changes,
+  and the same change after a squash or a clean rebase. `mh task preview` shows
+  whether it does. A review's `## Summary` also includes a `Checks not run:`
+  line listing any checks, such as tests, that the reviewer couldn't run and why.
 - After `roles.<role>.timeout`, or on Ctrl-C, the harness's process group gets
-  SIGTERM, then SIGKILL 10 seconds later. Ctrl-C also ends a wait for a service,
-  and the service keeps running if mh has started it. `mh task status` shows a run
-  that Ctrl-C or a shutdown ended as `interrupted`.
-- **Success:** the response from its last `## Summary` line on replaces
-  `--out` (the whole response, with a warning, if there's no such line). mh
-  prints `findings: <path>`, `session: <id>`, any warnings, and the
-  `## Summary` section.
+  SIGTERM, then SIGKILL 10 seconds later. Ctrl-C also ends a wait for a
+  service, and the service keeps running if mh has started it. `mh task status`
+  shows a run that Ctrl-C or a shutdown ended as `interrupted`.
+- **Success:**
+  - *Reviewer:* the response from its last `## Summary` line on replaces `--out`
+    (the whole response, with a warning, if there's no such line). mh prints
+    `findings: <path>`, `session: <id>`, any warnings, and the `## Summary`
+    section.
+  - *Builder and explorer:* the whole final response replaces `--out`. mh prints
+    `report: <path>`, `session: <id>`, any warnings, and (for a builder, when
+    readable) `commits: <n> in <worktree>` with up to the last 20 added commits
+    (`… <n> earlier` if more; commits in HEAD afterwards that weren't in it
+    before, so rebases and amends count), followed by up to 60 lines of the
+    report (`… <n> more lines in <path>` if longer).
 - **Failure** (the harness didn't start, a non-zero exit, a status outside the
   adapter's `success` values, an empty or unparseable response, a timeout or an
-  interrupt): `--out` is left alone, and mh prints `REVIEW FAILED: <reason>`,
-  the log path and the log's last 15 lines to stderr, and exits 1. For a
-  non-zero exit, the reason is `exit status N`. With JSON output, the first line
-  of the response follows, cut to 200 characters, since that's where a harness
-  such as Claude Code says what went wrong.
-- **If a service can't be used,** the run fails in the same way before its harness
-  starts. Instead of the log, mh prints the last 15 lines of the service's output,
-  and the reason says where the rest is.
+  interrupt): `--out` is left alone, and mh prints `REVIEW FAILED: <reason>` for
+  a reviewer or `RUN FAILED (<role>): <reason>` for a builder or explorer, any
+  warnings, the session (if any), the log path and the log's last 15 lines to
+  stderr, and exits 1. For a non-zero exit, the reason is `exit status N`. With
+  JSON output, the first line of the response follows, cut to 200 characters,
+  since that's where a harness such as Claude Code says what went wrong.
+- **If a service can't be used,** the run fails in the same way before its
+  harness starts. Instead of the log, mh prints the last 15 lines of the
+  service's output, and the reason says where the rest is.
 - State lives in `<task>/.mh/runs/<out-name>.*`: `.session`, the harness's
   stdout (`.json`) and stderr (`.log`), the prompt sent (`.prompt.md`), and a
-  record of the run (`.toml`). A fresh run that started but reported no
-  session discards the saved one, so it leaves nothing to `--resume`.
+  record of the run (`.toml`), plus `worktree-<dir>.lock` while a builder runs.
+  A fresh run that started but reported no session discards the saved one, so it
+  leaves nothing to `--resume`.
 
 ### Running the coordinator
 
@@ -890,12 +951,15 @@ second one.
 
 #### Subagent definitions
 
-The coordinator's subagents, `mh-builder` and `mh-explorer`, have definitions that
-mh generates in the task folder: in `.claude/agents/` for Claude Code, in
-`.agents/agents/` for agy. Each holds the role's full prompt for the task,
-[your customizations](#customizing-prompts) included, and the model from
-`roles.builder` or `roles.explorer`, and in Claude Code its `effort`, if set.
-It's what `mh role <role>` prints, without the
+For each role that runs as a subagent of the coordinator (`mh-builder` and
+`mh-explorer` by default), mh generates a definition in the task folder: in
+`.claude/agents/` for Claude Code, in `.agents/agents/` for agy. A role that
+runs as a separate process gets no definition, since it may use a model that a
+definition can't name; if a role later becomes a process, an older definition
+stays in place, unused, and `mh doctor` ignores it. Each definition holds the
+role's full prompt for the task, [your customizations](#customizing-prompts)
+included, and the model from `roles.builder` or `roles.explorer`, and in Claude
+Code its `effort`, if set. It's what `mh role <role>` prints, without the
 worktrees, which can change during a session; the coordinator's brief names the
 one to use. In Claude Code, the builder can't start subagents, and the explorer
 also has no file-editing tools. Both keep your MCP servers and skills.
@@ -906,7 +970,7 @@ changes to them are overwritten; other files in `.claude/` and `.agents/` are le
 alone, apart from those that mh generates itself, such as the
 [gate rules](#gate-rules). When you [change the coordinator's
 harness](#profiles-and-per-task-roles), mh removes the files it generated for the
-old one. Claude Code doesn't notice a changed definition during a session. If
+old one, unused definitions included. Claude Code doesn't notice a changed definition during a session. If
 `/mh:new-task` changes one, for example after you upgraded mh or edited the config,
 the coordinator asks you to run `/reload-plugins`.
 
@@ -924,9 +988,11 @@ the coordinator or a subagent runs them:
 conversation, where you can still change the commit message, and then in a prompt
 with the exact `mh task land` command.
 
-**In Claude Code,** these are permission rules in `<task>/.claude/settings.json`. A
-[headless](#headless-harnesses) Claude Code reviewer can't ask, so there these
-commands are refused.
+**In Claude Code,** these are permission rules in `<task>/.claude/settings.json`.
+In a task with a Claude Code coordinator, a [headless](#headless-harnesses)
+Claude Code process also reads them; without a terminal, `ask` rules mean
+"refused" even with `permissions = "full"`, so commands the agent types itself
+are refused there (a push inside a test suite still works).
 
 These read-only commands run without a prompt: `mh role`, `mh task status`,
 `mh task preview`, `mh task diff` and `mh task transcript`. mh allows them on the
@@ -938,8 +1004,12 @@ gate rules, but may ask about the read-only commands.
 **In agy,** which reads no permission rules from the task folder, it's one of mh's
 [hooks](#hooks) in `<task>/.agents/hooks.json`, which only tasks with an agy
 coordinator have. The hook sees each shell command before it runs, and has agy ask
-you if the command is one of these. The prompt gives mh's reason. An agy reviewer in
-a task with a Claude Code coordinator has no gate rules. **Answer a subagent's
+you if the command is one of these. The prompt gives mh's reason. An agy process
+in a task with a Claude Code coordinator has no gate rules, and in a task with an
+agy coordinator the hook's `ask` decision doesn't hold back an agy process
+running with `permissions = "full"` (`--dangerously-skip-permissions`; its
+effect under `auto` is untested). Every process still gets
+[mh's own blocks](#what-mh-blocks). **Answer a subagent's
 prompt within 60 seconds:** after that it times out, and the command fails. If mh
 can't load its config, the hook doesn't ask about `git push`, only about the `mh`
 commands.
@@ -1093,10 +1163,9 @@ each shell command, and when a turn ends. In a task's folder, they:
 
 None of them answers a permission prompt, or tells the harness to allow or deny a
 command. They write only to the task's `.mh/`, and do nothing outside active tasks
-made with `mh task new`. In the reviews that `mh agent run` starts, they do nothing
-either, with one exception: in a task with an agy coordinator, the gate rules' hook
-also answers in an agy review. Whether agy then holds the command back is untested,
-since reviews run it with `--dangerously-skip-permissions`.
+made with `mh task new`. In the processes that `mh agent run` starts, they do
+nothing either, except that in a task with an agy coordinator the gate rules'
+hook also runs in an agy process (see [Gate rules](#gate-rules)).
 
 **agy reports less than Claude Code,** so for its sessions:
 
@@ -1297,7 +1366,7 @@ tools
 |---|---|
 | `config` | the config files, `MH_SET` and `--set` are valid; no unknown or renamed keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered |
 | `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH` |
-| `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks). A role that mh can't run that way yet is a failure, or a warning if a profile makes it so. It also warns about `permissions`, which has no effect yet, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's |
+| `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks). A role that mh can't run that way yet (a reviewer as a subagent) is a failure, or a warning if a profile makes it so. It also warns about `permissions` set on a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
 | `prompts` | for each role, which [customizations](#customizing-prompts) apply. It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
@@ -1395,7 +1464,7 @@ model       = "strongest"
 effort      = ""                     # see "How roles run"
 run_as      = ""                     # subagent | process; empty: see "How roles run"
 timeout     = "2h"                   # processes only
-permissions = ""                     # auto | full; no effect yet
+permissions = ""                     # auto | full; processes only; empty: see "How roles run"
 [roles.explorer]                     # the same keys as the builder
 model   = "strongest"
 timeout = "30m"
@@ -1443,9 +1512,10 @@ max_parallel  = 1                    # default; how many processes may use it at
 ```
 
 `unset_env` names variables that mh removes from a harness's environment when it
-starts a coordinator or a review in it. Any harness can have it, but only agy has
-a default, for [its login](#agys-login-and-ssh). Your list replaces the built-in
-one, and `[]` removes nothing. Names that start with `MH_` aren't allowed.
+starts a coordinator or a process (`mh agent run`) in it. Any harness can have
+it, but only agy has a default, for [its login](#agys-login-and-ssh). Your list
+replaces the built-in one, and `[]` removes nothing. Names that start with `MH_`
+aren't allowed.
 
 A **service** is something that has to run before a model or a harness can work,
 such as a local model server. mh knows nothing about any particular server: the
@@ -1490,16 +1560,37 @@ or as a **separate process** in a [headless harness](#headless-harnesses):
 3. Otherwise it's a process.
 
 `run_as = "subagent"` is an error in another harness than the coordinator's, and so
-is a process in a harness that isn't headless. `mh doctor` shows how each role runs,
-and why.
+is a process in a harness that isn't headless. `mh doctor` shows how each role
+runs, why, and for a process what permissions it runs with. The coordinator's
+prompt follows each role's run mode, and [subagent definitions](#subagent-definitions)
+are generated only for subagents.
 
-mh can't do all of this yet:
+One part of this isn't implemented yet:
 
-- **Builders and explorers run only as subagents.** You can configure one as a
-  process, but then `mh task new` and `mh task run` refuse to start a task, and
-  `mh doctor` reports it.
-- **Reviewers run only as processes,** also in the coordinator's harness. The same
-  commands refuse `roles.reviewer.run_as = "subagent"`.
+- **Reviewers run only as processes,** also in the coordinator's harness.
+  `mh task new` and `mh task run` refuse `roles.reviewer.run_as = "subagent"`,
+  and `mh doctor` reports it.
+
+**Permissions (`roles.<role>.permissions`).** Nobody can answer a permission
+prompt inside a process, so `permissions` says what happens instead (`auto` or
+`full`; for processes only — `mh doctor` warns if it's set for a subagent):
+
+- **`auto`:** the harness's own automatic mode allows or refuses each call.
+- **`full`:** nothing is checked. The agent can do whatever you can, in any
+  folder on your machine, and can read, post or change things through your MCP
+  servers. [mh's blocks](#what-mh-blocks) below catch likely mistakes and
+  **aren't a security boundary**. The stricter choices are
+  `permissions = "auto"` and `run_as = "subagent"`.
+
+When `permissions` is unset (empty), mh computes the default from what the
+harness offers: `full` for builders, and `auto` for reviewers and explorers,
+falling back to the other if the harness offers only one (`mh doctor` says so).
+Setting a value that the harness doesn't offer is a config error. For adapters
+without `@access`, and how `read_only` applies to reviewers and explorers under
+either value, see [Headless harnesses](#headless-harnesses). Process prompts
+also tell all three roles not to start agents of their own and to use MCP
+servers for reading only, leaving anything that posts or changes state to the
+coordinator.
 
 **Models.** A process takes any model name. A subagent needs one that the
 coordinator's harness takes. With `claude-code` that's a Claude model: `opus`,
@@ -1512,6 +1603,48 @@ a subagent whose definition names any other model, so mh refuses those.
 **Effort.** A subagent without an `effort` runs with the coordinator's. With
 `claude-code`, mh writes it into the subagent's definition. agy's subagents can't
 have their own, so there it has no effect, and `mh doctor` warns about it.
+
+**Timeouts.** `roles.builder.timeout` (`2h`), `roles.explorer.timeout` (`30m`)
+and `roles.reviewer.timeout` (`30m`) apply to processes only, excluding any wait
+for [services](#services).
+
+#### What mh blocks
+
+Every process started by `mh agent run` — builder, explorer and reviewer alike,
+in any harness — has two blocks set by mh itself:
+
+- **Commands:** `mh task land`, `mh task archive`, `mh task delete`,
+  `mh task roles` and `mh cleanup delete` refuse with exit 1 when `MH_ROLE` is
+  `builder`, `explorer` or `reviewer`, printing
+  `<command> is refused for the <role> (MH_ROLE=<role>); only the coordinator does this`.
+  `mh task roles` does so even if it would only show the roles.
+- **Pushes:** mh adds `GIT_CONFIG_*` entries to the process's environment
+  (preserving any that are already there) for every remote of each of the task's
+  repos, `pr` repos included. A `git push` to any of them — by remote name or
+  URL — fails with
+  `fatal: '/mh blocks pushes to this repo; only the coordinator pushes: …' does not appear to be a git repository`.
+  Fetches and pushes to other repos (such as a test suite's scratch repos) still
+  work.
+  - For a remote with its own `pushurl`, git ignores `pushInsteadOf`, so mh uses
+    `insteadOf` on the `pushurl`; if that URL is also a fetch URL, fetching from
+    it fails in a process too.
+  - A run doesn't start if mh can't read a repo's remotes (for instance, a
+    broken worktree or an unregistered repo whose worktree is missing); repair
+    or remove the broken worktree. A non-numeric `GIT_CONFIG_COUNT` in the
+    environment is also an error.
+
+**Known gaps — this isn't a security boundary:**
+
+- git matches URL prefixes, so another repo whose URL begins with a blocked one
+  is blocked too;
+- another form of the same URL (such as SSH instead of HTTPS, or an expanded URL
+  when the remote uses a git `insteadOf` shorthand) isn't blocked;
+- if your own git config has a `pushInsteadOf` rule matching the remote's exact
+  full URL, yours wins over mh's;
+- a container or wrapper that drops `GIT_CONFIG_*` from the environment, such as
+  `toolbox run`, isn't covered;
+- a process that sets out to can unset `MH_ROLE` or `GIT_CONFIG_*` and bypass
+  these blocks.
 
 ### Profiles and per-task roles
 
@@ -1580,7 +1713,11 @@ mh task roles fix-login --profile agy              # instead of everything recor
   changed. This also works if the recorded roles no longer fit the config.
 - It prints a line per role that now runs on something else, and when that takes
   effect. The coordinator's changes apply the next time it starts, the others' from
-  the role's next run. Subagents and reviews that are running aren't touched.
+  the role's next run. Agents that are running aren't touched, whether they're
+  subagents or [separate processes](#how-roles-run).
+- A change can also turn a builder or explorer from a subagent into a separate
+  process, or back. The coordinator then gives any more work to a new agent
+  instead of continuing the earlier one.
 - If another role than the coordinator changed, mh tells a running coordinator to
   load its instructions again with `mh role coordinator`. The [hooks](#hooks) do
   that at its next prompt or when its turn ends, whichever comes first. If the
@@ -1609,8 +1746,8 @@ mh task roles fix-login --profile agy              # instead of everything recor
   After switching back, `mh task run --continue` reopens the last conversation in
   that harness, which doesn't know what happened since. A plain `mh task run` is
   better then.
-- A builder, explorer or reviewer that runs as a separate process can't change
-  roles: `mh task roles` refuses if `MH_ROLE` is one of those.
+- A builder, explorer or reviewer that runs as a separate process
+  [can't use](#what-mh-blocks) `mh task roles`.
 
 ### Coordinators in agy
 
@@ -1629,7 +1766,7 @@ model   = "opus"
 [harnesses.agy]
 launch_args = [
   "--mode", "auto",
-  "--settings", '{"permissions":{"allow":["command(regex:mh\\s+agent\\s+run\\s+reviewer\\s+--brief\\s+notes/[A-Za-z0-9._-]+\\s+--out\\s+notes/[A-Za-z0-9._-]+(\\s+--resume)?)","command(regex:mh\\s+role\\s+(coordinator|builder|explorer)(\\s+--task\\s+[A-Za-z0-9._-]+)?(\\s+--step\\s+[0-9]+)?(\\s+--phase\\s+[a-z-]+)?)"]}}',
+  "--settings", '{"permissions":{"allow":["command(regex:mh\\s+agent\\s+run\\s+(reviewer|explorer)\\s+--brief\\s+notes/[A-Za-z0-9._-]+\\s+--out\\s+notes/[A-Za-z0-9._-]+(\\s+--resume)?)","command(regex:mh\\s+agent\\s+run\\s+builder\\s+--brief\\s+notes/[A-Za-z0-9._-]+\\s+--out\\s+notes/[A-Za-z0-9._-]+\\s+--worktree\\s+[A-Za-z0-9._-]+(\\s+--step\\s+[0-9]+)?(\\s+--resume)?)","command(regex:mh\\s+role\\s+(coordinator|builder|explorer)(\\s+--task\\s+[A-Za-z0-9._-]+)?(\\s+--step\\s+[0-9]+)?(\\s+--phase\\s+[a-z-]+)?)"]}}',
 ]
 ```
 
@@ -1650,16 +1787,17 @@ mh task new fix-login --repos myapp --profile agy --from ABC-12
   workspaces.
 - **agy doesn't see that it runs over SSH,** since mh removes the SSH variables so
   that agy uses [its keyring login](#agys-login-and-ssh). What agy starts, such as
-  its shell commands and reviews, doesn't get them either. If you really work over
-  SSH, a login in agy may try to open a browser on the remote machine, and copying
-  may go to that machine's clipboard. That's inferred from agy's changelog, not
-  tested. `unset_env = []` keeps the variables.
-- **Generated files.** mh keeps four files in the task folder up to date: the two
-  [subagent definitions](#subagent-definitions), `.agents/agents/mh-builder.md` and
-  `.agents/agents/mh-explorer.md`, plus `.agents/skills/mh-new-task/SKILL.md` and
-  `.agents/hooks.json`, which has mh's [hooks](#hooks), the one for the
-  [gate rules](#gate-rules) included. Your changes to them are overwritten; other
-  files in `.agents/` are left alone.
+  its shell commands and `mh agent run` processes, doesn't get them either. If
+  you really work over SSH, a login in agy may try to open a browser on the
+  remote machine, and copying may go to that machine's clipboard. That's inferred
+  from agy's changelog, not tested. `unset_env = []` keeps the variables.
+- **Generated files.** mh keeps `.agents/skills/mh-new-task/SKILL.md`,
+  `.agents/hooks.json` (mh's [hooks](#hooks), the one for the
+  [gate rules](#gate-rules) included), and a
+  [subagent definition](#subagent-definitions) for each role that runs as a
+  subagent (`.agents/agents/mh-builder.md` and `.agents/agents/mh-explorer.md`
+  by default) up to date in the task folder. Your changes to them are
+  overwritten; other files in `.agents/` are left alone.
 - **After `/clear`,** run `/mh-new-task` to load the coordinator's prompt again.
   `/compact` keeps only a summary of it, so mh tells the coordinator to load it
   at your next prompt.
@@ -1667,11 +1805,16 @@ mh task new fix-login --repos myapp --profile agy --from ABC-12
 **What the settings allow.** The coordinator runs `mh` and git outside agy's
 sandbox, which hides mh's config and the main checkouts. In Auto mode, agy's own
 safety review checks each command that leaves the sandbox, and either approves it
-or asks you. The two `allow` rules let these run without that review, for the
+or asks you. The three `allow` rules let these run without that review, for the
 coordinator and its subagents:
 
-- `mh agent run reviewer --brief notes/<file> --out notes/<file>`, with or
-  without `--resume`;
+- `mh agent run reviewer|explorer --brief notes/<file> --out notes/<file>`, with
+  or without `--resume`;
+- `mh agent run builder --brief notes/<file> --out notes/<file> --worktree <dir>`,
+  with or without `--step <n>` and `--resume`, in that order (with no trailing
+  slash on `<dir>`). Because builder processes run with `full` permissions by
+  default, this lets the coordinator start a builder with full permissions
+  without asking you first — omit this rule if you want agy to ask;
 - `mh role` for the coordinator, builder and explorer, with or without `--task`,
   `--step` and `--phase`, in that order. The explorer's form hasn't been tried in
   a real session yet.
@@ -1695,20 +1838,28 @@ without it, after agy asked for permission. That was one harmless command, not
   redirect or a second command added, goes to agy's safety review, and that may
   approve it without asking you. It did approve harmless uses of `--set`. One
   that replaces the reviewer's command hasn't been tried.
-- **They don't limit the reviewer.** It has a shell outside agy's sandbox and
-  follows the brief that the coordinator writes.
+- **They don't limit what a process runs.** A process started with
+  `mh agent run` uses its own [permissions](#how-roles-run) and
+  [mh's blocks](#what-mh-blocks), and follows the brief that the coordinator
+  writes.
 
 ### Headless harnesses
 
-A role with a headless harness (the reviewer) runs through a declarative
-adapter: the harness's `headless` table. `agy`, `claude-code` and `fake` have
-built-in ones; you can override their keys or add your own harness:
+A role that runs as a separate process (the reviewer, or a builder or explorer
+configured as a process) runs through a declarative adapter: the harness's
+`headless` table. `agy`, `claude-code` and `fake` have built-in ones; you can
+override their keys or add your own harness:
 
 ```toml
 [harnesses.myagent.headless]
-argv          = ["myagent", "--json", "@model", "@resume", "-p", "{prompt}"]
+argv          = ["myagent", "--json", "@model", "@access", "@read_only", "@resume", "-p", "{prompt}"]
 prompt_via    = "arg"                # arg | stdin | file
 max_arg_bytes = 100000               # arg mode refuses larger prompts
+read_only     = ["--read-only"]      # optional; passed for @read_only on reviewers and explorers
+
+[harnesses.myagent.headless.access]  # "@access" expands to one of these, by roles.<role>.permissions
+auto = ["--mode", "auto"]            # an empty list ([]) offers a value without extra arguments
+full = ["--full-access"]
 
 [harnesses.myagent.headless.groups]  # "@name" expands only when all its placeholders are set
 model  = ["--model", "{model}"]
@@ -1726,57 +1877,74 @@ usage    = "usage"                   # optional; recorded as is
 Placeholders are `{prompt}` (arg mode), `{prompt_file}` (file mode), `{model}`,
 `{effort}`, `{session}` (empty on a fresh run) and `{mh}` (the running mh).
 Other braces are passed through as written, so arguments may hold inline JSON.
-Point a role at it with `roles.reviewer.harness = "myagent"`. Having the table is
+Point a role at it with `roles.<role>.harness = "myagent"`. Having the table is
 what makes a harness headless; `kind = "headless"` is optional, and the only
 value `kind` takes.
 
-**Reviews in Claude Code.** A model set for agy isn't used in Claude Code, so
-without one next to the harness, reviews run on Claude Code's own default model.
-To choose it:
+- **`@access` and `@read_only`** expand from `access.auto` / `access.full` and
+  `read_only`. Both names are reserved: defining a group with either name is a
+  config error, as is `@access` without any `access` list or `@read_only`
+  without `read_only`. An empty list (`[]`) offers that permission value without
+  adding arguments. Unlike groups (which drop when a placeholder is empty), a
+  placeholder without a value inside `access` or `read_only` fails the run so
+  permissions can't silently change.
+- **To run a builder as a process,** an adapter needs `@access` in `argv` and at
+  least one `access` list (otherwise a builder process is a config error that
+  says what to add). An `argv` override without `@access` keeps working for
+  reviewers and explorers while `permissions` is unset (running with whatever
+  `argv` sets), but `permissions` can't be set there, and without `@read_only`
+  the `read_only` list isn't passed either.
+- **`read_only` applies with either `auto` or `full`** for reviewers and
+  explorers (where `@read_only` is in `argv`), so `full` lifts approval checks
+  without giving back file-editing tools. Shell commands can still write files,
+  so mh's worktree check stays the backstop.
 
-```toml
-[roles.reviewer]
-harness = "claude-code"
-model   = "opus"
-```
+**Built-in adapters and what changed for reviews:**
 
-The built-in adapter was tested with Claude Code 2.1.355. The reviewer gets only
-the Bash, Read, Grep and Glob tools, so it refuses file edits by default. It
-also runs without your MCP servers and without Claude Code's auto-memory, so it
-can't post through a connected service or read a Claude Code coordinator's
-notes. Your `CLAUDE.md` files still apply. `launch_args` is for the coordinator
-and doesn't reach reviews.
+- **Claude Code** (tested with 2.1.358): passes `--permission-mode auto` for
+  `auto` and `--permission-mode bypassPermissions` for `full`, and keeps
+  auto-memory off (`{"autoMemoryEnabled":false,"verbose":false}`). For reviewers
+  and explorers, `read_only` passes
+  `--disallowedTools Edit,Write,NotebookEdit,Agent`, removing file-editing tools
+  and subagent spawning while keeping read, shell and other non-edit tools and
+  your MCP servers (unlike earlier versions that restricted reviews to four
+  tools and passed `--strict-mcp-config`). A model set for agy isn't used in
+  Claude Code, so choose it next to the harness:
 
-**A read-only reviewer.** mh writes the findings file itself, so the reviewer
-never needs to write files. To have agy refuse its file-writing tool, add a
-per-run `--settings` deny rule to its argv:
+  ```toml
+  [roles.reviewer]
+  harness = "claude-code"
+  model   = "opus"
+  ```
 
-```toml
-[harnesses.agy.headless]
-argv = ["agy", "--output-format", "json", "@model", "@effort", "--dangerously-skip-permissions",
-        "--settings", '{"permissions":{"deny":["write_file(*)"]}}', "@resume", "-p", "{prompt}"]
-```
-
-With either harness, the reviewer can still run commands such as tests, and a
-shell command can still write files. For agy, add `command(…)` deny rules if you
-need that blocked too.
-An `argv` override replaces the whole built-in list, so later changes to the
-built-in agy argv won't reach it.
+  Your `CLAUDE.md` files still apply. `launch_args` is for the coordinator and
+  doesn't reach processes.
+- **agy** (tested with 1.6.4): passes `--mode auto` for `auto` and
+  `--dangerously-skip-permissions` for `full`. For reviewers and explorers,
+  `read_only` passes `--settings '{"permissions":{"deny":["write_file(*)"]}}'`
+  (which denies both `write_file` and `edit_file`), so an `argv` override for a
+  read-only agy reviewer is no longer needed; if you copied one from an earlier
+  README, remove it so the built-in `argv` applies.
+- **Reviews default to `auto` in both harnesses,** instead of skipping
+  permission checks (agy) or using a fixed four-tool list (Claude Code). If
+  `auto` refuses something a reviewer needs, its summary lists it under
+  `Checks not run:`, and setting `roles.reviewer.permissions = "full"` lifts
+  approval checks while keeping `read_only`.
 
 #### agy's login and SSH
 
 When `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` is set, agy skips the system
 keyring and looks for its login in a file,
 `~/.gemini/antigravity-cli/antigravity-oauth-token`. If your login is only in the
-keyring, agy then asks you to log in, and a review fails after about a minute,
+keyring, agy then asks you to log in, and a process fails after about a minute,
 since nobody can answer. The variables are often stale: tmux copies
 `SSH_CONNECTION` into a session when you attach to it over SSH, and panes opened
 later keep it.
 
-So mh removes the three variables from agy's environment, for reviews and for
-coordinators, whatever the runner. Only agy and what it starts lose them: your
-shells and other harnesses keep them. agy keeps `SSH_AUTH_SOCK`, so git over SSH
-still works.
+So mh removes the three variables from agy's environment, for processes
+(`mh agent run`) and for coordinators, whatever the runner. Only agy and what it
+starts lose them: your shells and other harnesses keep them. agy keeps
+`SSH_AUTH_SOCK`, so git over SSH still works.
 
 If your login is in the file:
 

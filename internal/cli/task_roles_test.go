@@ -58,7 +58,7 @@ builder: claude-code, model sonnet, as a subagent (the coordinator's harness)
 explorer: claude-code, model opus (alias strongest), as a subagent (the coordinator's harness)
   model = "strongest"  # default
   timeout = "30m"  # default
-reviewer: agy, its default model, effort high, as a separate process (another harness than the coordinator's)
+reviewer: agy, its default model, effort high, as a separate process (another harness than the coordinator's), with auto permissions
   harness = "agy"  # default
   model = "reviewer"  # default
   effort = "high"  # default
@@ -71,13 +71,14 @@ reviewer: agy, its default model, effort high, as a separate process (another ha
 		}
 	}
 
-	pending := "\nexplorer: fake, model opus (alias strongest), as a separate process (another harness than the coordinator's); mh can't run the explorer as a separate process yet\n" +
-		"  harness = \"fake\"  # --set\n"
-	if code, out, errOut := run(t, "task", "roles", "--set", "roles.explorer.harness=fake"); code != ExitOK || !strings.Contains(out, pending) || strings.Count(out, "mh can't") != 1 || errOut != "" {
+	pending := "\nreviewer: claude-code, the coordinator's model, effort high, as a subagent (set by run_as); mh can't run the reviewer as a subagent yet\n" +
+		"  harness = \"\"  # --set\n"
+	subagent := []string{"--set", "roles.reviewer.harness=", "--set", "roles.reviewer.run_as=subagent"}
+	if code, out, errOut := run(t, append([]string{"task", "roles"}, subagent...)...); code != ExitOK || !strings.Contains(out, pending) || strings.Count(out, "mh can't") != 1 || errOut != "" {
 		t.Errorf("a role that can't run yet: exit %d, stderr %q\n%s", code, errOut, out)
 	}
 
-	code, out, errOut := run(t, "task", "roles", "--json", "--set", "roles.explorer.harness=fake")
+	code, out, errOut := run(t, append([]string{"task", "roles", "--json", "--set", "roles.explorer.harness=fake"}, subagent...)...)
 	var got taskRolesJSON
 	if err := json.Unmarshal([]byte(out), &got); err != nil || code != ExitOK || errOut != "" {
 		t.Fatalf("--json: exit %d, %v, stderr %q\n%s", code, err, errOut, out)
@@ -89,8 +90,10 @@ reviewer: agy, its default model, effort high, as a separate process (another ha
 		"coordinator": {Harness: "claude-code", Model: "opus", Effort: "high", Sources: map[string]string{"harness": "task t1", "model": "default", "effort": "default"}},
 		"builder": {Harness: "claude-code", Model: "sonnet", RunAs: "subagent", Why: "the coordinator's harness",
 			Sources: map[string]string{"harness": "task t1", "model": "task t1", "timeout": "default"}},
-		"explorer": {Harness: "fake", Model: "opus", RunAs: "process", Why: "another harness than the coordinator's", Pending: "mh can't run the explorer as a separate process yet",
+		"explorer": {Harness: "fake", Model: "opus", RunAs: "process", Why: "another harness than the coordinator's",
 			Sources: map[string]string{"harness": "--set", "model": "default", "timeout": "default"}},
+		"reviewer": {Harness: "claude-code", Effort: "high", RunAs: "subagent", Why: "set by run_as", Pending: "mh can't run the reviewer as a subagent yet",
+			Sources: map[string]string{"harness": "--set", "model": "default", "effort": "default", "run_as": "--set", "timeout": "default"}},
 	} {
 		if !reflect.DeepEqual(got.Roles[role], want) {
 			t.Errorf("--json: %s %+v\nwant %+v", role, got.Roles[role], want)
@@ -100,11 +103,6 @@ reviewer: agy, its default model, effort high, as a separate process (another ha
 		t.Errorf("--json has %d roles", len(got.Roles))
 	}
 
-	// MH_ROLE only keeps processes from changing roles.
-	t.Setenv("MH_ROLE", "builder")
-	if code, _, errOut := run(t, "task", "roles"); code != ExitOK {
-		t.Errorf("as a builder: exit %d, stderr %q", code, errOut)
-	}
 	if !maps.Equal(before, testutil.Tree(t, dir)) {
 		t.Error("showing the roles changed the task folder")
 	}
@@ -114,7 +112,8 @@ func TestTaskRolesChange(t *testing.T) {
 	rolesTask(t)
 	const (
 		subagent    = ", as a subagent (the coordinator's harness)"
-		process     = ", as a separate process (another harness than the coordinator's)"
+		process     = ", as a separate process (another harness than the coordinator's), with "
+		auto        = process + "auto permissions"
 		starts      = "the coordinator's change applies the next time it starts: mh task run t1\n"
 		othersApply = "changes to other roles apply from their next run\n"
 	)
@@ -122,9 +121,13 @@ func TestTaskRolesChange(t *testing.T) {
 		args        []string
 		out, errOut string
 	}{
-		{[]string{"--role", "reviewer.effort=low"}, "reviewer: agy, its default model, effort high" + process + " -> agy, its default model, effort low" + process + "\n" + othersApply, ""},
+		{[]string{"--role", "reviewer.effort=low"}, "reviewer: agy, its default model, effort high" + auto + " -> agy, its default model, effort low" + auto + "\n" + othersApply, ""},
 		{[]string{"--role", "reviewer.effort=low"}, "nothing to change\n", ""},
 		{[]string{"--role", "explorer.effort="}, "recorded, but every role runs as before\n", ""},
+		{[]string{"--role", "builder.harness=agy"},
+			"builder: claude-code, model opus (alias strongest)" + subagent + " -> agy, its default model" + process + "full permissions\n" + othersApply, ""},
+		{[]string{"--reset", "builder"},
+			"builder: agy, its default model" + process + "full permissions -> claude-code, model opus (alias strongest)" + subagent + "\n" + othersApply, ""},
 		{[]string{"--role", "coordinator.model=x", "--role", "coordinator.model=sonnet"},
 			"coordinator: claude-code, model opus (alias strongest), effort high -> claude-code, model sonnet, effort high\n" + starts, ""},
 		// The flags apply in a fixed order.
@@ -132,9 +135,9 @@ func TestTaskRolesChange(t *testing.T) {
 			"coordinator: claude-code, model sonnet, effort high -> agy, its default model, effort high\n" +
 				"builder: claude-code, model opus (alias strongest)" + subagent + " -> agy, model pro" + subagent + "\n" +
 				"explorer: claude-code, model opus (alias strongest)" + subagent + " -> agy, the coordinator's model" + subagent + "\n" +
-				"reviewer: agy, its default model, effort low" + process + " -> claude-code, model opus (alias strongest), effort high" + process + "\n" + starts + othersApply, ""},
+				"reviewer: agy, its default model, effort low" + auto + " -> claude-code, model opus (alias strongest), effort high" + auto + "\n" + starts + othersApply, ""},
 		{[]string{"--reset", "reviewer"},
-			"reviewer: claude-code, model opus (alias strongest), effort high" + process + " -> agy, its default model, effort high, as a separate process (mh can't run reviewers as subagents yet)\n" + othersApply,
+			"reviewer: claude-code, model opus (alias strongest), effort high" + auto + " -> agy, its default model, effort high, as a separate process (mh can't run reviewers as subagents yet), with auto permissions\n" + othersApply,
 			"mh: note: the coordinator and the reviewer both run in agy, so this task's reviews aren't independent\n"},
 	} {
 		if code, out, errOut := run(t, append([]string{"task", "roles", "t1"}, tc.args...)...); code != ExitOK || out != tc.out || errOut != tc.errOut {
@@ -149,7 +152,7 @@ func TestTaskRolesChange(t *testing.T) {
 			t.Errorf("--json, %s: exit %d, stderr %q\n%s\nwant\n%s", state, code, errOut, out, shown)
 		}
 	}
-	if code, out, _ := run(t, "task", "events", "t1", "--type", events.RolesChanged); code != ExitOK || strings.Count(out, "\n") != 6 {
+	if code, out, _ := run(t, "task", "events", "t1", "--type", events.RolesChanged); code != ExitOK || strings.Count(out, "\n") != 8 {
 		t.Errorf("events: exit %d\n%s", code, out)
 	}
 	if code, out, _ := run(t, "__complete", "task", "roles", "t1", "--reset", ""); code != ExitOK || !strings.HasPrefix(out, "coordinator\nbuilder\n") {
@@ -184,14 +187,20 @@ func TestTaskRolesRefuses(t *testing.T) {
 	}
 	refused("unknown profile", `no profile named "nope"; want one of agy`, "--profile", "nope")
 	refused("invalid", `no harness named "gone"`, "--role", "reviewer.harness=gone")
-	refused("not yet", "mh can't run the builder as a separate process yet", "--role", "builder.harness=agy")
+	refused("not yet", "mh can't run the reviewer as a subagent yet", "--role", "reviewer.harness=", "--role", "reviewer.run_as=subagent")
 	refused("invalid config", "invalid config:", "--reset", "builder", "--set", "runner.kind=nope")
 	if code, _, errOut := run(t, "task", "roles", "nope", "--reset", "builder"); code != ExitFailure || !strings.HasSuffix(errOut, suffix) {
 		t.Errorf("unknown task: exit %d, stderr %q", code, errOut)
 	}
 	for _, role := range []string{"builder", "explorer", "reviewer"} {
 		t.Setenv("MH_ROLE", role)
-		refused(role, "mh: the "+role+" can't change the task's roles", "--role", "reviewer.effort=low")
+		// Before it checks the flags.
+		if code, out, errOut := run(t, "task", "roles", "t1", "--role", "reviewer.effort=low", "--reset", "boss"); code != ExitFailure || out != "" || !strings.Contains(errOut, "mh task roles is refused for the "+role) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", role, code, out, errOut)
+		}
+	}
+	if !maps.Equal(before, testutil.Tree(t, dir)) {
+		t.Error("a role's process changed the task folder")
 	}
 	t.Setenv("MH_ROLE", "coordinator")
 	if code, _, errOut := run(t, "task", "roles", "t1", "--role", "reviewer.effort=low"); code != ExitOK {

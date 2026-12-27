@@ -177,6 +177,7 @@ locate            core                               built in
 state             core                               built in, protected
 resume            core                               built in
 gates             core                               built in, protected
+agents            core                               built in
 sources           outline                            built in
 task-doc          outline                            built in
 design            design, awaiting-approval          replaced by ~/.config/mh/roles/coordinator/sections/design.md
@@ -204,6 +205,7 @@ house.md          core                               added from ~/.config/mh/rol
 reviewer.md  replaced by ~/.config/mh/roles/reviewer.md
 read-only    built in, protected
 format       built in, protected
+notes        built in
 facts        built in
 house.md     added from ~/.config/mh/roles/_all.d/house.md
 `; code != ExitOK || out != want || errOut != "" {
@@ -674,7 +676,7 @@ func TestRoleWritesTaskFiles(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, ".claude")); err != nil {
 		t.Fatal(err)
 	}
-	if role("mh: warning: roles.builder: mh can't run the builder as a separate process yet (roles.builder.run_as = \"process\" from --set)\n", "--set", "roles.builder.run_as=process") || exists(builder) {
+	if role("mh: warning: roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = \"subagent\" from --set)\n", "--set", "roles.reviewer.harness=", "--set", "roles.reviewer.run_as=subagent") || exists(builder) {
 		t.Error("wrote the definitions for a role that can't run")
 	}
 

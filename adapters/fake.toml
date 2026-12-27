@@ -1,7 +1,10 @@
 # Test adapter backed by `mh internal fake-agent`.
 [harnesses.fake.headless]
-argv = ["{mh}", "internal", "fake-agent", "@resume"]
+argv = ["{mh}", "internal", "fake-agent", "@resume", "@access", "@read_only"]
 prompt_via = "stdin"
+read_only = ["--read-only"]
+access.auto = ["--permissions", "auto"]
+access.full = ["--permissions", "full"]
 
 [harnesses.fake.headless.groups]
 resume = ["--session", "{session}"]

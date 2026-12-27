@@ -50,8 +50,8 @@ func TestFiles(t *testing.T) {
 	builder, explorer, skill := ".agents/agents/mh-builder.md", ".agents/agents/mh-explorer.md", ".agents/skills/mh-new-task/SKILL.md"
 	hooks := ".agents/hooks.json"
 	files := Definitions(harness.Subagents{
-		Builder:  harness.Subagent{Model: `gemini-"x"`, Effort: "low", Prompt: "Build.\n"},
-		Explorer: harness.Subagent{Prompt: "Explore.\n"},
+		Builder:  &harness.Subagent{Model: `gemini-"x"`, Effort: "low", Prompt: "Build.\n"},
+		Explorer: &harness.Subagent{Prompt: "Explore.\n"},
 	})
 	maps.Copy(files, fixedFiles())
 	if got := slices.Sorted(maps.Keys(files)); !slices.Equal(got, []string{builder, explorer, hooks, skill}) {

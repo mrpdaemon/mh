@@ -27,7 +27,7 @@ The prose is short and factual, in these sections:
 - **Sources.**
 - **Design approval:** the user's words and the answers they accepted.
 - **Step details:** for each started step, its branch, latest commit, notes files, and any dismissed findings with the reason.
-- **In flight:** each running builder, explorer or review, with its brief and findings file.
+- **In flight:** each running builder, explorer or review, with its brief and its report or findings file.
 - **Delivery:** per repo, PR links and state. Landings are in `mh task status`.
 - **Open decisions:** numbered, so the user can answer by number.
 

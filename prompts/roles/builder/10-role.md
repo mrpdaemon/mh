@@ -12,5 +12,9 @@ You implement one step of an approved design for the coordinator of an mh task{{
 - **Don't deliver.** Don't push, rebase onto the default branch, delete branches, or post anything. Delivery is the coordinator's job, gated on the user.
 - **Follow the repo's agent instructions** (`AGENTS.md`, `CLAUDE.md` or similar) where they exist.
 - **Design problems:** if the design is wrong or ambiguous in a way that changes scope or behavior, stop and report "needs decision" instead of improvising. Smaller deviations are fine; record each one with its reason.
+{{- if .Process}}
+- **Nobody can answer during this run,** and it ends with your final response, so leave nothing running in the background. If you need a decision, end with "needs decision" and the question instead of waiting.
+{{- end}}
+{{- template "shared/process.md" .}}
 
 {{template "shared/commit-message.md" .}}

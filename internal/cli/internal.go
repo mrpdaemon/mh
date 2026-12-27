@@ -18,20 +18,18 @@ func newInternalCmd() *cobra.Command {
 		Short:  "Commands for mh's own use and tests",
 		Hidden: true,
 	}
-	var session string
-	fake := &cobra.Command{
+	cmd.AddCommand(&cobra.Command{
 		Use:   "fake-agent",
 		Short: "A fake headless harness for tests, scripted by $MH_FAKE_SCRIPT",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if code := fakeagent.Run(session, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()); code != 0 {
+		// The fake agent parses its own flags.
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if code := fakeagent.Run(args, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()); code != 0 {
 				return &ExitError{Code: code}
 			}
 			return nil
 		},
-	}
-	fake.Flags().StringVar(&session, "session", "", "session to resume")
-	cmd.AddCommand(fake, &cobra.Command{
+	}, &cobra.Command{
 		Use:   "run-service <file>",
 		Short: "Become a service, with the start command that mh service start wrote to <file>",
 		Args:  cobra.ExactArgs(1),

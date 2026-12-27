@@ -357,8 +357,8 @@ reviewer = {harness = "fake", model = "rev"}
 		{"in the coordinator's harness, but still a process", []string{"roles.reviewer.harness="}, false, []string{"b", "c", "cc", "e"}},
 		{"the reviewer as a subagent", []string{"roles.reviewer.harness="}, true, []string{"b", "c", "cc", "e", "r"}},
 		{"the reviewer as a process by run_as", []string{"roles.reviewer.harness=", "roles.reviewer.run_as=process"}, true, []string{"b", "c", "cc", "e"}},
-		{"the builder in another harness", []string{"roles.builder.harness=fake"}, true, []string{"c", "cc", "e"}},
-		{"the explorer as a process by run_as", []string{"roles.explorer.run_as=process", "roles.explorer.harness=fake"}, true, []string{"b", "c", "cc"}},
+		{"the builder in another harness", []string{"roles.builder.harness=fake"}, false, []string{"c", "cc", "e"}},
+		{"the explorer as a process by run_as", []string{"roles.explorer.run_as=process", "roles.explorer.harness=fake"}, false, []string{"b", "c", "cc"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.pending {

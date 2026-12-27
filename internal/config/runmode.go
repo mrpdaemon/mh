@@ -41,24 +41,17 @@ func deriveRunMode(runAs, harness, coordinator string) RunMode {
 	return RunMode{As: RunSubagent, Why: "the coordinator's harness"}
 }
 
-// notYet adapts a run mode to what mh can do so far. Builders and explorers as
-// processes come with design M2.5's item AI, reviewers as subagents with AJ.
+// notYet adapts a run mode to what mh can do so far. Reviewers as subagents come
+// with design M2.5's item AJ.
 func notYet(role, runAs string, mode RunMode) RunMode {
 	switch {
-	case pendingAllowed:
-	case role != roleReviewer && mode.As == RunProcess:
-		mode.Pending = ProcessPending(role)
-	case role == roleReviewer && runAs == RunSubagent:
+	case pendingAllowed || role != roleReviewer:
+	case runAs == RunSubagent:
 		mode.Pending = "mh can't run the reviewer as a subagent yet"
-	case role == roleReviewer && mode.As == RunSubagent:
+	case mode.As == RunSubagent:
 		return RunMode{As: RunProcess, Why: "mh can't run reviewers as subagents yet"}
 	}
 	return mode
-}
-
-// ProcessPending says that a builder or explorer can't be a process yet.
-func ProcessPending(role string) string {
-	return fmt.Sprintf("mh can't run the %s as a separate process yet", role)
 }
 
 var pendingAllowed bool
@@ -130,12 +123,16 @@ func (l *Loaded) roleFault(role string) (ke *KeyError, pending bool) {
 	case c.Harnesses[harness] == nil && !IsInteractive(harness) || !ok && r.Harness == "":
 		return nil, false
 	case mode.As == RunProcess:
+		settings := []Setting{own, runAs}
+		if r.Harness == "" || r.RunAs == "" && harness != coordinator {
+			settings = append(settings, coordinators)
+		}
 		if !c.Harnesses[harness].IsHeadless() {
-			settings := []Setting{own, runAs}
-			if r.Harness == "" || r.RunAs == "" && harness != coordinator {
-				settings = append(settings, coordinators)
-			}
 			return fault(fmt.Sprintf("can't be a separate process, since %q isn't headless", harness), settings...), false
+		}
+		if message := l.permissionsFault(role, harness); message != "" {
+			settings = append([]Setting{setting(r.Permissions, "roles", role, "permissions")}, settings...)
+			return fault(message, settings...), false
 		}
 	case mode.As != RunSubagent || !ok:
 		return nil, false
@@ -157,13 +154,11 @@ func (l *Loaded) roleFault(role string) (ke *KeyError, pending bool) {
 	if mode.Pending == "" {
 		return nil, false
 	}
-	if harness == coordinator && ch.Subagents {
-		return fault(mode.Pending, runAs), true
-	}
-	return fault(mode.Pending, own, runAs, coordinators), true
+	return fault(mode.Pending, runAs), true
 }
 
-// DescribeRole says which harness, model and effort a role runs with, and how.
+// DescribeRole says which harness, model and effort a role runs with, how, and a
+// process's permissions.
 func (l *Loaded) DescribeRole(role string) string {
 	r := l.Config.Role(role)
 	model, mode := "its default model", ""
@@ -172,6 +167,8 @@ func (l *Loaded) DescribeRole(role string) string {
 		mode = m.String()
 		if m.As == RunSubagent {
 			model = "the coordinator's model"
+		} else {
+			mode += ", " + l.describePermissions(role)
 		}
 	}
 	if resolved := l.Config.ResolveModel(r.Model); resolved != "" {

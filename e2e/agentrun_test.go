@@ -42,6 +42,107 @@ func TestAgentRun(t *testing.T) {
 	}
 }
 
+// TestAgentRunRoles runs a builder and an explorer on the fake adapter, and
+// checks what a builder can't do.
+func TestAgentRunRoles(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	origin := testutil.Origin(t)
+	app := testutil.Clone(t, origin)
+	scratch := filepath.Join(e.Root, "scratch.git")
+	testutil.Git(t, e.Root, "init", "--quiet", "--bare", scratch)
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\nfinal_review = true\n"+
+		"[roles]\nreviewer.harness = \"fake\"\nbuilder.harness = \"fake\"\nexplorer.harness = \"fake\"\n"+
+		"[harnesses.second.headless]\nargv = [\"{mh}\", \"internal\", \"fake-agent\", \"@resume\", \"@access\"]\naccess.full = []\ngroups.resume = [\"--session\", \"{session}\"]\n"+
+		"prompt_via = \"stdin\"\noutput = {format = \"json\", response = [\"response\"], session = \"conversation_id\"}\n")
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
+	taskDir := filepath.Join(tasks, "t1")
+	writeFile(t, filepath.Join(taskDir, "notes", "b.md"), "Do it.\n")
+	script := filepath.Join(e.Root, "script.json")
+	agent := func(commands []string, args ...string) result {
+		t.Helper()
+		b, err := json.Marshal(map[string]any{"response": "Done.\n", "commands": commands})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, script, string(b))
+		return mh(t, taskDir, []string{"MH_FAKE_SCRIPT=" + script}, append([]string{"agent", "run", "--brief", "notes/b.md"}, args...)...)
+	}
+	builder := []string{"builder", "--out", "notes/step-1-report.md", "--worktree", "app", "--step", "1"}
+
+	// While the first builder runs, there's no place for a second one in its worktree.
+	second := mhBin + " agent run builder --brief notes/b.md --out notes/step-2-report.md --worktree app"
+	commit := "cd app && echo x > new.txt && git add new.txt && git commit -q -m 'Add new.txt'"
+	push := "cd app && git push origin HEAD:refs/heads/x"
+	pushURL := "cd app && git push " + origin + " HEAD:refs/heads/x"
+	pushScratch := "cd app && git push " + scratch + " HEAD:refs/heads/x"
+	land := mhBin + " task land --repo app --approved $(git -C app rev-parse HEAD)"
+	r := agent([]string{commit, second, push, pushURL, pushScratch, land}, builder...)
+	head := testutil.Git(t, filepath.Join(taskDir, "app"), "rev-parse", "HEAD")
+	report := filepath.Join(taskDir, "notes", "step-1-report.md")
+	want := "report: " + report + "\nsession: fake-session\ncommits: 1 in app\n  " + head[:7] + " Add new.txt\n\nDone.\n\n" +
+		commit + ": ok\n" + second + ": exit status 1\n" + push + ": exit status 128\n" + pushURL + ": exit status 128\n" +
+		pushScratch + ": ok\n" + land + ": exit status 1\n"
+	if r.code != 0 || r.stdout != want {
+		t.Fatalf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", r.code, r.stderr, r.stdout, want)
+	}
+	b, err := os.ReadFile(filepath.Join(taskDir, ".mh", "runs", "step-1-report.md.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for s, n := range map[string]int{
+		"mh: another builder is running in worktree app; ":              1,
+		"fatal: '/mh blocks pushes to this repo; only the coordinator ": 2,
+		"mh: mh task land is refused for the builder ":                  1,
+	} {
+		if strings.Count(string(b), s) != n {
+			t.Errorf("want %q %d times in the log:\n%s", s, n, b)
+		}
+	}
+	if refs := testutil.Git(t, origin, "for-each-ref", "--format=%(refname)"); refs != "refs/heads/main" {
+		t.Errorf("origin has %q", refs)
+	}
+	if got := testutil.Git(t, scratch, "rev-parse", "refs/heads/x"); got != head {
+		t.Errorf("the scratch repo has %s, want %s", got, head)
+	}
+
+	r = agent(nil, "explorer", "--out", "notes/x-report.md")
+	if want := "report: " + filepath.Join(taskDir, "notes", "x-report.md") + "\nsession: fake-session\n\nDone.\n"; r.code != 0 || r.stdout != want {
+		t.Errorf("explorer: %+v", r)
+	}
+	resume := append(builder, "--resume")
+	if r := agent(nil, resume...); r.code != 0 || !strings.Contains(r.stdout, "\ncommits: 0 in app\n") {
+		t.Errorf("resume: %+v", r)
+	}
+	if r := agent(nil, append(resume, "--set", "roles.builder.harness=second")...); r.code != 1 ||
+		!strings.HasPrefix(r.stderr, "mh: --resume: the last run for step-1-report.md was in fake, and this one is in second; ") {
+		t.Errorf("resume in another harness: %+v", r)
+	}
+
+	// The builder's later report has a final review's name, but isn't one.
+	if r := agent(nil, "reviewer", "--out", "notes/final-review.md"); r.code != 0 {
+		t.Fatalf("reviewer: %+v", r)
+	}
+	if r := agent(nil, "builder", "--out", "notes/final-review-fixes-report.md", "--worktree", "app"); r.code != 0 {
+		t.Fatalf("builder: %+v", r)
+	}
+	if s := mustMH(t, taskDir, "task", "preview").stdout; !strings.Contains(s, "  final review:  notes/final-review.md, finished, ") || !strings.Contains(s, " covered "+head[:12]+", the same change as HEAD\n") {
+		t.Errorf("task preview:\n%s", s)
+	}
+	var status struct{ Runs []struct{ Out, Role string } }
+	if err := json.Unmarshal([]byte(mustMH(t, taskDir, "task", "status", "--json").stdout), &status); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range status.Runs {
+		got[r.Out] = r.Role
+	}
+	if want := map[string]string{"notes/step-1-report.md": "builder", "notes/x-report.md": "explorer", "notes/final-review.md": "reviewer",
+		"notes/final-review-fixes-report.md": "builder"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("runs %v, want %v", got, want)
+	}
+}
+
 // TestAgentRunService runs reviews that need a service, with the real binary as
 // the one that becomes the service.
 func TestAgentRunService(t *testing.T) {

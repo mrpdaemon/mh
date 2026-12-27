@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/cleanup"
+	"github.com/mrpdaemon/mh/internal/gates"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -32,6 +33,9 @@ func newCleanupDeleteCmd() *cobra.Command {
 			"lists them.",
 		ValidArgsFunction: cobra.NoFileCompletions,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := gates.Refused(cmd.CommandPath()); err != nil {
+				return err
+			}
 			req, err := cleanupRequest(args, worktrees)
 			if err != nil {
 				return err
