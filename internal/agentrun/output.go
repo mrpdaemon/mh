@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/prompt"
@@ -124,13 +125,16 @@ func printReport(w io.Writer, o *Outcome) {
 	fmt.Fprintf(w, "%s… %d more %s in %s\n", strings.Join(lines[:maxReportLines], ""), more, noun, o.Out)
 }
 
-// PrintFailure writes the failure report: the reason, any warnings, and the tail of the log or of the service's output.
+// PrintFailure writes the failure report: the reason, a usage limit, any warnings, and the tail of the log or of the service's output.
 func PrintFailure(w io.Writer, o *Outcome) {
 	failed := "RUN FAILED (" + o.Role + ")"
 	if o.Role == prompt.RoleReviewer {
 		failed = "REVIEW FAILED"
 	}
 	fmt.Fprintf(w, "%s: %s\n", failed, o.Failure)
+	if o.Limit != nil {
+		fmt.Fprintf(w, "limit: %s\n", limitText(o.Harness, *o.Limit, time.Now()))
+	}
 	printWarnings(w, o)
 	if o.Session != "" {
 		fmt.Fprintf(w, "session: %s\n", o.Session)

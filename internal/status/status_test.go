@@ -61,11 +61,16 @@ func (f *fixture) new(name string) string {
 
 func (f *fixture) describe(name string) *Status {
 	f.t.Helper()
+	return f.describeAt(name, time.Now())
+}
+
+func (f *fixture) describeAt(name string, now time.Time) *Status {
+	f.t.Helper()
 	e, err := task.Find(context.Background(), f.l.Config, name, "")
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return Describe(context.Background(), f.l.Config, e)
+	return Describe(context.Background(), f.l.Config, e, now)
 }
 
 func write(t *testing.T, path, content string) {
@@ -372,6 +377,61 @@ func TestDescribeStopped(t *testing.T) {
 	}
 }
 
+// TestDescribeOutOfUsage reads limits from the event log, where only
+// run.started says what a finished run's harness and model were.
+func TestDescribeOutOfUsage(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	progress(t, dir, "phase: implementing\napproved: 2026-12-18\nnext: go on")
+	now := time.Date(2026, 12, 20, 22, 32, 0, 0, time.Local)
+	reset := now.Add(36*time.Minute + 46*time.Second)
+	out := func(name string) string { return filepath.Join(dir, "notes", name) }
+	add := func(ago time.Duration, typ string, data any) {
+		t.Helper()
+		ev, err := events.New("t1", typ, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev.TS = events.Time{Time: now.Add(-ago)}
+		if err := events.Append(dir, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finish := func(ago time.Duration, name, harness, model string) {
+		t.Helper()
+		add(ago+time.Second, events.RunStarted, events.RunStartedData{Role: "reviewer", Harness: harness, Model: model, Out: out(name)})
+		add(ago, events.RunFinished, events.RunFinishedData{Out: out(name)})
+	}
+	add(time.Hour, events.RunFailed, events.RunFailedData{Harness: "agy", Out: out("a.md"), Reason: "exit status 3", Limit: &events.Limit{Reset: reset.UTC()}})
+
+	const summary = "agy until 23:09"
+	s := f.describeAt("t1", now)
+	wantAttention(t, s, OutOfUsage, summary)
+	m := object(t, s)
+	if want := map[string]any{"state": "out-of-usage", "summary": summary, "since": nil}; !reflect.DeepEqual(m["attention"], want) {
+		t.Errorf("attention %v, want %v", m["attention"], want)
+	}
+	wantKeys(t, "run", m["runs"].([]any)[0], "out role harness state findings reason limit at")
+	wantAttention(t, f.describeAt("t1", reset), Stopped, "never started")
+
+	put(t, dir, "s-1", session.RoleCoordinator, sessiontest.Start(t, sessiontest.Sleep), session.Idle)
+	wantAttention(t, f.describeAt("t1", now), OutOfUsage, summary)
+	wantAttention(t, f.describeAt("t1", reset), Idle, "go on")
+
+	finish(30*time.Minute, "b.md", "agy", "m1")
+	wantAttention(t, f.describeAt("t1", now), OutOfUsage, summary)
+	finish(20*time.Minute, "c.md", "agy", "")
+	wantAttention(t, f.describeAt("t1", now), Idle, "go on")
+
+	add(15*time.Minute, events.RunFailed, events.RunFailedData{Harness: "agy", Out: out("c.md"), Reason: "timed out"})
+	wantAttention(t, f.describeAt("t1", now), Idle, "go on")
+
+	add(10*time.Minute, events.RunFailed, events.RunFailedData{Harness: "agy", Out: out("d.md"), Reason: "exit status 3", Limit: &events.Limit{}})
+	wantAttention(t, f.describeAt("t1", now.AddDate(0, 0, 30)), OutOfUsage, "agy")
+	add(5*time.Minute, events.RunFailed, events.RunFailedData{Harness: "agy", Out: out("d.md"), Reason: "timed out"})
+	wantAttention(t, f.describeAt("t1", now), Idle, "go on")
+}
+
 func TestReadyKeepsDeadSessions(t *testing.T) {
 	f := newFixture(t)
 	dir := f.new("t1")
@@ -484,7 +544,7 @@ func TestDescribeWarnings(t *testing.T) {
 
 func TestList(t *testing.T) {
 	f := newFixture(t)
-	if list, err := List(context.Background(), f.l.Config); err != nil || list == nil || len(list) > 0 {
+	if list, err := List(context.Background(), f.l.Config, time.Now()); err != nil || list == nil || len(list) > 0 {
 		t.Errorf("no tasks: %#v, %v", list, err)
 	}
 	broken := f.new("broken")
@@ -493,7 +553,7 @@ func TestList(t *testing.T) {
 	old := filepath.Join(f.tasks, "old")
 	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "old", filepath.Join(old, "app"), "origin/main")
 
-	list, err := List(context.Background(), f.l.Config)
+	list, err := List(context.Background(), f.l.Config, time.Now())
 	if err != nil || len(list) != 3 {
 		t.Fatalf("%+v, %v", list, err)
 	}

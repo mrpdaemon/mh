@@ -69,12 +69,18 @@ type Result struct {
 	Output    *Output
 	ParseErr  error
 	WriteErr  error
+	Limit     *Limit // set if the run failed because the harness is out of usage
+}
+
+// Limit is a usage limit that a run ran into.
+type Limit struct {
+	Reset time.Time // UTC, in whole seconds; zero if unknown
 }
 
 // Output is the parsed harness output.
 type Output struct {
 	Response, Session, Status string
-	Error                     string // the harness's error message, which only words a failure
+	Error                     string // the harness's error message, which words a failure and tells a limit
 	StatusOK                  bool   // status is one of output.success, or no success list applies
 	Usage                     []byte // raw JSON, or nil
 	Text                      bool   // Response is all of stdout, not a field of a JSON result
@@ -294,6 +300,7 @@ func Run(ctx context.Context, h *config.Headless, inv Invocation) (*Result, erro
 			waitErr = <-done
 		}
 	}
+	ended := time.Now()
 	// The harness is gone; clear out whatever it left in its group.
 	g.sweep()
 	res.Duration = time.Since(start)
@@ -307,6 +314,9 @@ func Run(ctx context.Context, h *config.Headless, inv Invocation) (*Result, erro
 		return nil, waitErr
 	}
 	res.Output, res.ParseErr = Parse(h.Output, res.Stdout)
+	if !res.Cancelled && !res.TimedOut && res.Failure() != "" {
+		res.Limit = parseLimit(h.Output.Limit, res.Output, ended)
+	}
 	return res, nil
 }
 

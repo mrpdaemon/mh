@@ -78,27 +78,27 @@ type LastEvent struct {
 	TS   events.Time `json:"ts"`
 }
 
-// List describes every active task under tasks_dir, sorted by name.
-func List(ctx context.Context, c *config.Config) ([]*Status, error) {
+// List describes every active task under tasks_dir as of now, sorted by name.
+func List(ctx context.Context, c *config.Config, now time.Time) ([]*Status, error) {
 	entries, err := task.List(c.Paths.TasksDir)
 	if err != nil {
 		return nil, err
 	}
 	out := []*Status{}
 	for _, e := range entries {
-		out = append(out, Describe(ctx, c, e))
+		out = append(out, Describe(ctx, c, e, now))
 	}
 	return out, nil
 }
 
-// Describe reads everything about one task. Whatever can't be read becomes a
+// Describe reads everything about one task, as of now. Whatever can't be read becomes a
 // warning. It ends the task's dead sessions, but changes nothing else.
-func Describe(ctx context.Context, c *config.Config, e *task.Entry) *Status {
+func Describe(ctx context.Context, c *config.Config, e *task.Entry, now time.Time) *Status {
 	s := &Status{Info: task.Describe(ctx, c, e), Sessions: []Session{}, Runs: []agentrun.RunStatus{}, Warnings: []string{}}
 	if s.LandingsErr != nil {
 		s.warn("%v", s.LandingsErr)
 	}
-	in := inputs{unmanaged: !s.Managed, unreported: unreported(e)}
+	in := inputs{unmanaged: !s.Managed, unreported: unreported(e), now: now}
 	if s.Managed {
 		in.last = s.readSessions()
 		s.readLog() // after the sessions, whose sweep logs events

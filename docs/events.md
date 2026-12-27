@@ -70,7 +70,7 @@ release; they're listed so readers can rely on their names and fields.
 | `run.waiting` | `role`, `out`, `service`, `reason`, `pid` | `mh agent run`, when it starts to wait for a service that the run needs |
 | `run.started` | `role`, `run_as` (optional), `harness`, `model`, `brief`, `out`, `resume`, `worktree` (optional), `step` (optional), `pid` | `mh agent run`, just before the harness starts |
 | `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `commits` (optional), `usage` (optional) | `mh agent run`, when the run succeeds |
-| `run.failed` | `out`, `reason`, `session` | `mh agent run`, when the run fails |
+| `run.failed` | `harness`, `model`, `out`, `reason`, `session`, `limit` (optional) | `mh agent run`, when the run fails |
 | `landed` | `repo`, `worktree`, `branch`, `default_branch`, `before`, `sha`, `commits`, `approved`, `reviewed` | `mh task land`, once the work is on the default branch and recorded |
 | `archived` | `original_path`, `dest`, `absorbed_by` (optional) | `mh task archive`, appended in the moved folder |
 | `session.started` | `harness`, `role`, `source`, `transcript`, `pid`, `pane` | a hook, when a session starts, resumes or is compacted |
@@ -127,11 +127,15 @@ release; they're listed so readers can rely on their names and fields.
   worktree: those in HEAD afterwards that weren't in it before, so a rebase or an
   amend counts too. It's left out for other roles, and if mh can't tell. `usage`
   is the harness's usage report, as JSON, when it gave one.
-- **`run.failed`:** `reason` is why the run failed, cut to 1 KB. It's `cancelled`
-  when a signal ended the run, and mh reports such a run as `interrupted`. If a
-  service that the run needs can't be used, or the signal came during the wait for
-  one, there's no `run.started` before it, and `session` is `""`. There may be no
-  `run.waiting` either, as when a service has no start command.
+- **`run.failed`:** `harness` and `model` are as in `run.started`; events from
+  before mh recorded them here have neither. `reason` is why the run failed, cut
+  to 1 KB. It's `cancelled` when a signal ended the run, and mh reports such a
+  run as `interrupted`. If a service that the run needs can't be used, or the
+  signal came during the wait for one, there's no `run.started` before it, and
+  `session` is `""`. There may be no `run.waiting` either, as when a service has
+  no start command. `limit` is there only if the harness is out of usage:
+  `{"reset":"2026-01-15T23:09:46Z"}` has the time when its usage resets, in UTC,
+  and `{}` means that the harness didn't say.
 - **`landed`:** the landing's entry in `.mh/landings.toml`, which is the source of
   truth; its time is the event's `ts`. `worktree` is relative to the task folder,
   and `branch` is `""` for a detached HEAD. `sha` is the commit that was pushed,

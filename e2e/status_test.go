@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -78,4 +79,53 @@ func TestStatusAfterSync(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStatusOutOfUsage runs reviews in a stub agy, first out of usage and then not.
+func TestStatusOutOfUsage(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	app := testutil.Clone(t, testutil.Origin(t))
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
+		"[roles.reviewer]\nharness = \"agy\"\nmodel = \"\"\n")
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
+	taskDir := filepath.Join(tasks, "t1")
+	writeFile(t, filepath.Join(taskDir, "notes", "b.md"), "Review it.\n")
+	testutil.StubAgent(t, "agy")
+	answer := filepath.Join(e.Root, "answer.json")
+	review := func(stdout, exit, out string) int {
+		t.Helper()
+		writeFile(t, answer, stdout)
+		return mh(t, taskDir, []string{"STUB_RESULT=" + answer, "STUB_EXIT=" + exit}, "agent", "run", "reviewer", "--brief", "notes/b.md", "--out", out).code
+	}
+	const until = `agy until ([A-Z][a-z]{2} \d+ )?\d\d:\d\d`
+	check := func(state, summary string) {
+		t.Helper()
+		text := regexp.QuoteMeta(strings.ReplaceAll(state, "-", " ")) + ": " + summary + "\n"
+		if out := mustMH(t, taskDir, "task", "status").stdout; !regexp.MustCompile(`\nattention:    ` + text).MatchString(out) {
+			t.Errorf("status, want %s:\n%s", text, out)
+		}
+		if out := mustMH(t, taskDir, "task", "list").stdout; !regexp.MustCompile(`\nt1 .*  ` + text).MatchString(out) {
+			t.Errorf("list, want %s:\n%s", text, out)
+		}
+		var list []struct {
+			Attention struct{ State, Summary string }
+		}
+		out := mustMH(t, taskDir, "task", "list", "--json").stdout
+		if err := json.Unmarshal([]byte(out), &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 1 || list[0].Attention.State != state || !regexp.MustCompile("^"+summary+"$").MatchString(list[0].Attention.Summary) {
+			t.Errorf("list --json, want %s %s:\n%s", state, summary, out)
+		}
+	}
+
+	if code := review(`{"status":"ERROR","response":"","error":"Individual quota reached. Resets in 36m46s."}`, "3", "notes/r1.md"); code != 1 {
+		t.Fatalf("out of usage: exit %d", code)
+	}
+	check("out-of-usage", until)
+	if code := review(`{"status":"SUCCESS","response":"Fine."}`, "0", "notes/r2.md"); code != 0 {
+		t.Fatalf("a successful review: exit %d", code)
+	}
+	check("stopped", "never started")
 }

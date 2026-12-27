@@ -32,11 +32,17 @@ const (
 type RunStatus struct {
 	Out      string           `json:"out"` // relative to the task folder when inside it
 	Role     string           `json:"role"`
+	Harness  string           `json:"harness,omitempty"` // empty when unknown, as while waiting
+	Model    string           `json:"model,omitempty"`
 	State    string           `json:"state"`
 	Service  string           `json:"service,omitempty"` // what a waiting run waits for
 	Findings *events.Findings `json:"findings"`          // nil when unknown
 	Reason   string           `json:"reason,omitempty"`
+	Limit    *events.Limit    `json:"limit,omitempty"` // set if a failed run's harness is out of usage
 	At       time.Time        `json:"at"`
+	// LimitEnds is when Limit stops counting, zero if unknown: at its reset, or
+	// earlier if a newer run of the same harness and model says so.
+	LimitEnds time.Time `json:"-"`
 }
 
 // Active reports whether the run hasn't ended.
@@ -56,7 +62,7 @@ func (r RunStatus) Activity() string {
 func Runs(taskDir string, evs []events.Event) (runs []RunStatus, warnings []string) {
 	// Processes are checked before the records are read, so a run that ends in
 	// between shows its record instead of reading as interrupted.
-	last := loggedRuns(taskDir, evs)
+	last, usage := loggedRuns(taskDir, evs)
 	recorded, warnings := recordedRuns(taskDir)
 	for name, rec := range recorded {
 		ev, logged := last[name]
@@ -65,6 +71,9 @@ func Runs(taskDir string, evs []events.Event) (runs []RunStatus, warnings []stri
 			last[name] = rec
 		case ev.Role == "":
 			ev.Role = rec.Role
+			if ev.Harness == "" {
+				ev.Harness, ev.Model = rec.Harness, rec.Model
+			}
 			last[name] = ev
 		}
 	}
@@ -75,13 +84,20 @@ func Runs(taskDir string, evs []events.Event) (runs []RunStatus, warnings []stri
 	slices.SortFunc(runs, func(a, b RunStatus) int {
 		return cmp.Or(b.At.Compare(a.At), strings.Compare(a.Out, b.Out))
 	})
+	usage = append(usage, runs...)
+	for i, r := range runs {
+		if r.Limit != nil {
+			runs[i].LimitEnds = limitEnd(r, usage)
+		}
+	}
 	return runs, warnings
 }
 
 // loggedRuns takes the last run.* event of each --out file, keyed by file
-// name like the state files.
-func loggedRuns(taskDir string, evs []events.Event) map[string]RunStatus {
-	last := map[string]RunStatus{}
+// name like the state files. usage has every run that finished or hit a usage
+// limit, also those that a later run of the same --out replaced in last.
+func loggedRuns(taskDir string, evs []events.Event) (last map[string]RunStatus, usage []RunStatus) {
+	last = map[string]RunStatus{}
 	pids := map[string]int{}
 	for _, ev := range evs {
 		var state string
@@ -97,9 +113,10 @@ func loggedRuns(taskDir string, evs []events.Event) map[string]RunStatus {
 			continue
 		}
 		var d struct {
-			Out, Role, Service, Reason string
-			PID                        int
-			Findings                   *events.Findings
+			Out, Role, Harness, Model, Service, Reason string
+			PID                                        int
+			Findings                                   *events.Findings
+			Limit                                      *events.Limit
 		}
 		if err := json.Unmarshal(ev.Data, &d); err != nil || d.Out == "" {
 			continue // an oversized event is stored without its data
@@ -113,8 +130,16 @@ func loggedRuns(taskDir string, evs []events.Event) map[string]RunStatus {
 		name := filepath.Base(d.Out)
 		// Only run.waiting and run.started have the role.
 		role := cmp.Or(d.Role, last[name].Role)
-		last[name] = RunStatus{Out: relOut(taskDir, d.Out), Role: role, State: state, Service: d.Service, Findings: d.Findings, Reason: d.Reason, At: ev.TS.Time}
+		// run.finished and older run.failed events have no harness. A waiting run's may differ from the last run's.
+		if d.Harness == "" && ev.Type != events.RunWaiting {
+			d.Harness, d.Model = last[name].Harness, last[name].Model
+		}
+		last[name] = RunStatus{Out: relOut(taskDir, d.Out), Role: role, Harness: d.Harness, Model: d.Model, State: state,
+			Service: d.Service, Findings: d.Findings, Reason: d.Reason, Limit: d.Limit, At: ev.TS.Time}
 		pids[name] = d.PID
+		if state == StateFinished || d.Limit != nil {
+			usage = append(usage, last[name])
+		}
 	}
 	for name, r := range last {
 		if r.Active() && !procx.RunningSince(pids[name], r.At) {
@@ -122,7 +147,7 @@ func loggedRuns(taskDir string, evs []events.Event) map[string]RunStatus {
 			last[name] = r
 		}
 	}
-	return last
+	return last, usage
 }
 
 // failedState is the state of a run that ended with reason.
@@ -155,7 +180,8 @@ func recordedRuns(taskDir string) (runs map[string]RunStatus, warnings []string)
 			continue
 		}
 		// Events have milliseconds, and a run's event is logged just after this time.
-		r := RunStatus{Out: relOut(taskDir, rec.Out), Role: rec.Role, State: StateFinished, At: rec.Finished.UTC().Truncate(time.Millisecond)}
+		r := RunStatus{Out: relOut(taskDir, rec.Out), Role: rec.Role, Harness: rec.Harness, Model: rec.Model, State: StateFinished,
+			Limit: rec.Limit, At: rec.Finished.UTC().Truncate(time.Millisecond)}
 		if rec.Failure != "" {
 			r.State, r.Reason = failedState(rec.Failure), events.Truncate(rec.Failure, maxReason)
 		}

@@ -1,6 +1,9 @@
 package events
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Data for the types mh writes or builds so far. Field names are part of the
 // public interface (docs/events.md): renaming one needs a new Version.
@@ -162,11 +165,19 @@ type Findings struct {
 	Low    int `json:"low"`
 }
 
-// RunFailedData is run.failed's data.
+// RunFailedData is run.failed's data. Limit is nil unless the harness is out of usage.
 type RunFailedData struct {
+	Harness string `json:"harness"`
+	Model   string `json:"model"`
 	Out     string `json:"out"`
 	Reason  string `json:"reason"`
 	Session string `json:"session"`
+	Limit   *Limit `json:"limit,omitempty"`
+}
+
+// Limit is a harness's usage limit that a run ran into. Reset is in UTC, and zero if unknown.
+type Limit struct {
+	Reset time.Time `json:"reset,omitzero" toml:"reset,omitempty"` // in TOML, omitzero is only for numbers
 }
 
 // LandedData is landed's data: the landing's entry in .mh/landings.toml, whose

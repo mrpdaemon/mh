@@ -23,4 +23,9 @@ response = ["response"]
 session = "conversation_id"
 status = "status"
 success = ["SUCCESS"]
+error = ["error"]
 usage = "usage"
+
+[harnesses.agy.headless.output.limit]
+match = 'Individual quota reached'
+reset_in = 'Resets in ((?:[0-9.]+[dhms])+)\b'

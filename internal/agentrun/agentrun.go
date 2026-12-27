@@ -64,6 +64,7 @@ type Request struct {
 // Outcome is what a run that started produced. Failure is "" on success.
 type Outcome struct {
 	Role         string
+	Harness      string
 	Out          string // absolute path of the findings or report
 	Session      string
 	Warnings     []string
@@ -73,9 +74,10 @@ type Outcome struct {
 	Commits      []gitx.Commit // a builder's, oldest first
 	CommitsKnown bool          // false if mh can't tell, which is a warning
 	Failure      string
-	Service      string   // the service that the run failed on, if its harness never started because of one
-	Log          string   // the harness's stderr log, or "" if the run ended before the harness's turn
-	LogTail      []string // the last lines of Log or of Service's output, ANSI codes stripped, on failure
+	Limit        *events.Limit // set if the run failed because Harness is out of usage
+	Service      string        // the service that the run failed on, if its harness never started because of one
+	Log          string        // the harness's stderr log, or "" if the run ended before the harness's turn
+	LogTail      []string      // the last lines of Log or of Service's output, ANSI codes stripped, on failure
 }
 
 // Paths are a run's state files in <task>/.mh/runs/, keyed by the name of --out.
@@ -113,9 +115,11 @@ type Record struct {
 	Duration    string    `toml:"duration"`
 	ExitCode    int       `toml:"exit_code"`
 	Failure     string    `toml:"failure,omitempty"`
-	Warnings    []string  `toml:"warnings,omitempty"`
-	Commits     *int      `toml:"commits,omitempty"` // a builder's; nil if mh couldn't tell
-	Usage       string    `toml:"usage,omitempty"`   // raw JSON as the harness reported it
+	// Limit is an empty table if the reset time is unknown.
+	Limit    *events.Limit `toml:"limit,omitempty"`
+	Warnings []string      `toml:"warnings,omitempty"`
+	Commits  *int          `toml:"commits,omitempty"` // a builder's; nil if mh couldn't tell
+	Usage    string        `toml:"usage,omitempty"`   // raw JSON as the harness reported it
 	// Worktrees has each readable worktree as it was before the run, by folder name.
 	Worktrees map[string]WorktreeHead `toml:"worktrees,omitempty"`
 }
@@ -172,7 +176,7 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 	if r.env, err = r.environ(ctx); err != nil {
 		return nil, err
 	}
-	o := &Outcome{Role: req.Role, Out: r.out, Worktree: r.worktree, Log: r.paths.Log}
+	o := &Outcome{Role: req.Role, Harness: r.harnessName, Out: r.out, Worktree: r.worktree, Log: r.paths.Log}
 	if err := r.buildPrompt(ctx, l, o); err != nil {
 		return nil, err
 	}
@@ -247,6 +251,7 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 		}
 	}
 	o.Failure = failureReason(ctx.Err(), res, runErr)
+	o.Limit = usageLimit(o.Failure, res)
 	if o.Failure == "" {
 		r.save(o, res.Output.Response)
 	}
@@ -316,9 +321,10 @@ func (r *run) finish(o *Outcome, rec *Record) {
 		}
 		r.logEvent(o, events.RunFinished, d)
 	} else {
-		r.logEvent(o, events.RunFailed, events.RunFailedData{Out: r.out, Reason: events.Truncate(o.Failure, maxReason), Session: o.Session})
+		r.logEvent(o, events.RunFailed, events.RunFailedData{Harness: rec.Harness, Model: rec.Model, Out: r.out,
+			Reason: events.Truncate(o.Failure, maxReason), Session: o.Session, Limit: o.Limit})
 	}
-	rec.Session, rec.Failure, rec.Warnings = o.Session, o.Failure, o.Warnings
+	rec.Session, rec.Failure, rec.Limit, rec.Warnings = o.Session, o.Failure, o.Limit, o.Warnings
 	if err := writeRecord(r.paths.Record, rec); err != nil {
 		o.Warnings = append(o.Warnings, "couldn't save the run record: "+err.Error())
 	}

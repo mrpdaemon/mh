@@ -1,0 +1,24 @@
+# The failed agy runs whose stdout is in agy-*.json, for agy 1.6.4. They're
+# rebuilt from the description in MAR-99, since no recording was left: the exit
+# status, the fields and the quota text are agy's, and the IDs, the duration
+# in agy-limit-cut-off and the texts of the last two are made up.
+
+[agy-limit-refused] # at once, before any work
+exit_code = 3
+seconds = 0
+
+[agy-limit-cut-off] # in the middle of a run
+exit_code = 3
+seconds = 355
+
+[agy-limit-no-reset]
+exit_code = 3
+seconds = 0
+
+[agy-error-other]
+exit_code = 3
+seconds = 0
+
+[agy-overload]
+exit_code = 3
+seconds = 0

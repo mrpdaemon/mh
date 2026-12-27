@@ -757,6 +757,13 @@ func TestValidation(t *testing.T) {
 		{[]string{"harnesses.x.headless.session=given", `harnesses.x.headless.argv=["x", "@model"]`, `harnesses.x.headless.groups.resume=["{session}"]`},
 			`harnesses.x.headless.argv (from --set): session "given" needs {session} in argv, or in a group that argv names`},
 		{[]string{"harnesses.agy.headless.output.response=[]"}, "must not be empty for json output"},
+		{[]string{"harnesses.agy.headless.output.limit.match=("}, "harnesses.agy.headless.output.limit.match (from --set): invalid regular expression: "},
+		{[]string{"harnesses.agy.headless.output.limit.reset_in=("}, "harnesses.agy.headless.output.limit.reset_in (from --set): invalid regular expression: "},
+		{[]string{"harnesses.agy.headless.output.limit.reset_in=in (?:.*)"}, "harnesses.agy.headless.output.limit.reset_in (from --set): needs a group"},
+		{[]string{"harnesses.fake.headless.output.limit.reset_in=in (.*)"},
+			"harnesses.fake.headless.output.limit.reset_in (from --set): needs harnesses.fake.headless.output.limit.match"},
+		{[]string{"harnesses.fake.headless.output.limit.match=quota"},
+			"harnesses.fake.headless.output.limit.match (from --set): needs harnesses.fake.headless.output.error for json output"},
 	} {
 		_, err := config.Load(ctx, config.Options{Sets: c.sets})
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -790,6 +797,21 @@ func TestOwnPiAdapter(t *testing.T) {
 	setup(t, map[string]string{"config.toml": own + "session = ''\n"})
 	if h := mustLoad(t, "roles.reviewer.harness=pi").Config.Harnesses["pi"].Headless; h.Session != "" || h.Output.Session != "id" || h.Argv[1] != "--mode" {
 		t.Errorf("adapter %+v", h)
+	}
+}
+
+func TestHeadlessLimit(t *testing.T) {
+	setup(t, nil)
+	for _, sets := range [][]string{
+		{"harnesses.agy.headless.output.limit.reset_in="},
+		{"harnesses.agy.headless.output.limit.match=", "harnesses.agy.headless.output.limit.reset_in="},
+		{"harnesses.fake.headless.output.error=[\"error\"]", "harnesses.fake.headless.output.limit.match=quota"},
+		{"harnesses.fake.headless.output.format=text", "harnesses.fake.headless.output.limit.match=quota"},
+	} {
+		mustLoad(t, sets...)
+	}
+	if l := mustLoad(t).Config.Harnesses["claude-code"].Headless.Output.Limit; l != (config.Limit{}) {
+		t.Errorf("claude-code has a limit: %+v", l)
 	}
 }
 

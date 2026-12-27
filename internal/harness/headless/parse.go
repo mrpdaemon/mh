@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
 )
@@ -43,6 +47,61 @@ func Parse(o config.Output, stdout []byte) (*Output, error) {
 		}
 	}
 	return out, nil
+}
+
+// parseLimit returns the limit that a failed run ran into, or nil. The run ended
+// at the given time. The config has checked both expressions.
+func parseLimit(l config.Limit, out *Output, ended time.Time) *Limit {
+	if l.Match == "" || out == nil {
+		return nil
+	}
+	text := out.Error
+	if out.Text {
+		text = out.Response
+	}
+	if re, err := regexp.Compile(l.Match); err != nil || !re.MatchString(text) {
+		return nil
+	}
+	limit := &Limit{}
+	if l.ResetIn == "" {
+		return limit
+	}
+	re, err := regexp.Compile(l.ResetIn)
+	if err != nil {
+		return limit
+	}
+	if m := re.FindStringSubmatch(text); len(m) > 1 {
+		if d, ok := parseDuration(m[1]); ok {
+			limit.Reset = ended.Add(d).UTC().Truncate(time.Second)
+		}
+	}
+	return limit
+}
+
+// parseDuration reads durations such as 36m46s. Unlike time.ParseDuration, it
+// knows days, and no units below a second.
+func parseDuration(s string) (time.Duration, bool) {
+	units := map[byte]time.Duration{'d': 24 * time.Hour, 'h': time.Hour, 'm': time.Minute, 's': time.Second}
+	if s == "" {
+		return 0, false
+	}
+	var total float64
+	for s != "" {
+		i := strings.IndexAny(s, "dhms")
+		if i < 0 {
+			return 0, false
+		}
+		n, err := strconv.ParseFloat(s[:i], 64)
+		if err != nil || n < 0 {
+			return 0, false
+		}
+		total += n * float64(units[s[i]])
+		s = s[i+1:]
+	}
+	if !(total < math.MaxInt64) { // also true for NaN
+		return 0, false
+	}
+	return time.Duration(total), true
 }
 
 // first returns the first non-empty value among paths.

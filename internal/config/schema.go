@@ -234,6 +234,15 @@ type Output struct {
 	Status   string   `toml:"status"`
 	Success  []string `toml:"success"`
 	Usage    string   `toml:"usage"`
+	Limit    Limit    `toml:"limit"`
+}
+
+// Limit describes how a failed run says that the harness is out of usage. Both
+// are regular expressions; without Match, no failure counts as a limit. ResetIn's
+// first group is the time until the reset, such as 1d2h or 36m46s.
+type Limit struct {
+	Match   string `toml:"match"`
+	ResetIn string `toml:"reset_in"`
 }
 
 // Values of runner.kind.

@@ -40,3 +40,10 @@ When something goes wrong:
 
 **Reviews** are separate processes: see "Running reviews", in the `implementing` and `delivering` phases.
 {{- end}}
+{{- if or .Builder.IsProcess .Explorer.IsProcess .Reviewer.IsProcess}}
+
+**A `limit:` line** after `RUN FAILED` or `REVIEW FAILED`, or a `limit` on a failed run in `mh task status --json`, means that the harness is out of usage for the run's model, unless a run in the same harness and model has succeeded since. A newer `limit` there replaces an older one. The failure doesn't count as the retry, and changing roles isn't a way around it.
+- Until the reset, start no process with the failed run's harness and model. `runs` in that JSON has both, and the facts have each role's; no model means the harness's default. Everything else carries on: your own subagents, and processes with another harness or model. One that shares the used-up allowance just fails with a `limit:` line of its own.
+- Once nothing else is left and the reset time is known, tell the user when it is, put the rerun and its time in `next`, and end your turn without setting `waiting`.
+- If the reset time is unknown, ask the user when to retry, and set `waiting` as for any question.
+{{- end}}

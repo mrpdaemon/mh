@@ -290,6 +290,7 @@ and `-`, starting with a letter or digit.
   fix-foo   implementing  1/3    3h    needs you, 3h: decision: retry policy (open decision 2)
   old-one   unstructured  -      -     unstructured
   port-baz  implementing  0/2    1d    stopped, 1d
+  try-qux   implementing  1/2    20m   out of usage: agy until 23:09
   ```
 
   - The phase is `unmanaged` for v2-style folders without `.mh/`, `unstructured`
@@ -319,6 +320,12 @@ and `-`, starting with a letter or digit.
     or one of its subagents runs, or a run waits for a [service](#services). If
     mh doesn't know about the subagents, as after an interrupted turn, a step
     being implemented, reviewed or fixed counts as one;
+  - `out of usage`: an `mh agent run` of this task failed because its harness is
+    out of usage, and the task would be `idle` or `stopped` otherwise. It names
+    each such harness, and until when, as in `out of usage: agy until 23:09`, in
+    local time and with the date if that isn't today. If the harness didn't say,
+    there's no time. This ends at that time, once a run with the same `--out`
+    starts, or once another run of the task succeeds in the same harness and model;
   - `idle`: the coordinator is, with no agent running;
   - `unknown`: mh can't tell whether a coordinator runs, because its harness has
     no [hooks](#hooks), or `task.toml` can't be read;
@@ -344,11 +351,14 @@ and `-`, starting with a letter or digit.
   `needs you` either. agy tells mh about none of this.
 
   `--json` has the same and more: `front_matter`, `coordinator`, `sessions`,
-  `runs`, `attention` (`state`, such as `needs-you`, with `summary` and `since`),
-  `ready_to_archive`, `archive_blockers`, `last_event` and `warnings`.
+  `runs`, `attention` (`state`, such as `needs-you` or `out-of-usage`, with
+  `summary` and `since`, which can be `null`), `ready_to_archive`,
+  `archive_blockers`, `last_event` and `warnings`.
   `archive_blockers` has the reasons why a `done` task isn't ready, and is empty in
   any other phase. The `state` of a run is `waiting`, `running`, `finished`,
-  `failed` or `interrupted`, and a waiting one has the name of the `service`.
+  `failed` or `interrupted`, and a waiting one has the name of the `service`. A run
+  has its `harness` and `model`, if known, and one that failed because the harness
+  is out of usage has a `limit`, with the `reset` time in UTC, or empty if unknown.
   `profile` and `roles` are left out if nothing is recorded.
   `worktrees[].landing` is the worktree's last recorded landing (`sha` and
   `landed`, the time), or `null`; without `--json`, it's the `landed:` line.
@@ -723,7 +733,8 @@ or `--step`. It doesn't make the session the task's coordinator.
   `reviews` from an earlier version, compare with the built-in text.
   `coordinate` is now mode-neutral and points to `agents`, while `reviews` moved
   the rule against substituting another role or harness to `agents` and added
-  handling for `Checks not run` and `--resume` after a harness change.
+  handling for `Checks not run` and `--resume` after a harness change, and an
+  exception to the retry for a `limit:` line, which `agents` explains.
 - **A file that can't be read is an error:** `mh role` prints no prompt, and
   `mh agent run` doesn't start, since skipping the file could drop a rule you rely
   on. A coordinator doesn't start either if the file is for its subagents. That
@@ -819,8 +830,17 @@ same `--out`, sending the brief as a follow-up round.
   a reviewer or `RUN FAILED (<role>): <reason>` for a builder or explorer, any
   warnings, the session (if any), the log path and the log's last 15 lines to
   stderr, and exits 1. For a non-zero exit, the reason is `exit status N`. With
-  JSON output, the first line of the response follows, cut to 200 characters,
-  since that's where a harness such as Claude Code says what went wrong.
+  JSON output, the harness's own message follows: the first line of the
+  adapter's `error` field or, without one, of the response, cut to 200
+  characters. agy says what went wrong in the first, and Claude Code in the
+  second.
+
+  If the harness is out of usage, and its adapter has a `limit` table that says
+  how to tell (agy's does), the next line says until when:
+  `limit: out of agy usage until 23:09 (in 37m)`. The time is local, rounded up to
+  the minute, and has the date if it isn't today: `until Jan 16 01:09`. If the
+  harness didn't say, it's `limit: out of agy usage, reset time unknown`. The run's
+  record and its `run.failed` [event](docs/events.md) have the limit too.
 - **If a service can't be used,** the run fails in the same way before its
   harness starts. Instead of the log, mh prints the last 15 lines of the
   service's output, and the reason says where the rest is.
@@ -1949,6 +1969,10 @@ error    = ["error.message"]         # optional, like response; the reason if th
 status   = "status"                  # optional
 success  = ["SUCCESS"]               # optional; any other status is a failure
 usage    = "usage"                   # optional; recorded as is
+
+[harnesses.myagent.headless.output.limit]  # optional; how a failed run says it's out of usage
+match    = 'Quota reached'
+reset_in = 'Resets in ([0-9dhms]+)'
 ```
 
 Placeholders are `{prompt}` (arg mode), `{prompt_file}` (file mode), `{model}`,
@@ -1981,10 +2005,22 @@ value `kind` takes.
   reviewers and explorers while `permissions` is unset (running with whatever
   `argv` sets), but `permissions` can't be set there, and without `@read_only`
   the `read_only` list isn't passed either.
-- **`output.error`** only words the reason of a run that failed by its exit code:
+- **`output.error`** words the reason of a run that failed by its exit code:
   `exit status 1: <first line of the error>`. Without it, or if it's empty, the
   first line of the response is used. It's never what makes a run fail, and a run
-  that failed by its `status` has just that status as the reason.
+  that failed by its `status` has just that status as the reason. `limit` reads
+  it too, in both kinds of failure.
+- **`limit` tells a used-up usage allowance from other failures.** Both keys are
+  regular expressions (RE2). A run that failed by itself, so not by a timeout or
+  an interrupt, has hit the limit if `match` matches the text from `error`, or
+  all of stdout with text output. With JSON output, `match` needs `error`, so a
+  response that only mentions a limit never counts. `reset_in` is optional, and
+  needs `match`: its first group is the time until the reset, in days, hours,
+  minutes and seconds, such as `1d2h` or `36m46s`. If it doesn't match, or mh
+  can't read the time, the reset time is unknown. Match text that's only used for
+  the allowance: a 429, for example, can also be a short overload. Without
+  `limit`, every failure is an ordinary one. To turn off a built-in adapter's
+  limit, set both `match` and `reset_in` to `""`.
 - **`read_only` applies with either `auto` or `full`** for reviewers and
   explorers (where `@read_only` is in `argv`), so `full` lifts approval checks
   without giving back file-editing tools. Shell commands can still write files,
@@ -2015,7 +2051,8 @@ value `kind` takes.
   `read_only` passes `--settings '{"permissions":{"deny":["write_file(*)"]}}'`
   (which denies both `write_file` and `edit_file`), so an `argv` override for a
   read-only agy reviewer is no longer needed; if you copied one from an earlier
-  README, remove it so the built-in `argv` applies.
+  README, remove it so the built-in `argv` applies. agy's is the only built-in
+  adapter with a `limit`.
 - **fx** (tested with 0.0.21): passes `--auto` for `auto` and `--full-access` for
   `full`. See [Roles in fx](#roles-in-fx).
 - **pi** (1.1.0 or later, tested with 1.12.0): see [pi](#pi).

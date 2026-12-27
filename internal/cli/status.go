@@ -40,7 +40,8 @@ func newTaskStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			s := status.Describe(cmd.Context(), l.Config, e)
+			now := time.Now()
+			s := status.Describe(cmd.Context(), l.Config, e, now)
 			for _, w := range s.Warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}
@@ -54,7 +55,7 @@ func newTaskStatusCmd() *cobra.Command {
 				}
 				return nil
 			}
-			printStatus(out, s, time.Now())
+			printStatus(out, s, now)
 			if s.Error != "" {
 				return errors.New(s.Error)
 			}
@@ -76,7 +77,8 @@ func newTaskListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			tasks, err := status.List(cmd.Context(), l.Config)
+			now := time.Now()
+			tasks, err := status.List(cmd.Context(), l.Config, now)
 			if err != nil {
 				return err
 			}
@@ -98,7 +100,7 @@ func newTaskListCmd() *cobra.Command {
 			case verbose:
 				return printWorktreeList(out, tasks)
 			}
-			return printList(out, tasks, time.Now())
+			return printList(out, tasks, now)
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON, one status object per task")

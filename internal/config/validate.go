@@ -327,6 +327,22 @@ func (v *validator) harnesses() {
 		if hl.Output.Format == "json" && len(hl.Output.Response) == 0 {
 			v.errorf(key("headless", "output", "response"), "must not be empty for json output")
 		}
+		match, resetIn := key("headless", "output", "limit", "match"), key("headless", "output", "limit", "reset_in")
+		limit := hl.Output.Limit
+		if _, err := regexp.Compile(limit.Match); err != nil {
+			v.errorf(match, "invalid regular expression: %v", err)
+		}
+		if re, err := regexp.Compile(limit.ResetIn); err != nil {
+			v.errorf(resetIn, "invalid regular expression: %v", err)
+		} else if limit.ResetIn != "" && re.NumSubexp() == 0 {
+			v.errorf(resetIn, "needs a group around the time until the reset, as in 'Resets in ([0-9dhms]+)'")
+		}
+		if limit.ResetIn != "" && limit.Match == "" {
+			v.errorf(resetIn, "needs %s", match)
+		}
+		if hl.Output.Format == "json" && limit.Match != "" && len(hl.Output.Error) == 0 {
+			v.errorf(match, "needs %s for json output", key("headless", "output", "error"))
+		}
 	}
 }
 

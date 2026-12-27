@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/agentrun"
+	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/internal/session"
 )
@@ -55,6 +56,10 @@ func TestAttention(t *testing.T) {
 		one   = "not ready to archive: app: uncommitted changes"
 		three = one + " (and 2 more)"
 	)
+	now := time.Date(2026, 12, 20, 22, 32, 0, 0, time.Local)
+	limited := []agentrun.RunStatus{{Out: "notes/f.md", Harness: "agy", State: agentrun.StateFailed,
+		Limit: &events.Limit{}, LimitEnds: now.Add(36*time.Minute + 46*time.Second), At: now.Add(-time.Minute)}}
+	const agy = "agy until 23:09"
 	const other = "other doesn't report its sessions to mh"
 
 	for _, tc := range []struct {
@@ -128,9 +133,25 @@ func TestAttention(t *testing.T) {
 		{"not ready, agents", inputs{blockers: blockers, front: inactive, coordinator: withSubagents(1)}, WaitingOnAgents, "1 subagent", &since},
 		{"not ready, waiting", inputs{blockers: blockers, front: waiting(inactive), last: last}, NeedsYou, "decision: retry policy", &ended},
 		{"not ready, unknown", inputs{blockers: blockers, front: inactive, unreported: other}, Unknown, other, nil},
+		// Out of usage
+		{"limit, idle", inputs{front: inactive, coordinator: withSubagents(0), runs: limited}, OutOfUsage, agy, nil},
+		{"limit, leftover step", inputs{front: active, coordinator: withSubagents(0), runs: limited}, OutOfUsage, agy, nil},
+		{"limit, not ready, idle", inputs{blockers: blockers, front: inactive, coordinator: withSubagents(0), runs: limited}, OutOfUsage, agy, nil},
+		{"limit, stopped", inputs{front: active, last: last, runs: limited}, OutOfUsage, agy, nil},
+		{"limit, not ready, stopped", inputs{blockers: blockers, front: inactive, last: last, runs: limited}, OutOfUsage, agy, nil},
+		{"limit, ready", inputs{ready: true, front: inactive, last: last, runs: limited}, ReadyToArchive, "", nil},
+		{"limit, no front matter", inputs{front: missing, runs: limited}, Unstructured, "", nil},
+		{"limit, prompt", inputs{front: inactive, coordinator: coord(session.Permission), runs: limited}, NeedsYou, "permission prompt", &since},
+		{"limit, waiting", inputs{front: waiting(inactive), coordinator: withSubagents(0), runs: limited}, NeedsYou, "decision: retry policy", &since},
+		{"limit, waiting, stopped", inputs{front: waiting(inactive), last: last, runs: limited}, NeedsYou, "decision: retry policy", &ended},
+		{"limit, working", inputs{front: inactive, coordinator: coord(session.Working), runs: limited}, Working, "", &since},
+		{"limit, subagent", inputs{front: inactive, coordinator: withSubagents(1), runs: limited}, WaitingOnAgents, "1 subagent", &since},
+		{"limit, run", inputs{front: inactive, coordinator: withSubagents(0), runs: append(limited, runs...)}, WaitingOnAgents, "notes/a.md running", &since},
+		{"limit, unknown", inputs{front: inactive, unreported: other, last: last, runs: limited}, Unknown, other, nil},
 		{"end not recorded", inputs{front: inactive, last: &session.Record{}}, Stopped, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.in.now = now
 			got := attention(tc.in)
 			if got.State != tc.state || got.Summary != tc.summary {
 				t.Errorf("got %s %q, want %s %q", got.State, got.Summary, tc.state, tc.summary)
@@ -139,5 +160,55 @@ func TestAttention(t *testing.T) {
 				t.Errorf("since %v, want %v", got.Since, tc.since)
 			}
 		})
+	}
+}
+
+func TestOutOfUsage(t *testing.T) {
+	now := time.Date(2026, 12, 20, 22, 32, 0, 0, time.Local)
+	run := func(harness, model, state string) agentrun.RunStatus {
+		return agentrun.RunStatus{Harness: harness, Model: model, State: state}
+	}
+	limit := func(harness, model string, in time.Duration) agentrun.RunStatus {
+		r := run(harness, model, agentrun.StateFailed)
+		r.Limit = &events.Limit{}
+		if in != 0 {
+			r.Limit.Reset = now.Add(in).UTC()
+			r.LimitEnds = r.Limit.Reset
+		}
+		return r
+	}
+	const unknown = 0
+	ends := func(r agentrun.RunStatus, in time.Duration) agentrun.RunStatus {
+		r.LimitEnds = now.Add(in)
+		return r
+	}
+
+	for _, tc := range []struct {
+		name string
+		runs []agentrun.RunStatus // newest first
+		want string
+	}{
+		{"no runs", nil, ""},
+		{"an ordinary failure", []agentrun.RunStatus{run("agy", "m1", agentrun.StateFailed)}, ""},
+		{"today", []agentrun.RunStatus{limit("agy", "m1", 37*time.Minute)}, "agy until 23:09"},
+		{"tomorrow", []agentrun.RunStatus{limit("agy", "m1", 157*time.Minute)}, "agy until Dec 21 01:09"},
+		{"no reset time", []agentrun.RunStatus{limit("agy", "m1", unknown)}, "agy"},
+		{"about to reset", []agentrun.RunStatus{limit("agy", "m1", time.Second)}, "agy until 22:33"},
+		{"just reset", []agentrun.RunStatus{limit("agy", "m1", -time.Nanosecond)}, ""},
+
+		{"ended before its reset", []agentrun.RunStatus{ends(limit("agy", "m1", time.Hour), 0)}, ""},
+		{"a newer limit's reset, without its own", []agentrun.RunStatus{ends(limit("agy", "m1", unknown), 37*time.Minute)}, "agy until 23:09"},
+		{"a newer limit's reset, before its own", []agentrun.RunStatus{limit("pi", "", 47*time.Minute), ends(limit("agy", "m1", time.Hour), 37*time.Minute)},
+			"agy until 23:09, pi until 23:19"},
+		{"ended without a reset time", []agentrun.RunStatus{ends(limit("agy", "m1", unknown), 0)}, ""},
+
+		{"one harness, the newest", []agentrun.RunStatus{limit("agy", "m1", 37*time.Minute), limit("agy", "m2", 47*time.Minute)}, "agy until 23:09"},
+		{"one harness, the newest has reset", []agentrun.RunStatus{limit("agy", "m1", -time.Minute), limit("agy", "m2", 37*time.Minute)}, "agy until 23:09"},
+		{"several harnesses", []agentrun.RunStatus{limit("b", "", unknown), limit("a", "", unknown), limit("pi", "", 157*time.Minute), limit("agy", "", 37*time.Minute)},
+			"agy until 23:09, pi until Dec 21 01:09, a, b"},
+	} {
+		if got := outOfUsage(tc.runs, now); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

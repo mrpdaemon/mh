@@ -23,7 +23,7 @@
 - `WARNING: HEAD or status changed during the run in: <dirs>` means a worktree changed while the reviewer ran.
   - A change in another step's worktree is expected while builders run in parallel.
   - A change in the reviewed worktree means the reviewer may have edited code. Check the worktree, tell the user, and don't rely on that review.
-- A warning that the response had no `## Summary` means the whole response was saved. Read the findings file and judge whether it's usable; if not, treat the run as failed.
-- `REVIEW FAILED` means the findings file was left untouched. Retry once. If it fails again, show the user the reason and the log tail, and ask.
+- A warning about a missing `## Summary` means the whole response was saved. If the findings file isn't usable, treat the run as failed.
+- `REVIEW FAILED` leaves the findings file untouched. Unless a `limit:` line follows (see "Starting agents"), retry once. If it fails again, show the user the reason and log tail, and ask.
 - If the summary lists checks not run, make sure the builder ran them, or run them yourself.
 - If `--resume` is refused (no saved session, or a new harness), run without it, and name any earlier findings in the brief.

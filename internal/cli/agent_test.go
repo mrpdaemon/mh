@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
 // Every run sets the harnesses to the fake adapter; nothing here may reach a real harness.
@@ -91,6 +93,17 @@ func TestAgentRun(t *testing.T) {
 		!strings.HasPrefix(errOut, "RUN FAILED (builder): exit status 4: no quota left\n") {
 		t.Errorf("failed builder: exit %d, stderr %q", code, errOut)
 	}
+
+	testutil.StubAgent(t, "agy")
+	quota := filepath.Join(e.Root, "quota.json")
+	writeTestFile(t, quota, `{"status":"ERROR","response":"","error":"Individual quota reached."}`)
+	t.Setenv("STUB_RESULT", quota)
+	t.Setenv("STUB_EXIT", "3")
+	code, out, errOut = agentRun(t, "reviewer", "--set", "roles.reviewer.harness=agy", "--brief", "notes/b.md", "--out", "notes/limit.md")
+	if want := "REVIEW FAILED: exit status 3: Individual quota reached.\nlimit: out of agy usage, reset time unknown\nlog: "; code != ExitFailure || out != "" || !strings.HasPrefix(errOut, want) {
+		t.Errorf("out of usage: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+
 	writeTestFile(t, script, `{"response":"Done."}`)
 	code, out, errOut = agentRun(t, "builder", "--brief", "notes/b.md", "--out", b, "--worktree", "app", "--step", "3")
 	if want := "report: " + b + "\nsession: fake-session\ncommits: 0 in app\n\nDone.\n"; code != ExitOK || out != want {
