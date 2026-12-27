@@ -40,7 +40,7 @@ func builtins(t *testing.T) map[string]*config.Headless {
 		t.Fatal(err)
 	}
 	adapters := map[string]*config.Headless{}
-	for _, name := range []string{"agy", "claude-code", "fake"} {
+	for _, name := range []string{"agy", "claude-code", "fake", "fx"} {
 		adapters[name] = l.Config.Harnesses[name].Headless
 	}
 	return adapters
@@ -74,6 +74,9 @@ func TestExpandBuiltins(t *testing.T) {
 		{"claude-code", "auto", true, map[string]string{"session": "s1"}, claude + " --resume s1" + claudeFlags},
 		{"claude-code", "auto", true, map[string]string{"model": "opus", "effort": "high", "session": "s1"},
 			claude + " --model opus --effort high --resume s1" + claudeFlags},
+		{"fx", "auto", true, map[string]string{"model": "m1", "effort": "high", "session": "s1"},
+			"fx ask --json --no-color --auto --model m1 --effort high --resume s1"},
+		{"fx", "full", false, nil, "fx ask --json --no-color --full-access"},
 		{"fake", "", false, map[string]string{"mh": "/bin/mh"}, "/bin/mh internal fake-agent"},
 		{"fake", "full", true, map[string]string{"mh": "/bin/mh"}, "/bin/mh internal fake-agent --permissions full --read-only"},
 		{"fake", "auto", false, map[string]string{"mh": "/bin/mh", "session": "s1"}, "/bin/mh internal fake-agent --session s1 --permissions auto"},
@@ -206,6 +209,17 @@ func TestParse(t *testing.T) {
 			}
 		})
 	}
+	o.Error = []string{"error.message", "error"}
+	for in, want := range map[string]string{
+		`{"response":"x","error":{"message":"M"}}`: "M",
+		`{"response":"x","error":"Name"}`:          "Name",
+		`{"response":"x","error":{"code":1}}`:      "",
+		`{"response":"x","error":null}`:            "",
+	} {
+		if out, err := Parse(o, []byte(in)); err != nil || out.Error != want || out.Response != "x" {
+			t.Errorf("%s: %+v, %v; want error %q", in, out, err, want)
+		}
+	}
 	o.Success = nil
 	if out, err := Parse(o, []byte(`{"response":"x","status":"anything"}`)); err != nil || !out.StatusOK {
 		t.Errorf("no success list: %+v, %v", out, err)
@@ -217,6 +231,8 @@ func TestParse(t *testing.T) {
 
 func TestFailureMessage(t *testing.T) {
 	jsonOut := config.Output{Format: "json", Response: []string{"result"}, Status: "status", Success: []string{"ok"}}
+	withError := jsonOut
+	withError.Error = []string{"error"}
 	response := func(s string) string {
 		b, err := json.Marshal(map[string]string{"result": s, "status": "ok"})
 		if err != nil {
@@ -239,6 +255,10 @@ func TestFailureMessage(t *testing.T) {
 		{"no response", jsonOut, `{"status":"error"}`, Result{ExitCode: 1}, "exit status 1"},
 		{"no output", jsonOut, "", Result{ExitCode: 1}, "exit status 1"},
 		{"not JSON", jsonOut, "Error: quota exceeded", Result{ExitCode: 1}, "exit status 1"},
+		{"error", withError, `{"result":"Reading a.go.","error":"\nNo quota.\nMore."}`, Result{ExitCode: 1}, "exit status 1: No quota."},
+		{"long error", withError, `{"result":"","error":"` + strings.Repeat("é", 201) + `"}`, Result{ExitCode: 1}, "exit status 1: " + strings.Repeat("é", 199) + "…"},
+		{"blank error", withError, `{"result":"No such model.","error":" "}`, Result{ExitCode: 1}, "exit status 1: No such model."},
+		{"error and exit 0", withError, `{"result":"Fine.","status":"ok","error":"Retried."}`, Result{}, ""},
 		{"text", config.Output{Format: "text"}, "Here is the review.\n", Result{ExitCode: 1}, "exit status 1"},
 		{"timeout", jsonOut, response("Stopped."), Result{ExitCode: -1, TimedOut: true, Timeout: time.Second}, "timed out after 1s"},
 		{"cancelled", jsonOut, response("Stopped."), Result{ExitCode: -1, Cancelled: true}, "cancelled"},

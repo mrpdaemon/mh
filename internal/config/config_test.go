@@ -85,7 +85,7 @@ func TestDefaults(t *testing.T) {
 	if want := (config.Role{Model: "strongest", Timeout: "30m"}); c.Roles.Explorer != want {
 		t.Errorf("explorer = %+v", c.Roles.Explorer)
 	}
-	for _, h := range []string{"claude-code", "agy", "fake"} {
+	for _, h := range []string{"claude-code", "agy", "fake", "fx"} {
 		if c.Harnesses[h] == nil {
 			t.Errorf("harness %s missing", h)
 		}
@@ -93,7 +93,7 @@ func TestDefaults(t *testing.T) {
 	if agy := c.Harnesses["agy"].Headless; agy.MaxArgBytes != 100000 || agy.Argv[len(agy.Argv)-2] != "-p" {
 		t.Errorf("agy = %+v", agy)
 	}
-	for name, want := range map[string][]string{"agy": {"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"}, "claude-code": nil, "fake": nil} {
+	for name, want := range map[string][]string{"agy": {"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"}, "claude-code": nil, "fake": nil, "fx": nil} {
 		if got := c.Harnesses[name].UnsetEnv; !slices.Equal(got, want) {
 			t.Errorf("%s: unset_env = %q, want %q", name, got, want)
 		}
@@ -788,13 +788,47 @@ format = "text"
 	}
 	setup(t, nil)
 	l := mustLoad(t)
-	for _, name := range []string{"claude-code", "agy", "fake"} {
+	for _, name := range []string{"claude-code", "agy", "fake", "fx"} {
 		if !l.Config.Harnesses[name].IsHeadless() {
 			t.Errorf("built-in %s isn't headless", name)
 		}
 	}
 	if (&config.Harness{}).IsHeadless() || l.Config.Harnesses["nope"].IsHeadless() {
 		t.Error("a harness without a headless table is headless")
+	}
+}
+
+func TestOutputError(t *testing.T) {
+	const adapter = `[harnesses.custom.headless]
+argv = ["agent", "{prompt}"]
+prompt_via = "arg"
+[harnesses.custom.headless.output]
+format = "json"
+response = ["response"]
+`
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		sets  []string
+		want  []string
+	}{
+		{"unset", map[string]string{"config.toml": adapter}, nil, nil},
+		{"config.toml", map[string]string{"config.toml": adapter + "error = [\"error.message\", \"error\"]\n"}, nil, []string{"error.message", "error"}},
+		{"config.d", map[string]string{
+			"config.toml":      adapter + "error = [\"error\"]\n",
+			"config.d/10.toml": "[harnesses.custom.headless.output]\nerror = [\"message\"]\n",
+		}, nil, []string{"message"}},
+		{"--set", map[string]string{"config.toml": adapter}, []string{`harnesses.custom.headless.output.error=["error"]`}, []string{"error"}},
+	} {
+		setup(t, tc.files)
+		l := mustLoad(t, tc.sets...)
+		if got := l.Config.Harnesses["custom"].Headless.Output.Error; !slices.Equal(got, tc.want) || len(l.Warnings) != 0 {
+			t.Errorf("%s: error = %q, want %q; warnings %v", tc.name, got, tc.want, l.Warnings)
+		}
+	}
+	loadErr(t, "not a valid array of strings", "harnesses.fx.headless.output.error=error")
+	if got := mustLoad(t).Config.Harnesses["fx"].Headless.Output.Error; !slices.Equal(got, []string{"error", "recovery.message", "recovery.cause"}) {
+		t.Errorf("fx: error = %q", got)
 	}
 }
 

@@ -1,0 +1,21 @@
+[harnesses.fx.headless]
+argv = ["fx", "ask", "--json", "--no-color", "@access", "@model", "@effort", "@resume"]
+prompt_via = "stdin"
+# fx can't deny edits for one run, so there's no read_only.
+access.auto = ["--auto"]
+access.full = ["--full-access"]
+
+[harnesses.fx.headless.groups]
+model = ["--model", "{model}"]
+effort = ["--effort", "{effort}"]
+resume = ["--resume", "{session}"]
+
+[harnesses.fx.headless.output]
+format = "json"
+# output also has everything the agent said along the way.
+response = ["final_output", "output"]
+session = "session_id"
+# error is only set if fx fails before the first request. recovery, known only from fx's docs, says why
+# a later one failed. Without either, the model provider's error is in output.
+error = ["error", "recovery.message", "recovery.cause"]
+usage = "usage"

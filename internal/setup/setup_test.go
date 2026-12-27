@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -307,36 +308,36 @@ func TestRoleHarnesses(t *testing.T) {
 	}{
 		{
 			name: "defaults", answers: []string{"", "", ""}, coordinator: "claude-code",
-			builderMenu: []string{"agy", "claude-code", "myagent"}, explorerMenu: []string{"agy", "claude-code", "myagent"},
+			builderMenu: []string{"agy", "claude-code", "fx", "myagent"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent"},
 		},
 		{
-			name: "others", answers: []string{"", "nope", "agy", "3"}, coordinator: "claude-code", builder: "agy", explorer: "myagent",
-			builderMenu: []string{"agy", "claude-code", "myagent"}, explorerMenu: []string{"agy", "claude-code", "myagent"},
+			name: "others", answers: []string{"", "nope", "agy", "4"}, coordinator: "claude-code", builder: "agy", explorer: "myagent",
+			builderMenu: []string{"agy", "claude-code", "fx", "myagent"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent"},
 		},
 		{
 			name: "agy coordinator", answers: []string{"agy", "claude-code", "agy"}, coordinator: "agy", builder: "claude-code",
-			builderMenu: []string{"agy", "claude-code", "myagent"}, explorerMenu: []string{"agy", "claude-code", "myagent"},
+			builderMenu: []string{"agy", "claude-code", "fx", "myagent"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent"},
 		},
 		{
 			name: "only as a subagent", dropIn: "[roles.builder]\nrun_as = \"subagent\"\n",
 			answers: []string{"", "agy"}, coordinator: "claude-code", explorer: "agy",
-			explorerMenu: []string{"agy", "claude-code", "myagent"},
+			explorerMenu: []string{"agy", "claude-code", "fx", "myagent"},
 		},
 		{
 			name: "set elsewhere", dropIn: "[roles.explorer]\nharness = \"agy\"\n",
 			answers: []string{"", ""}, coordinator: "claude-code",
-			builderMenu: []string{"agy", "claude-code", "myagent"},
+			builderMenu: []string{"agy", "claude-code", "fx", "myagent"},
 		},
 		{
 			name:    "a harness that doesn't say what a builder may do",
 			dropIn:  "[harnesses.zagent.headless]\nargv = [\"zagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n",
 			answers: []string{"", "", ""}, coordinator: "claude-code",
-			builderMenu: []string{"agy", "claude-code", "myagent"}, explorerMenu: []string{"agy", "claude-code", "myagent", "zagent"},
+			builderMenu: []string{"agy", "claude-code", "fx", "myagent"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent", "zagent"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			f.path = append(f.path, "myagent", "zagent")
+			f.path = append(f.path, "fx", "myagent", "zagent")
 			write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"), myagent+tc.dropIn)
 			// The folders; after the roles, the reviewer, tracker, branch template and confirmation.
 			out := f.mustRun(t, false, slices.Concat(enter(2), tc.answers, enter(4))...)
@@ -404,6 +405,7 @@ func TestReviewerAsSubagent(t *testing.T) {
 
 func TestYesWithEveryHarness(t *testing.T) {
 	f := newFixture(t)
+	f.path = append(f.path, "fx")
 	f.mustRun(t, true)
 	check(t, f.ConfigFile, defaultConfig)
 }
@@ -416,6 +418,7 @@ func TestHarnessesOnPath(t *testing.T) {
 	}{
 		{[]string{"claude"}, "claude-code", "claude-code", "reviews won't be independent"},
 		{[]string{"agy"}, "agy", "agy", "reviews won't be independent"},
+		{[]string{"claude", "fx"}, "claude-code", "fx", "mh has no read-only arguments for fx"},
 		{nil, "claude-code", "agy", "is on PATH (agy, claude)"},
 		{nil, "claude-code", "agy", "no harness that can run the reviewer is on PATH; it stays agy"},
 	} {
@@ -426,6 +429,36 @@ func TestHarnessesOnPath(t *testing.T) {
 			contains(t, out, tc.note)
 			if r := load(t).Roles; r.Coordinator.Harness != tc.coordinator || r.Reviewer.Harness != tc.reviewer {
 				t.Errorf("roles %+v", r)
+			}
+		})
+	}
+}
+
+func TestReviewerWithoutReadOnly(t *testing.T) {
+	const note = "mh has no read-only arguments for "
+	for _, tc := range []struct {
+		reviewer string // the answer
+		noted    string
+	}{
+		{"", ""},
+		{"claude-code", ""},
+		{"fx", "fx"},
+		{"myagent", "myagent"},
+	} {
+		t.Run(tc.reviewer, func(t *testing.T) {
+			f := newFixture(t)
+			f.path = append(f.path, "fx", "myagent")
+			write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"),
+				"[harnesses.myagent.headless]\nargv = [\"myagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n")
+			// The folders and the other roles; then the tracker, branch template and confirmation.
+			out := f.mustRun(t, false, slices.Concat(enter(5), []string{tc.reviewer}, enter(3))...)
+			if want := cmp.Or(tc.reviewer, "agy"); load(t).Roles.Reviewer.Harness != want {
+				t.Errorf("the reviewer isn't %s:\n%s", want, out)
+			}
+			if tc.noted != "" {
+				contains(t, out, note+tc.noted+",")
+			} else if strings.Contains(out, note) {
+				t.Errorf("noted for a harness with read-only arguments:\n%s", out)
 			}
 		})
 	}

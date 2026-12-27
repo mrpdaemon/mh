@@ -11,11 +11,11 @@ import (
 // Every combination of what a harness offers, a role, and its permissions.
 func TestPermissions(t *testing.T) {
 	const (
-		noArg   = `, since the argv of "fx" has no @access; add it to harnesses.fx.headless.argv`
+		noArg   = `, since the argv of "custom" has no @access; add it to harnesses.custom.headless.argv`
 		cant    = "!roles.R: can't be a separate process"
-		noAuto  = `, since "fx" has no harnesses.fx.headless.access.auto`
-		noFull  = `, since "fx" has no harnesses.fx.headless.access.full`
-		args    = ", and its arguments as harnesses.fx.headless.access."
+		noAuto  = `, since "custom" has no harnesses.custom.headless.access.auto`
+		noFull  = `, since "custom" has no harnesses.custom.headless.access.full`
+		args    = ", and its arguments as harnesses.custom.headless.access."
 		setAuto = ` with permissions = "auto"`
 		setFull = ` with permissions = "full"`
 	)
@@ -24,16 +24,16 @@ func TestPermissions(t *testing.T) {
 		name, adapter string
 		want          want
 	}{
-		{"both", "argv = ['fx', '@access']\naccess = {auto = ['-a'], full = ['-f']}\n", want{"auto", "full", "auto", "full"}},
-		{"only auto", "argv = ['fx', '@access']\naccess.auto = ['-a']\n", want{"auto", "auto", "auto", cant + setFull + noFull}},
-		{"only full, without arguments", "argv = ['fx', '@access']\naccess.full = []\n", want{"full", "full", cant + setAuto + noAuto, "full"}},
-		{"no lists", "argv = ['fx']\n", want{"", cant + noArg + args + "full", cant + setAuto + noArg + args + "auto", cant + setFull + noArg + args + "full"}},
-		{"argv without @access", "argv = ['fx']\naccess = {auto = ['-a'], full = ['-f']}\n",
+		{"both", "argv = ['custom', '@access']\naccess = {auto = ['-a'], full = ['-f']}\n", want{"auto", "full", "auto", "full"}},
+		{"only auto", "argv = ['custom', '@access']\naccess.auto = ['-a']\n", want{"auto", "auto", "auto", cant + setFull + noFull}},
+		{"only full, without arguments", "argv = ['custom', '@access']\naccess.full = []\n", want{"full", "full", cant + setAuto + noAuto, "full"}},
+		{"no lists", "argv = ['custom']\n", want{"", cant + noArg + args + "full", cant + setAuto + noArg + args + "auto", cant + setFull + noArg + args + "full"}},
+		{"argv without @access", "argv = ['custom']\naccess = {auto = ['-a'], full = ['-f']}\n",
 			want{"", cant + noArg, cant + setAuto + noArg, cant + setFull + noArg}},
 	} {
 		for _, role := range []string{"builder", "explorer", "reviewer"} {
-			setup(t, map[string]string{"config.toml": "[harnesses.fx.headless]\n" + tc.adapter +
-				"prompt_via = 'stdin'\noutput.format = 'text'\n[roles." + role + "]\nharness = 'fx'\n"})
+			setup(t, map[string]string{"config.toml": "[harnesses.custom.headless]\n" + tc.adapter +
+				"prompt_via = 'stdin'\noutput.format = 'text'\n[roles." + role + "]\nharness = 'custom'\n"})
 			unset := tc.want.unset
 			if role == "builder" {
 				unset = tc.want.builderUnset
@@ -85,6 +85,9 @@ output.format = "text"
 		{"reviewer", []string{`harnesses.agy.headless.argv=["agy", "-p", "{prompt}"]`}, ", with the permissions that the argv of agy sets"},
 		{"explorer", []string{"roles.explorer.harness=agy"}, withAuto},
 		{"builder", []string{"roles.builder.harness=pi"}, withFull},
+		{"reviewer", []string{"roles.reviewer.harness=fx"}, withAuto},
+		{"explorer", []string{"roles.explorer.harness=fx"}, withAuto},
+		{"builder", []string{"roles.builder.harness=fx"}, withFull},
 		{"builder", []string{"roles.builder.permissions=auto"}, subagent}, // it has no effect
 	} {
 		if got := mustLoad(t, c.sets...).DescribeRole(c.role); !strings.HasSuffix(got, c.want) {

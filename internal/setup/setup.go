@@ -362,10 +362,17 @@ func (w *wizard) askReviewer(ctx context.Context) error {
 		}
 		err = w.choose("Reviewer's harness", names, def, use)
 	}
-	if err == nil && w.cur.Config.Roles.Reviewer.Harness == coordinator {
+	if err != nil {
+		return err
+	}
+	reviewer := w.cur.Config.Roles.Reviewer.Harness
+	if reviewer == coordinator {
 		w.notef("the coordinator runs in %s too, so reviews won't be independent", coordinator)
 	}
-	return err
+	if h := w.cur.Config.Harnesses[reviewer]; h.IsHeadless() && !slices.Contains(h.Headless.Argv, "@"+config.ArgReadOnly) {
+		w.notef("mh has no read-only arguments for %s, so reviews being read-only rests on the reviewer's prompt and on mh's check of the worktrees", reviewer)
+	}
+	return nil
 }
 
 var teamKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)

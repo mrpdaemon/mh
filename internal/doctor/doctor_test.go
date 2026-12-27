@@ -45,6 +45,7 @@ func setup(t *testing.T, cfg string) (e *testutil.Environment, bin string) {
 	prints(t, bin, "tmux", "tmux 3.4")
 	prints(t, bin, "claude", "2.1.400 (Claude Code)")
 	prints(t, bin, "agy", "1.7.0")
+	prints(t, bin, "fx", "0.0.21")
 	t.Setenv("PATH", bin)
 	return e, bin
 }

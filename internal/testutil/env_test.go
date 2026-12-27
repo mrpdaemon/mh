@@ -79,7 +79,7 @@ func TestGuards(t *testing.T) {
 		{"tmux", "-L", "mh-test-x"}, {"tmux", "-L", "mh-test-x", "-u"}, {"tmux", "-u", "ls"}, {"tmux", "-L", "other", "-u", "ls"},
 		{"tmux", "-L", "mh-test-x", "-u", "-L", "other", "ls"}, {"tmux", "-L", "mh-test-x", "-u", "-S", "/tmp/elsewhere", "ls"},
 		{"tmux", "-L", "mh-test-x", "-uS/tmp/elsewhere", "ls"}, {"tmux", "-L", "mh-test-x", "-u", "-u", "-Lother", "ls"},
-		{"claude", "--version"}, {"agy", "--version"},
+		{"claude", "--version"}, {"agy", "--version"}, {"fx", "ask", "hi"},
 	} {
 		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
 		if err == nil || !strings.Contains(string(out), "testutil:") {

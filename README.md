@@ -29,7 +29,8 @@ releases. Expect rough edges and breaking changes. The design is in
   which runs the coordinator and its subagents by default, or `agy` 1.6.2 or
   later (see [Coordinators in agy](#coordinators-in-agy))
 - an agent CLI with a [headless adapter](#headless-harnesses) for reviews and
-  other roles that run as processes: `agy` by default (`roles.reviewer.harness`)
+  other roles that run as processes: `agy` by default (`roles.reviewer.harness`);
+  [fx](#roles-in-fx), tested with 0.0.21, is another one
 
 ## Building
 
@@ -102,6 +103,10 @@ mh doctor [--json]                           # check the setup, and say how to f
     one whose [adapter](#headless-harnesses) offers
     [permissions](#how-roles-run)). Choosing the coordinator's leaves the key
     unset so the role keeps following it.
+  - The reviewer defaults to the first headless harness on `PATH`, by name, other
+    than the coordinator's, and to the coordinator's own if there's no other. If mh
+    has no read-only arguments for the reviewer's harness, as for
+    [fx](#roles-in-fx), a note says so.
   - For Linear, it asks for the issue URL template, since
     `task new --from <issue URL>` only records the issue's ID with one.
   - If tmux isn't installed, it first recommends installing it, and only goes on
@@ -1369,10 +1374,11 @@ tools
   ok    git              2.56.1 (needs 2.38)
   ok    tmux             3.4 (needs 3.0)
   ok    claude           2.1.400 (needs 2.1.357)
+  ok    fx               0.0.23 (the adapter was tested with 0.0.21)
   fail  agy              not found on PATH; needed by the reviewer
                          fix: install agy 1.6.2 or later, or change roles.reviewer.harness
 …
-1 failure, 0 warnings, 23 ok
+1 failure, 0 warnings, 24 ok
 ```
 
 `mh init` ends with the same report, but exits 0 whatever it says. Like the rest of
@@ -1387,7 +1393,7 @@ tools
 | Group | Checks |
 |---|---|
 | `config` | the config files, `MH_SET` and `--set` are valid; no unknown or renamed keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered |
-| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH` |
+| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH`. fx's version is shown next to the one its adapter was tested with, and any version is ok |
 | `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks). A role that mh can't run that way yet (a reviewer as a subagent) is a failure, or a warning if a profile makes it so. It also warns about `permissions` set on a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
@@ -1908,8 +1914,8 @@ without it, after agy asked for permission. That was one harmless command, not
 
 A role that runs as a separate process (the reviewer, or a builder or explorer
 configured as a process) runs through a declarative adapter: the harness's
-`headless` table. `agy`, `claude-code` and `fake` have built-in ones; you can
-override their keys or add your own harness:
+`headless` table. `agy`, `claude-code`, `fx` and `fake` have built-in ones; you
+can override their keys or add your own harness:
 
 ```toml
 [harnesses.myagent.headless]
@@ -1930,6 +1936,7 @@ resume = ["--resume", "{session}"]
 format   = "json"                    # json | text
 response = ["response"]              # dotted paths; the first non-empty wins
 session  = "conversation_id"
+error    = ["error.message"]         # optional, like response; the reason if the exit code isn't 0
 status   = "status"                  # optional
 success  = ["SUCCESS"]               # optional; any other status is a failure
 usage    = "usage"                   # optional; recorded as is
@@ -1955,6 +1962,10 @@ value `kind` takes.
   reviewers and explorers while `permissions` is unset (running with whatever
   `argv` sets), but `permissions` can't be set there, and without `@read_only`
   the `read_only` list isn't passed either.
+- **`output.error`** only words the reason of a run that failed by its exit code:
+  `exit status 1: <first line of the error>`. Without it, or if it's empty, the
+  first line of the response is used. It's never what makes a run fail, and a run
+  that failed by its `status` has just that status as the reason.
 - **`read_only` applies with either `auto` or `full`** for reviewers and
   explorers (where `@read_only` is in `argv`), so `full` lifts approval checks
   without giving back file-editing tools. Shell commands can still write files,
@@ -1986,11 +1997,58 @@ value `kind` takes.
   (which denies both `write_file` and `edit_file`), so an `argv` override for a
   read-only agy reviewer is no longer needed; if you copied one from an earlier
   README, remove it so the built-in `argv` applies.
-- **Reviews default to `auto` in both harnesses,** instead of skipping
-  permission checks (agy) or using a fixed four-tool list (Claude Code). If
-  `auto` refuses something a reviewer needs, its summary lists it under
-  `Checks not run:`, and setting `roles.reviewer.permissions = "full"` lifts
-  approval checks while keeping `read_only`.
+- **fx** (tested with 0.0.21): passes `--auto` for `auto` and `--full-access` for
+  `full`. See [Roles in fx](#roles-in-fx).
+- **Reviews default to `auto` in every harness,** instead of skipping permission
+  checks (agy) or using a fixed four-tool list (Claude Code). If `auto` refuses
+  something a reviewer needs, its summary lists it under `Checks not run:`, and
+  setting `roles.reviewer.permissions = "full"` lifts approval checks while
+  keeping `read_only`, in harnesses that have one.
+
+#### Roles in fx
+
+[fx](https://fx.sh/docs) can be the builder, explorer or reviewer, in the config
+or in a [profile](#profiles-and-per-task-roles). It can't be the coordinator yet,
+so each of these roles is a separate process:
+
+```toml
+[roles.builder]
+harness = "fx"
+model   = "deepseek/deepseek-v4.1-flash-1214"   # an ID from `fx models`; empty means fx's default
+```
+
+- **`auto` holds back little.** fx runs ordinary commands directly, and lets a
+  model check the others. In our test with fx 0.0.21, without a terminal, a repo's
+  tests and linter ran, and so did file edits, commits, pushes (a forced one too),
+  and writing and deleting files outside the repo. fx only held back commands that
+  a file in the repo had told it to run. The agent is then told why, and the run
+  goes on. [mh's push block](#what-mh-blocks) also holds in fx.
+- **Read-only isn't enforced.** fx has no flag that denies file edits for one run,
+  so for reviewers and explorers it rests on their prompt, and on mh's check of the
+  worktrees after the run, which only warns. An fx setting denies the
+  file-editing tools, but for all your fx sessions, except with `--full-access`.
+  It also stops an fx builder with `permissions = "auto"`, and shell commands can
+  still write. In `~/.fx/settings.json`:
+
+  ```json
+  {"permission": {"edit": {"*": "deny"}}}
+  ```
+
+- **`effort`** has to be one that the model supports, or fx fails with
+  `UnavailableReasoningEffort`. `fx models --json` lists them. Many models have
+  none, and the reviewer's default is `high`, so for those set
+  `roles.reviewer.effort = ""`.
+- **Why a run failed:** the adapter's [`output.error`](#headless-harnesses) reads
+  fx's `error`, then `recovery.message` and `recovery.cause`, which say why a
+  request failed after the agent had already said something. The two `recovery`
+  fields come from fx's docs. We haven't seen them in a real run.
+- **Reports can lose inline formatting.** mh saves fx's `final_output`, which
+  leaves out what the agent said along the way. fx 0.0.21 removes backticks and
+  asterisks from it, unless it has a code block: `2*3*4` becomes `234`. The
+  original is `output` in the run's `.json` file, in the task's `.mh/runs/`.
+- **Updates:** any fx release may change its flags or its output, and fx updates
+  itself. To turn that off, run `fx config set auto_upgrade false`, or set
+  `FX_AUTO_UPGRADE=0` in the environment.
 
 #### agy's login and SSH
 

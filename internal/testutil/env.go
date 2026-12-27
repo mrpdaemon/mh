@@ -115,10 +115,10 @@ func installGuards(t testing.TB, dir string) {
 		tmux = `[ "$1" = -L ] && case "$2" in mh-test-*) cmd=$3; [ "$3" = -u ] && cmd=$4; case "$cmd" in -V | [!-]*) exec ` + real + ` "$@" ;; esac ;; esac` + "\n" + tmux
 	}
 	writeFile(t, filepath.Join(dir, "tmux"), "#!/bin/sh\n"+tmux)
-	for _, name := range []string{"claude", "agy"} {
+	for _, name := range []string{"claude", "agy", "fx"} {
 		writeFile(t, filepath.Join(dir, name), "#!/bin/sh\necho 'testutil: the real "+name+" is disabled in tests' >&2\nexit 1\n")
 	}
-	for _, name := range []string{"tmux", "claude", "agy"} {
+	for _, name := range []string{"tmux", "claude", "agy", "fx"} {
 		if err := os.Chmod(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatal(err)
 		}

@@ -39,7 +39,7 @@ func TestCompareVersions(t *testing.T) {
 	}
 }
 
-// The README's Requirements and minimums have the same versions.
+// The README's Requirements and minimums have the same minimum and tested versions.
 func TestReadmeRequirements(t *testing.T) {
 	b, err := os.ReadFile("../../README.md")
 	if err != nil {
@@ -53,11 +53,20 @@ func TestReadmeRequirements(t *testing.T) {
 	text := regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`).ReplaceAllString(section, "$1") // links
 	text = strings.Join(strings.Fields(strings.ReplaceAll(text, "`", "")), " ")
 	for _, m := range minimums {
-		want := regexp.MustCompile(`(^| )` + regexp.QuoteMeta(m.name+" "+m.version+" or later"))
-		if !want.MatchString(text) {
-			t.Errorf("the README doesn't require %s %s", m.name, m.version)
+		if m.version != "" {
+			want := regexp.MustCompile(`(^| )` + regexp.QuoteMeta(m.name+" "+m.version+" or later"))
+			if !want.MatchString(text) {
+				t.Errorf("the README doesn't require %s %s", m.name, m.version)
+			}
+			text = want.ReplaceAllString(text, " ")
 		}
-		text = want.ReplaceAllString(text, " ")
+		if m.tested != "" {
+			want := regexp.MustCompile(`(^| )` + regexp.QuoteMeta(m.name) + `,? tested with ` + regexp.QuoteMeta(m.tested) + `(,| |$)`)
+			if !want.MatchString(text) {
+				t.Errorf("the README doesn't say %s is tested with %s", m.name, m.tested)
+			}
+			text = want.ReplaceAllString(text, " ")
+		}
 	}
 	if left := versionNumber.FindAllString(text, -1); len(left) > 0 {
 		t.Errorf("minimums lacks these versions from the README: %q", left)

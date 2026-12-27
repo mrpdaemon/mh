@@ -29,7 +29,7 @@ var (
 type tool struct {
 	command  string
 	args     []string // come before the version flag
-	min      *minimum // nil if any version will do
+	min      *minimum // nil if its version isn't checked
 	neededBy string
 	instead  string // what to change to do without it
 	optional bool   // a problem is only a warning
@@ -65,11 +65,15 @@ func (c *checker) checkTools(ctx context.Context) {
 	}
 }
 
-// checkTool looks for t on PATH, and compares its version with the minimum.
+// checkTool looks for t on PATH, and compares its version with the entry in
+// minimums, if any.
 func checkTool(ctx context.Context, t tool) Finding {
 	what, orLater := t.command, ""
 	if t.min != nil {
-		what, orLater = t.min.name, " "+t.min.version+" or later"
+		what = t.min.name
+		if t.min.version != "" {
+			orLater = " " + t.min.version + " or later"
+		}
 	}
 	problem := func(fix, format string, a ...any) Finding {
 		f := Finding{Name: t.command, Status: Fail, Message: fmt.Sprintf(format, a...) + "; needed by " + t.neededBy, Fix: fix + " " + what + orLater}
@@ -103,10 +107,21 @@ func checkTool(ctx context.Context, t tool) Finding {
 			Name: t.command, Status: Warn, Fix: "check that it's " + what + orLater,
 			Message: fmt.Sprintf("can't find a version in what %s prints: %q", commandLine, firstLine(out)),
 		}
-	case compareVersions(version, t.min.version) < 0:
+	case t.min.version != "" && compareVersions(version, t.min.version) < 0:
 		return problem("upgrade to", "%s is older than the %s that mh needs", version, t.min.version)
 	}
-	return Finding{Name: t.command, Status: OK, Message: fmt.Sprintf("%s (needs %s)", version, t.min.version)}
+	var notes []string
+	if t.min.version != "" {
+		notes = append(notes, "needs "+t.min.version)
+	}
+	if t.min.tested != "" {
+		notes = append(notes, "the adapter was tested with "+t.min.tested)
+	}
+	message := version
+	if len(notes) > 0 {
+		message += " (" + strings.Join(notes, "; ") + ")"
+	}
+	return Finding{Name: t.command, Status: OK, Message: message}
 }
 
 // versionOutput runs a command that prints its version, and returns its stdout.

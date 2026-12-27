@@ -65,6 +65,34 @@ func TestTools(t *testing.T) {
 	}
 }
 
+// fx is ok whatever its version, and says the one the adapter was tested with.
+func TestFxTool(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string // "" removes fx
+		want string
+	}{
+		{"same", "echo 0.0.21", "ok fx: 0.0.21 (the adapter was tested with 0.0.21)"},
+		{"older", "echo 0.0.20", "ok fx: 0.0.20 (the adapter was tested with 0.0.21)"},
+		{"newer", "echo 0.0.23", "ok fx: 0.0.23 (the adapter was tested with 0.0.21)"},
+		{"missing", "", "fail fx: not found on PATH; needed by the reviewer [install fx, or change roles.reviewer.harness]"},
+		{"no version", "echo fx master", `warn fx: can't find a version in what fx --version prints: "fx master" [check that it's fx]`},
+		{"doesn't run", "echo broken >&2; exit 3", "fail fx: fx --version failed: exit status 3: broken; needed by the reviewer [install a working fx, or change roles.reviewer.harness]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, bin := setup(t, "roles.reviewer.harness = \"fx\"\n")
+			if tc.body == "" {
+				remove(t, filepath.Join(bin, "fx"))
+			} else {
+				script(t, bin, "fx", tc.body)
+			}
+			if got := toolLine(t, "fx"); got != tc.want {
+				t.Error(got)
+			}
+		})
+	}
+}
+
 // toolLine returns the only tools finding about name.
 func toolLine(t *testing.T, name string, sets ...string) string {
 	t.Helper()

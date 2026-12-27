@@ -38,28 +38,28 @@ func TestRunModes(t *testing.T) {
 	runAs := []string{"", "subagent", "process", "thread"}
 	unknown := [4]string{errUnknown, errUnknown, errUnknown, errRunAs}
 	normal := map[string][4]string{ // by the role's harness; "=" is the coordinator's name
-		"":     {subagent, subagentSet, processSet, errRunAs},
-		"=":    {subagent, subagentSet, processSet, errRunAs},
-		"fx":   {other, errOther, processSet, errRunAs},
-		"bare": {errProcess, errOther, errProcess, errRunAs},
-		"gone": unknown,
+		"":       {subagent, subagentSet, processSet, errRunAs},
+		"=":      {subagent, subagentSet, processSet, errRunAs},
+		"custom": {other, errOther, processSet, errRunAs},
+		"bare":   {errProcess, errOther, errProcess, errRunAs},
+		"gone":   unknown,
 	}
 	for coordinator, want := range map[string]map[string][4]string{
 		"claude-code": normal,
 		"agy":         normal,
 		"fake": {
-			"":     {noSubagents, errNone, processSet, errRunAs},
-			"=":    {noSubagents, errNone, processSet, errRunAs},
-			"fx":   normal["fx"],
-			"bare": normal["bare"],
-			"gone": unknown,
+			"":       {noSubagents, errNone, processSet, errRunAs},
+			"=":      {noSubagents, errNone, processSet, errRunAs},
+			"custom": normal["custom"],
+			"bare":   normal["bare"],
+			"gone":   unknown,
 		},
 		"other": {
-			"":     {subagent, subagentSet, errProcess, errRunAs},
-			"=":    {subagent, subagentSet, errProcess, errRunAs},
-			"fx":   normal["fx"],
-			"bare": normal["bare"],
-			"gone": unknown,
+			"":       {subagent, subagentSet, errProcess, errRunAs},
+			"=":      {subagent, subagentSet, errProcess, errRunAs},
+			"custom": normal["custom"],
+			"bare":   normal["bare"],
+			"gone":   unknown,
 		},
 	} {
 		for harness, outcomes := range want {
@@ -69,12 +69,12 @@ func TestRunModes(t *testing.T) {
 			for i, outcome := range outcomes {
 				for _, role := range []string{"builder", "explorer", "reviewer"} {
 					name := fmt.Sprintf("%s in %q, run_as %q, with %s", role, harness, runAs[i], coordinator)
-					// The other roles are subagents, or processes in fx, whatever this one does.
-					cfg := "[harnesses.fx.headless]\nargv = ['fx', '@access', '{prompt}']\naccess.full = []\nprompt_via = 'arg'\noutput.format = 'text'\n[roles]\n" +
+					// The other roles are subagents, or processes in custom, whatever this one does.
+					cfg := "[harnesses.custom.headless]\nargv = ['custom', '@access', '{prompt}']\naccess.full = []\nprompt_via = 'arg'\noutput.format = 'text'\n[roles]\n" +
 						fmt.Sprintf("coordinator.harness = %q\n%s = {harness = %q, run_as = %q}\n", coordinator, role, harness, runAs[i])
 					for _, r := range []string{"builder", "explorer", "reviewer"} {
 						if r != role {
-							cfg += r + ".harness = 'fx'\n"
+							cfg += r + ".harness = 'custom'\n"
 						}
 					}
 					setup(t, map[string]string{"config.toml": cfg})

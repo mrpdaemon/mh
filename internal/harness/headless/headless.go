@@ -5,6 +5,7 @@ package headless
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -73,6 +74,7 @@ type Result struct {
 // Output is the parsed harness output.
 type Output struct {
 	Response, Session, Status string
+	Error                     string // the harness's error message, which only words a failure
 	StatusOK                  bool   // status is one of output.success, or no success list applies
 	Usage                     []byte // raw JSON, or nil
 	Text                      bool   // Response is all of stdout, not a field of a JSON result
@@ -104,14 +106,15 @@ func (r *Result) Failure() string {
 // maxMessage is the most characters of the harness's message a failure shows.
 const maxMessage = 200
 
-// message returns the first non-blank line of a JSON response, which says why
-// a failed run failed. Text output gives "": its first line may be part of a
-// normal answer.
+// message returns the first non-blank line of a JSON result's error, or else of
+// its response, which says why a failed run failed. Text output gives "": its
+// first line may be part of a normal answer.
 func (r *Result) message() string {
 	if r.Output == nil || r.Output.Text {
 		return ""
 	}
-	line, _, _ := strings.Cut(strings.TrimSpace(r.Output.Response), "\n")
+	text := cmp.Or(strings.TrimSpace(r.Output.Error), strings.TrimSpace(r.Output.Response))
+	line, _, _ := strings.Cut(text, "\n")
 	line = strings.TrimSpace(line)
 	if c := []rune(line); len(c) > maxMessage {
 		line = string(c[:maxMessage-1]) + "…"

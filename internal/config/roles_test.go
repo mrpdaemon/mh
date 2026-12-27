@@ -368,11 +368,11 @@ func TestRoleHarness(t *testing.T) {
 
 func TestRoleKeyValues(t *testing.T) {
 	registerOther(t)
-	setup(t, map[string]string{"config.toml": "[harnesses.fx.headless]\nargv = [\"fx\", \"@access\", \"{prompt}\"]\naccess.full = []\nprompt_via = \"arg\"\noutput.format = \"text\"\n"})
+	setup(t, map[string]string{"config.toml": "[harnesses.custom.headless]\nargv = [\"custom\", \"@access\", \"{prompt}\"]\naccess.full = []\nprompt_via = \"arg\"\noutput.format = \"text\"\n"})
 	for _, role := range []string{"builder", "explorer", "reviewer"} {
 		mustLoad(t, "roles."+role+".run_as=process", "roles."+role+".permissions=full", "roles."+role+".timeout=90s", "roles."+role+".effort=low")
 		mustLoad(t, "roles."+role+".run_as=", "roles."+role+".permissions=auto")
-		mustLoad(t, "roles."+role+".harness=fx", "roles."+role+".model=any/model")
+		mustLoad(t, "roles."+role+".harness=custom", "roles."+role+".model=any/model")
 		for set, want := range map[string]string{
 			"harness=nope":     `no harness named "nope"`,
 			"run_as=thread":    `"thread" must be one of subagent, process`,

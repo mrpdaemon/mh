@@ -1,0 +1,1 @@
+{"output":"API request failed · HTTP 404 · model_not_found: Model 'no-such/model' not found\n","final_output":"","exit_code":1,"model":"no-such/model","resolved_provider":null,"session_id":"BBBBBBBBBBBB","steps":0,"tool_calls":[],"usage":{"input_tokens":null,"output_tokens":null},"notices":[]}

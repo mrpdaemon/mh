@@ -12,7 +12,7 @@ import (
 
 // Parse reads harness stdout per the adapter's output settings. Text output
 // is the response as is. JSON output must be a single JSON value; fields are
-// looked up by dotted path, and the first non-empty response path wins.
+// looked up by dotted path, and the first non-empty response or error path wins.
 func Parse(o config.Output, stdout []byte) (*Output, error) {
 	if o.Format == "text" {
 		return &Output{Response: string(stdout), StatusOK: true, Text: true}, nil
@@ -26,13 +26,7 @@ func Parse(o config.Output, stdout []byte) (*Output, error) {
 	if len(bytes.TrimSpace(stdout[dec.InputOffset():])) > 0 {
 		return nil, errors.New("more output after the JSON value")
 	}
-	out := &Output{}
-	for _, p := range o.Response {
-		if s := str(lookup(doc, p)); s != "" {
-			out.Response = s
-			break
-		}
-	}
+	out := &Output{Response: first(doc, o.Response), Error: first(doc, o.Error)}
 	if o.Session != "" {
 		out.Session = str(lookup(doc, o.Session))
 	}
@@ -49,6 +43,16 @@ func Parse(o config.Output, stdout []byte) (*Output, error) {
 		}
 	}
 	return out, nil
+}
+
+// first returns the first non-empty value among paths.
+func first(doc any, paths []string) string {
+	for _, p := range paths {
+		if s := str(lookup(doc, p)); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func lookup(doc any, path string) any {

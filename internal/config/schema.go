@@ -229,6 +229,7 @@ type Output struct {
 	Format   string   `toml:"format"`
 	Response []string `toml:"response"`
 	Session  string   `toml:"session"`
+	Error    []string `toml:"error"`
 	Status   string   `toml:"status"`
 	Success  []string `toml:"success"`
 	Usage    string   `toml:"usage"`
