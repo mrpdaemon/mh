@@ -295,7 +295,7 @@ func TestNeverReady(t *testing.T) {
 
 func TestEndedEarly(t *testing.T) {
 	eachLauncher(t, func(t *testing.T, launcher string) {
-		f := newFixture(t, launcher, config.Service{Start: `echo $$ >> "$STUB/starts"; echo "attempt $(wc -l < "$STUB/starts")"; echo no such model; exit 3`})
+		f := newFixture(t, launcher, config.Service{Start: `echo $$ >> "$STUB/starts"; echo "attempt $(($(wc -l < "$STUB/starts")))"; echo no such model; exit 3`})
 		for _, attempt := range []string{"attempt 1", "attempt 2"} {
 			reason, output := f.upFails()
 			contains(t, reason, "a ended before it was ready", "Its output is in")
