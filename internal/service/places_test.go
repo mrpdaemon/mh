@@ -98,7 +98,11 @@ func TestCancelledWaitGivesPlacesBack(t *testing.T) {
 
 func TestKilledHolder(t *testing.T) {
 	m := placeManager(t, map[string]int{"a": 1})
-	cmd := exec.Command(os.Args[0])
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self)
 	cmd.Env = append(os.Environ(), holdVar+"="+m.Dir)
 	if _, err := cmd.StdinPipe(); err != nil {
 		t.Fatal(err)

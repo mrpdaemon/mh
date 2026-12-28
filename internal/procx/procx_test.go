@@ -137,13 +137,17 @@ func TestImpossiblePID(t *testing.T) {
 
 func TestHarnessThroughShells(t *testing.T) {
 	testutil.Env(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, script := range map[string]string{
 		"one shell":  `"$1"; true`,
 		"two shells": `sh -c '"$1"; true' sh "$1"; true`,
 		"exec":       `exec "$1"`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			cmd := exec.Command("sh", "-c", script, "sh", os.Args[0])
+			cmd := exec.Command("sh", "-c", script, "sh", self)
 			cmd.Env = append(os.Environ(), helperVar+"=harness")
 			out, err := cmd.Output()
 			if err != nil {

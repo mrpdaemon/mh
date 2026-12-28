@@ -23,8 +23,12 @@ func TestRunService(t *testing.T) {
 	if err := os.WriteFile(command, []byte(`echo "$$ $PWD ${MH_TASK-unset}"; exit 7`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	run := func() (*exec.Cmd, string, error) {
-		cmd := exec.Command(os.Args[0], "internal", "run-service", command)
+		cmd := exec.Command(self, "internal", "run-service", command)
 		out, err := cmd.CombinedOutput()
 		return cmd, string(out), err
 	}

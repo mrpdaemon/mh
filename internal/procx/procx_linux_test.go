@@ -30,7 +30,11 @@ func TestOddName(t *testing.T) {
 	testutil.Env(t)
 	const name = "a) S 1 (b"
 	exe := filepath.Join(t.TempDir(), name)
-	if err := os.Symlink(os.Args[0], exe); err != nil {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(self, exe); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(exe)

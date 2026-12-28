@@ -72,7 +72,11 @@ type fakeHarness struct {
 
 func startHarness(t testing.TB) fakeHarness {
 	t.Helper()
-	cmd := exec.Command(os.Args[0])
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self)
 	cmd.Env = append(os.Environ(), helperVar+"=1")
 	in, err := cmd.StdinPipe()
 	if err != nil {
