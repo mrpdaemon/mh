@@ -277,6 +277,22 @@ func TestInvalidRoleKeys(t *testing.T) {
 	}
 }
 
+// The default profile's roles are the configured ones, so its errors hide them.
+func TestInvalidDefaultProfile(t *testing.T) {
+	const invalid = "warn roles: not checked, since no role is valid [correct the config first]"
+	for _, tc := range []struct{ name, roles, want string }{
+		{"no coordinator harness, and a key that's no profile's", `builder = { harness = "nope", timeout = "1h" }` + "\n" + `reviewer.harness = ""`, invalid},
+		{"no coordinator harness, and an unknown one", `reviewer.harness = "nope"`, invalid},
+		{"a key that's no profile's", `coordinator.harness = "claude-code"` + "\n" + `builder = { harness = "nope", timeout = "1h" }` + "\n" + `explorer.timeout = "1h"` + "\n" + `reviewer.run_as = "x"`,
+			"ok coordinator: claude-code, model opus"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup(t, "roles.profile = \"main\"\n[profiles.main.roles]\n"+tc.roles)
+			wantIn(t, run(), "roles", tc.want)
+		})
+	}
+}
+
 // An error about a subagent's model names the key that holds it, for both forms of an alias.
 func TestSubagentModelFromAnAlias(t *testing.T) {
 	for alias, key := range map[string]string{`"gpt-9"`: "models.local", `{ id = "gpt-9" }`: "models.local.id"} {

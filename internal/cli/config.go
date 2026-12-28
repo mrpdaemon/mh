@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -49,10 +50,32 @@ func loadConfigWith(cmd *cobra.Command, opts config.Options) (*config.Loaded, er
 		}
 	}
 	if err != nil && l != nil {
-		err = fmt.Errorf("invalid config:\n%w", err)
+		err = invalidConfig(err)
 	}
 	return l, err
 }
+
+// withTaskError returns what to print of err, loadConfig's, and terr, task.Config's
+// on top of l. terr repeats err's errors, except for those about profiles. They only
+// matter to the task if the config names a default profile, and then come first.
+func withTaskError(l *config.Loaded, err, terr error) error {
+	var loaded, merged interface{ Unwrap() []error }
+	if l.Config.Roles.Profile == "" || !errors.As(err, &loaded) || !errors.As(terr, &merged) {
+		return cmp.Or(terr, err)
+	}
+	var own []error
+	for _, e := range loaded.Unwrap() {
+		if !slices.ContainsFunc(merged.Unwrap(), func(t error) bool { return t.Error() == e.Error() }) {
+			own = append(own, e)
+		}
+	}
+	if len(own) == 0 {
+		return terr
+	}
+	return errors.Join(invalidConfig(errors.Join(own...)), terr)
+}
+
+func invalidConfig(err error) error { return fmt.Errorf("invalid config:\n%w", err) }
 
 func newConfigCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -82,10 +105,8 @@ func newConfigCmd() *cobra.Command {
 				if merged == nil {
 					return errors.Join(err, terr)
 				}
+				err = withTaskError(l, err, terr)
 				l = merged
-				if terr != nil { // it repeats err, except for profiles
-					err = terr
-				}
 			}
 			var werr error
 			if asJSON {

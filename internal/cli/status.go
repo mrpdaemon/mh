@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -246,7 +247,10 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 	if s.Playbook != "" {
 		row("playbook:", "%s", s.Playbook)
 	}
-	if s.Profile != "" {
+	switch {
+	case s.DefaultProfile != "":
+		row("profile:", "%s, default profile %s", cmp.Or(s.Profile, "none"), s.DefaultProfile)
+	case s.Profile != "":
 		row("profile:", "%s", s.Profile)
 	}
 	label = "roles:"

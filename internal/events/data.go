@@ -55,10 +55,18 @@ type RolesChangedData struct {
 	To   RecordedRoles `json:"to"`
 }
 
-// RecordedRoles are a task's profile and role overrides, by role and key.
+// RecordedRoles are a task's profile and role overrides, by role and key, and its
+// copy of the default profile, if it has one.
 type RecordedRoles struct {
-	Profile string                       `json:"profile"`
-	Roles   map[string]map[string]string `json:"roles"`
+	Profile        string                       `json:"profile"`
+	Roles          map[string]map[string]string `json:"roles"`
+	DefaultProfile *RecordedProfile             `json:"default_profile,omitempty"`
+}
+
+// RecordedProfile is a profile as a task recorded it, by role and key.
+type RecordedProfile struct {
+	Name  string                       `json:"name"`
+	Roles map[string]map[string]string `json:"roles"`
 }
 
 // SessionStartedData is session.started's data. PID is the harness process, or

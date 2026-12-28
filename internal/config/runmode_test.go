@@ -142,6 +142,7 @@ func TestRunModeErrors(t *testing.T) {
 		claudeModel = " isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…"
 		agyModel    = " isn't a model agy subagents take; use inherit, flash_lite, flash, pro, or an empty value for the coordinator's model"
 		orProcess   = `; for another model, set roles.builder.run_as = "process"`
+		pProcess    = `; for another model, set profiles.p.roles.builder.run_as = "process"`
 		notHeadless = `can't be a separate process, since "other" isn't headless`
 	)
 	apart := func(builder, coordinator string) string {
@@ -198,16 +199,16 @@ func TestRunModeErrors(t *testing.T) {
 			`roles.reviewer: can't be a subagent, since its model "x" is bad`,
 			`roles.reviewer.model = "x" from MORE; roles.reviewer.harness = "" from MORE; roles.coordinator.harness = "strict" from FILE`},
 		{"a process's model for a subagent", "[roles.builder]\nrun_as = \"process\"\nmodel = \"gpt-9\"\n", "[profiles.p.roles.builder]\nrun_as = \"\"\n", nil,
-			`profiles.p: the builder can't be a subagent, since its model "gpt-9"` + claudeModel + orProcess,
+			`profiles.p: the builder can't be a subagent, since its model "gpt-9"` + claudeModel + pProcess,
 			`roles.builder.model = "gpt-9" from FILE; roles.builder.run_as = "" from profile p; roles.coordinator.harness = "claude-code" from default`},
 		{"a process's model for another coordinator's subagent", "[roles.builder]\nharness = \"agy\"\nmodel = \"g\"\n", "[profiles.p.roles.coordinator]\nharness = \"agy\"\n", nil,
-			`profiles.p: the builder can't be a subagent, since its model "g"` + agyModel + orProcess,
+			`profiles.p: the builder can't be a subagent, since its model "g"` + agyModel + pProcess,
 			`roles.builder.model = "g" from FILE; roles.builder.harness = "agy" from FILE; roles.coordinator.harness = "agy" from profile p`},
 		{"an alias", "[roles.builder]\nmodel = \"cheap\"\n[models]\ncheap = \"haiku\"\n", "", []string{"models.cheap=g"},
 			`roles.builder: can't be a subagent, since its model "g"` + claudeModel + orProcess,
 			`roles.builder.model = "cheap" from FILE; models.cheap = "g" from --set; roles.coordinator.harness = "claude-code" from default`},
 		{"an alias table in a profile", "[models.\"my.model\"]\nid = \"g\"\n", "[profiles.p.roles.builder]\nmodel = \"my.model\"\n", nil,
-			`profiles.p: the builder can't be a subagent, since its model "g"` + claudeModel + orProcess,
+			`profiles.p: the builder can't be a subagent, since its model "g"` + claudeModel + pProcess,
 			`roles.builder.model = "my.model" from profile p; models."my.model".id = "g" from FILE; roles.coordinator.harness = "claude-code" from default`},
 	} {
 		t.Run(c.name, func(t *testing.T) {

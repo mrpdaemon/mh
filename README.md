@@ -100,7 +100,8 @@ mh doctor [--json]                           # check the setup, and say how to f
   asks before writing them.
   - It offers the main checkouts directly in the code folder, and the harnesses
     on your `PATH` that fit the files in `config.d/`. If one doesn't fit as the
-    coordinator's, it says why. It doesn't ask for what a file there already sets.
+    coordinator's, it says why. It doesn't ask for what a file there already sets,
+    nor for any role's harness if one names a [default profile](#the-default-profile).
   - Builders and explorers default to the coordinator's harness. `init` asks for
     theirs when another headless harness on `PATH` can run them (for a builder,
     one whose [adapter](#headless-harnesses) offers
@@ -306,8 +307,9 @@ and `-`, starting with a letter or digit.
 - `task status` (or `task show`) prints one task in full: what it needs, its phase
   and steps, its coordinator, the last run for each output file (under `runs:`,
   covering `mh agent run` and [reviews by subagents](#headless-agents), which are
-  marked `(subagent)`), and its worktrees. It also has the profile and the roles
-  that `task.toml` records.
+  marked `(subagent)`), and its worktrees. It also has the profile, the [default
+  profile](#the-default-profile) and the roles that `task.toml` records, as in
+  `profile: quick, default profile main`.
   Git state comes from local refs; nothing is fetched. What a task needs is the
   first of these that applies:
   - `ready to archive`: the phase is `done`, and everything is clean and has
@@ -366,7 +368,8 @@ and `-`, starting with a letter or digit.
   A review by a subagent has `run_as`, always `subagent`, and the `model` `inherit`
   if it runs on the coordinator's. A run that ended with warnings has them in
   `warnings`.
-  `profile` and `roles` are left out if nothing is recorded.
+  `profile`, `default_profile` (only its name) and `roles` are left out if nothing is
+  recorded.
   `worktrees[].landing` is the worktree's last recorded landing (`sha` and
   `landed`, the time), or `null`; without `--json`, it's the `landed:` line.
 - `task resolve` finds a task by name, issue ID, or the current directory, and
@@ -390,9 +393,16 @@ and `-`, starting with a letter or digit.
   …
   ```
 
+  - If the task has a copy of a [default profile](#the-default-profile), the first
+    line names it too, as in `task fix-login, profile quick, default profile main`,
+    and values from the copy have the source `task fix-login, from profile main`. A
+    task without a copy has `no default profile recorded` there if the config names a
+    default profile, and that one's values have the source `profile main`.
   - If the recorded roles no longer fit the config, it prints them all the same,
-    then the error, and exits 1.
-  - `--json` prints `task`, `profile`, `recorded` (the overrides in `task.toml`) and
+    then the error, and exits 1. If the config names a default profile, the config's
+    own errors come first, since they can be the cause.
+  - `--json` prints `task`, `profile`, `default_profile` (the task's copy, with `name`
+    and `roles`, left out without one), `recorded` (the overrides in `task.toml`) and
     `roles`, an object by role. Each has the `harness` it runs in, its `model` with
     an alias resolved, `effort`, and `sources`, by key. All but the coordinator also
     have `run_as` (`subagent` or `process`) and `why`. A change prints the same
@@ -1502,7 +1512,7 @@ tools
 |---|---|
 | `config` | the config files, `MH_SET` and `--set` are valid; no unknown or renamed keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered |
 | `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH`. fx's version is shown next to the one its adapter was tested with, and any version is ok. [pi's](#pi) must be 1.1.0 or later, and its version is shown next to the one its adapter was tested with |
-| `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks). It also warns about `permissions` or a `timeout` set for a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's |
+| `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks). It also warns about `permissions` or a `timeout` set for a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's. The [default profile](#the-default-profile) has a short line, `profile <name> (default)`, since the roles are its own |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
 | `prompts` | for each role, which [customizations](#customizing-prompts) apply. It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
@@ -1510,8 +1520,9 @@ tools
 | `tasks` | each active task's `task.toml` can be read, and its roles fit the config; its generated [definitions](#subagent-definitions), [gate rules](#gate-rules) and agy files are up to date |
 
 - **Only the agent CLIs in use are checked:** those of the configured coordinator
-  and of roles that run as processes, also in active tasks and in profiles. If only a profile uses one, a
-  problem with it is a warning.
+  and of roles that run as processes, also in active tasks and in profiles. If only a
+  profile other than the [default one](#the-default-profile) uses one, a problem with
+  it is a warning.
 - **After you upgrade mh,** the plugin and the files of active tasks are out of date,
   since they carry its version. That's only a warning. `mh install claude-code`,
   with `--global` if you use that, updates the plugin, and `/mh:new-task`
@@ -1525,7 +1536,8 @@ tools
 - **If the config doesn't parse,** only that, git and the `mh` on `PATH` are checked.
   If it parses but isn't valid, each error is listed, and the rest is checked without
   the invalid parts. The tasks' generated files aren't compared then, nor if only a
-  repo's path is invalid, which is listed under `repos`.
+  repo's path is invalid, which is listed under `repos`. If `roles.profile` names no
+  profile, the roles and the profiles aren't checked either, nor their agent CLIs.
 - **Without a working git,** mh only checks that the repos' folders exist, and leaves
   out the profiles and the tasks' generated files.
 - `--json` prints a list of `{group, name, status, message, fix}`. `fix` is empty
@@ -1541,10 +1553,12 @@ tools
    file named by `$MH_CONFIG`;
 3. `config.d/*.toml` next to that file, in file-name order. `repos.toml` there
    holds the registered repos;
-4. for a command that uses a task's roles (`task new`, `task run` and `up` when
+4. the [default profile](#the-default-profile), if `roles.profile` names one. For a
+   task that has recorded a copy of a default profile, it's that copy;
+5. for a command that uses a task's roles (`task new`, `task run` and `up` when
    they start the coordinator, `agent run`, `agent begin`, `agent finish`, `role`
    and `config show --task`), the roles recorded in its `task.toml`;
-5. `MH_SET="key=value;key=value"`, then `--set key=value` flags.
+6. `MH_SET="key=value;key=value"`, then `--set key=value` flags.
 
 `mh config set <key> <value>` changes a key in the files from layers 2 and 3,
 `mh config edit` opens the one from layer 2, and `mh config get --source <key>`
@@ -1589,7 +1603,10 @@ slow_init      = false
 scoping        = true                # include this repo in find-task-repos
 branch_template = ""                 # overrides branch.standalone_template
 
-[roles.coordinator]                  # defaults shown
+[roles]
+profile = ""                         # default; names the default profile, see "Profiles and per-task roles"
+
+[roles.coordinator]                  # defaults shown; with a default profile, only timeouts go in [roles.<role>]
 harness = "claude-code"              # an interactive harness: claude-code | agy
 model   = "strongest"                # empty: the harness's own default
 effort  = "high"
@@ -1674,14 +1691,14 @@ and says when mh runs them.
 **A model doesn't carry over to another harness.** If a config file changes the
 harness that a role runs in, the models from the layers below it are reset to the
 new harness's default: `opus` for a coordinator, builder or explorer in
-`claude-code`, otherwise none, which means the harness's own. So
-`roles.coordinator.harness = "agy"` alone is a valid config. It also resets a model
-that came from `models.strongest`: to use an alias in the new harness, set
-`roles.<role>.model` in the same file or a later one. The exception is
-`models.reviewer`: if the reviewer's model is still that alias, one set in the same
-file as the reviewer's harness, in a later one, or with `MH_SET` or `--set`, is
-kept. If it's a table, that one has to set the `id`. `MH_SET` and `--set` themselves
-don't reset anything. `mh config show` gives a reset model the source
+`claude-code`, otherwise none, which means the harness's own. So without a [default
+profile](#the-default-profile), `roles.coordinator.harness = "agy"` alone is a valid
+config. It also resets a model that came from `models.strongest`: to use an alias in
+the new harness, set `roles.<role>.model` in the same file or a later one. The
+exception is `models.reviewer`: if the reviewer's model is still that alias, one set
+in the same file as the reviewer's harness, in a later one, or with `MH_SET` or
+`--set`, is kept. If it's a table, that one has to set the `id`. `MH_SET` and `--set`
+themselves don't reset anything. `mh config show` gives a reset model the source
 `default for <harness>`. The `needs` of an alias that a role no longer uses don't
 count for the role.
 
@@ -1715,7 +1732,9 @@ in existing tasks too, unless its `run_as` is set.
 
 - `mh task roles <task> --role reviewer.run_as=process` keeps the reviewer of one task
   a process. `roles.reviewer.run_as = "process"` in the config does it for all tasks
-  that don't record another value.
+  that don't record another value. With a [default profile](#the-default-profile), set
+  it there. That reaches new tasks and those without a copy of the profile, such as
+  all from before the upgrade.
 - A reviewer's model that subagents can't take, such as `opus[1m]` in Claude Code or
   a `gemini-…` ID in agy, is a config error then, also if only a profile puts the
   reviewer in the coordinator's harness. The error names `run_as = "process"` as a way
@@ -1824,16 +1843,26 @@ pushing. The rules don't cover `mh task roles`, `mh task run` with `--profile` o
 
 ### Profiles and per-task roles
 
-A task can have its own harnesses, models and effort, whatever the config says.
-A profile is a named set of such role overrides:
+A profile is a named set of harnesses, models and other role settings. One profile
+can be the default, which new tasks run on. Any other changes parts of it, for the
+tasks that you choose it for:
 
 ```toml
-[profiles.quick.roles.coordinator]
-model  = "sonnet"
-effort = "medium"
+[roles]
+profile = "main"                     # the default profile
 
-[profiles.quick.roles.reviewer]
-harness = "myagent"                  # a headless harness, as below
+[profiles.main.roles]
+coordinator = { harness = "claude-code", model = "opus", effort = "high" }
+reviewer    = { harness = "agy", effort = "high" }
+
+[profiles.quick.roles]               # on top of main
+coordinator = { model = "sonnet", effort = "medium" }
+reviewer    = { harness = "myagent" }    # a headless harness, as below
+```
+
+```sh
+mh task new fix-login --repos myapp                    # runs on main
+mh task new fix-typo --repos myapp --profile quick     # runs on main with quick on top
 ```
 
 A profile may set `harness`, `model` and `effort` for every role, and `run_as`
@@ -1841,11 +1870,41 @@ and `permissions` for all but the coordinator. Models it doesn't set aren't kept
 when it changes the harness a role runs in; they become the new harness's
 default. That includes a builder, explorer or reviewer that follows the
 coordinator's harness, but not one with its own. A `models.reviewer` from the
-config files isn't kept either, only one from `MH_SET` or `--set`. Every profile
-is checked against the config files whenever mh loads its config, and an invalid
-one is an error.
+config files isn't kept either, only one from `MH_SET` or `--set`. Whenever mh loads
+its config, it checks every profile, and an invalid one is an error.
 
-Choose them when you create the task, with a profile, single overrides, or both:
+#### The default profile
+
+`roles.profile` names it. Without that key, which is how mh starts out, there's no
+default profile: roles run on mh's built-in defaults and `[roles.<role>]` in the
+[config](#configuration), and profiles go on top of those.
+
+- **It stands alone.** The built-in roles don't apply below it, so it has to name the
+  coordinator's harness. A role without a harness follows the coordinator's. A role
+  without a model gets its harness's default: `opus` for a coordinator, builder or
+  explorer in `claude-code`, otherwise none. `models.strongest` and `models.reviewer`
+  only count where a role's model names them, as in `model = "strongest"`.
+- **`harness`, `model`, `effort`, `run_as` and `permissions` only go in profiles then.**
+  A config file that sets one in `[roles.<role>]` is an error, which names the key to
+  move it to. So where this README sets `roles.<role>.<key>` in the config, set
+  `profiles.<name>.roles.<role>.<key>` instead. `timeout` stays in `[roles.<role>]`,
+  since a profile can't set it.
+- **For a single command,** `MH_SET` and `--set` still take all of these keys, as in
+  `--set roles.builder.model=sonnet`. They can't repair a default profile that's
+  invalid by itself, though; for that, `--set` the profile's own key, which the error
+  names.
+- **To start using one,** move the keys from `[roles.<role>]` and set `roles.profile`
+  in one go with `mh config edit`, since `mh config set` refuses a change that leaves
+  the config invalid. Once no file has such keys, `mh config set roles.profile <name>`
+  is enough to choose another default.
+- **A change of it reaches new tasks only,** since each task [records a
+  copy](#what-a-task-records). Only tasks without a copy follow the config.
+
+`mh config show` gives the default profile's values the source `profile <name>`.
+
+#### What a task records
+
+Choose a task's roles when you create it, with a profile, single values, or both:
 
 ```sh
 mh task new fix-login --repos myapp --profile quick --role reviewer.model=<model>
@@ -1856,32 +1915,61 @@ mh task new fix-login --repos myapp --profile quick --role reviewer.model=<model
   `--role coordinator.model=`, means the harness's own default; not every key
   can be empty.
 - mh checks the resulting roles before it creates anything.
-- `task.toml` records the profile's name and the overrides, with aliases as
-  written, so editing the profile later doesn't change the task. It always
-  records the coordinator's harness, and records another role's whenever it
-  records that role's model, since a model only suits its own harness. An empty
-  one means the coordinator's. Everything else follows the config.
-- Running `task new` again for the task accepts the recorded values, or no flags at
-  all, and refuses any others without changing anything. `mh task roles` changes
-  them.
 - If the coordinator and the reviewer run in the same harness, `task new` prints
   a note that the task's reviews aren't independent.
 
-`mh task status` prints what's recorded, `mh task roles` what each role runs on as a
-result, and `mh config show --task` the whole config.
+The task's `task.toml` then has:
 
-**Changing them later.** `mh task roles` changes what the task records:
+- **a copy of the default profile,** if the config names one. So the task keeps running
+  on it when you edit that profile, or name another one in `roles.profile`;
+- **the name and the values of the profile from `--profile`,** and those from `--role`
+  on top. Editing the profile later doesn't change the task. Without `--profile`, or
+  with the default profile's name, there's no profile name besides the copy's;
+- **the coordinator's harness,** always, and another role's whenever it records that
+  role's model, since a model only suits its own harness. An empty one means the
+  coordinator's.
+
+**The rest follows the config,** such as each role's `timeout`, and what a
+[model alias](#configuration) stands for, since aliases are recorded as written.
+
+**A task without a copy** was created by an older mh, or while the config named no
+default profile. What it doesn't record itself follows the config as it is now: the
+current default profile, or without one the built-in defaults and `[roles.<role>]`.
+
+**`roles.profile` from `MH_SET` or `--set` doesn't reach a task that has a copy,** just
+like the key in a config file. It counts for a new task, for a task without a copy, and
+together with `--profile` in `mh task roles` or `mh task run`, which takes a new copy.
+To run a task on something else for a single command, `--set` the role's own key, such
+as `roles.coordinator.model`.
+
+Running `task new` again for the task accepts the recorded values, or no flags at
+all, and refuses any others without changing anything. `mh task status` prints what's
+recorded, `mh task roles` what each role runs on as a result and where each value comes
+from, and `mh config show --task` the whole config.
+
+#### Changing a task's roles
+
+`mh task roles` changes what the task records:
 
 ```sh
 mh task roles fix-login --role builder.model=sonnet
-mh task roles fix-login --reset builder            # back to the config
-mh task roles fix-login --profile agy              # instead of everything recorded
+mh task roles fix-login --reset builder            # drop what's recorded for it
+mh task roles fix-login --profile quick            # instead of everything recorded
+mh task roles fix-login --profile main             # move it to the default profile as it is now
 ```
 
+- **`--profile` replaces everything,** values from `--role` included. The task gets a new
+  copy of the config's current default profile, with the named profile on top. So with
+  the default profile's own name, the task moves to that one alone. That's also how a
+  task without a copy gets one. If the config names no default profile any more, the
+  task's copy is dropped.
+- **`--role` and `--reset` leave the copy as it is.** A role that you reset runs on the
+  task's copy again, or in a task without one on the config.
 - The flags apply in a fixed order, whatever their order on the command line: first
   `--profile`, then `--reset`, then `--role`, which works as in `task new`.
-  `--reset coordinator` records the config's harness, and so does a profile that
-  doesn't name one for the coordinator.
+- The coordinator's harness is always recorded. After `--reset coordinator`, or with a
+  profile that doesn't name one, that's the one in the task's copy of the default
+  profile, or without a copy the config's.
 - If a role ends up in another harness, its recorded model is dropped, unless you
   give one in the same command. That includes a role that follows the coordinator's
   harness.
@@ -1941,8 +2029,8 @@ roles.builder.run_as = "process"
 mh task run fix-login --profile local --role reviewer.model=pro
 ```
 
-The reviewer is in agy by default, so here it becomes the coordinator's subagent, and
-its model has to be one that [agy's subagents take](#how-roles-run).
+If the reviewer is in agy, as in `main` above, it becomes the coordinator's subagent
+here, and its model has to be one that [agy's subagents take](#how-roles-run).
 
 - The change is saved to the task, not used for this launch only, and the rules are
   those of `mh task roles`. There's no `--reset`.
@@ -1991,10 +2079,11 @@ launch_args = [
 mh task new fix-login --repos myapp --profile agy --from ABC-12
 ```
 
-- **Use a profile or `--role coordinator.harness=agy`,** or set
-  `roles.coordinator.harness` in the config to use agy for every new task. All of
-  them reset the models that were chosen for Claude Code. `--set` doesn't: it keeps
-  `opus` for the builder and explorer, and mh then refuses the config.
+- **Use a profile or `--role coordinator.harness=agy`.** To use agy for every new
+  task, make the profile the [default one](#the-default-profile), or without a default
+  profile set `roles.coordinator.harness` in the config. None of these keep the models
+  that were chosen for Claude Code. `--set` does: it keeps `opus` for the builder and
+  explorer, and mh then refuses the config.
 - **The coordinator's model** must be one agy knows; mh doesn't check it. agy
   ignores `--effort` without `--model`, so mh leaves it out when the model is
   empty. The profile above gives `--model gemini-4-neon --effort high`.
@@ -2189,6 +2278,7 @@ value `kind` takes.
   run_as  = "process"                # with a Claude Code coordinator, it's a subagent otherwise
   ```
 
+  With a [default profile](#the-default-profile), set them in that profile instead.
   Your `CLAUDE.md` files still apply. `launch_args` is for the coordinator and
   doesn't reach processes.
 - **agy** (tested with 1.6.4): passes `--mode auto` for `auto` and
@@ -2219,6 +2309,8 @@ harness = "fx"
 model   = "deepseek/deepseek-v4.1-flash-1214"   # an ID from `fx models`; empty means fx's default
 ```
 
+With a [default profile](#the-default-profile), set them in that profile instead.
+
 - **`auto` holds back little.** fx runs ordinary commands directly, and lets a
   model check the others. In our test with fx 0.0.21, without a terminal, a repo's
   tests and linter ran, and so did file edits, commits, pushes (a forced one too),
@@ -2238,8 +2330,8 @@ model   = "deepseek/deepseek-v4.1-flash-1214"   # an ID from `fx models`; empty 
 
 - **`effort`** has to be one that the model supports, or fx fails with
   `UnavailableReasoningEffort`. `fx models --json` lists them. Many models have
-  none, and the reviewer's default is `high`, so for those set
-  `roles.reviewer.effort = ""`.
+  none, and without a [default profile](#the-default-profile) the reviewer's default
+  is `high`, so for those set `roles.reviewer.effort = ""`.
 - **Why a run failed:** the adapter's [`output.error`](#headless-harnesses) reads
   fx's `error`, then `recovery.message` and `recovery.cause`, which say why a
   request failed after the agent had already said something. The two `recovery`

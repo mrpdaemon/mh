@@ -18,7 +18,7 @@ import (
 )
 
 // SchemaVersion is the task.toml schema this mh writes.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // Names of mh's files inside a task folder.
 const (
@@ -38,9 +38,18 @@ type File struct {
 	Playbook string    `toml:"playbook"`
 	Issues   []string  `toml:"issues"`
 	Source   string    `toml:"source"`
+	// DefaultProfile is nil for a task that follows the config's own.
+	DefaultProfile *DefaultProfile `toml:"default_profile"`
 	// Roles always has the coordinator's harness.
 	Roles     config.RoleOverrides `toml:"roles"`
 	Worktrees []Worktree           `toml:"worktrees"`
+}
+
+// DefaultProfile is a copy of the config's default profile, from when the task was
+// created or last given a profile. Roles always has the coordinator's harness.
+type DefaultProfile struct {
+	Name  string               `toml:"name" json:"name"`
+	Roles config.RoleOverrides `toml:"roles" json:"roles"`
 }
 
 // Worktree is one recorded worktree of a task.
@@ -72,6 +81,9 @@ func Load(taskDir string) (*File, error) {
 	if _, err := toml.DecodeFile(path, &f); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
+	if f.Schema < 3 {
+		f.DefaultProfile = nil
+	}
 	switch {
 	case f.Schema > SchemaVersion:
 		return nil, fmt.Errorf("%s has schema %d; this mh only knows schemas up to %d, so upgrade mh", path, f.Schema, SchemaVersion)
@@ -84,6 +96,14 @@ func Load(taskDir string) (*File, error) {
 		if f.Roles["coordinator"]["harness"] == "" {
 			return nil, fmt.Errorf("%s: roles.coordinator.harness must be set", path)
 		}
+		if d := f.DefaultProfile; d != nil {
+			if err := d.Roles.Check(); err != nil {
+				return nil, fmt.Errorf("%s: default_profile.%w", path, err)
+			}
+			if d.Roles["coordinator"]["harness"] == "" {
+				return nil, fmt.Errorf("%s: default_profile.roles.coordinator.harness must be set", path)
+			}
+		}
 	}
 	if f.FullName == "" {
 		f.FullName = f.Name
@@ -91,11 +111,22 @@ func Load(taskDir string) (*File, error) {
 	return &f, nil
 }
 
-// Config returns l with the roles f records as a layer (harnesses design §6.2),
-// where f is taskDir's task.toml. Like config.Load, it returns the config along
-// with validation errors.
+// Base returns the config that the roles f records go on top of: l with f's copy of
+// the default profile, or l itself without one. Its result isn't validated, as with
+// WithDefaultProfile.
+func Base(l *config.Loaded, taskDir string, f *File) *config.Loaded {
+	if f.DefaultProfile == nil {
+		return l
+	}
+	// Not "profile …", which says that a value is from the config's profiles.
+	return l.WithDefaultProfile("task "+f.nameIn(taskDir)+", from profile "+f.DefaultProfile.Name, f.DefaultProfile.Roles)
+}
+
+// Config returns l with what f records about roles (harnesses design §6.2), where f
+// is taskDir's task.toml. Like config.Load, it returns the config along with
+// validation errors.
 func Config(ctx context.Context, l *config.Loaded, taskDir string, f *File) (*config.Loaded, error) {
-	t, err := l.WithTask(ctx, f.nameIn(taskDir), f.Roles)
+	t, err := Base(l, taskDir, f).WithTask(ctx, f.nameIn(taskDir), f.Roles)
 	if err != nil {
 		err = fmt.Errorf("invalid config with the roles in %s:\n%w", FilePath(taskDir), err)
 	}

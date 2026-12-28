@@ -25,6 +25,8 @@ type Info struct {
 	Created  *time.Time `json:"created,omitempty"`
 	Playbook string     `json:"playbook,omitempty"`
 	Profile  string     `json:"profile,omitempty"`
+	// DefaultProfile is the name of the recorded copy's profile.
+	DefaultProfile string `json:"default_profile,omitempty"`
 	// Roles are the recorded overrides, left out for unmanaged and broken tasks.
 	Roles     config.RoleOverrides `json:"roles,omitempty"`
 	Issues    []string             `json:"issues"`
@@ -75,6 +77,9 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 	}
 	if f := e.File; f != nil {
 		in.Playbook, in.Profile, in.Roles, in.Source = f.Playbook, f.Profile, f.Roles, f.Source
+		if d := f.DefaultProfile; d != nil {
+			in.DefaultProfile = d.Name
+		}
 		in.Issues = append(in.Issues, f.Issues...)
 		if !f.Created.IsZero() {
 			in.Created = &f.Created

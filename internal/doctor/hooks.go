@@ -27,7 +27,7 @@ func (c *checker) checkHooks(ctx context.Context) {
 	if c.l == nil {
 		return
 	}
-	configured := c.l.Harness("coordinator", nil) == config.HarnessClaudeCode
+	configured := !c.rolesUnknown() && c.l.Harness("coordinator", nil) == config.HarnessClaudeCode
 	var dirs []string // of the tasks with a Claude Code coordinator
 	for _, e := range c.tasks {
 		if e.File != nil && c.l.Harness("coordinator", e.File.Roles) == config.HarnessClaudeCode {

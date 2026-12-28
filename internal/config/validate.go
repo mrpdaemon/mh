@@ -33,6 +33,7 @@ type KeyError struct {
 	Source  string // as in Loaded.Sources; empty if there are Settings
 	Message string
 	Role    string // the configured role, or a task's, that it's about
+	Moved   bool   // a config file sets it in [roles.<role>], but it belongs in the default profile
 	// Settings are the ones that don't work together, if it isn't about one value.
 	Settings []Setting
 }
@@ -71,7 +72,10 @@ func (w Warning) String() string { return w.Text }
 type validator struct {
 	l      *Loaded
 	prefix string // "profiles.<name>." when checking a profile's roles
-	errs   []error
+	// configured means that the profile is the default one, so that its roles are
+	// the configured ones.
+	configured bool
+	errs       []error
 }
 
 func (v *validator) errorf(key, format string, a ...any) {
@@ -348,7 +352,7 @@ func (v *validator) harnesses() {
 
 // roleErrorf is errorf for one of a role's keys.
 func (v *validator) roleErrorf(role, key, format string, a ...any) {
-	if v.prefix != "" {
+	if v.prefix != "" && !v.configured {
 		role = "" // it's a profile's
 	}
 	v.errs = append(v.errs, &KeyError{Key: v.prefix + key, Source: v.source(key), Message: fmt.Sprintf(format, a...), Role: role})
@@ -397,7 +401,8 @@ func (v *validator) roles() {
 	c := v.l.Config
 	coordinator := c.Roles.Coordinator.Harness
 	ch, ok := interactive[coordinator]
-	if !ok {
+	missing := v.configured && coordinator == "" // validateDefaultProfile reports it
+	if !ok && !missing {
 		v.roleErrorf(roleCoordinator, "roles.coordinator.harness", "%q can't run the coordinator; interactive harnesses: %s",
 			coordinator, strings.Join(InteractiveHarnesses(), ", "))
 	}
@@ -408,7 +413,7 @@ func (v *validator) roles() {
 		if r.Permissions != "" && r.Permissions != PermissionsAuto && r.Permissions != PermissionsFull {
 			errorf("permissions", "%q must be one of %s, %s", r.Permissions, PermissionsAuto, PermissionsFull)
 		}
-		if d, err := time.ParseDuration(r.Timeout); err != nil || d <= 0 {
+		if d, err := time.ParseDuration(r.Timeout); v.prefix == "" && (err != nil || d <= 0) { // a profile can't set it
 			errorf("timeout", "%q is not a positive duration such as 30m", r.Timeout)
 		}
 		if r.RunAs != "" && r.RunAs != RunSubagent && r.RunAs != RunProcess {
@@ -417,9 +422,14 @@ func (v *validator) roles() {
 		if h := r.Harness; h != "" && c.Harnesses[h] == nil && !IsInteractive(h) {
 			errorf("harness", "no harness named %q", h)
 		}
-		if ke := v.l.roleFault(role); ke != nil {
+		// The missing harness could be this one, and the role then a subagent, not a process.
+		unclear := missing && r.RunAs == "" && IsInteractive(r.Harness)
+		if ke := v.l.roleFault(role, v.prefix); ke != nil && !unclear {
 			if v.prefix != "" {
-				ke.Key, ke.Message, ke.Role = strings.TrimSuffix(v.prefix, "."), "the "+role+" "+ke.Message, ""
+				ke.Key, ke.Message = strings.TrimSuffix(v.prefix, "."), "the "+role+" "+ke.Message
+				if !v.configured {
+					ke.Role = ""
+				}
 			}
 			v.errs = append(v.errs, ke)
 		}

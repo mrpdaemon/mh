@@ -640,6 +640,46 @@ standalone_template = "{task}"
 	load(t)
 }
 
+// Only profiles can set the roles' harnesses then, whichever the default one names.
+func TestDefaultProfileInDropIn(t *testing.T) {
+	for _, tc := range []struct{ name, profile, next string }{
+		{"only the coordinator's", "coordinator.harness = \"agy\"\n", ""},
+		{"the coordinator's and the reviewer's", "coordinator.harness = \"claude-code\"\nreviewer.harness = \"agy\"\n", "mh install claude-code"},
+	} {
+		for _, yes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, yes=%v", tc.name, yes), func(t *testing.T) {
+				f := newFixture(t)
+				f.path = append(f.path, "fx") // without the profile, it's a choice for the builder too
+				mine := filepath.Join(filepath.Dir(f.reposFile), "mine.toml")
+				write(t, mine, "[roles]\nprofile = \"main\"\n[profiles.main.roles]\n"+tc.profile)
+				var answers []string
+				if !yes {
+					answers = enter(5) // the folders, the tracker, the branch, and whether to write
+				}
+				out := f.mustRun(t, yes, answers...)
+				contains(t, out, `the default profile "main" decides the roles' harnesses (roles.profile in `+mine+")", tc.next)
+				if strings.Contains(out, "'s harness:") || tc.next == "" && strings.Contains(out, "mh install claude-code") {
+					t.Errorf("output:\n%s", out)
+				}
+				check(t, f.ConfigFile, header+`
+[paths]
+code_dir = "~/Code"
+tasks_dir = "{code_dir}/tasks"
+
+[tracker]
+kind = "none"
+
+[branch]
+standalone_template = "{task}"
+`)
+				if name := load(t).Roles.Profile; name != "main" {
+					t.Errorf("default profile = %q", name)
+				}
+			})
+		}
+	}
+}
+
 func TestMissingMHConfig(t *testing.T) {
 	f := newFixture(t)
 	f.repo(t, "app")

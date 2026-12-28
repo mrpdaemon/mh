@@ -99,9 +99,10 @@ release; they're listed so readers can rely on their names and fields.
 - **`roles.changed`:** `from` and `to` are what `task.toml` recorded before and
   after. Each has `profile`, a name or `""`, and `roles`, an object with the
   recorded keys of each role, such as
-  `{"coordinator":{"harness":"agy"},"reviewer":{"effort":"low"}}`. Model aliases
-  are as written. What isn't recorded follows the config, so changing the config
-  logs nothing.
+  `{"coordinator":{"harness":"agy"},"reviewer":{"effort":"low"}}`. If the task has
+  a copy of the config's default profile, `default_profile` is that copy, an object
+  with its `name` and `roles`; otherwise it's left out. Model aliases are as
+  written. Changing the config logs nothing.
 - **`run.waiting`:** the run waits for a service of the config before its harness
   starts. `role`, `out` and `pid` are as in `run.started`, and `service` is the
   service's name. `reason` is `place` when as many processes use the service as

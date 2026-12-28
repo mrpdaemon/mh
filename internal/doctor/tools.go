@@ -16,6 +16,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/harness/headless"
 	"github.com/mrpdaemon/mh/internal/repo"
+	"github.com/mrpdaemon/mh/internal/task"
 )
 
 // Limits for a tool that prints its version: how long it may run, and how long
@@ -211,28 +212,33 @@ func (c *checker) harnessUses() []use {
 		}
 	}
 	for _, role := range config.RoleNames {
-		if !c.runsProgram(role, nil) {
+		if c.rolesUnknown() || !runsProgram(c.l, role, nil) {
 			continue
 		}
-		add(role, c.l.Harness(role, nil), use{by: "the " + role, setting: config.KeyPath("roles", role, "harness")})
+		add(role, c.l.Harness(role, nil), use{by: "the " + role, setting: c.harnessSetting(role)})
 	}
 	for _, e := range c.tasks {
 		if e.File == nil {
 			continue
 		}
+		l, roles := task.Base(c.l, e.Dir, e.File), e.File.Roles
+		if d := e.File.DefaultProfile; d != nil {
+			roles = l.Override(d.Roles, roles) // the task picks those too
+		}
 		for _, role := range config.RoleNames {
-			if !c.picksProgram(role, e.File.Roles) {
+			if !c.picksProgram(l, role, roles) {
 				continue
 			}
-			add(role, c.l.Harness(role, e.File.Roles), use{by: "task " + e.FullName() + "'s " + role})
+			add(role, l.Harness(role, roles), use{by: "task " + e.FullName() + "'s " + role})
 		}
 	}
-	for _, name := range sortedKeys(c.l.Config.Profiles) {
+	for _, name := range c.otherProfiles() {
+		roles := c.l.Config.Profiles[name].Roles
 		for _, role := range config.RoleNames {
-			if !c.picksProgram(role, c.l.Config.Profiles[name].Roles) {
+			if !c.picksProgram(c.l, role, roles) {
 				continue
 			}
-			add(role, c.l.Harness(role, c.l.Config.Profiles[name].Roles), use{
+			add(role, c.l.Harness(role, roles), use{
 				by: "profile " + name + "'s " + role, setting: config.KeyPath("profiles", name, "roles", role, "harness"), profile: true,
 			})
 		}
@@ -240,23 +246,38 @@ func (c *checker) harnessUses() []use {
 	return uses
 }
 
-// runsProgram reports whether a role is a program of its own when roles is the
-// task layer, and not a subagent.
-func (c *checker) runsProgram(role string, roles config.RoleOverrides) bool {
-	return role == "coordinator" || c.l.RunModeWith(role, roles).As == config.RunProcess
+// harnessSetting returns the key that picks a configured role's harness.
+func (c *checker) harnessSetting(role string) string {
+	key := config.KeyPath("roles", role, "harness")
+	if name, _ := c.l.DefaultProfile(); name != "" && !c.overridden(key) {
+		return config.KeyPath("profiles", name) + "." + key
+	}
+	return key
 }
 
-// picksProgram reports whether a task's or profile's roles decide which program
-// the role runs. Otherwise it's the configured one, which MH_SET and --set also
-// put over the task's.
-func (c *checker) picksProgram(role string, roles config.RoleOverrides) bool {
-	if !c.runsProgram(role, roles) {
+// overridden reports whether MH_SET or --set gives the key's value.
+func (c *checker) overridden(key string) bool {
+	source := c.l.Sources[key]
+	return source == config.SourceEnv || source == config.SourceFlag
+}
+
+// runsProgram reports whether a role is a program of its own when roles is the
+// task layer on l, and not a subagent.
+func runsProgram(l *config.Loaded, role string, roles config.RoleOverrides) bool {
+	return role == "coordinator" || l.RunModeWith(role, roles).As == config.RunProcess
+}
+
+// picksProgram reports whether a task's or profile's roles, on top of l, decide
+// which program the role runs. Otherwise it's the configured one, which MH_SET and
+// --set also put over the task's.
+func (c *checker) picksProgram(l *config.Loaded, role string, roles config.RoleOverrides) bool {
+	if !runsProgram(l, role, roles) {
 		return false
 	}
-	if !c.runsProgram(role, nil) {
+	if !runsProgram(c.l, role, nil) {
 		return true
 	}
-	if c.l.OwnHarness(role, roles) != "" {
+	if l.OwnHarness(role, roles) != "" {
 		return c.picksHarness(role, roles)
 	}
 	// It follows the coordinator's harness, which the configured role may do too.
@@ -267,8 +288,7 @@ func (c *checker) picksProgram(role string, roles config.RoleOverrides) bool {
 // --set don't.
 func (c *checker) picksHarness(role string, roles config.RoleOverrides) bool {
 	_, ok := roles[role]["harness"]
-	source := c.l.Sources[config.KeyPath("roles", role, "harness")]
-	return ok && source != config.SourceEnv && source != config.SourceFlag
+	return ok && !c.overridden(config.KeyPath("roles", role, "harness"))
 }
 
 // headlessCommand returns the program that a headless harness runs, or "" if

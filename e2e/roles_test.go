@@ -195,3 +195,80 @@ func TestSwitchHarnessInOwnPane(t *testing.T) {
 		t.Errorf("at the shell: exit %d:\n%s", code, screen)
 	}
 }
+
+// TestChangeDefaultProfile names another default profile between two tasks, and then
+// edits that one: each task keeps running on what it was created with.
+func TestChangeDefaultProfile(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := terminalSetup(t, e, `kind = "tmux"
+[roles]
+profile = "main"
+[profiles.main.roles]
+coordinator = { harness = "claude-code", model = "sonnet", effort = "low" }
+reviewer = { harness = "agy", effort = "medium" }
+[profiles.next.roles.coordinator]
+harness = "agy"
+model = "pro"
+effort = "high"
+[profiles.next.roles.reviewer]
+harness = "claude-code"
+model = "opus"`)
+
+	type role struct {
+		Harness, Model, Effort string
+		Sources                map[string]string
+	}
+	check := func(when, name, profile string, coordinator, reviewer role) {
+		t.Helper()
+		var got struct {
+			Profile        string
+			DefaultProfile struct{ Name string } `json:"default_profile"`
+			Roles          map[string]role
+		}
+		if err := json.Unmarshal([]byte(mustMH(t, e.Root, "task", "roles", name, "--json").stdout), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Profile != "" || got.DefaultProfile.Name != profile {
+			t.Errorf("%s, %s has profile %q and default profile %q, want none and %q", when, name, got.Profile, got.DefaultProfile.Name, profile)
+		}
+		for r, want := range map[string]role{"coordinator": coordinator, "reviewer": reviewer} {
+			g := got.Roles[r]
+			if g.Harness != want.Harness || g.Model != want.Model || g.Effort != want.Effort {
+				t.Errorf("%s, %s's %s is %+v, want %+v", when, name, r, g, want)
+			}
+			key := map[string]string{"coordinator": "model", "reviewer": "harness"}[r] // the coordinator's harness is recorded as the task's own
+			if want := "task " + name + ", from profile " + profile; g.Sources[key] != want {
+				t.Errorf("%s, the source of %s's %s.%s is %q, want %q", when, name, r, key, g.Sources[key], want)
+			}
+		}
+	}
+	mainCoordinator, mainReviewer := role{Harness: "claude-code", Model: "sonnet", Effort: "low"}, role{Harness: "agy", Effort: "medium"}
+
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
+	check("at first", "t1", "main", mainCoordinator, mainReviewer)
+
+	mustMH(t, e.Root, "config", "set", "roles.profile", "next")
+	mustMH(t, e.Root, "task", "new", "t2", "--repos", "app", "--no-run")
+	check("after the change", "t1", "main", mainCoordinator, mainReviewer)
+	check("after the change", "t2", "next", role{Harness: "agy", Model: "pro", Effort: "high"}, role{Harness: "claude-code", Model: "opus"})
+
+	mustMH(t, e.Root, "config", "set", "profiles.next.roles.coordinator.effort", "low")
+	check("after the edit", "t2", "next", role{Harness: "agy", Model: "pro", Effort: "high"}, role{Harness: "claude-code", Model: "opus"})
+
+	// The coordinators start on it too.
+	mustMH(t, e.Root, "config", "set", "runner.tmux.socket", testutil.Tmux(t))
+	testutil.StubClaude(t)
+	log := testutil.StubAgent(t, "agy") // both write to this one
+	for _, tt := range []struct{ name, args string }{
+		{"t1", "ARGS [--model] [sonnet] [--effort] [low] "},
+		{"t2", "ARGS [--no-server] [--model] [pro] [--effort] [high] "},
+	} {
+		mustMH(t, e.Root, "task", "run", tt.name)
+		if got := waitFile(t, log, "ENV coordinator "+tt.name+"\n"); !strings.HasPrefix(got, tt.args) || !strings.Contains(got, "\nPWD "+filepath.Join(tasks, tt.name)+"\n") {
+			t.Errorf("%s started with %q, want %q", tt.name, got, tt.args)
+		}
+		if err := os.Remove(log); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

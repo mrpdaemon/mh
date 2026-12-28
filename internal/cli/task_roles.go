@@ -30,7 +30,8 @@ func newTaskRolesCmd(version string) *cobra.Command {
 		Long: "Show or change the harness, model and effort of a task's roles.\n\n" +
 			"Without --profile, --role and --reset, it prints what each role runs on, with the source of\n" +
 			"each value, and changes nothing. With them, it changes what the task records: first --profile,\n" +
-			"then --reset, then --role. The coordinator's harness can change only while no coordinator runs.",
+			"then --reset, then --role. --profile also records the config's current default profile, if it\n" +
+			"names one. The coordinator's harness can change only while no coordinator runs.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -59,7 +60,7 @@ func newTaskRolesCmd(version string) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&profile, "profile", "", "replace the recorded roles with this profile's")
 	f.StringArrayVar(&roleFlags, "role", nil, "change one value, as <role>.<key>=<value> (repeatable)")
-	f.StringArrayVar(&reset, "reset", nil, "drop what's recorded for this role, so that it follows the config (repeatable)")
+	f.StringArrayVar(&reset, "reset", nil, "drop what's recorded for this role, so that it follows the task's default profile, or else the config (repeatable)")
 	f.BoolVar(&asJSON, "json", false, "print JSON")
 	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
 	_ = cmd.RegisterFlagCompletionFunc("reset", cobra.FixedCompletions(config.RoleNames, cobra.ShellCompDirectiveNoFileComp))
@@ -97,7 +98,7 @@ func showRoles(cmd *cobra.Command, hint string, asJSON bool) error {
 		write = writeRolesJSON
 	}
 	werr := write(cmd.OutOrStdout(), merged, e.FullName(), e.File)
-	return cmp.Or(terr, err, werr)
+	return cmp.Or(withTaskError(l, err, terr), werr)
 }
 
 func changeRoles(cmd *cobra.Command, version, hint string, o task.ChangeOptions, asJSON bool) error {
@@ -252,6 +253,11 @@ func writeRoles(w io.Writer, l *config.Loaded, name string, f *task.File) error 
 	if f.Profile != "" {
 		profile = "profile " + f.Profile
 	}
+	if d := f.DefaultProfile; d != nil {
+		profile += ", default profile " + d.Name
+	} else if configured, _ := l.DefaultProfile(); configured != "" {
+		profile += ", no default profile recorded"
+	}
 	fmt.Fprintf(&b, "task %s, %s\n", name, profile)
 	for _, role := range config.RoleNames {
 		fmt.Fprintf(&b, "%s: %s\n", role, l.DescribeRole(role))
@@ -264,10 +270,11 @@ func writeRoles(w io.Writer, l *config.Loaded, name string, f *task.File) error 
 }
 
 type taskRolesJSON struct {
-	Task     string               `json:"task"`
-	Profile  string               `json:"profile"`
-	Recorded config.RoleOverrides `json:"recorded"`
-	Roles    map[string]roleJSON  `json:"roles"`
+	Task           string               `json:"task"`
+	Profile        string               `json:"profile"`
+	DefaultProfile *task.DefaultProfile `json:"default_profile,omitempty"`
+	Recorded       config.RoleOverrides `json:"recorded"`
+	Roles          map[string]roleJSON  `json:"roles"`
 }
 
 type roleJSON struct {
@@ -280,7 +287,7 @@ type roleJSON struct {
 }
 
 func writeRolesJSON(w io.Writer, l *config.Loaded, name string, f *task.File) error {
-	j := taskRolesJSON{Task: name, Profile: f.Profile, Recorded: f.Roles, Roles: map[string]roleJSON{}}
+	j := taskRolesJSON{Task: name, Profile: f.Profile, DefaultProfile: f.DefaultProfile, Recorded: f.Roles, Roles: map[string]roleJSON{}}
 	for _, role := range config.RoleNames {
 		c := l.Config.Role(role)
 		r := roleJSON{Harness: l.Config.RoleHarness(role), Model: l.Config.ResolveModel(c.Model), Effort: c.Effort, Sources: map[string]string{}}

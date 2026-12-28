@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/prompt"
@@ -77,8 +78,7 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 	roles := roleErrors(err)
 	switch {
 	case len(roles) > 0:
-		c.fail(name, "correct the config, or [roles] in "+xdg.ShortenHome(task.FilePath(e.Dir)),
-			"its roles don't fit the config: %s", joinErrors(roles))
+		c.fail(name, "correct the config, or "+c.changeTaskRoles(e, roles), "its roles don't fit the config: %s", joinErrors(roles))
 	case err != nil && c.unreadablePrompts():
 		skip = skipped{"mh can't read the prompt customizations", "correct those first"}
 	case err != nil:
@@ -99,6 +99,22 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 		c.ok(name, "its generated files are up to date")
 	}
 	return skip, true
+}
+
+// changeTaskRoles says what to change in the task, or in what else led to errs,
+// which are about its roles.
+func (c *checker) changeTaskRoles(e *task.Entry, errs []*config.KeyError) string {
+	if e.File.DefaultProfile == nil {
+		return "[roles] in " + xdg.ShortenHome(task.FilePath(e.Dir))
+	}
+	var settings []config.Setting
+	for _, ke := range errs {
+		if len(ke.Settings) == 0 {
+			settings = append(settings, config.Setting{Key: ke.Key, Source: ke.Source})
+		}
+		settings = append(settings, ke.Settings...)
+	}
+	return "change " + c.changeable(settings)
 }
 
 // unreadablePrompts reports whether mh can't read the customizations of the

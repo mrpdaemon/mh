@@ -23,7 +23,8 @@ const (
 	SourceEnv     = "MH_SET"
 	SourceFlag    = "--set"
 
-	resetSource = SourceDefault + " for " // and the harness, for a model from withResets
+	resetSource   = SourceDefault + " for " // and the harness, for a model that was reset
+	profileSource = "profile "              // and the name, for a profile's roles
 )
 
 // IsDefault reports whether a source is mh itself, a model reset included.
@@ -59,6 +60,8 @@ type Loaded struct {
 	repoSources map[string][]string // repo name -> sources that define it
 	// The parsed layers, for merging again with a task layer in between.
 	files, sets []layer
+	// What role merging uses in place of files. It's the same without a default profile.
+	base []layer
 }
 
 // SubagentModels are the models of the roles that can be subagents. The
@@ -120,8 +123,7 @@ func Load(ctx context.Context, opts Options) (*Loaded, error) {
 	if err != nil {
 		return nil, err
 	}
-	errs := l.validate(ctx)
-	return l, errors.Join(append(errs, l.validateProfiles()...)...)
+	return l, errors.Join(l.validateProfiles(l.validate(ctx))...)
 }
 
 // LoadPaths returns the paths that Load would, without checking the rest of the
@@ -157,9 +159,13 @@ func parse(opts Options) (*Loaded, error) {
 	if err := parsed.readLayers(opts); err != nil {
 		return nil, err
 	}
-	l, err := parsed.combine(withResets(parsed.files, parsed.sets), parsed.sets)
+	parsed.base = parsed.files
+	l, err := parsed.combine(withResets(parsed.base, parsed.sets), parsed.sets)
 	if err != nil {
 		return nil, err
+	}
+	if name, roles := l.DefaultProfile(); name != "" {
+		l = l.WithDefaultProfile(profileSource+name, roles)
 	}
 	l.Warnings = parsed.Warnings
 	return l, nil
@@ -169,7 +175,7 @@ func parse(opts Options) (*Loaded, error) {
 func (l *Loaded) combine(layers ...[]layer) (*Loaded, error) {
 	l = &Loaded{
 		Sources: map[string]string{}, ConfigFile: l.ConfigFile, ReposFile: l.ReposFile,
-		repoSources: map[string][]string{}, files: l.files, sets: l.sets,
+		repoSources: map[string][]string{}, files: l.files, sets: l.sets, base: l.base,
 	}
 	merged := map[string]any{}
 	for _, ly := range slices.Concat(layers...) {

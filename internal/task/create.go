@@ -56,7 +56,7 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 		}
 	}
 	dir := filepath.Join(c.Paths.TasksDir, o.Name)
-	var roles config.RoleOverrides
+	var roles *File
 	var merged *config.Loaded
 	if !IsManaged(dir) {
 		var err error
@@ -83,7 +83,7 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 			if roles == nil { // task.toml was there a moment ago
 				return fmt.Errorf("%s was removed during the run; try again", FilePath(dir))
 			}
-			f.Profile, f.Roles = o.Profile, roles
+			f.Profile, f.DefaultProfile, f.Roles = roles.Profile, roles.DefaultProfile, roles.Roles
 			res.SharedHarness = sharedHarness(merged)
 			res.Roles = changedRoles(l, merged)
 		} else if err := checkRoles(dir, f, o); err != nil {

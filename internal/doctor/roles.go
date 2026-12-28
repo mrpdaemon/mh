@@ -10,10 +10,19 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 )
 
+// rolesUnknown reports whether roles.profile names no profile. The roles in c.l are
+// then built in, and not what the config asks for.
+func (c *checker) rolesUnknown() bool { return c.keyError("roles.profile") != nil }
+
 func (c *checker) checkRoles(ctx context.Context) {
-	none := true
+	if c.rolesUnknown() {
+		c.warn("roles", "correct roles.profile first", "not checked, since roles.profile names no profile")
+		return
+	}
+	none, all := true, true
 	for _, role := range config.RoleNames {
 		if c.invalidRole(role) {
+			all = false
 			continue // config reports it
 		}
 		none = false
@@ -21,6 +30,8 @@ func (c *checker) checkRoles(ctx context.Context) {
 	}
 	if none {
 		c.warn("roles", "correct the config first", "not checked, since no role is valid")
+	} else if all {
+		c.checkDefaultProfile()
 	}
 	c.checkProfiles(ctx)
 }
@@ -29,9 +40,12 @@ func (c *checker) checkRoles(ctx context.Context) {
 // the coordinator's harness if it depends on that.
 func (c *checker) invalidRole(role string) bool {
 	r := c.l.Config.Role(role)
-	depends := role == "builder" || role == "explorer" || r.Harness == "" || r.RunAs == config.RunSubagent
+	// Without the coordinator's harness, a role in an interactive one could be a subagent.
+	name, roles := c.l.DefaultProfile()
+	unclear := name != "" && roles["coordinator"]["harness"] == "" && r.RunAs == "" && config.IsInteractive(r.Harness)
+	depends := unclear || role == "builder" || role == "explorer" || r.Harness == "" || r.RunAs == config.RunSubagent
 	return slices.ContainsFunc(roleErrors(c.loadErrs...), func(ke *config.KeyError) bool {
-		return ke.Role == role || depends && ke.Role == "coordinator"
+		return ke.Role == role || depends && ke.Role == "coordinator" && strings.HasSuffix(ke.Key, ".harness")
 	})
 }
 
@@ -77,8 +91,12 @@ func (c *checker) roleProblems(l *config.Loaded, role string) []problem {
 }
 
 // setting names a key, and where to change it. source is as in the Sources of a
-// config that may have a profile's roles.
+// config that may have a profile's or a task's roles.
 func (c *checker) setting(key, source string) string {
+	if t, ok := strings.CutPrefix(source, "task "); ok {
+		name, _, _ := strings.Cut(t, ", from profile ") // as task.Base words it
+		return key + " with mh task roles " + name + " --role " + strings.TrimPrefix(key, "roles.") + "=<value>"
+	}
 	if profile, ok := strings.CutPrefix(source, "profile "); ok {
 		key = config.KeyPath("profiles", profile) + "." + key
 		source = c.l.Sources[key]
@@ -95,7 +113,7 @@ func (c *checker) changeable(settings []config.Setting) string {
 			names = append(names, c.setting(s.Key, s.Source))
 		}
 	}
-	return strings.Join(names, " or ")
+	return strings.Join(unique(names), " or ")
 }
 
 // report adds a finding with the parts and problems, a warning if there are any.
@@ -118,9 +136,36 @@ func (c *checker) report(name string, parts []string, problems []problem) {
 	c.warn(name, strings.Join(fixes, "; "), "%s", strings.Join(append(parts, unique(texts)...), "; "))
 }
 
+// checkDefaultProfile only names the default profile, since the configured roles
+// are its own. They all have to be valid.
+func (c *checker) checkDefaultProfile() {
+	if name, _ := c.l.DefaultProfile(); name != "" && !c.invalidProfile(name) {
+		c.ok("profile "+name+" (default)", "the roles above run on it")
+	}
+}
+
+// otherProfiles returns the names of the profiles that go on top of the default
+// one, or else of the config's roles. There are none if mh can't tell those.
+func (c *checker) otherProfiles() []string {
+	if c.rolesUnknown() {
+		return nil
+	}
+	name, _ := c.l.DefaultProfile()
+	return slices.DeleteFunc(sortedKeys(c.l.Config.Profiles), func(p string) bool { return p == name })
+}
+
+// invalidProfile reports whether the config has an error about the profile.
+func (c *checker) invalidProfile(name string) bool {
+	key := config.KeyPath("profiles", name)
+	return slices.ContainsFunc(keyErrors(c.loadErrs...), func(ke *config.KeyError) bool {
+		return ke.Key == key || strings.HasPrefix(ke.Key, key+".")
+	})
+}
+
 func (c *checker) checkProfiles(ctx context.Context) {
-	profiles := c.l.Config.Profiles
-	if len(profiles) == 0 {
+	profiles := c.otherProfiles()
+	moved := slices.ContainsFunc(keyErrors(c.loadErrs...), func(ke *config.KeyError) bool { return ke.Moved })
+	if len(profiles) == 0 || moved { // a moved key changes the default profile, which they're on top of
 		return
 	}
 	if !c.gitWorks() {
@@ -130,15 +175,14 @@ func (c *checker) checkProfiles(ctx context.Context) {
 	// WithRoles also runs git for each repo, but only its errors about roles count here.
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	for _, name := range sortedKeys(profiles) {
+	for _, name := range profiles {
 		c.checkProfile(ctx, name)
 	}
 }
 
 func (c *checker) checkProfile(ctx context.Context, name string) {
 	label, key := "profile "+name, config.KeyPath("profiles", name)
-	own := func(ke *config.KeyError) bool { return ke.Key == key || strings.HasPrefix(ke.Key, key+".") }
-	if slices.ContainsFunc(keyErrors(c.loadErrs...), own) {
+	if c.invalidProfile(name) {
 		return // config reports it
 	}
 	l, err := c.l.WithRoles(ctx, label, c.l.Config.Profiles[name].Roles)

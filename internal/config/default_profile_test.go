@@ -1,0 +1,442 @@
+package config_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/mrpdaemon/mh/internal/config"
+)
+
+const (
+	standalone = `
+[profiles.main.roles]
+coordinator = { harness = "claude-code", model = "sonnet", effort = "low" }
+reviewer    = { harness = "agy", effort = "medium" }
+`
+	mainDefault = "[roles]\nprofile = \"main\"\n" + standalone
+)
+
+// errorLines loads the config and returns its errors, with $CONFIG for the
+// config folder, and the roles that they're about.
+func errorLines(t *testing.T, dir string, sets ...string) (lines, roles []string) {
+	t.Helper()
+	_, err := config.Load(ctx, config.Options{Sets: sets})
+	if err == nil {
+		return nil, nil
+	}
+	for _, err := range err.(interface{ Unwrap() []error }).Unwrap() {
+		var ke *config.KeyError
+		if !errors.As(err, &ke) {
+			t.Fatalf("not a KeyError: %v", err)
+		}
+		lines = append(lines, strings.ReplaceAll(ke.Error(), dir, "$CONFIG"))
+		roles = append(roles, ke.Role)
+	}
+	return lines, roles
+}
+
+func TestDefaultProfile(t *testing.T) {
+	const cc = "default for claude-code"
+	type role struct{ harness, model, effort string }
+	type roles struct{ coordinator, builder, explorer, reviewer role }
+	for _, c := range []struct {
+		name, config string
+		env          string
+		sets         []string
+		profile      string // on top of the default, if not empty
+		want         roles
+		sources      map[string]string // below roles.; a file by its name in the config folder
+	}{
+		{
+			name: "roles it leaves out follow the coordinator", config: mainDefault,
+			want: roles{role{"claude-code", "sonnet", "low"}, role{"", "opus", ""}, role{"", "opus", ""}, role{"agy", "", "medium"}},
+			sources: map[string]string{
+				"profile":             "config.toml",
+				"coordinator.harness": "profile main", "coordinator.model": "profile main", "coordinator.effort": "profile main",
+				"builder.harness": "", "builder.model": cc, "builder.timeout": "default", "explorer.model": cc,
+				"reviewer.harness": "profile main", "reviewer.model": "default for agy", "reviewer.effort": "profile main",
+			},
+		},
+		{
+			name: "complete", config: "roles.profile = 'main'\n[profiles.main.roles]\n" + `
+coordinator = { harness = "agy", model = "gem", effort = "high" }
+builder     = { harness = "claude-code", model = "sonnet", effort = "low", run_as = "process", permissions = "auto" }
+explorer    = { harness = "", model = "flash", effort = "" }
+reviewer    = { harness = "claude-code", model = "strongest" }
+`,
+			want: roles{role{"agy", "gem", "high"}, role{"claude-code", "sonnet", "low"}, role{"", "flash", ""}, role{"claude-code", "strongest", ""}},
+			sources: map[string]string{
+				"builder.run_as": "profile main", "builder.permissions": "profile main", "explorer.harness": "profile main", "reviewer.model": "profile main",
+			},
+		},
+		{
+			name: "only the coordinator's harness", config: "roles.profile = 'main'\nprofiles.main.roles.coordinator.harness = 'claude-code'",
+			want:    roles{role{"claude-code", "opus", ""}, role{"", "opus", ""}, role{"", "opus", ""}, role{"", "", ""}},
+			sources: map[string]string{"coordinator.model": cc, "coordinator.effort": "", "reviewer.harness": "", "reviewer.model": cc},
+		},
+		{
+			name: "in agy", config: "roles.profile = 'main'\nprofiles.main.roles.coordinator.harness = 'agy'",
+			want:    roles{coordinator: role{"agy", "", ""}},
+			sources: map[string]string{"coordinator.model": "default for agy", "builder.model": "default for agy", "explorer.model": "default for agy"},
+		},
+		{
+			name: "a builder with its own harness", config: mainDefault + "builder.harness = 'fake'",
+			want:    roles{role{"claude-code", "sonnet", "low"}, role{"fake", "", ""}, role{"", "opus", ""}, role{"agy", "", "medium"}},
+			sources: map[string]string{"builder.model": "default for fake"},
+		},
+		{
+			name: "MH_SET and --set on top", config: mainDefault, env: "roles.builder.model=haiku", sets: []string{"roles.reviewer.harness=fake", "roles.explorer.run_as=process"},
+			want: roles{role{"claude-code", "sonnet", "low"}, role{"", "haiku", ""}, role{"", "opus", ""}, role{"fake", "", "medium"}},
+			sources: map[string]string{
+				"builder.model": "MH_SET", "reviewer.harness": "--set", "explorer.run_as": "--set", "reviewer.model": "default for agy",
+			},
+		},
+		{
+			name: "named by --set", config: standalone, sets: []string{"roles.profile=main"},
+			want:    roles{role{"claude-code", "sonnet", "low"}, role{"", "opus", ""}, role{"", "opus", ""}, role{"agy", "", "medium"}},
+			sources: map[string]string{"profile": "--set", "coordinator.model": "profile main"},
+		},
+		{
+			name: "changed by --set", config: mainDefault, sets: []string{"profiles.main.roles.builder.model=haiku"},
+			want:    roles{role{"claude-code", "sonnet", "low"}, role{"", "haiku", ""}, role{"", "opus", ""}, role{"agy", "", "medium"}},
+			sources: map[string]string{"builder.model": "profile main"},
+		},
+		{
+			name: "turned off by --set", config: mainDefault, sets: []string{"roles.profile="},
+			want:    roles{role{"claude-code", "strongest", "high"}, role{"", "strongest", ""}, role{"", "strongest", ""}, role{"agy", "reviewer", "high"}},
+			sources: map[string]string{"coordinator.model": "default"},
+		},
+		{
+			name: "another profile", config: mainDefault + "[profiles.quick.roles]\ncoordinator.effort = 'high'\nbuilder.model = 'haiku'", profile: "quick",
+			want:    roles{role{"claude-code", "sonnet", "high"}, role{"", "haiku", ""}, role{"", "opus", ""}, role{"agy", "", "medium"}},
+			sources: map[string]string{"coordinator.model": "profile main", "coordinator.effort": "profile quick", "builder.model": "profile quick", "explorer.model": cc},
+		},
+		{
+			name: "another profile with other harnesses", config: mainDefault + "builder.model = 'haiku'\n[profiles.quick.roles]\ncoordinator.harness = 'agy'\nreviewer.harness = 'fake'", profile: "quick",
+			want: roles{role{"agy", "", "low"}, role{"", "", ""}, role{"", "", ""}, role{"fake", "", "medium"}},
+			sources: map[string]string{
+				"coordinator.harness": "profile quick", "coordinator.model": "default for agy", "coordinator.effort": "profile main",
+				"builder.model": "default for agy", "reviewer.model": "default for fake",
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := setup(t, map[string]string{"config.toml": c.config})
+			t.Setenv("MH_SET", c.env)
+			l := mustLoad(t, c.sets...)
+			if len(l.Warnings) != 0 {
+				t.Errorf("warnings = %q", l.Warnings)
+			}
+			if c.profile != "" {
+				var err error
+				if l, err = l.WithRoles(ctx, "profile "+c.profile, l.Config.Profiles[c.profile].Roles); err != nil {
+					t.Fatal(err)
+				}
+			}
+			of := func(name string) role {
+				r := l.Config.Role(name)
+				return role{r.Harness, r.Model, r.Effort}
+			}
+			if got := (roles{of("coordinator"), of("builder"), of("explorer"), of("reviewer")}); got != c.want {
+				t.Errorf("roles = %+v\nwant    %+v", got, c.want)
+			}
+			sources := map[string]string{}
+			for key, source := range c.sources {
+				if source == "config.toml" {
+					source = e.ConfigFile
+				}
+				sources["roles."+key] = source
+			}
+			checkSources(t, l, sources)
+		})
+	}
+}
+
+func TestDefaultProfileErrors(t *testing.T) {
+	const file, more = "$CONFIG/config.toml", "$CONFIG/config.d/10.toml"
+	for _, c := range []struct {
+		name, config, more string
+		sets               []string
+		want               []string
+		roles              []string // that the errors are about; nil: none is about one
+	}{
+		{name: "stands alone", config: mainDefault},
+		{
+			name: "unknown name", config: "[roles]\nprofile = 'man'\nbuilder.model = 'haiku'\n[profiles.other.roles.builder]\nrun_as = 'x'" + standalone,
+			want: []string{`roles.profile (from ` + file + `): no profile named "man"; want one of main, other`},
+		},
+		{
+			name: "no profiles", sets: []string{"roles.profile=main"},
+			want: []string{`roles.profile (from --set): no profile named "main"; none are configured`},
+		},
+		{
+			name: "without the coordinator's harness", config: "roles.profile = 'main'", more: "[profiles.main.roles]\ncoordinator.model = 'opus'\nbuilder.harness = 'nope'\n[profiles.other.roles.builder]\nrun_as = 'x'",
+			want: []string{
+				`profiles.main.roles.coordinator.harness (from ` + more + `): must be set, since main is the default profile (roles.profile)`,
+				`profiles.main.roles.builder.harness (from ` + more + `): no harness named "nope"`,
+			},
+			roles: []string{"coordinator", "builder"},
+		},
+		{
+			name: "with an empty one", config: "roles.profile = 'a.b'\n[profiles.'a.b'.roles]\ncoordinator.harness = ''", more: "profiles.'a.b'.roles.builder.model = 'opus'",
+			want:  []string{`profiles."a.b".roles.coordinator.harness (from ` + file + `): must be set, since a.b is the default profile (roles.profile)`},
+			roles: []string{"coordinator"},
+		},
+		{
+			name: "one from --set isn't the profile's", config: "roles.profile = 'main'\n[profiles.main]", sets: []string{"roles.coordinator.harness=agy"},
+			want:  []string{`profiles.main.roles.coordinator.harness (from ` + file + `): must be set, since main is the default profile (roles.profile)`},
+			roles: []string{"coordinator"},
+		},
+		{
+			name: "one from --set whose subagents need a model", config: "roles.profile = 'main'\n[profiles.main.roles]\nreviewer = { harness = 'agy', effort = 'high' }", sets: []string{"roles.coordinator.harness=claude-code"},
+			want:  []string{`profiles.main.roles.coordinator.harness (from ` + file + `): must be set, since main is the default profile (roles.profile)`},
+			roles: []string{"coordinator"},
+		},
+		{
+			name: "and a model from --set that doesn't suit it", config: "roles.profile = 'main'\n[profiles.main]", sets: []string{"roles.coordinator.harness=claude-code", "roles.builder.model=gem"},
+			want: []string{
+				`roles.builder: can't be a subagent, since its model "gem" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…; ` +
+					`for another model, set roles.builder.run_as = "process" (roles.builder.model = "gem" from --set; roles.coordinator.harness = "claude-code" from --set)`,
+				`profiles.main.roles.coordinator.harness (from ` + file + `): must be set, since main is the default profile (roles.profile)`,
+			},
+			roles: []string{"builder", "coordinator"},
+		},
+		{
+			name: "a coordinator that can't run", config: "roles.profile = 'main'\nprofiles.main.roles.coordinator.harness = 'fake'",
+			want:  []string{`profiles.main.roles.coordinator.harness (from ` + file + `): "fake" can't run the coordinator; interactive harnesses: agy, claude-code`},
+			roles: []string{"coordinator"},
+		},
+		{
+			name: "values and a role that can't run", config: mainDefault + "explorer.run_as = 'x'", more: "[models]\ngem = 'gemini-pro'\n[profiles.main.roles]\nbuilder.model = 'gem'\nreviewer.permissions = 'none'",
+			want: []string{
+				`profiles.main: the builder can't be a subagent, since its model "gemini-pro" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…; ` +
+					`for another model, set profiles.main.roles.builder.run_as = "process" (roles.builder.model = "gem" from profile main; models.gem = "gemini-pro" from ` + more + `; roles.coordinator.harness = "claude-code" from profile main)`,
+				`profiles.main.roles.explorer.run_as (from ` + file + `): "x" must be one of subagent, process`,
+				`profiles.main.roles.reviewer.permissions (from ` + more + `): "none" must be one of auto, full`,
+			},
+			roles: []string{"builder", "explorer", "reviewer"},
+		},
+		{
+			name: "a key it can't set", config: mainDefault + "builder.timeout = 'soon'",
+			want:  []string{`profiles.main.roles.builder.timeout (from ` + file + `): can't be overridden; for the builder, only harness, model, effort, run_as, permissions can`},
+			roles: []string{"builder"},
+		},
+		{
+			name: "keys it can't set, and all that's wrong besides", config: "roles.profile = 'main'\n[profiles.main.roles]\ncoordinator = { harness = 'fx', run_as = 'x' }\nbuilder = { harness = 'nope', timeout = '3h' }\nplanner.model = 'opus'",
+			want: []string{
+				`profiles.main.roles.builder.timeout (from ` + file + `): can't be overridden; for the builder, only harness, model, effort, run_as, permissions can`,
+				`profiles.main.roles.coordinator.run_as (from ` + file + `): can't be overridden; for the coordinator, only harness, model, effort can`,
+				`profiles.main.roles.planner (from ` + file + `): unknown role; want one of builder, coordinator, explorer, reviewer`,
+				`profiles.main.roles.coordinator.harness (from ` + file + `): "fx" can't run the coordinator; interactive harnesses: agy, claude-code`,
+				`profiles.main.roles.builder.harness (from ` + file + `): no harness named "nope"`,
+			},
+			roles: []string{"builder", "coordinator", "", "coordinator", "builder"},
+		},
+		{
+			name: "a key it can't set, without the coordinator's harness", config: "roles.profile = 'main'\n[profiles.main.roles]\nbuilder = { harness = 'nope', timeout = '1h' }\nreviewer = { harness = 'nope' }",
+			want: []string{
+				`profiles.main.roles.builder.timeout (from ` + file + `): can't be overridden; for the builder, only harness, model, effort, run_as, permissions can`,
+				`profiles.main.roles.coordinator.harness (from ` + file + `): must be set, since main is the default profile (roles.profile)`,
+				`profiles.main.roles.builder.harness (from ` + file + `): no harness named "nope"`,
+				`profiles.main.roles.reviewer.harness (from ` + file + `): no harness named "nope"`,
+			},
+			roles: []string{"builder", "coordinator", "builder", "reviewer"},
+		},
+		{
+			// In agy, the builder may turn out to be a subagent, for which permissions don't count.
+			name: "what may follow from the missing harness", config: "roles.profile = 'main'\n[harnesses.agy.headless]\nargv = ['agy', '{prompt}']\n[profiles.main.roles]\nbuilder = { harness = 'agy', permissions = 'auto' }\nreviewer = { harness = 'agy', permissions = 'auto', run_as = 'process' }",
+			want: []string{
+				`profiles.main.roles.coordinator.harness (from ` + file + `): must be set, since main is the default profile (roles.profile)`,
+				`profiles.main: the reviewer can't be a separate process with permissions = "auto", since the argv of "agy" has no @access; add it to harnesses.agy.headless.argv ` +
+					`(roles.reviewer.permissions = "auto" from profile main; roles.reviewer.harness = "agy" from profile main; roles.reviewer.run_as = "process" from profile main)`,
+			},
+			roles: []string{"coordinator", "reviewer"},
+		},
+		{
+			name: "a timeout is the config's", config: mainDefault + "[roles.builder]\ntimeout = 'soon'",
+			want:  []string{`roles.builder.timeout (from ` + file + `): "soon" is not a positive duration such as 30m`},
+			roles: []string{"builder"},
+		},
+		{
+			name: "a value from --set is the config's", config: mainDefault, sets: []string{"roles.reviewer.harness=nope"},
+			want:  []string{`roles.reviewer.harness (from --set): no harness named "nope"`},
+			roles: []string{"reviewer"},
+		},
+		{
+			name: "--set repairs the profile only there", config: mainDefault + "builder.harness = 'nope'", sets: []string{"roles.builder.harness=fake"},
+			want:  []string{`profiles.main.roles.builder.harness (from ` + file + `): no harness named "nope"`},
+			roles: []string{"builder"},
+		},
+		{name: "--set repairs the profile", config: mainDefault + "builder.harness = 'nope'", sets: []string{"profiles.main.roles.builder.harness=fake"}},
+		{name: "--set as an error says", config: mainDefault + "builder.model = 'gem'", sets: []string{"profiles.main.roles.builder.run_as=process"}},
+		{
+			name: "roles in files", config: mainDefault + "[roles.coordinator]\nharness = 'agy'\n[roles.builder]\ntimeout = '1h'\npermissions = ''\nrun_as = 'x'", more: "roles.builder.run_as = 'process'",
+			want: []string{
+				`roles.coordinator.harness (from ` + file + `): is set in profiles now; move it to profiles.main.roles.coordinator.harness`,
+				`roles.builder.run_as (from ` + file + `): is set in profiles now; move it to profiles.main.roles.builder.run_as`,
+				`roles.builder.permissions (from ` + file + `): is set in profiles now; move it to profiles.main.roles.builder.permissions`,
+				`roles.builder.run_as (from ` + more + `): is set in profiles now; move it to profiles.main.roles.builder.run_as`,
+			},
+			roles: []string{"coordinator", "builder", "builder", "builder"},
+		},
+		{name: "roles in files without a default", config: standalone + "[roles.coordinator]\nharness = 'agy'\n[roles.builder]\nrun_as = 'process'\nharness = 'claude-code'"},
+		{name: "timeouts in files", config: mainDefault + "[roles.builder]\ntimeout = '1h'"},
+		{name: "the same keys from --set", config: mainDefault, sets: []string{"roles.builder.harness=fake", "roles.builder.model=m", "roles.builder.effort=low", "roles.builder.run_as=process", "roles.builder.permissions=auto", "roles.coordinator.model=haiku"}},
+		{
+			name: "another profile on top", config: mainDefault + "[profiles.other.roles]\nexplorer.run_as = 'subagent'\nexplorer.harness = 'agy'",
+			want: []string{`profiles.other: the explorer can't be a subagent, since it runs in "agy" and the coordinator in "claude-code" ` +
+				`(roles.explorer.harness = "agy" from profile other; roles.explorer.run_as = "subagent" from profile other; roles.coordinator.harness = "claude-code" from profile main)`},
+		},
+		{
+			name: "another profile's model", config: mainDefault + "[profiles.other.roles]\nbuilder.model = 'gem'",
+			want: []string{`profiles.other: the builder can't be a subagent, since its model "gem" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…; ` +
+				`for another model, set profiles.other.roles.builder.run_as = "process" (roles.builder.model = "gem" from profile other; roles.coordinator.harness = "claude-code" from profile main)`},
+		},
+		{
+			name: "another profile isn't checked over a broken one", config: mainDefault + "builder.run_as = 'x'\n[profiles.other.roles]\nexplorer.run_as = 'y'",
+			want:  []string{`profiles.main.roles.builder.run_as (from ` + file + `): "x" must be one of subagent, process`},
+			roles: []string{"builder"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := setup(t, map[string]string{"config.toml": c.config, "config.d/10.toml": c.more})
+			got, roles := errorLines(t, filepath.Dir(e.ConfigFile), c.sets...)
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("errors:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+			}
+			want := c.roles
+			if want == nil && len(c.want) > 0 {
+				want = make([]string, len(c.want))
+			}
+			if !reflect.DeepEqual(roles, want) {
+				t.Errorf("about the roles %q, want %q", roles, want)
+			}
+		})
+	}
+}
+
+// What a task's overrides are compared with is the default profile too.
+func TestDefaultProfileBelowTask(t *testing.T) {
+	setup(t, map[string]string{"config.toml": mainDefault + "builder = { harness = 'fake', model = 'm' }"})
+	l := mustLoad(t, "roles.explorer.harness=agy")
+	if got := l.Override(overrides{"builder": {"model": "x"}, "reviewer": {"model": "r"}}, overrides{"builder": {"harness": "claude-code"}, "reviewer": {"harness": "agy"}}); !reflect.DeepEqual(got,
+		overrides{"builder": {"harness": "claude-code"}, "reviewer": {"harness": "agy", "model": "r"}}) {
+		t.Errorf("Override = %v", got)
+	}
+	if h, own, file := l.Harness("builder", nil), l.OwnHarness("explorer", nil), l.FileHarness("explorer", nil); h != "fake" || own != "agy" || file != "claude-code" {
+		t.Errorf("harnesses %q, %q, %q", h, own, file)
+	}
+	if m := l.RunModeWith("builder", nil); m.As != config.RunProcess {
+		t.Errorf("builder runs %v", m)
+	}
+	got := withTask(t, l, overrides{"builder": {"harness": ""}, "coordinator": {"effort": "high"}})
+	if r := got.Config.Roles; r.Builder.Model != "opus" || r.Coordinator != (config.CoordinatorRole{Harness: "claude-code", Model: "sonnet", Effort: "high"}) {
+		t.Errorf("roles = %+v", r)
+	}
+	checkSources(t, got, map[string]string{
+		"roles.builder.harness": "task ABC-1-x", "roles.builder.model": "default for claude-code", "roles.coordinator.model": "profile main",
+		"roles.coordinator.effort": "task ABC-1-x", "roles.explorer.harness": "--set",
+	})
+}
+
+func TestWithDefaultProfile(t *testing.T) {
+	const source = "task t, from profile old"
+	copied := overrides{"coordinator": {"harness": "agy"}, "builder": {"model": "flash"}}
+	for _, c := range []struct {
+		name, config, profile string
+	}{
+		{"in place of the config's", mainDefault + "builder.effort = 'low'\n[roles.builder]\ntimeout = '3h'", "main"},
+		{"without one in the config", standalone + "[roles.builder]\ntimeout = '3h'\neffort = 'low'\n[roles.coordinator]\nmodel = 'haiku'", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setup(t, map[string]string{"config.toml": c.config})
+			l := mustLoad(t, "roles.explorer.effort=low")
+			name, roles := l.DefaultProfile()
+			if name != c.profile || (roles == nil) != (name == "") || name != "" && roles["coordinator"]["model"] != "sonnet" {
+				t.Errorf("default profile %q, %v", name, roles)
+			}
+			before := l.Config.Roles
+
+			base := l.WithDefaultProfile(source, copied)
+			for _, got := range []*config.Loaded{base, withTask(t, base, nil)} {
+				want := config.Roles{
+					Profile:     c.profile,
+					Coordinator: config.CoordinatorRole{Harness: "agy"},
+					Builder:     config.Role{Model: "flash", Timeout: "3h"},
+					Explorer:    config.Role{Effort: "low", Timeout: "30m"},
+					Reviewer:    config.Role{Timeout: "30m"},
+				}
+				if got.Config.Roles != want {
+					t.Errorf("roles = %+v\nwant    %+v", got.Config.Roles, want)
+				}
+				checkSources(t, got, map[string]string{
+					"roles.coordinator.harness": source, "roles.coordinator.model": "default for agy", "roles.builder.model": source,
+					"roles.builder.effort": "", "roles.explorer.model": "default for agy", "roles.explorer.effort": "--set",
+				})
+				if now, _ := got.DefaultProfile(); now != c.profile {
+					t.Errorf("the config's default profile is %q now", now)
+				}
+			}
+			if got := base.Override(overrides{"builder": {"model": "pro"}}, overrides{"coordinator": {"harness": "agy"}}); got["builder"]["model"] != "pro" {
+				t.Errorf("Override = %v", got)
+			}
+			if l.Config.Roles != before {
+				t.Errorf("WithDefaultProfile changed its receiver: %+v", l.Config.Roles)
+			}
+			if _, err := l.WithDefaultProfile(source, nil).WithTask(ctx, "t", nil); err == nil || !strings.Contains(err.Error(), "roles.coordinator.harness") {
+				t.Errorf("no roles: error = %v", err)
+			}
+		})
+	}
+}
+
+func TestSetDefaultProfile(t *testing.T) {
+	for _, c := range []struct {
+		name, config, value string
+		want                string // the file, or an error if it's to stay as it was
+		refused             bool
+	}{
+		{name: "without roles", config: strings.TrimPrefix(standalone, "\n"), value: "main",
+			want: strings.TrimPrefix(standalone, "\n") + "\n[roles]\nprofile = \"main\"\n"},
+		{name: "with a role's table", config: "[roles.builder]\ntimeout = \"1h\" # slow\n" + standalone, value: "main",
+			want: "[roles.builder]\ntimeout = \"1h\" # slow\n" + standalone + "\n[roles]\nprofile = \"main\"\n"},
+		{name: "in a table", config: "[roles]\nbuilder.timeout = \"1h\"\n" + standalone, value: "main",
+			want: "[roles]\nbuilder.timeout = \"1h\"\nprofile = \"main\"\n" + standalone},
+		{name: "changed", config: mainDefault + "[profiles.b.roles.coordinator]\nharness = \"agy\"\n", value: "b",
+			want: strings.Replace(mainDefault, `"main"`, `"b"`, 1) + "[profiles.b.roles.coordinator]\nharness = \"agy\"\n"},
+		{name: "unknown", config: standalone, value: "man", refused: true, want: `no profile named "man"; want one of main`},
+		{name: "can't stand alone", config: "[profiles.b.roles.builder]\nmodel = \"opus\"\n", value: "b", refused: true,
+			want: "profiles.b.roles.coordinator.harness"},
+		{name: "a role's keys in the file", config: "[roles.builder]\nmodel = \"haiku\"\n" + standalone, value: "main", refused: true,
+			want: "move it to profiles.main.roles.builder.model"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := setup(t, map[string]string{"config.toml": c.config})
+			_, err := config.Set(ctx, []string{"roles", "profile"}, c.value, "")
+			want := c.want
+			if c.refused {
+				want = c.config
+				if err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("error = %v, want it to contain %q", err, c.want)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(e.ConfigFile); err != nil || string(b) != want {
+				t.Errorf("%v:\n%s\nwant:\n%s", err, b, want)
+			}
+			if name, _ := mustLoad(t).DefaultProfile(); !c.refused && name != c.value {
+				t.Errorf("default profile = %q", name)
+			}
+		})
+	}
+
+	setup(t, map[string]string{"config.toml": mainDefault})
+	if _, err := config.Set(ctx, []string{"roles", "builder", "model"}, "haiku", ""); err == nil || !strings.Contains(err.Error(), "move it to profiles.main.roles.builder.model") {
+		t.Errorf("a role's key: error = %v", err)
+	}
+}

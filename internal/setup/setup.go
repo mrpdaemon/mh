@@ -90,7 +90,7 @@ func (w *wizard) setUp(ctx context.Context) error {
 		w.printf("This sets up mh. Enter takes the default in brackets; nothing is written until the end.\n\n")
 	}
 	for _, step := range []func(context.Context) error{
-		w.checkTmux, w.askPaths, w.askRepos, w.askCoordinator, w.askBuilder, w.askExplorer, w.askReviewer, w.askTracker, w.askBranch,
+		w.checkTmux, w.askPaths, w.askRepos, w.askRoles, w.askTracker, w.askBranch,
 	} {
 		if err := step(ctx); err != nil {
 			return fmt.Errorf("%w; nothing was written", err)
@@ -244,6 +244,21 @@ func pickRepos(found []repo.Found, names []string, answer string) ([]repo.Found,
 		}
 	}
 	return chosen, nil
+}
+
+// askRoles asks for the roles' harnesses, unless a file in config.d names a
+// default profile. Then only profiles can set them.
+func (w *wizard) askRoles(ctx context.Context) error {
+	if name, _ := w.base.DefaultProfile(); name != "" {
+		w.notef("the default profile %q decides the roles' harnesses (roles.profile in %s)", name, w.source("roles", "profile"))
+		return nil
+	}
+	for _, ask := range []func(context.Context) error{w.askCoordinator, w.askBuilder, w.askExplorer, w.askReviewer} {
+		if err := ask(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *wizard) askCoordinator(ctx context.Context) error {

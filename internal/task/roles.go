@@ -13,10 +13,11 @@ import (
 	"github.com/mrpdaemon/mh/internal/events"
 )
 
-// newRoles returns the roles to record for a new task, and the config merged
-// with them. It changes nothing on disk, and its errors say so.
-func newRoles(ctx context.Context, l *config.Loaded, o NewOptions) (config.RoleOverrides, *config.Loaded, error) {
-	profile, err := profileRoles(l, o.Profile)
+// newRoles returns what to record about roles for a new task, in a File with nothing
+// else, and the config merged with it. It changes nothing on disk, and its errors
+// say so.
+func newRoles(ctx context.Context, l *config.Loaded, o NewOptions) (*File, *config.Loaded, error) {
+	name, profile, err := profileRoles(l, o.Profile)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w (nothing was changed)", err)
 	}
@@ -30,22 +31,32 @@ func newRoles(ctx context.Context, l *config.Loaded, o NewOptions) (config.RoleO
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid roles for the new task (nothing was changed):\n%w", err)
 	}
-	return roles, merged, nil
+	return &File{Profile: name, DefaultProfile: copyDefault(l), Roles: roles}, merged, nil
 }
 
-// profileRoles returns the roles of the named profile, or none without a name.
-func profileRoles(l *config.Loaded, name string) (config.RoleOverrides, error) {
+// copyDefault returns a copy of the config's default profile, or nil without one.
+func copyDefault(l *config.Loaded) *DefaultProfile {
+	name, roles := l.DefaultProfile()
 	if name == "" {
-		return nil, nil
+		return nil
+	}
+	return &DefaultProfile{Name: name, Roles: l.Override(roles, nil)}
+}
+
+// profileRoles returns the overrides of the named profile, and the name to record
+// for them. Both are empty without a name, and for the default profile.
+func profileRoles(l *config.Loaded, name string) (string, config.RoleOverrides, error) {
+	if own, _ := l.DefaultProfile(); name == "" || name == own {
+		return "", nil, nil
 	}
 	if p := l.Config.Profiles[name]; p != nil {
-		return p.Roles, nil
+		return name, p.Roles, nil
 	}
 	known := "none are configured"
 	if names := slices.Sorted(maps.Keys(l.Config.Profiles)); len(names) > 0 {
 		known = "want one of " + strings.Join(names, ", ")
 	}
-	return nil, fmt.Errorf("no profile named %q; %s", name, known)
+	return "", nil, fmt.Errorf("no profile named %q; %s", name, known)
 }
 
 // recordHarnesses adds the harness to each role in roles that has only a model,
@@ -101,8 +112,8 @@ func changedRoles(l, merged *config.Loaded) []RoleLine {
 // ChangeOptions are the inputs of `mh task roles` (design M2.5 §12), and of `mh
 // task run` with role flags. They apply in the order of the fields.
 type ChangeOptions struct {
-	Profile string   // replaces what's recorded; "" keeps it
-	Reset   []string // roles that go back to the config
+	Profile string   // replaces what's recorded, the default profile too; "" keeps it
+	Reset   []string // roles that go back to the task's default profile, or else the config
 	Roles   config.RoleOverrides
 	// CheckHarness is called before the coordinator's recorded harness changes.
 	// An error from it refuses the change.
@@ -149,21 +160,21 @@ func ChangeRoles(ctx context.Context, l *config.Loaded, taskDir string, o Change
 	var from events.RecordedRoles
 	err := Update(taskDir, func(f *File) error {
 		res.File = f
-		from = events.RecordedRoles{Profile: f.Profile, Roles: f.Roles}
-		roles, profile, err := changedOverrides(l, f, o)
+		from = recordedRoles(f)
+		changed, err := changedOverrides(l, taskDir, f, o)
 		if err != nil {
 			return err
 		}
-		if profile == f.Profile && maps.EqualFunc(roles, l.Override(f.Roles, nil), maps.Equal) {
+		if sameRoles(l, f, changed) {
 			return errUnchanged
 		}
-		if res.New, err = l.WithTask(ctx, f.nameIn(taskDir), roles); err != nil {
+		if res.New, err = Base(l, taskDir, changed).WithTask(ctx, f.nameIn(taskDir), changed.Roles); err != nil {
 			return fmt.Errorf("invalid roles for %s:\n%w", f.nameIn(taskDir), err)
 		}
 		if res.Old, _ = Config(ctx, l, taskDir, f); res.Old == nil {
 			res.Old = l
 		}
-		if old := f.Roles["coordinator"]["harness"]; old != roles["coordinator"]["harness"] {
+		if old := f.Roles["coordinator"]["harness"]; old != changed.Roles["coordinator"]["harness"] {
 			res.OldHarness = old
 			if err := o.CheckHarness(); err != nil {
 				return err
@@ -174,7 +185,7 @@ func ChangeRoles(ctx context.Context, l *config.Loaded, taskDir string, o Change
 				return err
 			}
 		}
-		f.Profile, f.Roles = profile, roles
+		*f = *changed
 		return nil
 	})
 	if errors.Is(err, errUnchanged) {
@@ -190,20 +201,45 @@ func ChangeRoles(ctx context.Context, l *config.Loaded, taskDir string, o Change
 	}
 	res.SharedHarness = sharedHarness(res.New)
 	logWarning(&res.Warnings, taskDir, res.File.FullName, events.RolesChanged,
-		events.RolesChangedData{From: from, To: events.RecordedRoles{Profile: res.File.Profile, Roles: res.File.Roles}})
+		events.RolesChangedData{From: from, To: recordedRoles(res.File)})
 	return res, nil
 }
 
-// changedOverrides returns the roles and the profile's name to record instead of
-// f's. It doesn't check the result.
-func changedOverrides(l *config.Loaded, f *File, o ChangeOptions) (config.RoleOverrides, string, error) {
-	base, profile := f.Roles, f.Profile
-	if o.Profile != "" {
+func recordedRoles(f *File) events.RecordedRoles {
+	r := events.RecordedRoles{Profile: f.Profile, Roles: f.Roles}
+	if d := f.DefaultProfile; d != nil {
+		r.DefaultProfile = &events.RecordedProfile{Name: d.Name, Roles: d.Roles}
+	}
+	return r
+}
+
+// sameRoles reports whether two versions of a task.toml record the same about roles.
+func sameRoles(l *config.Loaded, a, b *File) bool {
+	same := func(a, b config.RoleOverrides) bool {
+		return maps.EqualFunc(l.Override(a, nil), l.Override(b, nil), maps.Equal)
+	}
+	da, db := a.DefaultProfile, b.DefaultProfile
+	if (da == nil) != (db == nil) || da != nil && (da.Name != db.Name || !same(da.Roles, db.Roles)) {
+		return false
+	}
+	return a.Profile == b.Profile && same(a.Roles, b.Roles)
+}
+
+// changedOverrides returns a copy of f, taskDir's task.toml, that records other
+// roles. It doesn't check the result.
+func changedOverrides(l *config.Loaded, taskDir string, f *File, o ChangeOptions) (*File, error) {
+	base, profile, defaultProfile := f.Roles, f.Profile, f.DefaultProfile
+	if o.Profile == "" {
+		l = Base(l, taskDir, f)
+	} else {
 		var err error
-		if base, err = profileRoles(l, o.Profile); err != nil {
-			return nil, "", err
+		if profile, base, err = profileRoles(l, o.Profile); err != nil {
+			return nil, err
 		}
-		profile = o.Profile
+		defaultProfile = copyDefault(l)
+		if profile == "" { // the default profile, which names the harness itself
+			base = config.RoleOverrides{"coordinator": {"harness": defaultProfile.Roles["coordinator"]["harness"]}}
+		}
 	}
 	baseHarness, named := base["coordinator"]["harness"]
 	configHarness := l.Harness("coordinator", nil)
@@ -243,7 +279,9 @@ func changedOverrides(l *config.Loaded, f *File, o ChangeOptions) (config.RoleOv
 			profile = ""
 		}
 	}
-	return roles, profile, nil
+	changed := *f
+	changed.Profile, changed.DefaultProfile, changed.Roles = profile, defaultProfile, roles
+	return &changed, nil
 }
 
 // onlyHarness reports whether roles has nothing but the coordinator's harness.
@@ -262,11 +300,13 @@ func onlyHarness(roles config.RoleOverrides) bool {
 // records. taskDir is only for the message.
 func checkRoles(taskDir string, f *File, o NewOptions) error {
 	var diffs []string
-	if o.Profile != "" && o.Profile != f.Profile {
-		recorded := "no profile is recorded"
-		if f.Profile != "" {
-			recorded = fmt.Sprintf("the recorded profile is %q", f.Profile)
-		}
+	recordedProfile, recorded := f.Profile, "no profile is recorded"
+	if f.Profile != "" {
+		recorded = fmt.Sprintf("the recorded profile is %q", f.Profile)
+	} else if d := f.DefaultProfile; d != nil {
+		recordedProfile, recorded = d.Name, fmt.Sprintf("only the default profile, %q, is recorded", d.Name)
+	}
+	if o.Profile != "" && o.Profile != recordedProfile {
 		diffs = append(diffs, fmt.Sprintf("--profile %s: %s", o.Profile, recorded))
 	}
 	for _, role := range slices.Sorted(maps.Keys(o.Roles)) {

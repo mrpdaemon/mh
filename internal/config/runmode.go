@@ -50,8 +50,9 @@ func (l *Loaded) RunModeWith(role string, roles RoleOverrides) RunMode {
 
 // roleFault returns why a role can't run as configured, if it can't, with the
 // settings that lead to that. It leaves out invalid harnesses, also a
-// coordinator's that the role follows, which are errors of their own.
-func (l *Loaded) roleFault(role string) *KeyError {
+// coordinator's that the role follows, which are errors of their own. prefix goes
+// before the key of a role that the message says to set, as in validator.
+func (l *Loaded) roleFault(role, prefix string) *KeyError {
 	c := l.Config
 	r, mode := c.Role(role), l.RunMode(role)
 	harness, coordinator := c.RoleHarness(role), c.Roles.Coordinator.Harness
@@ -98,7 +99,7 @@ func (l *Loaded) roleFault(role string) *KeyError {
 			alias := c.AliasKey(r.Model)
 			message := fmt.Sprintf("can't be a subagent, since its model %q %v", model, err)
 			if c.Harnesses[harness].IsHeadless() {
-				message += fmt.Sprintf("; for another model, set %s = %q", KeyPath("roles", role, "run_as"), RunProcess)
+				message += fmt.Sprintf("; for another model, set %s = %q", prefix+KeyPath("roles", role, "run_as"), RunProcess)
 			}
 			return fault(message,
 				setting(r.Model, "roles", role, "model"), Setting{alias, model, l.Sources[alias]}, own, runAs, coordinators)

@@ -121,6 +121,7 @@ type Repo struct {
 }
 
 type Roles struct {
+	Profile     string          `toml:"profile"` // the default profile, or empty
 	Coordinator CoordinatorRole `toml:"coordinator"`
 	Builder     Role            `toml:"builder"`
 	Explorer    Role            `toml:"explorer"`
