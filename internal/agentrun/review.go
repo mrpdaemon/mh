@@ -24,9 +24,6 @@ import (
 	"github.com/mrpdaemon/mh/internal/runner"
 )
 
-// findHarness is a variable for tests.
-var findHarness = procx.Harness
-
 // Begun is a review by a subagent that `mh agent begin` recorded.
 type Begun struct {
 	Review       string // its ID, which Finish needs
@@ -100,7 +97,7 @@ func Begin(ctx context.Context, l *config.Loaded, req Request) (*Begun, error) {
 	if err := r.checkLastRun(last); err != nil {
 		return nil, err
 	}
-	harness, err := findHarness(os.Getpid())
+	harness, err := procx.Harness(os.Getpid())
 	if err != nil {
 		return nil, fmt.Errorf("mh must be able to see the harness that runs it, and can't: %w; the usual reason is agy's sandbox, so run this command outside it", err)
 	}

@@ -53,6 +53,11 @@ maintainer's approval.
 - **tmux** tests use a private server (`-L mh-test-<random>`), kill it on
   cleanup, and skip when tmux is missing or `MH_TEST_TMUX=0`. Never talk to the
   default tmux server.
+- **The parent process:** no test depends on what started the test binary. In
+  `internal/cli`, mh finds no harness above it unless a test sets one with
+  `setHarness` or `startHarness`. Other packages stub the lookup with
+  `procx.StubHarness`, or start a process tree of their own, as `internal/hook`
+  does.
 - **Git fixtures** come from `testutil` (bare origin plus clones). Tests drive the
   real git CLI, always with the command's directory inside a temp dir, never the
   mh checkout itself.

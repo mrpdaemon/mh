@@ -249,10 +249,7 @@ func TestTaskTranscriptAgy(t *testing.T) {
 	picks("s-claude", "--session", "s-claude")
 
 	writeAgyConversation(t, e, "c-caller", agyPrompt+agyReply)
-	p, err := procx.Harness(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := startHarness(t)
 	putCoordinator(t, dir, "c-caller", config.HarnessAgy, "", 0, p)
 	picks("c-1")
 	picks("c-caller", "--session", "c-caller")
@@ -295,10 +292,7 @@ func TestTaskTranscriptAgy(t *testing.T) {
 // TestTaskTranscriptAcrossHarnesses reads the last coordinator's conversation
 // in the harness it ran in, whichever one the task uses now.
 func TestTaskTranscriptAcrossHarnesses(t *testing.T) {
-	self, err := procx.Harness(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := startHarness(t)
 	for _, current := range config.InteractiveHarnesses() {
 		t.Run(current, func(t *testing.T) {
 			e, tasks := taskSetup(t)

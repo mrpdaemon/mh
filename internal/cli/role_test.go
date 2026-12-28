@@ -336,11 +336,7 @@ func TestRoleClaims(t *testing.T) {
 	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
 	writeTestFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\nfull_name = \"demo-one\"\n")
 	t.Chdir(dir)
-	// The process above the test binary stands in for the harness.
-	p, err := procx.Harness(os.Getpid())
-	if err != nil {
-		t.Skipf("no process to stand in for the harness: %v", err)
-	}
+	p := startHarness(t)
 	save := func(id, role string, p procx.Proc, ended time.Time) {
 		t.Helper()
 		err := session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) {
@@ -428,10 +424,7 @@ func TestRoleRecordsPhase(t *testing.T) {
 	writeTestFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\n")
 	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\n---\n")
 	t.Chdir(dir)
-	p, err := procx.Harness(os.Getpid())
-	if err != nil {
-		t.Skipf("no process to stand in for the harness: %v", err)
-	}
+	p := startHarness(t)
 	self, err := procx.Get(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -537,10 +530,7 @@ func TestRoleAfterMissedEnd(t *testing.T) {
 			writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
 			writeTestFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\n")
 			t.Chdir(dir)
-			p, err := procx.Harness(os.Getpid())
-			if err != nil {
-				t.Skipf("no process to stand in for the harness: %v", err)
-			}
+			p := startHarness(t)
 			for id, r := range map[string]session.Record{
 				"me":       {Started: tt.started, ActivitySince: now},
 				"replaced": {Started: now.Add(-time.Hour), ActivitySince: now.Add(-time.Minute), Role: session.RoleCoordinator},
@@ -581,10 +571,7 @@ func TestRoleRegistryErrors(t *testing.T) {
 	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
 	writeTestFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\n")
 	t.Chdir(dir)
-	p, err := procx.Harness(os.Getpid())
-	if err != nil {
-		t.Skipf("no process to stand in for the harness: %v", err)
-	}
+	p := startHarness(t)
 	self, err := procx.Get(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -625,10 +612,7 @@ func TestRoleWritesTaskFiles(t *testing.T) {
 	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
 	writeTestFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\n")
 	t.Chdir(dir)
-	p, err := procx.Harness(os.Getpid())
-	if err != nil {
-		t.Skipf("no process to stand in for the harness: %v", err)
-	}
+	p := startHarness(t)
 	self, err := procx.Get(os.Getpid())
 	if err != nil {
 		t.Fatal(err)

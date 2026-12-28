@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -202,11 +201,7 @@ func TestAgentBeginFinish(t *testing.T) {
 		}
 	}
 
-	// The process above the test binary stands in for the harness.
-	p, err := procx.Harness(os.Getpid())
-	if err != nil {
-		t.Skipf("no process to stand in for the harness: %v", err)
-	}
+	p := startHarness(t)
 	if err := session.Update(dir, "s1", func(r *session.Record, _ bool) (bool, error) {
 		*r = session.Record{Role: session.RoleCoordinator, PID: p.PID, PIDStart: p.Start}
 		return true, nil

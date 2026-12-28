@@ -15,6 +15,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -470,24 +471,26 @@ func TestRunRolesNotInstalled(t *testing.T) {
 	}
 
 	const missing = "mh: terminal runner: exec: \"stub\": executable file not found in $PATH (nothing was changed)\n"
-	refused := func(t *testing.T, args ...string) {
+	refused := func(t *testing.T, want string, args ...string) {
 		t.Helper()
 		r := &runRoles{t: t, dir: r.dir, set: r.set}
 		before := testutil.Tree(t, r.dir)
-		if errOut := r.refused(missing, args...); errOut != missing {
+		if errOut := r.refused(want, args...); errOut != want {
 			t.Errorf("%q: stderr %q", args, errOut)
 		}
 		if !maps.Equal(before, testutil.Tree(t, r.dir)) {
 			t.Errorf("%q changed the task folder", args)
 		}
 	}
-	refused(t, "--set=runner.kind=terminal", "--profile", "stub")
-	refused(t, "--here", "--profile", "stub")
-	refused(t, "--here", "--continue", "--role", "coordinator.harness=stub")
+	refused(t, missing, "--set=runner.kind=terminal", "--profile", "stub")
+	refused(t, missing, "--here", "--profile", "stub")
+	refused(t, missing, "--here", "--continue", "--role", "coordinator.harness=stub")
 	t.Run("own pane", func(t *testing.T) {
 		t.Setenv("TMUX", "inside")
 		t.Setenv("TMUX_PANE", tmuxOutput(t, sock, "display-message", "-p", "-t", agent, "#{pane_id}"))
-		refused(t, "--profile", "stub")
+		refused(t, missing, "--profile", "stub")
+		setHarness(t, procx.Proc{PID: os.Getpid(), Name: "claude"})
+		refused(t, "mh: claude is running in the coordinator's pane, so the coordinator's harness can't change; end it, then run this command again (nothing was changed)\n", "--profile", "stub")
 	})
 	if *execs != 0 {
 		t.Errorf("%d launches", *execs)

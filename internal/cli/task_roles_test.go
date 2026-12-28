@@ -16,7 +16,6 @@ import (
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/launch"
-	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/session/sessiontest"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -243,10 +242,7 @@ func TestTaskRolesLiveCoordinator(t *testing.T) {
 
 func TestTaskRolesTellsCoordinator(t *testing.T) {
 	dir := rolesTask(t)
-	caller, err := procx.Harness(os.Getpid())
-	if err != nil {
-		t.Skipf("no process to stand in for the harness: %v", err)
-	}
+	caller := startHarness(t)
 	pid, _ := testutil.Sleeper(t)
 	const applies = "changes to other roles apply from their next run"
 	marked := func() bool {
@@ -303,7 +299,7 @@ func TestTaskRolesTellsCoordinator(t *testing.T) {
 		t.Errorf("mh role: exit %d, stderr %q, marked %v", code, errOut, marked())
 	}
 
-	// The coordinator itself, whose process is the one above the test.
+	// The coordinator itself, whose process runs mh.
 	earlier(true)
 	change("\n"+applies+"\n"+session.RolesNotice+"\n", "", "builder.model=haiku")
 	earlier(true)

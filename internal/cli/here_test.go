@@ -28,6 +28,25 @@ func setTerminal(t *testing.T, at bool) {
 	t.Cleanup(func() { atTerminal = old })
 }
 
+// setHarness makes p the process that runs mh, until the test ends. It's
+// package state, so not for parallel tests.
+func setHarness(t *testing.T, p procx.Proc) {
+	t.Helper()
+	t.Cleanup(procx.StubHarness(func(int) (procx.Proc, error) { return p, nil }))
+}
+
+// startHarness starts a process and makes it the one that runs mh, as setHarness does.
+func startHarness(t *testing.T) procx.Proc {
+	t.Helper()
+	pid, _ := testutil.Sleeper(t)
+	p, err := procx.Get(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setHarness(t, p)
+	return p
+}
+
 // countExecs makes the terminal runner only count its launches.
 func countExecs(t *testing.T) *int {
 	t.Helper()

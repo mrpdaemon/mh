@@ -209,3 +209,30 @@ func TestHarnessWalk(t *testing.T) {
 		}
 	}
 }
+
+func TestStubHarness(t *testing.T) {
+	const missing = 1 << 30
+	is := func(what string, want int) {
+		t.Helper()
+		if p, err := Harness(missing); p.PID != want || (want == 0) != errors.Is(err, ErrGone) {
+			t.Errorf("%s: got PID %d and error %v, want PID %d", what, p.PID, err, want)
+		}
+	}
+	stub := func(pid int) func() {
+		return StubHarness(func(got int) (Proc, error) {
+			if got != missing {
+				t.Errorf("the stub got PID %d", got)
+			}
+			return Proc{PID: pid}, nil
+		})
+	}
+	is("the real lookup", 0)
+	outer := stub(7)
+	is("stubbed", 7)
+	inner := stub(8)
+	is("a nested stub", 8)
+	inner()
+	is("the nested stub undone", 7)
+	outer()
+	is("both undone", 0)
+}

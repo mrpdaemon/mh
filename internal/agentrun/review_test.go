@@ -31,9 +31,7 @@ func newSubagentFixture(t *testing.T) *fixture {
 }
 
 func stubHarness(t *testing.T, p procx.Proc, err error) {
-	old := findHarness
-	t.Cleanup(func() { findHarness = old })
-	findHarness = func(int) (procx.Proc, error) { return p, err }
+	t.Cleanup(procx.StubHarness(func(int) (procx.Proc, error) { return p, err }))
 }
 
 func (f *fixture) begin() (*Begun, error) {

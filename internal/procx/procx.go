@@ -41,8 +41,19 @@ func Get(pid int) (Proc, error) {
 
 func gone(pid int) error { return fmt.Errorf("process %d: %w", pid, ErrGone) }
 
+// find is what Harness does. StubHarness replaces it.
+var find = func(pid int) (Proc, error) { return harness(pid, Get) }
+
 // Harness returns pid's closest ancestor that isn't a shell.
-func Harness(pid int) (Proc, error) { return harness(pid, Get) }
+func Harness(pid int) (Proc, error) { return find(pid) }
+
+// StubHarness makes Harness return what fn does, and returns a function that
+// undoes it. For tests.
+func StubHarness(fn func(pid int) (Proc, error)) (restore func()) {
+	old := find
+	find = fn
+	return func() { find = old }
+}
 
 func harness(pid int, get func(int) (Proc, error)) (Proc, error) {
 	p, err := get(pid)
