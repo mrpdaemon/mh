@@ -15,6 +15,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness"
+	"github.com/mrpdaemon/mh/internal/harness/agy"
 	"github.com/mrpdaemon/mh/internal/runner"
 	registry "github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
@@ -29,6 +30,8 @@ type stubHarness struct {
 	files                  harness.TaskFiles
 	filesErr               error
 	stale                  []string
+	generated              map[string][]byte
+	generatedErr           error
 }
 
 func (*stubHarness) Name() string { return "stub" }
@@ -48,6 +51,10 @@ func (h *stubHarness) CheckTaskFiles(_ context.Context, l *config.Loaded, in har
 	h.model = l.Config.Roles.Coordinator.Model
 	h.calls = append(h.calls, "check "+in.Version)
 	return h.stale, []harness.FileWarning{{Text: "left alone", Unreadable: true}}, h.filesErr
+}
+
+func (h *stubHarness) GeneratedFiles(context.Context, *config.Loaded, harness.Launch) (map[string][]byte, error) {
+	return maps.Clone(h.generated), h.generatedErr
 }
 
 func (h *stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, error) {
@@ -273,15 +280,25 @@ func TestServicesByRunMode(t *testing.T) {
 	}
 }
 
-// A process's definition isn't written, and one from before stays as it is.
+// definitionFile returns the file with a subagent's model and effort, relative to the task folder.
+func definitionFile(harnessName, agent string) string {
+	switch harnessName {
+	case config.HarnessClaudeCode:
+		return filepath.Join(".claude", "agents", agent+".md")
+	case config.HarnessFx:
+		return filepath.Join(".fx", "agents", agent, "profile.json")
+	}
+	return filepath.Join(".agents", "agents", agent+".md")
+}
+
+// A process's definition isn't written, and one that isn't mh's stays as it is.
 func TestDefinitionsOnlyForSubagents(t *testing.T) {
 	testutil.Env(t)
 	ctx := context.Background()
-	folders := map[string]string{"claude-code": filepath.Join(".claude", "agents"), "agy": filepath.Join(".agents", "agents")}
 	for _, name := range config.InteractiveHarnesses() {
 		dir := t.TempDir()
 		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
-		builder, explorer := filepath.Join(dir, folders[name], "mh-builder.md"), filepath.Join(dir, folders[name], "mh-explorer.md")
+		builder, explorer := filepath.Join(dir, definitionFile(name, "mh-builder")), filepath.Join(dir, definitionFile(name, "mh-explorer"))
 		write := func(roles string) (changed bool) {
 			t.Helper()
 			writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n"+roles)
@@ -311,7 +328,7 @@ func TestDefinitionsOnlyForSubagents(t *testing.T) {
 		if write("[roles.builder]\n" + process); exists(builder) || !exists(explorer) {
 			t.Errorf("%s: want only the explorer's definition", name)
 		}
-		if err := os.WriteFile(builder, []byte("old"), 0o644); err != nil {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(builder), 0o755), os.WriteFile(builder, []byte("old"), 0o644)); err != nil {
 			t.Fatal(err)
 		}
 		if write("[roles.builder]\n" + process) {
@@ -409,7 +426,7 @@ func TestTaskFilesWithTheRolesWrittenOut(t *testing.T) {
 		// Only a harness whose subagents take an effort gets it, and only in that role's definition.
 		stale := files(strings.Replace(cfg, `effort = ""`, `effort = "low"`, 1))
 		if config.SubagentEffort(name) {
-			if len(stale) != 1 || filepath.Base(stale[0]) != harness.BuilderAgent+".md" {
+			if len(stale) != 1 || stale[0] != definitionFile(name, harness.BuilderAgent) {
 				t.Errorf("%s: a builder's effort changed %q, want only its definition", name, stale)
 			}
 		} else if len(stale) > 0 {
@@ -625,7 +642,8 @@ func TestRemoveTaskFiles(t *testing.T) {
 	}
 }
 
-// A definition stays when its role becomes a process, but goes with the harness's other files.
+// A definition stays when its role becomes a process, unless the harness doesn't
+// report its sessions. It goes with the harness's other files.
 func TestRemoveLeftoverDefinition(t *testing.T) {
 	testutil.Env(t)
 	ctx := context.Background()
@@ -637,7 +655,7 @@ func TestRemoveLeftoverDefinition(t *testing.T) {
 		dir := t.TempDir()
 		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
 		var old *config.Loaded
-		var definition string
+		definition, stays := definitionFile(name, harness.BuilderAgent), config.ReportsSessions(name)
 		for _, builder := range []string{"", "[roles.builder]\nharness = \"fake\"\n"} {
 			writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n"+builder)
 			if _, err := WriteTaskFiles(ctx, l, in); err != nil {
@@ -650,21 +668,154 @@ func TestRemoveLeftoverDefinition(t *testing.T) {
 			if old, err = task.Config(ctx, l, dir, f); err != nil {
 				t.Fatal(err)
 			}
-			found, err := filepath.Glob(filepath.Join(dir, ".*", "agents", harness.BuilderAgent+".md"))
-			if err != nil || len(found) != 1 {
-				t.Fatalf("%s: the builder's definition: %q, %v", name, found, err)
-			}
-			if definition, err = filepath.Rel(dir, found[0]); err != nil {
-				t.Fatal(err)
+			if _, err := os.Stat(filepath.Join(dir, definition)); (err == nil) != (builder == "" || stays) {
+				t.Errorf("%s: with %q, the builder's definition: %v", name, builder, err)
 			}
 		}
 		removed, warnings := RemoveTaskFiles(ctx, old, in, name)
-		if !slices.Contains(removed, definition) || len(warnings) > 0 {
-			t.Errorf("%s: removed %q, warnings %q; want also %s", name, removed, warnings, definition)
+		if slices.Contains(removed, definition) != stays || len(warnings) > 0 {
+			t.Errorf("%s: removed %q, warnings %q; with %s: want %v", name, removed, warnings, definition, stays)
 		}
 		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 			t.Errorf("%s: left %v, %v", name, entries, err)
 		}
+	}
+}
+
+// unseenHarness is agy, but without session records.
+type unseenHarness struct{ agy.Harness }
+
+func (unseenHarness) Name() string { return "unseen" }
+
+// Where mh can't tell a running coordinator that a role became a process, the
+// role's definition goes with the next write.
+func TestUnusedDefinition(t *testing.T) {
+	testutil.Env(t)
+	t.Cleanup(Register(unseenHarness{}))
+	t.Cleanup(config.RegisterInteractive("unseen", config.InteractiveHarness{
+		Rule:      func(m string) (string, error) { return "", nil },
+		Subagents: true,
+	}))
+	ctx := context.Background()
+	l, err := config.Load(ctx, config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
+	agents := filepath.Join(".agents", "agents")
+	builder, explorer := filepath.Join(agents, "mh-builder.md"), filepath.Join(agents, "mh-explorer.md")
+	var left []string // the warnings that check expects
+	check := func(what string, wantStale []string, wantFiles ...string) {
+		t.Helper()
+		stale, warnings, err := CheckTaskFiles(ctx, l, in)
+		if err != nil || !slices.Equal(stale, wantStale) {
+			t.Errorf("%s: stale %q, %v; want %q", what, stale, err, wantStale)
+		}
+		var texts []string
+		for _, w := range warnings {
+			if texts = append(texts, w.Text); !w.Unused {
+				t.Errorf("%s: %q isn't about an unused file", what, w.Text)
+			}
+		}
+		if !slices.Equal(texts, left) {
+			t.Errorf("%s: check warns %q, want %q", what, texts, left)
+		}
+		found, err := filepath.Glob(filepath.Join(dir, agents, "*"))
+		for i := range found {
+			found[i] = filepath.Join(agents, filepath.Base(found[i]))
+		}
+		if err != nil || !slices.Equal(found, wantFiles) {
+			t.Errorf("%s: definitions %q, %v; want %q", what, found, err, wantFiles)
+		}
+	}
+	write := func() []string {
+		t.Helper()
+		files, err := WriteTaskFiles(ctx, l, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files.Warnings
+	}
+
+	const coordinator = "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"unseen\"\n"
+	const processes = "[roles.builder]\nrun_as = \"process\"\nharness = \"fake\"\n[roles.explorer]\nharness = \"fake\"\n"
+	writeTask(t, dir, coordinator)
+	write()
+	check("subagents", nil, builder, explorer)
+
+	writeTask(t, dir, coordinator+processes)
+	check("processes", []string{builder, explorer}, builder, explorer)
+	if warnings := write(); len(warnings) > 0 {
+		t.Errorf("warnings %q", warnings)
+	}
+	check("written", nil)
+	if warnings := write(); len(warnings) > 0 {
+		t.Errorf("written again: warnings %q", warnings)
+	}
+
+	writeTask(t, dir, coordinator)
+	if _, _, err := Coordinator(ctx, l, in, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, builder), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeTask(t, dir, coordinator+processes)
+	_, warnings, err := Coordinator(ctx, l, in, true)
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], builder+" isn't as mh last wrote it") {
+		t.Errorf("an edited definition: warnings %q, %v", warnings, err)
+	}
+	left = warnings
+	check("edited", nil, builder)
+
+	// Other tasks may share a linked folder.
+	writeTask(t, dir, coordinator)
+	write()
+	shared := filepath.Join(t.TempDir(), "shared")
+	if err := errors.Join(os.Rename(filepath.Join(dir, ".agents"), shared), os.Symlink(shared, filepath.Join(dir, ".agents"))); err != nil {
+		t.Fatal(err)
+	}
+	left = nil
+	check("a symlink, subagents", nil, builder, explorer)
+	writeTask(t, dir, coordinator+processes)
+	if left = write(); len(left) != 2 || !strings.HasSuffix(left[0], ".agents is a symlink") {
+		t.Errorf("a symlink: warnings %q", left)
+	}
+	check("a symlink", nil, builder, explorer)
+}
+
+// When mh can't tell which files it would write, none of them counts as unused.
+func TestUnusedFilesUnknown(t *testing.T) {
+	testutil.Env(t)
+	h := &stubHarness{generated: map[string][]byte{"definition": nil}, generatedErr: errors.New("unreadable prompt")}
+	t.Cleanup(Register(h))
+	t.Cleanup(config.RegisterInteractive("stub", config.InteractiveHarness{
+		Rule:      func(m string) (string, error) { return m, nil },
+		Subagents: true,
+	}))
+	ctx := context.Background()
+	l, err := config.Load(ctx, config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\n")
+	if _, warning, err := harness.WriteFiles(dir, map[string][]byte{"definition": []byte("mh's")}); warning != "" || err != nil {
+		t.Fatal(warning, err)
+	}
+	in := harness.Launch{Task: "x", TaskDir: dir}
+	for _, unknown := range []bool{true, false} {
+		if stale, _, err := CheckTaskFiles(ctx, l, in); err != nil || slices.Contains(stale, "definition") == unknown {
+			t.Errorf("unknown %v: stale %q, %v", unknown, stale, err)
+		}
+		if _, err := WriteTaskFiles(ctx, l, in); err != nil {
+			t.Error(err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "definition")); (err == nil) != unknown {
+			t.Errorf("unknown %v: the file: %v", unknown, err)
+		}
+		h.generatedErr = nil
 	}
 }
 

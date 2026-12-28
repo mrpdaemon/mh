@@ -7,12 +7,25 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/agentrun"
 	"github.com/mrpdaemon/mh/internal/prompt"
 )
+
+// How often mh agent run says that it's still running: fx calls a command quiet
+// after 2 minutes. Tests shorten it.
+var heartbeat = time.Minute
+
+// heartbeatFor returns 0, for never, if the lines would go to a terminal.
+func heartbeatFor(cmd *cobra.Command) time.Duration {
+	if isTerminal(cmd.ErrOrStderr()) {
+		return 0
+	}
+	return heartbeat
+}
 
 func newAgentCmd(version string) *cobra.Command {
 	cmd := &cobra.Command{
@@ -77,8 +90,9 @@ run in each at a time. It can't push to the task's repos.`,
 			defer stop()
 			o, err := agentrun.Run(ctx, l, agentrun.Request{
 				Role: role, Brief: brief, Out: out, Worktree: worktree, Step: step, Resume: resume, Cwd: cwd, Version: version,
-				Progress: func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), "mh: "+line) },
-				Debug:    cmd.ErrOrStderr(),
+				Progress:  func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), "mh: "+line) },
+				Heartbeat: heartbeatFor(cmd),
+				Debug:     cmd.ErrOrStderr(),
 			})
 			if err != nil {
 				return err

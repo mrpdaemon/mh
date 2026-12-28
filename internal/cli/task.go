@@ -220,7 +220,7 @@ func newTaskNewCmd(version string) *cobra.Command {
 				name = f.FullName
 			}
 			// The task exists either way, so a launch failure is only a warning (§10.1).
-			err = startCoordinator(cmd, l, harness.Launch{Task: name, TaskDir: res.Dir, Source: from, Version: version}, runFlags{here: here})
+			err = startCoordinator(cmd, l, harness.Launch{Task: name, TaskDir: res.Dir, Source: from, Version: version}, runFlags{here: here, created: res.Created})
 			if _, ok := errors.AsType[*noTerminalError](err); ok {
 				fmt.Fprintln(out, err)
 			} else if err != nil {
@@ -859,7 +859,9 @@ func findUnrecorded(taskDir, current, id string) (harness.Interactive, *harness.
 		if found, err := h.FindTranscript(taskDir, c); err == nil {
 			return h, found, nil
 		}
-		others = append(others, h.Name())
+		if !config.HidesSessions(h.Name()) { // mh can't look there
+			others = append(others, h.Name())
+		}
 	}
 	if len(others) > 0 {
 		err = fmt.Errorf("%w\nmh also looked in %s", err, strings.Join(others, ", "))
@@ -881,6 +883,9 @@ func lastTranscript(cmd *cobra.Command, taskDir, current string) (harness.Intera
 			continue // from another version of mh
 		}
 		c, err := h.FirstReplied(taskDir, []harness.Conversation{{ID: r.ID, Transcript: r.Transcript}})
+		if c != nil && config.HidesSessions(current) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s doesn't report its sessions to mh, so mh can't tell whether the coordinator has had a later one in it\n", current)
+		}
 		if err != nil || c != nil {
 			return h, c, err
 		}

@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 )
@@ -41,6 +42,9 @@ func newTaskStopCmd() *cobra.Command {
 				return err
 			}
 			printStop(cmd, e.FullName(), res, err, force)
+			if h := coordinatorHarness(l, e); config.HidesSessions(h) {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s doesn't report its sessions to mh, so mh can't end a coordinator that runs in it; if one is running, end it yourself\n", h)
+			}
 			if !res.Done() {
 				return &ExitError{Code: ExitFailure}
 			}

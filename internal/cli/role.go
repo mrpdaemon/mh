@@ -118,6 +118,14 @@ role can run that way.`,
 				}
 				return checkTaskFiles(cmd, l, d)
 			}
+			// No record can say that this is the coordinator, or one of its subagents, so
+			// this goes by the environment.
+			if self == nil && role == prompt.RoleCoordinator && d.Task != nil && config.HidesSessions(d.Harness) && inCoordinatorEnv(d.Task.Dir) {
+				if cmd.Flags().Changed("phase") {
+					return checkTaskFiles(cmd, l, d)
+				}
+				return updateTaskFiles(cmd, l, d, warnings)
+			}
 			return nil
 		},
 	}

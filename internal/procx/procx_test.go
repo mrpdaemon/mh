@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -16,13 +18,30 @@ import (
 
 const helperVar = "PROCX_TEST_HELPER"
 
-// TestMain lets the test binary stand in for a hook ("harness") or for any
-// long-running process ("wait", until stdin closes).
+// TestMain lets the test binary stand in for a hook ("harness"), for a copy of a
+// harness that runs one ("shell" or "direct"), or for any long-running process
+// ("wait", until stdin closes).
 func TestMain(m *testing.M) {
 	switch os.Getenv(helperVar) {
 	case "harness":
 		p, err := Harness(os.Getpid())
 		fmt.Println(p.PID, err)
+		os.Exit(0)
+	case "shell", "direct":
+		self, err := os.Executable()
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		cmd := exec.Command(self)
+		if os.Getenv(helperVar) == "shell" {
+			cmd = exec.Command("sh", "-c", `"$1"; true`, "sh", self)
+		}
+		cmd.Env = append(os.Environ(), helperVar+"=harness")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			fmt.Println(err)
+		}
 		os.Exit(0)
 	case "wait":
 		_, _ = io.Copy(io.Discard, os.Stdin)
@@ -160,7 +179,142 @@ func TestHarnessThroughShells(t *testing.T) {
 	}
 }
 
+func testBinary(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return exe
+}
+
+// start runs exe, the test binary or a copy of its file, in one of TestMain's
+// modes, detached or in the tests' session. output waits for its end.
+func start(t *testing.T, exe, mode string, detached bool) (pid int, output func() string) {
+	t.Helper()
+	cmd := exec.Command(exe)
+	cmd.Env = append(os.Environ(), helperVar+"="+mode)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: detached}
+	var out strings.Builder
+	cmd.Stdout = &out
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wait := sync.OnceFunc(func() {
+		stdin.Close()
+		_ = cmd.Wait()
+	})
+	t.Cleanup(wait)
+	return cmd.Process.Pid, func() string {
+		wait()
+		return strings.TrimSpace(out.String())
+	}
+}
+
+func TestHarnessThroughCopy(t *testing.T) {
+	testutil.Env(t)
+	for _, mode := range []string{"shell", "direct"} {
+		for _, detached := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, detached %v", mode, detached), func(t *testing.T) {
+				want, output := start(t, testBinary(t), mode, detached)
+				if detached {
+					want = os.Getpid()
+				}
+				if got := output(); got != fmt.Sprintf("%d <nil>", want) {
+					t.Errorf("got %q, want PID %d; the tests' is %d", got, want, os.Getpid())
+				}
+			})
+		}
+	}
+}
+
+func TestHarnessDetached(t *testing.T) {
+	testutil.Env(t)
+	b, err := os.ReadFile(testBinary(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"shell", "direct"} {
+		want, output := start(t, other, mode, true)
+		if got := output(); got != fmt.Sprintf("%d <nil>", want) {
+			t.Errorf("%s: got %q, want PID %d; the tests' is %d", mode, got, want, os.Getpid())
+		}
+	}
+}
+
+func TestHarnessHelper(t *testing.T) {
+	type proc struct {
+		name, exe string
+		detached  bool
+	}
+	var (
+		mh     = proc{"mh", "mh", false}
+		bash   = proc{"bash", "bash", false}
+		tmux   = proc{"tmux: server", "tmux", true}
+		fx     = proc{"fx", "fx", false}
+		helper = proc{"exe", "fx", true}
+		claude = proc{"claude", "claude", false}
+		pi     = proc{"pi", "node", false}
+	)
+	for _, tt := range []struct {
+		name  string
+		procs []proc // the first is mh's, each the child of the next
+		want  int    // its index
+	}{
+		{"fx", []proc{mh, bash, helper, fx, tmux}, 3},
+		{"fx, without a shell", []proc{mh, helper, fx, tmux}, 2},
+		// The same as the coordinator's: nothing tells the two apart.
+		{"fx's subagent", []proc{mh, bash, helper, fx, tmux}, 3},
+		{"fx's subagent, without a shell", []proc{mh, helper, fx, tmux}, 2},
+		{"fx in the user's shell", []proc{mh, bash, helper, fx, bash, tmux}, 3},
+		{"fx, helper under the harness's name", []proc{mh, bash, {"fx", "fx", true}, fx, tmux}, 3},
+		{"fx without a terminal", []proc{mh, bash, helper, {"fx", "fx", true}, tmux}, 3},
+		{"two helpers", []proc{mh, helper, helper, fx, tmux}, 3},
+		{"helper whose parent is gone", []proc{mh, bash, helper}, 2},
+
+		{"claude", []proc{mh, bash, claude, bash, tmux}, 2},
+		{"claude under its version", []proc{mh, bash, {"2.1.357", "claude", false}, tmux}, 2},
+		{"claude's hook", []proc{mh, claude, bash, tmux}, 1},
+		{"claude without a terminal", []proc{mh, bash, {"claude", "claude", true}, {"systemd", "systemd", true}}, 2},
+		{"claude in a terminal of its own, started by claude", []proc{mh, bash, claude, {"claude", "claude", true}, tmux}, 2},
+		{"claude in claude", []proc{mh, bash, claude, bash, claude, tmux}, 2},
+		{"agy", []proc{mh, bash, {"agy", "agy", false}, bash, tmux}, 2},
+		{"pi", []proc{mh, bash, pi, bash, tmux}, 2},
+		{"pi, started by node", []proc{mh, bash, pi, {"npm exec pi", "node", false}, bash, tmux}, 2},
+		// A known limit: it's the inner pi's command, but nothing tells that from a helper.
+		{"pi -p, started by pi's shell tool", []proc{mh, bash, {"pi", "node", true}, pi, bash, tmux}, 3},
+		{"harness as a process of an fx coordinator", []proc{mh, bash, claude, mh, helper, fx, tmux}, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			get := func(pid int) (Proc, error) {
+				if pid < 100 || pid >= 100+len(tt.procs) {
+					return Proc{}, gone(pid)
+				}
+				p := tt.procs[pid-100]
+				return Proc{PID: pid, PPID: pid + 1, Name: p.name, detached: p.detached}, nil
+			}
+			sameExe := func(a, b int) bool {
+				a, b = a-100, b-100
+				return max(a, b) < len(tt.procs) && tt.procs[a].exe == tt.procs[b].exe
+			}
+			p, err := harness(100, get, sameExe)
+			if err != nil || p.PID != 100+tt.want || p.Name != tt.procs[tt.want].name {
+				t.Errorf("got %+v, %v; want process %d, %+v", p, err, tt.want, tt.procs[tt.want])
+			}
+		})
+	}
+}
+
 func TestHarnessWalk(t *testing.T) {
+	different := func(int, int) bool { return false }
 	// chain gives PIDs 100, 101, …, each the parent of the one before.
 	chain := func(names ...string) func(int) (Proc, error) {
 		return func(pid int) (Proc, error) {
@@ -191,13 +345,13 @@ func TestHarnessWalk(t *testing.T) {
 		{"17th ancestor", append(append([]string{"mh"}, shells(16)...), "claude"), 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			p, err := harness(100, chain(tt.procs...))
+			p, err := harness(100, chain(tt.procs...), different)
 			if p.PID != tt.want || (err == nil) != (tt.want != 0) {
 				t.Errorf("got PID %d and error %v, want PID %d", p.PID, err, tt.want)
 			}
 		})
 	}
-	if _, err := harness(99, chain("mh")); !errors.Is(err, ErrGone) {
+	if _, err := harness(99, chain("mh"), different); !errors.Is(err, ErrGone) {
 		t.Errorf("missing process: got %v, want ErrGone", err)
 	}
 	full := chain(append([]string{"mh"}, shells(20)...)...)
@@ -207,7 +361,7 @@ func TestHarnessWalk(t *testing.T) {
 				return Proc{}, gone(pid)
 			}
 			return full(pid)
-		})
+		}, different)
 		if !errors.Is(err, ErrGone) {
 			t.Errorf("process %d exits during the walk: got %v, want ErrGone", lost, err)
 		}

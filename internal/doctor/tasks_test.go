@@ -10,6 +10,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness"
+	"github.com/mrpdaemon/mh/internal/harness/agy"
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -67,6 +68,36 @@ func TestTaskFiles(t *testing.T) {
 	if len(got) != 2 || !strings.HasPrefix(got[0], "warn task a: mh can't read "+settings+", ") || !strings.HasSuffix(got[0], " [make it readable, or remove it]") {
 		t.Errorf("unreadable settings: %q", got)
 	}
+}
+
+// unseenHarness is agy, but without session records.
+type unseenHarness struct{ agy.Harness }
+
+func (unseenHarness) Name() string { return "unseen" }
+
+func TestUnusedTaskFiles(t *testing.T) {
+	testutil.RequireGit(t)
+	e, _ := setup(t, "")
+	t.Cleanup(launch.Register(unseenHarness{}))
+	t.Cleanup(config.RegisterInteractive("unseen", config.InteractiveHarness{
+		Rule:      func(string) (string, error) { return "", nil },
+		Subagents: true,
+	}))
+	roles := config.RoleOverrides{"coordinator": {"harness": "unseen"}}
+	dir := newTask(t, e, "a", task.File{Roles: roles})
+	generate(t, "a", dir, testVersion)
+	roles.Set("builder", "harness", "claude-code")
+	newTask(t, e, "a", task.File{Roles: roles})
+	const fix = " [run /mh-new-task in its coordinator, or start one with mh task run a]"
+	wantIn(t, run(), "tasks", "warn task a: missing or out of date: .agents/agents/mh-builder.md"+fix)
+
+	builder := filepath.Join(dir, ".agents", "agents", "mh-builder.md")
+	write(t, builder, "mine")
+	wantIn(t, run(), "tasks", "warn task a: "+builder+" isn't as mh last wrote it, so mh left it alone "+
+		"[delete it if nothing else needs it, since its role isn't a subagent any more]")
+	generate(t, "a", dir, testVersion)
+	remove(t, builder)
+	wantIn(t, run(), "tasks", "ok task a: its generated files are up to date")
 }
 
 func TestTasksWithErrors(t *testing.T) {

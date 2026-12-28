@@ -53,6 +53,9 @@ type Window struct {
 	Outcome Outcome
 	// Reason is set for Skipped and Failed, and for a task in phase done.
 	Reason string
+	// HiddenIn is the harness of a coordinator that Run typed or started, if mh
+	// can't tell whether another one was running there already.
+	HiddenIn string
 }
 
 type Result struct {
@@ -245,7 +248,11 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 	if err != nil {
 		return w.with(Failed, err.Error()), nil
 	}
-	return w.created(u.r.Open(ctx, spec)), nil
+	w = w.created(u.r.Open(ctx, spec))
+	if h := u.l.Harness("coordinator", e.File.Roles); w.Outcome == Created && w.Reason != doneReason && config.HidesSessions(h) {
+		w.HiddenIn = h
+	}
+	return w, nil
 }
 
 // sessions reads a task's sessions. Except in a dry run, it ends the dead ones,

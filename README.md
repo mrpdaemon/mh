@@ -27,13 +27,13 @@ releases. Expect rough edges and breaking changes. The design is in
   `mh up`
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) 2.1.357 or later,
   which runs the coordinator and its subagents by default, or `agy` 1.6.2 or
-  later (see [Coordinators in agy](#coordinators-in-agy))
+  later (see [Coordinators in agy](#coordinators-in-agy)). fx can run them too, as
+  an experiment (see [Coordinators in fx](#coordinators-in-fx))
 - an agent CLI with a [headless adapter](#headless-harnesses) for roles that
   [run as processes](#how-roles-run): by default that's the reviewer, in `agy`
   (`roles.reviewer.harness`). [fx](#roles-in-fx), tested with 0.0.21, and
-  [pi](#pi), tested with 1.12.0, also work, for every role but the coordinator; mh
-  needs pi 1.1.0 or later. If every role runs in the coordinator's harness, as its
-  subagent, no other CLI is needed
+  [pi](#pi), tested with 1.12.0, also work; mh needs pi 1.1.0 or later. If every
+  role runs in the coordinator's harness, as its subagent, no other CLI is needed
 
 ## Building
 
@@ -102,6 +102,9 @@ mh doctor [--json]                           # check the setup, and say how to f
     on your `PATH` that fit the files in `config.d/`. If one doesn't fit as the
     coordinator's, it says why. It doesn't ask for what a file there already sets,
     nor for any role's harness if one names a [default profile](#the-default-profile).
+  - For the coordinator, it lists [fx](#coordinators-in-fx) as `fx (experimental)`,
+    never as the default. If fx is the only one on `PATH`, the default stays
+    `claude-code`, also with `--yes`, and a note says so.
   - Builders and explorers default to the coordinator's harness. `init` asks for
     theirs when another headless harness on `PATH` can run them (for a builder,
     one whose [adapter](#headless-harnesses) offers
@@ -238,18 +241,18 @@ and `-`, starting with a letter or digit.
     it prints a line for each role that differs from what the config gives.
   - Unless `--no-run` is given, it then starts the coordinator (see
     [Running the coordinator](#running-the-coordinator)) with the initial prompt
-    `/mh:new-task <source>` (`/mh-new-task <source>` in agy), where the source is
-    `--from`. If any repo failed, it doesn't, and tells you to run `mh task run`
-    once it's fixed. If the task has a running coordinator or an open window, it
+    `/mh:new-task <source>` (`/mh-new-task <source>` in agy, `$mh-new-task <source>`
+    in fx), where the source is `--from`. If any repo failed, it doesn't, and tells
+    you to run `mh task run` once it's fixed. If the task has a running coordinator or an open window, it
     does what `task run` does, also with `--here`. A coordinator that can't be
     started or reached is a warning, since the task itself is ready. Control
     characters in the source become spaces.
 - `task run` goes to the task's coordinator, or starts it with `/mh:new-task`
-  (`/mh-new-task` in agy), which picks up from the task's files. It needs a task
-  with `.mh/task.toml`.
+  (`/mh-new-task` in agy, `$mh-new-task` in fx), which picks up from the task's
+  files. It needs a task with `.mh/task.toml`.
   - **A coordinator is running:** it focuses the tmux window it runs in. If mh
     can't see one, it prints the process ID and exits 1. mh knows about running
-    coordinators from its [hooks](#hooks).
+    coordinators from its [hooks](#hooks), so [not in fx](#what-mh-cant-see-in-fx).
   - **None is known, but the task's window is open:** it starts the coordinator
     in that window's coordinator pane if a shell is waiting or still starting
     there, or in a new pane if that one was closed. If something else runs in the
@@ -271,6 +274,8 @@ and `-`, starting with a letter or digit.
   - If the task has [run in another harness](#profiles-and-per-task-roles) since,
     the reopened conversation doesn't know what happened there. Leave out
     `--continue` then, so that a new one starts from the task's files.
+  - In fx, `--continue` can't reopen a conversation, since mh has no record of them:
+    where it would start a coordinator, it exits 1.
   - After `--continue` in agy, `mh task status` shows no running coordinator
     until you type a prompt, since agy runs no hook before that.
   - With `--profile` or `--role`, it first [changes the task's
@@ -340,7 +345,7 @@ and `-`, starting with a letter or digit.
     starts, or once another run of the task succeeds in the same harness and model;
   - `idle`: the coordinator is, with no agent running;
   - `unknown`: mh can't tell whether a coordinator runs, because its harness has
-    no [hooks](#hooks), or `task.toml` can't be read;
+    no [hooks](#hooks), as in [fx](#coordinators-in-fx), or `task.toml` can't be read;
   - `stopped`: no coordinator is running.
 
   If the phase is `done` but the task isn't ready to archive, the `not ready:`
@@ -446,6 +451,11 @@ and `-`, starting with a letter or digit.
   - **agy** conversations are in `~/.gemini/antigravity-cli/brain`, those of all
     folders together, so mh can't search them for the task's. For a conversation
     that the hooks didn't record, use `--session <id>`.
+  - **fx** conversations can't be read: `fx sessions`, run in the task folder, lists
+    them. In a task that moved to fx from another harness, the command prints the last
+    conversation from before, with a note that there may be a later one in fx. After
+    a move back there's no such note, so what it prints as the last conversation can
+    be older than those in fx.
   - `--session <id>` picks any session, whichever harness the task's coordinator
     uses now. One that the hooks recorded is read by its own harness. For another
     ID, mh looks in the current harness first, then in the others: in Claude
@@ -502,7 +512,8 @@ and `-`, starting with a letter or digit.
   - `--worktree` lands from another worktree of the task, given by its folder
     name, such as `myapp-step`.
   - Run by a coordinator or one of its subagents, it brings up a permission
-    prompt, also in auto mode (see [Gate rules](#gate-rules)). Run inside a
+    prompt, also in auto mode (see [Gate rules](#gate-rules)), but [not in
+    fx](#what-isnt-guarded-in-fx) unless you set that up. Run inside a
     builder, explorer or reviewer process, mh refuses it (see
     [What mh blocks](#what-mh-blocks)).
   - `--unreviewed` skips the `final-review` check, for a landing that can't wait
@@ -523,7 +534,8 @@ and `-`, starting with a letter or digit.
   each. The agent gets SIGTERM, and SIGKILL if it still runs 10 seconds later.
   Windows and files are left alone, so the agent's pane drops back to its shell.
   - mh knows only the sessions its [hooks](#hooks) recorded. An agy session
-    isn't one of them before its first prompt.
+    isn't one of them before its first prompt, and an fx session never is: end fx
+    yourself. A note says so in a task with a coordinator in fx.
   - A session whose process mh can't identify is left alone, and the command
     exits 1. Once you've checked that it no longer runs, `--force` marks it as
     ended, without a signal.
@@ -559,6 +571,12 @@ and `-`, starting with a letter or digit.
     ended as `task stop` does. Then the checks run again, since the agent may
     have edited or committed meanwhile. If they find a problem, or a session
     couldn't be stopped, nothing is removed.
+  - With a coordinator in [fx](#what-mh-cant-see-in-fx), mh has no session to go by, so
+    it looks at the coordinator's pane. While anything but a shell runs there, an
+    editor included, or while the pane's shell is still starting after mh submitted
+    the coordinator's command there, nothing is removed, and neither `--force` nor
+    `--stop` skips that. The same goes for a command that the coordinator runs itself,
+    wherever it runs.
   - The default branch, and a branch checked out in another worktree, are kept.
   - If removing anything fails, the task folder is kept and the command exits 1.
   - Archive records the original path, the time, and the Claude Code transcript
@@ -673,7 +691,7 @@ makes the session a coordinator, and asks the agent to inspect the local main
 checkouts of registered repos where `scoping = true`, list any skipped repos
 (`scoping = false`), and end with a ready-to-run `mh task new` command without
 changing anything. In Claude Code, `/mh:find-task-repos [issue]` runs it (there
-is no agy equivalent).
+is no agy or fx equivalent).
 
 #### Customizing prompts
 
@@ -822,6 +840,10 @@ same `--out`, sending the brief as a follow-up round.
   ended. What mh waits for goes to stderr, and `mh task status` shows it. The
   wait doesn't count towards `roles.<role>.timeout` (`2h` for builders, `30m`
   for explorers and reviewers).
+- With a coordinator in fx, and unless stderr is a terminal, mh prints a line a
+  minute there for as long as the run takes, waits for a service included:
+  `mh: still running after 3m`. fx takes a subagent's command that prints nothing
+  for a while for one that may hang, and wakes the coordinator to say so.
 - mh records every worktree's HEAD and status before and after the run, and
   warns `HEAD or status changed during the run in: <dirs>` if any changed — for
   a builder, only *other* worktrees trigger that warning. For a builder's own
@@ -928,14 +950,18 @@ MHEND
   Without the one for `finish`, agy may ask, and a subagent's prompt expires after 60
   seconds. If a
   prompt is denied or expires, the reviewer has instructions to keep its findings, so
-  that the coordinator can ask you and then have it run the command again.
+  that the coordinator can ask you and then have it run the command again. fx has no
+  such prompts in `auto`: in our tests it reviewed both commands itself, and let all of
+  them run, with findings of up to about 20,000 characters.
 - From `begin` to `finish`, `mh task status` shows the review as `running`. If it
   never finishes, it becomes `interrupted` once the harness has exited, or once
   the coordinator is idle and the harness says that no subagent runs. Until mh
   knows that, a review whose reviewer is gone still shows as `running`: during
   the coordinator's turn, after an interrupted one, while any other subagent
   runs (which `attention:` may then leave out), after `/clear` until the harness
-  exits, and in agy also while a command runs in the background. The other way
+  exits, and in agy also while a command runs in the background. fx tells mh nothing
+  about its subagents or turns, so there it stays `running` until fx exits; ask the
+  coordinator to look whether the reviewer still works. The other way
   round, a review that's still being worked on can show as `interrupted` if you
   resumed another conversation in the same process.
 - `mh task land` refuses a final review without a `finish`. While that review
@@ -945,9 +971,9 @@ MHEND
 ### Running the coordinator
 
 The coordinator runs in the harness named by `roles.coordinator.harness`, which
-must be an interactive one: `claude-code` or `agy`. `task new` records it in
-`task.toml` when it creates the task, so a later config change doesn't move the
-task to another harness. Claude Code is launched as
+must be an interactive one: `claude-code`, `agy` or, as an experiment, `fx`.
+`task new` records it in `task.toml` when it creates the task, so a later config
+change doesn't move the task to another harness. Claude Code is launched as
 
 ```sh
 claude --model <model> --effort <effort> [launch_args...] --allowedTools <rule>... \
@@ -983,6 +1009,16 @@ itself. `--no-server` gives each window its own agy process, even if your agy
 settings share one between them: `mh task stop` ends that process.
 `mh task run --continue` puts `--conversation <id>` in place of `-i` and its
 prompt. [Coordinators in agy](#coordinators-in-agy) covers its setup.
+
+fx is launched as
+
+```sh
+fx [--model <model>] [--effort <effort>] [launch_args...] '$mh-new-task [source]'
+```
+
+with `harnesses.fx.launch_args`, and also with generated files in the task folder.
+[Coordinators in fx](#coordinators-in-fx) covers its setup, and what doesn't work
+there.
 
 Whatever the harness, the coordinator loads its prompt by running `mh`, so `mh`
 must be on your `PATH`; mh warns when it isn't, or when it's a different binary.
@@ -1022,12 +1058,14 @@ touches existing ones, so it's safe to run again:
    existing folder;
 2. one window per active task, oldest first, unless a session already has a
    window with the task's name. The coordinator's `/mh:new-task` command
-   (`/mh-new-task` in agy) is typed but not run, so pressing Enter in its pane
-   resumes the task; `--resume` runs it. A task whose `progress.md` front matter
-   says `phase: done` gets no command, even with `--resume`, and is listed with
+   (`/mh-new-task` in agy, `$mh-new-task` in fx) is typed but not run, so pressing
+   Enter in its pane resumes the task; `--resume` runs it. A task whose `progress.md`
+   front matter says `phase: done` gets no command, even with `--resume`, and is listed with
    `phase done`; `mh task status` says whether it's ready to archive. A task whose
    coordinator is running is skipped. So is a task with the same name as a pinned
-   window: rename the pinned window;
+   window: rename the pinned window. mh can't see a coordinator in
+   [fx](#what-mh-cant-see-in-fx) that runs without a window, so for each window that it
+   opens for one, a note says that another may be running;
 3. one with two plain shells per `unmanaged` task folder, split like the others
    (`runner.tmux.split`).
 
@@ -1070,8 +1108,8 @@ terminal runner does the same every time.
   them. The task's roles weren't changed either.
 
   `mh task new` still creates the task and exits 0; `mh task run` exits 1. mh needs a
-  terminal for both input and output. One that a coordinator's harness, `claude` or
-  `agy`, gives to a command that it runs doesn't count. mh recognizes the harness by
+  terminal for both input and output. One that a coordinator's harness, `claude`,
+  `agy` or `fx`, gives to a command that it runs doesn't count. mh recognizes the harness by
   its process name, so not one that runs as `node`, for example.
 - **With the tmux runner,** `--here` also refuses if something other than a shell
   runs in the coordinator's pane of the task's window, since that may be a
@@ -1084,38 +1122,43 @@ terminal runner does the same every time.
   once its session has started, so two that wait for the same service can both start.
   `runner.kind` decides where a service runs, also with `--here`.
 
-The other commands treat such a coordinator like any other: `mh task status` shows
-it, `mh task stop` ends it, and if it runs inside tmux, a later `mh task run` with
-the tmux runner goes to its pane. `mh task archive` leaves your window open.
+In Claude Code and agy, the other commands treat such a coordinator like any other:
+`mh task status` shows it, `mh task stop` ends it, and if it runs inside tmux, a later
+`mh task run` with the tmux runner goes to its pane. `mh task archive` leaves your
+window open.
 
 agy reports no session to mh before its first prompt. Until then, mh doesn't know
 of a coordinator that you started this way, and another `mh task run` can start a
-second one.
+second one. In fx, that's so [for as long as it runs](#what-mh-cant-see-in-fx):
+`mh task status` says `unknown`, and `mh task stop` doesn't end it.
 
 #### Subagent definitions
 
 For each role that runs as a [subagent](#how-roles-run) of the coordinator
 (`mh-builder` and `mh-explorer` by default, and `mh-reviewer` if the reviewer
 runs in the coordinator's harness), mh generates a definition in the task
-folder: in `.claude/agents/` for Claude Code, in `.agents/agents/` for agy. A
-role that runs as a separate process gets no definition, since it may use a
-model that a definition can't name; if a role later becomes a process, an older
-definition stays in place, unused, and `mh doctor` ignores it. Each definition
+folder: in `.claude/agents/` for Claude Code, in `.agents/agents/` for agy, in
+`.fx/agents/` for fx. A role that runs as a separate process gets no definition,
+since it may use a model that a definition can't name; if a role later becomes a
+process, an older definition stays in place, unused, and `mh doctor` ignores it. In
+fx, mh removes it instead, if it's still as mh wrote it. Each definition
 holds the role's full prompt for the task, [your
 customizations](#customizing-prompts) included, and the model from
-`roles.<role>`, and in Claude Code its `effort`, if set. For a reviewer without
-a model, that's `inherit`: the coordinator's model. The prompt is what `mh role
+`roles.<role>`, and in Claude Code and fx its `effort`, if set. For a reviewer without
+a model, that's `inherit`: the coordinator's model. In fx, a definition leaves out a
+model that isn't set, which means the same, for every role. The prompt is what `mh role
 <role>` prints while the role runs as a subagent, without the worktrees, which
 can change during a session; the coordinator's brief names the one to use. In
-Claude Code, none of them can start subagents, and the explorer and the reviewer
+Claude Code and fx, none of them can start subagents, and the explorer and the reviewer
 also have no file-editing tools. They keep your MCP servers and skills. In agy,
 too, only the builder has file-editing tools.
 
 mh writes the definitions if they're missing or out of date: at each launch, and
-when the coordinator runs `mh role coordinator`, as `/mh:new-task` does. Your
-changes to them are overwritten; other files in `.claude/` and `.agents/` are left
-alone, apart from those that mh generates itself, such as the
-[gate rules](#gate-rules). When you [change the coordinator's
+when the coordinator runs `mh role coordinator`, as `/mh:new-task` does. In fx, where
+mh has no record of the coordinator, that's whenever the command runs with the
+environment that mh gave the coordinator's pane. Your changes to them are overwritten;
+other files in `.claude/`, `.agents/` and `.fx/` are left alone, apart from those that
+mh generates itself, such as the [gate rules](#gate-rules). When you [change the coordinator's
 harness](#profiles-and-per-task-roles), mh removes the files it generated for the
 old one, unused definitions included. Claude Code doesn't notice a changed definition during a session. If
 `/mh:new-task` changes one, for example after you upgraded mh or edited the config,
@@ -1123,9 +1166,9 @@ the coordinator asks you to run `/reload-plugins`.
 
 #### Gate rules
 
-The prompts tell the agents to ask you before they land or delete anything. mh also
-has the harness ask, so that these commands bring up a permission prompt, whether
-the coordinator or a subagent runs them:
+The prompts tell the agents to ask you before they land or delete anything. In Claude
+Code and agy, mh also has the harness ask, so that these commands bring up a permission
+prompt, whether the coordinator or a subagent runs them:
 
 - `mh task land`, `mh task archive`, `mh task delete` and `mh cleanup delete`;
 - `git push` and `git -C <dir> push`, unless one of the task's repos has `pr`
@@ -1162,6 +1205,9 @@ effect under `auto` is untested). Every process still gets
 prompt within 60 seconds:** after that it times out, and the command fails. If mh
 can't load its config, the hook doesn't ask about `git push`, only about the `mh`
 commands.
+
+**In fx, there are no gate rules,** so only the prompt keeps the coordinator from
+landing without your yes. [You can add one yourself](#what-isnt-guarded-in-fx).
 
 **The rules aren't a security boundary.** They catch the command an agent normally
 writes, and compare its text. They don't catch:
@@ -1272,7 +1318,8 @@ and back. Each swap costs the time to load a model.
 In Claude Code, the plugin's hooks run `mh` when a session or a turn starts or
 ends, at permission prompts, and after tool calls. In agy, those in the task's
 `.agents/hooks.json` run it when a conversation starts, before each model call and
-each shell command, and when a turn ends. In a task's folder, they:
+each shell command, and when a turn ends. fx has none, so nothing here happens with a
+[coordinator in fx](#what-mh-cant-see-in-fx). In a task's folder, they:
 
 - record each session in `.mh/sessions/`: its process, its transcript, and
   whether it's working, idle or waiting for permission. For a permission prompt,
@@ -1519,12 +1566,12 @@ tools
 |---|---|
 | `config` | the config files, `MH_SET` and `--set` are valid; no unknown or renamed keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered |
 | `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH`. fx's version is shown next to the one its adapter was tested with, and any version is ok. [pi's](#pi) must be 1.1.0 or later, and its version is shown next to the one its adapter was tested with |
-| `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks). It also warns about `permissions` or a `timeout` set for a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's. The [default profile](#the-default-profile) has a short line, `profile <name> (default)`, since the roles are its own |
+| `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks) or, in [fx](#what-mh-cant-see-in-fx), its sessions. It also warns about `permissions` or a `timeout` set for a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's. The [default profile](#the-default-profile) has a short line, `profile <name> (default)`, since the roles are its own |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
 | `prompts` | for each role, which [customizations](#customizing-prompts) apply. It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
 | `repos` | each checkout exists, is a main checkout and has an `origin`; its default branch is known, and exists as `origin/<default>` |
-| `tasks` | each active task's `task.toml` can be read, and its roles fit the config; its generated [definitions](#subagent-definitions), [gate rules](#gate-rules) and agy files are up to date |
+| `tasks` | each active task's `task.toml` can be read, and its roles fit the config; its generated [definitions](#subagent-definitions), [gate rules](#gate-rules), agy files and fx files are up to date. It warns about a definition that fx could still use though its role is a process now, if mh left it alone because it isn't as mh wrote it |
 
 - **Only the agent CLIs in use are checked:** those of the configured coordinator
   and of roles that run as processes, also in active tasks and in profiles. If only a
@@ -1533,7 +1580,7 @@ tools
 - **After you upgrade mh,** the plugin and the files of active tasks are out of date,
   since they carry its version. That's only a warning. `mh install claude-code`,
   with `--global` if you use that, updates the plugin, and `/mh:new-task`
-  (`/mh-new-task` in agy) a task's files.
+  (`/mh-new-task` in agy, `$mh-new-task` in fx) a task's files.
 - **Settings that turn hooks off** are a failure: `disableAllHooks`,
   `allowManagedHooksOnly`, and `mh@inline` set to `false` in `enabledPlugins`. mh
   looks at your settings, those in the folders of tasks with a Claude Code
@@ -1614,7 +1661,7 @@ branch_template = ""                 # overrides branch.standalone_template
 profile = ""                         # default; names the default profile, see "Profiles and per-task roles"
 
 [roles.coordinator]                  # defaults shown; with a default profile, only timeouts go in [roles.<role>]
-harness = "claude-code"              # an interactive harness: claude-code | agy
+harness = "claude-code"              # an interactive harness: claude-code | agy | fx (experimental)
 model   = "strongest"                # empty: the harness's own default
 effort  = "high"
 
@@ -1663,6 +1710,9 @@ launch_args = []                     # extra claude arguments; interactive harne
 launch_args = []                     # extra agy arguments
 unset_env   = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]   # default; see below
 needs       = []                     # services that this harness always needs; any harness can have it
+
+[harnesses.fx]
+launch_args = []                     # extra fx arguments, for the coordinator only
 
 [services.llama]                     # something that models or harnesses need running; none by default
 check         = "curl -sSf http://127.0.0.1:8080/health"    # required; exits 0 if the service is ready
@@ -1716,7 +1766,7 @@ or as a **separate process** in a [headless harness](#headless-harnesses):
 
 1. `roles.<role>.run_as` decides, if it's set.
 2. Otherwise, a role in the coordinator's harness is a subagent, if that harness
-   has them. `claude-code` and `agy` do. fx and pi have none, and can't be the
+   has them. `claude-code`, `agy` and `fx` do. pi has none, and can't be the
    coordinator's harness.
 3. Otherwise it's a process.
 
@@ -1793,15 +1843,20 @@ coordinator's model. The [definitions](#subagent-definitions) use the ID as
 written, and the coordinator's prompt its family. With `agy` it's `inherit`,
 `flash_lite`, `flash` or `pro`, or empty, which means the same as `inherit`: the
 coordinator's model. agy can't start a subagent whose definition names any other
-model, so mh refuses those.
+model, so mh refuses those. With `fx` it's an ID from `fx models`, with its provider, or
+empty for the coordinator's model. mh doesn't know fx's models, so it refuses only the
+names of Claude Code's and agy's, which a role can have left over from another
+coordinator. An fx process takes the same models, so `run_as = "process"` is no way
+around that.
 
 **Effort.** A subagent without an `effort` runs with the coordinator's. With
-`claude-code`, mh writes it into the subagent's definition. agy's subagents can't
+`claude-code` and `fx`, mh writes it into the subagent's definition. agy's subagents can't
 have their own, so there it has no effect, and `mh doctor` warns about it.
 
 **Timeouts.** `roles.builder.timeout` (`2h`), `roles.explorer.timeout` (`30m`)
 and `roles.reviewer.timeout` (`30m`) apply to processes only, excluding any wait
 for [services](#services). `mh doctor` warns about one that you set for a subagent.
+mh doesn't end a subagent that hangs, so if one seems stuck, ask the coordinator to look.
 
 #### What mh blocks
 
@@ -1830,9 +1885,9 @@ in any harness — has two blocks set by mh itself:
     environment is also an error.
 
 **Subagents have neither block,** since they run in the coordinator's environment,
-with its `MH_ROLE`. Only the harness's [gate rules](#gate-rules) and their prompts
-keep a builder, explorer or reviewer that's a subagent from landing, deleting or
-pushing. The rules don't cover `mh task roles`, `mh task run` with `--profile` or
+with its `MH_ROLE`. Only the harness's [gate rules](#gate-rules), which fx doesn't have,
+and their prompts keep a builder, explorer or reviewer that's a subagent from landing,
+deleting or pushing. The rules don't cover `mh task roles`, `mh task run` with `--profile` or
 `--role`, nor `git push` in a task with a `pr` repo, so there it's only the prompt.
 
 **Known gaps — this isn't a security boundary:**
@@ -1971,7 +2026,9 @@ mh task roles fix-login --profile main             # move it to the default prof
   task without a copy gets one. If the config names no default profile any more, the
   task's copy is dropped.
 - **`--role` and `--reset` leave the copy as it is.** A role that you reset runs on the
-  task's copy again, or in a task without one on the config.
+  task's copy again, or in a task without one on the config. `--reset` drops
+  everything else that's recorded for the role, `run_as` included, so to undo one
+  value, set that one with `--role`.
 - The flags apply in a fixed order, whatever their order on the command line: first
   `--profile`, then `--reset`, then `--role`, which works as in `task new`.
 - The coordinator's harness is always recorded. After `--reset coordinator`, or with a
@@ -1993,7 +2050,8 @@ mh task roles fix-login --profile main             # move it to the default prof
   load its instructions again with `mh role coordinator`. The [hooks](#hooks) do
   that at its next prompt or when its turn ends, whichever comes first. If the
   coordinator ran `mh task roles` itself, the command tells it, with `--json` on
-  stderr.
+  stderr. In [fx](#what-mh-cant-see-in-fx), only that works. If you run the command
+  yourself, tell the coordinator to run `mh role coordinator`, as the output says.
 - The task's earlier coordinator sessions that mh has a record of are told too, if you
   reopen them, with `--continue` or in the harness: once, at the first prompt. A new
   coordinator loads the current instructions anyway.
@@ -2010,8 +2068,10 @@ mh task roles fix-login --profile main             # move it to the default prof
   mh task run fix-login
   ```
 
+  `mh task stop` can't end a coordinator in fx, so end that one yourself.
+
   The new coordinator picks up from the task's files. mh removes the files it
-  generated in `.claude/` or `.agents/` for the old harness, if they're still as mh
+  generated in `.claude/`, `.agents/` or `.fx/` for the old harness, if they're still as mh
   wrote them, and the folders that are empty after that. It warns about any that it
   leaves. The next launch writes those for the new harness.
 
@@ -2179,6 +2239,134 @@ without it, after agy asked for permission. That was one harmless command, not
   [mh's blocks](#what-mh-blocks), and follows the brief that the coordinator
   writes.
 
+### Coordinators in fx
+
+**This is experimental.** It has only been tried with fx 0.0.21 on its default model,
+with small tasks in a scratch repo and one small real task. The real one had a single
+step, built by a subagent, and its reviews, by agy, found nothing to fix. fx kept to the
+phases and waited for the approvals, but mh sees and guards much less than in Claude
+Code or agy. Choose it for a task with a profile, here with Claude Code as its reviewer:
+
+```toml
+[profiles.fx.roles.coordinator]
+harness = "fx"
+model   = "<provider>/<model>"       # optional, an ID from `fx models`; empty: fx's own default
+effort  = "high"                     # one that the model has
+
+[profiles.fx.roles.reviewer]
+harness = "claude-code"
+model   = "opus"
+
+[harnesses.fx]
+launch_args = ["--auto"]             # optional; otherwise fx uses the mode from its own settings
+```
+
+```sh
+mh task new fix-login --repos myapp --profile fx --from ABC-12
+```
+
+`--role coordinator.harness=fx` also works. To use fx for every new task, make the
+profile the [default one](#the-default-profile), or without a default profile set
+`roles.coordinator.harness` in the config. None of these keep the models that were chosen
+for Claude Code, as [for agy](#coordinators-in-agy).
+
+- **Roles in fx are subagents by default,** also the reviewer. Builders, explorers and
+  reviewers have each run as one in our tests. `effort` works for them, unlike in agy.
+- **Roles in other harnesses are processes.** A command that ends in the background
+  doesn't wake fx, but a subagent's report does. So the coordinator starts each
+  `mh agent run` through a small subagent, `mh-runner`, which only runs that command,
+  waits for it and passes on its output. It runs on the coordinator's model.
+- **An effort that the model doesn't have** isn't noticed when you set it. A process
+  fails at its first run, with `UnavailableReasoningEffort`. A subagent runs anyway: by
+  fx's source, with the closest level that the model has. What fx does with the
+  coordinator's own wasn't tried. `fx models --json` lists the levels.
+- **A subagent has no time limit,** unlike a process. fx tells the coordinator once
+  if a subagent's command is quiet for long, but not if the subagent just doesn't get
+  anywhere. If one seems stuck, ask the coordinator to look.
+- **Generated files.** mh keeps `.agents/skills/mh-new-task/SKILL.md` and
+  `.fx/agents/` up to date in the task folder: `mh-runner`, and a [subagent
+  definition](#subagent-definitions) for each role that runs as a subagent, as
+  `profile.json` and `prompt.md`. Other files in both folders are left alone.
+
+**Starting afresh.** To clear the context, type `/clear` and then `$mh-new-task`, which
+picks up from the task's files.
+
+- **Do it only when nothing runs.** `/clear` ends running subagents without a report,
+  and with an `mh-runner` also its `mh agent run`, which mh then shows as `interrupted`.
+- **Use it rather than `/compact`.** That keeps only a summary of the coordinator's
+  instructions, and mh can't tell it to load them again, as it does in the other
+  harnesses. In our tests, 1 of 3 sessions did so by itself. If you do use `/compact`,
+  type `$mh-new-task` after it. By its docs, fx also compacts by itself when the context
+  is 80% full. That wasn't tried.
+
+#### What mh can't see in fx
+
+fx has no hooks yet, at least in its stable releases, so nothing under [Hooks](#hooks)
+happens, and mh has no record of fx's sessions:
+
+- `mh task status` and `mh task list` show the task as `unknown` instead of `working`,
+  `waiting on agents`, `idle` or `stopped`, and also instead of `out of usage`.
+  `needs you` only comes from `progress.md`. The runs and reviews are listed as usual.
+- mh takes no snapshots of the documents, so `mh task diff` has nothing to compare
+  with. In a task that moved to fx from another harness, `mh task diff` compares with
+  the snapshots from before the move, also with `--since approval`, and doesn't say so.
+- The coordinator isn't told about your edits to `task.md` and `design.md`, and the
+  front matter of `progress.md` is only checked when an `mh` command reads it.
+- `mh task run --continue` and `mh task transcript` don't work. `fx sessions` in the
+  task folder lists the conversations.
+- `mh task stop` ends nothing, and says so. End fx yourself.
+- After you run `mh task roles`, tell the coordinator to load its instructions again.
+
+**Whether a coordinator is running** mh can only see from the tmux pane that it opened
+for it. While fx, or anything else but a shell, runs there, or while the pane's shell is
+still starting after mh submitted the coordinator's command there, `mh task run` only goes
+to the window, and `mh task archive`, `mh task delete` and a change of the coordinator's
+harness are refused. They're also refused if fx, as the task's coordinator, runs them
+itself, wherever it runs. Otherwise, without such a pane, as with the terminal runner, or
+if it's idle, these three go on, with a note that mh can't tell. `mh task run`, `mh task
+new` for an existing task and `mh up` print such a note too when they start a coordinator
+and there was no pane to look at.
+
+**A suspended fx** (Ctrl-Z) looks like an idle pane: `mh task run` starts a second one
+there, and only the usual checks, such as for uncommitted changes, still hold back an
+archive or a delete. Bring it back with `fg` first.
+
+**Nothing keeps a task to one coordinator.** If you started one with `--here` in another
+terminal, a plain `mh task run` that finds the task's pane idle starts a second one
+there, without a note.
+
+#### What isn't guarded in fx
+
+There are no [gate rules](#gate-rules): only its prompt has the coordinator ask you
+before it lands or deletes anything. In our tests, it asked before every landing. fx's
+own `auto` mode is no safeguard: it let nearly every command run, also `rm -rf` outside
+the task folder and a forced push.
+
+**Have fx ask before a landing.** Add this to `~/.fx/settings.json`; fx takes no
+permission rules from the task folder:
+
+```json
+{"permission": {"bash": {"*mh *task land*": "ask"}}}
+```
+
+You then say yes twice, in the conversation and in fx's prompt, which shows the exact
+command. In our test, with a rule for one folder and the pattern `*mh task land*`, fx
+asked in `auto` about each command that matched, 11 of 11, a subagent's too, until we
+chose "don't ask again" for one.
+
+**The form above is from fx's docs and wasn't run.** It's global, since each task has a
+folder of its own, and its pattern also covers flags before `task`: `mh --set … task land`
+got past the tested one.
+
+- **It's a reminder, not a barrier.** It compares the command's text, so it asks about a
+  command that only mentions the words, and misses a landing from a script.
+- **Yes is preselected,** so Enter lets the command run. "Don't ask again" covers only
+  the exact same command, so not the landing of another commit.
+- **If you have more rules,** these are from fx's docs too, and weren't tried: the last
+  rule that matches counts, so put this one last among those for `bash`. A folder with a
+  `permission` entry of its own in that file ignores the global rules.
+- **In fx's `full-access` mode,** no rule applies, by its docs.
+
 ### Headless harnesses
 
 A role that [runs as a separate process](#how-roles-run) (by default only the
@@ -2308,8 +2496,9 @@ value `kind` takes.
 #### Roles in fx
 
 [fx](https://fx.sh/docs) can be the builder, explorer or reviewer, in the config
-or in a [profile](#profiles-and-per-task-roles). It can't be the coordinator yet,
-so each of these roles is a separate process:
+or in a [profile](#profiles-and-per-task-roles). Each is then a separate process,
+unless the [coordinator runs in fx](#coordinators-in-fx) too. This section is about
+those processes:
 
 ```toml
 [roles.builder]
@@ -2461,6 +2650,7 @@ while the file has one. If agy asks you to log in then, try one of the last two.
 | Generated subagent definitions for Claude Code | `<task>/.claude/agents/`, for tasks with a Claude Code coordinator |
 | Generated [gate rules](#gate-rules) for Claude Code | `<task>/.claude/settings.json`, for tasks with a Claude Code coordinator |
 | Generated agy files, subagent definitions and gate rules included | `<task>/.agents/`, for tasks with an agy coordinator |
+| Generated fx files, subagent definitions included | `<task>/.fx/agents/` and `<task>/.agents/skills/`, for tasks with an fx coordinator |
 | State of [services](#services) | `~/.local/state/mh/services/<name>/`: the process that mh started, locks, and the `log` of a service without a tmux window |
 | Tasks | `{tasks_dir}/<name>/`, archived under `{tasks_dir}/.archived-tasks/` |
 | mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `history/`, `hooks.log`, init logs, `landings.toml`, `archive.toml` |

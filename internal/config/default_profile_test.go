@@ -84,6 +84,11 @@ reviewer    = { harness = "claude-code", model = "strongest" }
 			sources: map[string]string{"coordinator.model": "default for agy", "builder.model": "default for agy", "explorer.model": "default for agy"},
 		},
 		{
+			name: "in fx", config: "roles.profile = 'main'\nprofiles.main.roles.coordinator.harness = 'fx'",
+			want:    roles{coordinator: role{"fx", "", ""}},
+			sources: map[string]string{"coordinator.model": "default for fx", "builder.model": "default for fx", "explorer.model": "default for fx"},
+		},
+		{
 			name: "a builder with its own harness", config: mainDefault + "builder.harness = 'fake'",
 			want:    roles{role{"claude-code", "sonnet", "low"}, role{"fake", "", ""}, role{"", "opus", ""}, role{"agy", "", "medium"}},
 			sources: map[string]string{"builder.model": "default for fake"},
@@ -207,7 +212,7 @@ func TestDefaultProfileErrors(t *testing.T) {
 		},
 		{
 			name: "a coordinator that can't run", config: "roles.profile = 'main'\nprofiles.main.roles.coordinator.harness = 'fake'",
-			want:  []string{`profiles.main.roles.coordinator.harness (from ` + file + `): "fake" can't run the coordinator; interactive harnesses: agy, claude-code`},
+			want:  []string{`profiles.main.roles.coordinator.harness (from ` + file + `): "fake" can't run the coordinator; interactive harnesses: agy, claude-code, fx`},
 			roles: []string{"coordinator"},
 		},
 		{
@@ -221,17 +226,23 @@ func TestDefaultProfileErrors(t *testing.T) {
 			roles: []string{"builder", "explorer", "reviewer"},
 		},
 		{
+			name: "a model of another harness in fx", config: "roles.profile = 'main'\n[profiles.main.roles]\ncoordinator.harness = 'fx'\nbuilder.model = 'opus'",
+			want: []string{"profiles.main: the builder can't be a subagent, since its model \"opus\" is another harness's model name; use an ID from `fx models`, such as <provider>/<model>, or an empty value for the coordinator's model " +
+				`(roles.builder.model = "opus" from profile main; roles.coordinator.harness = "fx" from profile main)`},
+			roles: []string{"builder"},
+		},
+		{
 			name: "a key it can't set", config: mainDefault + "builder.timeout = 'soon'",
 			want:  []string{`profiles.main.roles.builder.timeout (from ` + file + `): can't be overridden; for the builder, only harness, model, effort, run_as, permissions can`},
 			roles: []string{"builder"},
 		},
 		{
-			name: "keys it can't set, and all that's wrong besides", config: "roles.profile = 'main'\n[profiles.main.roles]\ncoordinator = { harness = 'fx', run_as = 'x' }\nbuilder = { harness = 'nope', timeout = '3h' }\nplanner.model = 'opus'",
+			name: "keys it can't set, and all that's wrong besides", config: "roles.profile = 'main'\n[profiles.main.roles]\ncoordinator = { harness = 'pi', run_as = 'x' }\nbuilder = { harness = 'nope', timeout = '3h' }\nplanner.model = 'opus'",
 			want: []string{
 				`profiles.main.roles.builder.timeout (from ` + file + `): can't be overridden; for the builder, only harness, model, effort, run_as, permissions can`,
 				`profiles.main.roles.coordinator.run_as (from ` + file + `): can't be overridden; for the coordinator, only harness, model, effort can`,
 				`profiles.main.roles.planner (from ` + file + `): unknown role; want one of builder, coordinator, explorer, reviewer`,
-				`profiles.main.roles.coordinator.harness (from ` + file + `): "fx" can't run the coordinator; interactive harnesses: agy, claude-code`,
+				`profiles.main.roles.coordinator.harness (from ` + file + `): "pi" can't run the coordinator; interactive harnesses: agy, claude-code, fx`,
 				`profiles.main.roles.builder.harness (from ` + file + `): no harness named "nope"`,
 			},
 			roles: []string{"builder", "coordinator", "", "coordinator", "builder"},

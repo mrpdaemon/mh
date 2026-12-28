@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -88,6 +89,107 @@ func TestSwitchHarness(t *testing.T) {
 	}
 	if len(changes) != 6 || !strings.HasPrefix(changes[1], `{"from":{"profile":"","roles":{"coordinator":{"harness":"claude-code"},`) {
 		t.Errorf("events: %q", changes)
+	}
+}
+
+// TestSwitchHarnessWithoutRecords moves a task from a Claude Code to an fx
+// coordinator and back. The fx stub keeps running, and mh has no record of it.
+func TestSwitchHarnessWithoutRecords(t *testing.T) {
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	testutil.StubClaude(t)
+	log := testutil.StubAgent(t, "fx") // both write to this one
+	pids := filepath.Join(e.Root, "pids")
+	t.Setenv("STUB_STAY", pids)
+	dir := filepath.Join(terminalSetup(t, e, "tmux.socket = \""+sock+"\""), "t1")
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
+	generated := func(when string, want ...string) {
+		t.Helper()
+		got := slices.DeleteFunc(taskFiles(t, dir), func(f string) bool {
+			return !strings.HasPrefix(f, ".claude/") && !strings.HasPrefix(f, ".agents/") && !strings.HasPrefix(f, ".fx/")
+		})
+		if !slices.Equal(got, want) {
+			t.Errorf("%s, the task has %q\nwant %q", when, got, want)
+		}
+	}
+	noFolders := func(when string) {
+		t.Helper()
+		generated(when)
+		for _, folder := range []string{".claude", ".agents", ".fx"} {
+			if exists(filepath.Join(dir, folder)) {
+				t.Errorf("%s, the task still has %s", when, folder)
+			}
+		}
+	}
+	start := func(command string, started int) (line string) {
+		t.Helper()
+		if r := mustMH(t, e.Root, "task", "run", "t1"); !strings.HasPrefix(r.stdout, "coordinator started in tmux session home, window t1\n") {
+			t.Fatalf("run: %+v", r)
+		}
+		line = waitLines(t, pids, started)[started-1]
+		if b, err := os.ReadFile(log); err != nil || !strings.HasSuffix(string(b), " ["+command+"]\nPWD "+dir+"\nENV coordinator t1\n") {
+			t.Errorf("log = %q, %v", b, err)
+		}
+		return line
+	}
+	change := func(set string) []string { return []string{"task", "roles", "t1", "--role", set} }
+	claudeFiles := []string{".claude/agents/mh-builder.md", ".claude/agents/mh-explorer.md", ".claude/settings.json"}
+	const skill = ".agents/skills/mh-new-task/SKILL.md"
+	agent := func(name string) []string {
+		return []string{".fx/agents/" + name + "/profile.json", ".fx/agents/" + name + "/prompt.md"}
+	}
+
+	recordStub(t, dir, "claude-code", start("/mh:new-task", 1))
+	generated("in claude-code", claudeFiles...)
+	mustMH(t, e.Root, "task", "stop", "t1")
+	waitShell(t, sock, "=home:t1.1")
+	if r := mustMH(t, e.Root, change("coordinator.harness=fx")...); !strings.HasPrefix(r.stdout, "coordinator: claude-code, ") {
+		t.Errorf("change to fx: %+v", r)
+	}
+	noFolders("after the change to fx")
+
+	var pid int
+	if _, err := fmt.Sscan(start("$mh-new-task", 2), &pid); err != nil {
+		t.Fatal(err)
+	}
+	generated("in fx", slices.Concat([]string{skill}, agent("mh-builder"), agent("mh-explorer"), agent("mh-runner"))...)
+	back := change("coordinator.harness=claude-code")
+	refused := func(when string) {
+		t.Helper()
+		if r := mh(t, e.Root, nil, back...); r.code != 1 || !strings.Contains(r.stderr, " is running in the coordinator's pane, so ") {
+			t.Errorf("%s: %+v", when, r)
+		}
+	}
+	refused("while fx runs")
+	if r := mustMH(t, e.Root, "task", "stop", "t1"); !strings.Contains(r.stderr, "mh: note: fx doesn't report its sessions to mh, so mh can't end a coordinator that runs in it") {
+		t.Errorf("task stop: %+v", r)
+	}
+	refused("after task stop")
+
+	// The user has to tell fx about another role's change. Its files follow once it loads its instructions.
+	if r := mustMH(t, e.Root, change("builder.run_as=process")...); !strings.Contains(r.stdout, "tell it to load its instructions again (mh role coordinator)") {
+		t.Errorf("change of the builder: %+v", r)
+	}
+	if r := mh(t, dir, []string{"MH_ROLE=coordinator", "MH_TASK_DIR=" + dir}, "role", "coordinator"); r.code != 0 || !strings.Contains(r.stdout, "`mh-runner`") {
+		t.Errorf("role coordinator: %+v", r)
+	}
+	generated("with the builder as a process", slices.Concat([]string{skill}, agent("mh-explorer"), agent("mh-runner"))...)
+
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitShell(t, sock, "=home:t1.1")
+	r := mustMH(t, e.Root, back...)
+	if !strings.HasPrefix(r.stdout, "coordinator: fx, ") || strings.Contains(r.stderr, "warning") ||
+		!strings.Contains(r.stderr, "nothing runs in t1's coordinator pane, but fx doesn't report its sessions to mh") {
+		t.Errorf("change to claude-code: %+v", r)
+	}
+	noFolders("after the change to claude-code")
+	start("/mh:new-task", 3)
+	generated("back in claude-code", ".claude/agents/mh-explorer.md", ".claude/settings.json")
+
+	if recs, err := session.All(dir); err != nil || len(recs) != 1 || recs[0].Harness != "claude-code" {
+		t.Errorf("session records: %+v, %v", recs, err)
 	}
 }
 

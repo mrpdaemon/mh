@@ -129,6 +129,9 @@ func changeRoles(cmd *cobra.Command, version, hint string, o task.ChangeOptions,
 		if change.self {
 			fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s\n", session.RolesNotice)
 		}
+		if change.untold != "" {
+			fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s\n", untoldNote(change.untold))
+		}
 		return writeRolesJSON(out, change.New, name, change.File)
 	}
 	printRoleChange(out, name, change, true)
@@ -140,6 +143,12 @@ type roleChange struct {
 	*task.ChangeResult
 	told bool // a running coordinator's hooks tell it
 	self bool // it ran this command itself
+	// untold is the coordinator's harness, if mh can't know whether one runs there.
+	untold string
+}
+
+func untoldNote(harness string) string {
+	return harness + " doesn't report its sessions to mh, so if the coordinator is running, tell it to load its instructions again (mh role coordinator)"
 }
 
 // saveRoles changes the roles that the task records, unless o's checks or a
@@ -148,7 +157,7 @@ type roleChange struct {
 // refusal to change the coordinator's harness, after "this command again".
 func saveRoles(cmd *cobra.Command, version string, l *config.Loaded, e *task.Entry, o task.ChangeOptions, next string) (*roleChange, error) {
 	name, errOut := e.FullName(), cmd.ErrOrStderr()
-	o.CheckHarness = func() error { return checkNoCoordinator(cmd, l.Config, name, e.Dir, next) }
+	o.CheckHarness = func() error { return checkNoCoordinator(cmd, l, e, next) }
 	res, err := task.ChangeRoles(cmd.Context(), l, e.Dir, o)
 	if err != nil {
 		return nil, unchanged(err)
@@ -173,12 +182,21 @@ func saveRoles(cmd *cobra.Command, version string, l *config.Loaded, e *task.Ent
 			fmt.Fprintf(errOut, "mh: warning: telling the coordinator's sessions: %v; ask one that runs, or that you reopen, to run mh role coordinator\n", err)
 		}
 		change.told, change.self = err == nil && coordinator != nil && !self, self
+		// A coordinator from before a change of its harness has nothing to load.
+		if h := res.New.Config.Roles.Coordinator.Harness; err == nil && coordinator == nil && res.OldHarness == "" && config.HidesSessions(h) {
+			if underCoordinator(h, e.Dir) {
+				change.self = true
+			} else {
+				change.untold = h
+			}
+		}
 	}
 	return change, nil
 }
 
-// printRoleChange prints what a change did. nextStart adds that a change of the
-// coordinator waits for its next start.
+// printRoleChange prints what a change did. nextStart means that no coordinator
+// is about to start: a change of the coordinator waits for that, and one that runs
+// has to load the others'.
 func printRoleChange(out io.Writer, name string, change *roleChange, nextStart bool) {
 	for _, r := range change.Roles {
 		fmt.Fprintf(out, "%s: %s -> %s\n", r.Role, r.Old, r.New)
@@ -190,6 +208,8 @@ func printRoleChange(out io.Writer, name string, change *roleChange, nextStart b
 		told := ""
 		if change.told {
 			told = "; the running coordinator is told to load its instructions again, at its next prompt or when its turn ends"
+		} else if change.untold != "" && nextStart {
+			told = "; " + untoldNote(change.untold)
 		}
 		fmt.Fprintf(out, "changes to other roles apply from their next run%s\n", told)
 	}
@@ -215,8 +235,9 @@ func unchanged(err error) error {
 
 // checkNoCoordinator returns why the coordinator's harness can't change: a
 // coordinator is live, or may be. next is as in saveRoles.
-func checkNoCoordinator(cmd *cobra.Command, c *config.Config, name, taskDir, next string) error {
-	recs, err := session.Live(taskDir)
+func checkNoCoordinator(cmd *cobra.Command, l *config.Loaded, e *task.Entry, next string) error {
+	name := e.FullName()
+	recs, err := session.Live(e.Dir)
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: checking the task's sessions: %v\n", err)
 	}
@@ -224,11 +245,8 @@ func checkNoCoordinator(cmd *cobra.Command, c *config.Config, name, taskDir, nex
 		return fmt.Errorf("the coordinator of %s is running in %s (%s), so its harness can't change; run mh task stop %s, then this command again%s",
 			name, live.Harness, live.Process(), name, next)
 	}
-	if c.Runner.InTerminal() {
-		return nil
-	}
-	if use := agentPaneUse(cmd, newTmuxRunner(cmd, c), name, taskDir); use != "" {
-		return fmt.Errorf("%s, so the coordinator's harness can't change; end it, then run this command again%s", use, next)
+	if use := possibleCoordinator(cmd, l.Config, coordinatorHarness(l, e), name, e.Dir); use.why != "" {
+		return fmt.Errorf("%s, so the coordinator's harness can't change; end it, then run this command again%s", use.why, next)
 	}
 	return nil
 }

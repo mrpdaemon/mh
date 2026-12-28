@@ -5,6 +5,7 @@ package launch
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,13 +15,14 @@ import (
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/harness/agy"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
+	"github.com/mrpdaemon/mh/internal/harness/fx"
 	"github.com/mrpdaemon/mh/internal/runner"
 	registry "github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
 // harnesses holds the implementations; config lists the same names.
-var harnesses = []harness.Interactive{claudecode.Harness{}, agy.Harness{}}
+var harnesses = []harness.Interactive{claudecode.Harness{}, agy.Harness{}, fx.Harness{}}
 
 // Harnesses returns every interactive harness, always in the same order.
 func Harnesses() []harness.Interactive { return slices.Clone(harnesses) }
@@ -83,7 +85,7 @@ func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submi
 	if err := h.Prepare(ctx, l, in); err != nil {
 		return runner.SessionSpec{}, nil, err
 	}
-	files, err := h.WriteTaskFiles(ctx, l, in)
+	files, err := writeTaskFiles(ctx, h, l, in)
 	if err != nil {
 		return runner.SessionSpec{}, files.Warnings, err
 	}
@@ -102,7 +104,33 @@ func WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (h
 	if err != nil {
 		return harness.TaskFiles{}, err
 	}
-	return h.WriteTaskFiles(ctx, l, in)
+	return writeTaskFiles(ctx, h, l, in)
+}
+
+func writeTaskFiles(ctx context.Context, h harness.Interactive, l *config.Loaded, in harness.Launch) (harness.TaskFiles, error) {
+	files, err := h.WriteTaskFiles(ctx, l, in)
+	if err != nil {
+		return files, err
+	}
+	_, warnings := harness.RemoveGenerated(in.TaskDir, unusedFiles(ctx, h, l, in), nil)
+	files.Warnings = append(files.Warnings, warnings...)
+	return files, nil
+}
+
+// unusedFiles returns the files that mh generates in the harness, but not for the
+// task's current roles, such as the definition of a role that became a process.
+// It's only for harnesses that don't report sessions: mh can't tell a running
+// coordinator there about the change, so the definition mustn't stay usable.
+func unusedFiles(ctx context.Context, h harness.Interactive, l *config.Loaded, in harness.Launch) map[string][]byte {
+	if config.ReportsSessions(h.Name()) {
+		return nil
+	}
+	files, err := h.GeneratedFiles(ctx, l, in)
+	if err != nil { // then nil may only mean that mh can't tell
+		return nil
+	}
+	maps.DeleteFunc(files, func(_ string, content []byte) bool { return content != nil })
+	return files
 }
 
 // StaleFilesNote tells a coordinator that loads only a phase's instructions that
@@ -110,7 +138,7 @@ func WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (h
 const StaleFilesNote = "**Generated files out of date.** The files that mh generates in the task folder, such as the definitions of your subagents, " +
 	"don't fit this version of mh or its config any more. Run `mh role coordinator`, without `--phase`, before you start a subagent. It updates them."
 
-// CheckTaskFiles returns what WriteTaskFiles would write or leave alone, as
+// CheckTaskFiles returns what WriteTaskFiles would write, remove or leave alone, as
 // harness.Interactive describes. It writes nothing. As for a launch, reading the
 // task's config runs git in its repos.
 func CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (stale []string, warnings []harness.FileWarning, err error) {
@@ -122,7 +150,11 @@ func CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (s
 	if err != nil {
 		return nil, nil, err
 	}
-	return h.CheckTaskFiles(ctx, l, in)
+	stale, warnings, err = h.CheckTaskFiles(ctx, l, in)
+	unused, left := harness.CheckRemoval(in.TaskDir, unusedFiles(ctx, h, l, in))
+	stale = append(stale, unused...)
+	slices.Sort(stale)
+	return stale, append(warnings, left...), err
 }
 
 // RemoveTaskFiles removes the files mh generated in the task folder for a

@@ -19,7 +19,7 @@ func psGet(pid int) (Proc, error) {
 		return Proc{}, gone(pid)
 	}
 	// One -o per column: BSD ps reads everything after a "=" as the header.
-	cmd := exec.Command("/bin/ps", "-o", "ppid=", "-o", "stat=", "-o", "lstart=", "-o", "comm=", "-p", strconv.Itoa(pid))
+	cmd := exec.Command("/bin/ps", "-o", "ppid=", "-o", "stat=", "-o", "tty=", "-o", "lstart=", "-o", "comm=", "-p", strconv.Itoa(pid))
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
 	out, err := cmd.Output()
 	if ee, ok := errors.AsType[*exec.ExitError](err); ok && ee.ExitCode() == 1 && len(out) == 0 && len(ee.Stderr) == 0 {
@@ -30,7 +30,7 @@ func psGet(pid int) (Proc, error) {
 	return parsePS(pid, string(out))
 }
 
-// parsePS parses "<ppid> <stat> Tue Dec 22 21:44:01 2026 <comm>", with lstart
+// parsePS parses "<ppid> <stat> <tty> Tue Dec 22 21:44:01 2026 <comm>", with lstart
 // in UTC. comm comes last because it can contain spaces.
 func parsePS(pid int, out string) (Proc, error) {
 	// A zombie's other columns can be empty or "-".
@@ -38,7 +38,7 @@ func parsePS(pid int, out string) (Proc, error) {
 		return Proc{}, gone(pid)
 	}
 	rest := strings.TrimSpace(out)
-	var f [7]string
+	var f [8]string
 	for i := range f {
 		j := strings.IndexAny(rest, " \t")
 		if j < 0 {
@@ -50,9 +50,10 @@ func parsePS(pid int, out string) (Proc, error) {
 	if err != nil {
 		return Proc{}, fmt.Errorf("ps for process %d: %w", pid, err)
 	}
-	start, err := time.Parse("Jan 2 15:04:05 2006", strings.Join(f[3:], " "))
+	start, err := time.Parse("Jan 2 15:04:05 2006", strings.Join(f[4:], " "))
 	if err != nil {
 		return Proc{}, fmt.Errorf("ps for process %d: %w", pid, err)
 	}
-	return Proc{PID: pid, PPID: ppid, Start: start, Name: filepath.Base(rest)}, nil
+	detached := strings.Contains(f[1], "s") && strings.Trim(f[2], "?-") == "" // "s" is a session's leader
+	return Proc{PID: pid, PPID: ppid, Start: start, Name: filepath.Base(rest), detached: detached}, nil
 }

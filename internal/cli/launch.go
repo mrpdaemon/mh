@@ -81,6 +81,8 @@ type runFlags struct {
 	cont, here bool
 	profile    string
 	roles      []string
+	// created means that the task is new, so it can't have a coordinator yet.
+	created bool
 }
 
 // withoutRoles returns the flags for a task that has the roles recorded already.
@@ -109,6 +111,7 @@ func taskRunCommand(name string, flags runFlags) string {
 // starts one in the current terminal instead.
 func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, flags runFlags) error {
 	var warned []string // a launch that waits for services builds twice
+	noted := flags.created
 	build := func() (runner.SessionSpec, error) {
 		spec, warnings, err := launch.Coordinator(cmd.Context(), l, in, true)
 		for _, w := range warnings {
@@ -117,6 +120,10 @@ func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, f
 			}
 		}
 		warned = append(warned, warnings...)
+		if err == nil && !noted {
+			noteStart(cmd, l, in)
+			noted = true
+		}
 		return spec, err
 	}
 	if flags.here || l.Config.Runner.InTerminal() {
@@ -257,11 +264,20 @@ func checkTerminal(cmd *cobra.Command, c *config.Config, in harness.Launch, flag
 		return &noTerminalError{command: taskRunCommand(in.Task, flags)}
 	}
 	if windows != nil {
-		if use := agentPaneUse(cmd, windows, in.Task, in.TaskDir); use != "" {
-			return refusedError(fmt.Sprintf("nothing was started: %s; mh task run %s goes to it", use, in.Task))
+		if use := agentPaneUse(cmd, windows, in.Task, in.TaskDir); use.why != "" {
+			return refusedError(fmt.Sprintf("nothing was started: %s; mh task run %s goes to it", use.why, in.Task))
 		}
 	}
 	return nil
+}
+
+// paneUse is what the task's recorded coordinator pane is in use for. why and what
+// are empty for an idle shell, and for no such pane. possibleCoordinator also returns
+// one for a coordinator that it finds without the pane.
+type paneUse struct {
+	why   string // for a message
+	what  string // what to end to free the pane
+	found bool   // there's such a pane
 }
 
 // stillStarting is why nothing starts in a pane whose shell has yet to run the
@@ -272,26 +288,25 @@ func runningInPane(program string) string {
 	return printable(program) + " is running in the coordinator's pane"
 }
 
-// agentPaneUse says what the task's recorded coordinator pane is in use for, or
-// "" for an idle shell or no such pane. A program there may be a coordinator that
-// mh has no record of. In that pane itself, mh is what runs there, so only a
-// harness that runs mh counts. A failed lookup is a warning.
-func agentPaneUse(cmd *cobra.Command, r *tmux.Runner, name, taskDir string) string {
+// agentPaneUse looks at the task's recorded coordinator pane. A program there may
+// be a coordinator that mh has no record of. In that pane itself, mh is what runs
+// there, so only a harness that runs mh counts. A failed lookup is a warning.
+func agentPaneUse(cmd *cobra.Command, r *tmux.Runner, name, taskDir string) paneUse {
 	if tmux.InAgentPane(taskDir) {
 		if p, err := procx.Harness(os.Getpid()); isHarness(p, err) {
-			return runningInPane(p.Name)
+			return paneUse{runningInPane(p.Name), printable(p.Name), true}
 		}
-		return ""
+		return paneUse{found: true}
 	}
 	command, launching, ok, err := r.AgentCommand(cmd.Context(), name, taskDir)
 	warnTmux(cmd, err)
-	if launching {
-		return stillStarting
+	switch {
+	case launching:
+		return paneUse{stillStarting, "the coordinator", true}
+	case command == "" || procx.IsShell(command):
+		return paneUse{found: ok}
 	}
-	if !ok || procx.IsShell(command) {
-		return ""
-	}
-	return runningInPane(command)
+	return paneUse{runningInPane(command), printable(command), true}
 }
 
 // warnTmux reports a failed lookup of the task's window, unless tmux isn't

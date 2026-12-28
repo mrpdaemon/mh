@@ -260,7 +260,7 @@ func TestCoordinatorThatDoesntFit(t *testing.T) {
 		{"only agy, reviewer as a subagent", subagent, []string{"agy"}, 7, false, []string{"left out agy: roles.reviewer: can't be a subagent", stays}},
 		{"both", model, []string{"claude", "agy"}, 9, true, []string{noModel}},
 		{"both, alias table", alias, []string{"claude", "agy"}, 9, true, []string{noModel, `roles.builder.model = "local" from `, `models.local.id = "haiku" from `}},
-		{"none", model, nil, 6, true, []string{noModel, "is on PATH (agy, claude)"}},
+		{"none", model, nil, 6, true, []string{noModel, "is on PATH (agy, claude, fx)"}},
 	} {
 		for _, yes := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, yes %v", tc.name, yes), func(t *testing.T) {
@@ -423,7 +423,9 @@ func TestHarnessesOnPath(t *testing.T) {
 		{[]string{"claude"}, "claude-code", "claude-code", "reviews won't be independent"},
 		{[]string{"agy"}, "agy", "agy", "reviews won't be independent"},
 		{[]string{"claude", "fx"}, "claude-code", "fx", "mh has no read-only arguments for fx"},
-		{nil, "claude-code", "agy", "is on PATH (agy, claude)"},
+		{nil, "claude-code", "agy", "is on PATH (agy, claude, fx)"},
+		{[]string{"agy", "fx"}, "agy", "fx", ""},
+		{[]string{"fx"}, "claude-code", "fx", "of the harnesses on PATH, only fx can run the coordinator, and it's never the default; that stays claude-code, which isn't on PATH"},
 		{nil, "claude-code", "agy", "no harness that can run the reviewer is on PATH; it stays agy"},
 		// pi offers only full permissions, so it's never the default.
 		{[]string{"claude", "pi"}, "claude-code", "claude-code", "reviews won't be independent"},
@@ -440,6 +442,47 @@ func TestHarnessesOnPath(t *testing.T) {
 				t.Errorf("roles %+v", r)
 			}
 		})
+	}
+}
+
+// fx is offered as a coordinator, marked as experimental, but never the default.
+func TestCoordinatorMenuWithFx(t *testing.T) {
+	for _, tc := range []struct {
+		path                  []string
+		menu                  []string
+		answer, prompt        string
+		coordinator, reviewer string
+	}{
+		{[]string{"claude", "fx"}, []string{"claude-code", "fx (experimental)"}, "", "[claude-code]", "claude-code", "fx"},
+		{[]string{"claude", "fx"}, []string{"claude-code", "fx (experimental)"}, "fx", "[claude-code]", "fx", "claude-code"},
+		{[]string{"agy", "fx"}, []string{"agy", "fx (experimental)"}, "2", "[agy]", "fx", "agy"},
+		{[]string{"fx"}, []string{"claude-code", "fx (experimental)"}, "", "[claude-code]", "claude-code", "fx"},
+	} {
+		t.Run(strings.Join(tc.path, ",")+" "+tc.answer, func(t *testing.T) {
+			f := newFixture(t)
+			f.path = append(tc.path, "tmux")
+			// The folders; then the builder, explorer, reviewer, tracker, branch template and confirmation.
+			out := f.mustRun(t, false, slices.Concat(enter(2), []string{tc.answer}, enter(6))...)
+			contains(t, out, menuOf("Coordinator", tc.menu...)+"Number or name "+tc.prompt)
+			if strings.Count(out, "experimental") != 1 {
+				t.Errorf("another menu marks fx too:\n%s", out)
+			}
+			r := load(t).Roles
+			if r.Coordinator.Harness != tc.coordinator || r.Reviewer.Harness != tc.reviewer || r.Builder.Harness+r.Explorer.Harness != "" {
+				t.Errorf("roles %+v", r)
+			}
+			if tc.coordinator == "fx" && r.Coordinator.Model+r.Builder.Model+r.Explorer.Model != "" {
+				t.Errorf("fx has another harness's models: %+v", r)
+			}
+		})
+	}
+	// Alone on PATH, a chosen fx isn't asked about again for the builder and explorer.
+	f := newFixture(t)
+	f.path = []string{"fx", "tmux"}
+	out := f.mustRun(t, false, slices.Concat(enter(2), []string{"fx"}, enter(4))...)
+	contains(t, out, "reviews won't be independent")
+	if r := load(t).Roles; r.Coordinator.Harness != "fx" || r.Reviewer.Harness != "fx" || r.Builder.Harness+r.Explorer.Harness != "" {
+		t.Errorf("roles %+v", r)
 	}
 }
 
@@ -644,6 +687,7 @@ standalone_template = "{task}"
 func TestDefaultProfileInDropIn(t *testing.T) {
 	for _, tc := range []struct{ name, profile, next string }{
 		{"only the coordinator's", "coordinator.harness = \"agy\"\n", ""},
+		{"the coordinator's in fx", "coordinator.harness = \"fx\"\n", ""},
 		{"the coordinator's and the reviewer's", "coordinator.harness = \"claude-code\"\nreviewer.harness = \"agy\"\n", "mh install claude-code"},
 	} {
 		for _, yes := range []bool{false, true} {

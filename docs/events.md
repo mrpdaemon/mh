@@ -2,10 +2,10 @@
 
 Every managed task has an append-only event log, `<task>/.mh/events.jsonl`. mh
 appends a line whenever it does something to the task, and when its hooks in
-Claude Code or agy see something happen in a session. So it can tell what
-happened and when without asking the task's agent. This document is the reference
-for the log's format. The format is versioned, and the rules below say what may
-change without a new version.
+Claude Code or agy see something happen in a session (fx has none). So it can
+tell what happened and when without asking the task's agent. This document is the
+reference for the log's format. The format is versioned, and the rules below say
+what may change without a new version.
 
 Agents don't read `.mh/` directly. They read the log with
 `mh task events [<task>] [--since <seq>] [--type <t>]… [--json]`.
@@ -120,9 +120,11 @@ release; they're listed so readers can rely on their names and fields.
   relative to the task folder, and `step`, the design step, if the command named
   one. `pid` is the process ID of `mh agent run` itself, which lives exactly as
   long as the run. For a subagent, it's the process ID of the harness that the
-  coordinator runs in, which outlives the run. A run that fails validation logs
-  nothing. A process's run that logged `run.waiting` or `run.started` ends with
-  `run.finished` or `run.failed`, unless mh itself dies. A subagent's ends with
+  coordinator runs in, which outlives the run. For a reviewer that's a subagent in
+  fx, `run_as` is `subagent`, `harness` is `fx`, and `pid` is fx itself, not the
+  short-lived process that fx runs each command through. A run that fails
+  validation logs nothing. A process's run that logged `run.waiting` or
+  `run.started` ends with `run.finished` or `run.failed`, unless mh itself dies. A subagent's ends with
   `run.finished`, or logs nothing more if the reviewer never finishes; another
   `run.started` with the same `out` then replaces it.
 - **`run.finished`:** `session` is the harness session, or `""` for a subagent,
@@ -155,10 +157,12 @@ release; they're listed so readers can rely on their names and fields.
   where it is now. `absorbed_by` is the full name of the task that this one
   continues in, as given with `--absorbed-by`.
 
-The hooks run in Claude Code sessions that have mh's plugin, and in agy sessions
-in the folder of a task with an agy coordinator. Subagents' turns and tool calls
-aren't logged, but their permission prompts are. agy reports less than Claude
-Code:
+The types below come from hooks. They run in Claude Code sessions that have mh's
+plugin, and in agy sessions in the folder of a task with an agy coordinator. A
+coordinator in fx has none, so it logs none of these types: no `session.*`,
+`turn.ended`, `permission.requested` or `docs.edited`, and no changes of the front
+matter. Subagents' turns and tool calls aren't logged, but their permission
+prompts are. agy reports less than Claude Code:
 
 - a session logs nothing before its first prompt;
 - nothing tells mh that a session ended, a turn was interrupted with Esc, or the

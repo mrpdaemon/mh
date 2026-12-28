@@ -211,11 +211,18 @@ func (c *checker) checkProfile(ctx context.Context, name string) {
 	c.report(label, parts, problems)
 }
 
-// describeRole says what a role runs on, and what mh can't see of a coordinator there.
+// describeRole says what a role runs on, and what mh can't see or do for a coordinator there.
 func describeRole(l *config.Loaded, role string) string {
 	text := l.DescribeRole(role)
-	if missing := config.Unreported(l.Config.RoleHarness(role)); role == "coordinator" && len(missing) > 0 {
+	if role != "coordinator" {
+		return text
+	}
+	h := l.Config.RoleHarness(role)
+	if missing := config.Unreported(h); len(missing) > 0 {
 		text += "; it doesn't report " + list(missing)
+		if !config.ReportsSessions(h) {
+			text += ", so mh keeps no document history and can't have it ask before a landing or a deletion"
+		}
 	}
 	return text
 }

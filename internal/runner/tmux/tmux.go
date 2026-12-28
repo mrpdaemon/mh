@@ -516,8 +516,8 @@ func (r *Runner) FindPane(ctx context.Context, id string) (runner.Handle, bool, 
 // AgentCommand returns the name of the program in the foreground of the task's
 // recorded agent pane, such as a shell's when the pane is idle. In that pane
 // itself, it's the caller's own name. ok is false if the task has no open window,
-// or the pane isn't known, was closed, moved to another window, has exited, or
-// is still starting. In that last case, launching reports whether mh already
+// or the pane isn't known, was closed, moved to another window, or has exited. If
+// it's still starting, command is empty, and launching reports whether mh already
 // submitted a command there.
 // It only runs tmux's list commands, which don't start a server.
 func (r *Runner) AgentCommand(ctx context.Context, task, taskDir string) (command string, launching, ok bool, err error) {
@@ -542,8 +542,11 @@ func (r *Runner) AgentCommand(ctx context.Context, task, taskDir string) (comman
 		return "", false, false, nil
 	}
 	p, err := r.checkStarting(ctx, panes[i], st.AgentSubmitted)
-	if err != nil || p.dead || p.starting {
-		return "", p.starting && st.AgentSubmitted, false, err
+	switch {
+	case err != nil || p.dead:
+		return "", false, false, err
+	case p.starting:
+		return "", st.AgentSubmitted, true, nil
 	}
 	return p.command, false, true, nil
 }

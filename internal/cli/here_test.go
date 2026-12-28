@@ -78,7 +78,7 @@ func withoutTmux(t *testing.T) {
 func TestIsHarness(t *testing.T) {
 	registerStub(t, stubHarness{}) // has no command
 	for name, want := range map[string]bool{
-		"claude": true, "agy": true,
+		"claude": true, "agy": true, "fx": true,
 		"": false, "stub": false, "claude-code": false, "node": false, "tmux: server": false, "go": false,
 	} {
 		if got := isHarness(procx.Proc{PID: 7, Name: name}, nil); got != want {

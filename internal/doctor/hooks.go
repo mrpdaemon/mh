@@ -155,7 +155,7 @@ func (c *checker) checkSessions(ctx context.Context) {
 			return
 		}
 		checked = true
-		if !ok || procx.IsShell(command) || isMh(command) {
+		if !ok || command == "" || procx.IsShell(command) || isMh(command) {
 			continue
 		}
 		live, err := session.Live(e.Dir)

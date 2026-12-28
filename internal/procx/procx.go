@@ -28,6 +28,8 @@ type Proc struct {
 	PID, PPID int
 	Start     time.Time // UTC
 	Name      string
+	// detached means that it leads a session of its own without a terminal.
+	detached bool
 }
 
 // Get describes a running process. The error wraps ErrGone when it doesn't
@@ -42,9 +44,13 @@ func Get(pid int) (Proc, error) {
 func gone(pid int) error { return fmt.Errorf("process %d: %w", pid, ErrGone) }
 
 // find is what Harness does. StubHarness replaces it.
-var find = func(pid int) (Proc, error) { return harness(pid, Get) }
+var find = func(pid int) (Proc, error) { return harness(pid, Get, sameExe) }
 
-// Harness returns pid's closest ancestor that isn't a shell.
+// Harness returns pid's closest ancestor that's neither a shell nor a helper: a
+// detached copy of its parent, which some harnesses run each command through. A
+// copy with a terminal, or in its parent's session, counts as a harness. A detached
+// one can be a harness too, such as a `pi -p` that pi's own shell tool starts, but
+// nothing tells it from a helper, so it's passed over.
 func Harness(pid int) (Proc, error) { return find(pid) }
 
 // StubHarness makes Harness return what fn does, and returns a function that
@@ -55,7 +61,7 @@ func StubHarness(fn func(pid int) (Proc, error)) (restore func()) {
 	return func() { find = old }
 }
 
-func harness(pid int, get func(int) (Proc, error)) (Proc, error) {
+func harness(pid int, get func(int) (Proc, error), sameExe func(a, b int) bool) (Proc, error) {
 	p, err := get(pid)
 	if err != nil {
 		return Proc{}, err
@@ -67,7 +73,8 @@ func harness(pid int, get func(int) (Proc, error)) (Proc, error) {
 		if p, err = get(p.PPID); err != nil {
 			return Proc{}, err
 		}
-		if !IsShell(p.Name) {
+		helper := p.detached && p.PPID > 1 && sameExe(p.PID, p.PPID)
+		if !IsShell(p.Name) && !helper {
 			return p, nil
 		}
 	}

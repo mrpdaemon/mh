@@ -203,6 +203,7 @@ func TestBuildRunMode(t *testing.T) {
 	const (
 		claude          = "[roles.coordinator]\nharness = \"claude-code\"\n"
 		agy             = "[roles.coordinator]\nharness = \"agy\"\n"
+		fx              = "[roles.coordinator]\nharness = \"fx\"\n"
 		builderProcess  = "[roles.builder]\nrun_as = \"process\"\n"
 		explorerProcess = "[roles.explorer]\nrun_as = \"process\"\n"
 		follows         = "[roles.reviewer]\nharness = \"\"\n"
@@ -220,6 +221,9 @@ func TestBuildRunMode(t *testing.T) {
 		{"agy subagents", agy, nil},
 		{"agy reviewer", agy + reviewerProcess, []string{RoleReviewer}},
 		{"agy processes", agy + builderProcess + explorerProcess + reviewerProcess, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
+		{"fx subagents", fx + follows, nil},
+		{"fx, another harness's reviewer", fx, []string{RoleReviewer}},
+		{"fx processes", fx + builderProcess + explorerProcess + follows + "run_as = \"process\"\n", []string{RoleBuilder, RoleExplorer, RoleReviewer}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			writeFile(t, task.FilePath(dir), "schema = 2\nname = \"t1\"\n"+tt.roles)

@@ -79,6 +79,15 @@ func runTeardown(cmd *cobra.Command, verb, hint, absorbedBy string, o task.Teard
 	cwd, _ := os.Getwd()
 	inside := cwd != "" && task.Within(e.Dir, cwd)
 
+	var pane paneUse
+	if harness := coordinatorHarness(l, e); e.Managed() && config.HidesSessions(harness) {
+		o.PaneProgram = func() string {
+			pane = possibleCoordinator(cmd, c, harness, e.FullName(), e.Dir)
+			harness = "" // so that a second check, after --stop, doesn't repeat the note
+			return pane.what
+		}
+	}
+
 	teardown := task.Delete
 	if verb == "archive" {
 		teardown = task.Archive
@@ -110,7 +119,7 @@ func runTeardown(cmd *cobra.Command, verb, hint, absorbedBy string, o task.Teard
 		}
 	}
 	if res.Refused {
-		printRefusal(errOut, verb, o, res)
+		printRefusal(errOut, verb, o, res, pane.why)
 		return &ExitError{Code: ExitFailure}
 	}
 	for _, w := range res.Worktrees {
@@ -178,8 +187,9 @@ func printAbsorbed(w io.Writer, c *config.Config, by *task.Entry, res *task.Tear
 		res.AbsorbedBy, strings.Join(res.MissingIssues, ", "), cd, runner.Quote(append(add, res.MissingIssues...)))
 }
 
-// printRefusal prints the live sessions that stopped the teardown, and what to do.
-func printRefusal(w io.Writer, verb string, o task.TeardownOptions, res *task.TeardownResult) {
+// printRefusal prints the live sessions, or the coordinator without a record, that
+// stopped the teardown, and what to do. unseen says why mh takes that one to run.
+func printRefusal(w io.Writer, verb string, o task.TeardownOptions, res *task.TeardownResult, unseen string) {
 	state := "nothing was changed"
 	stop := res.StopResult
 	if stop != nil {
@@ -191,6 +201,14 @@ func printRefusal(w io.Writer, verb string, o task.TeardownOptions, res *task.Te
 			fmt.Fprintf(w, "mh: %s, since a session couldn't be stopped\n", state)
 			return
 		}
+	}
+	held := res.PaneProgram != ""
+	if held {
+		note := ""
+		if o.Stop {
+			note = ", and --stop can't end it"
+		}
+		fmt.Fprintf(w, "mh: %s%s\n", unseen, note)
 	}
 	hint := "is still running"
 	switch {
@@ -207,14 +225,19 @@ func printRefusal(w io.Writer, verb string, o task.TeardownOptions, res *task.Te
 	switch problems := len(res.Problems) > 0 && !o.Force; {
 	case live && problems:
 		advice = fmt.Sprintf("fix the problems and re-run with --stop, or with --stop --force to %s anyway", verb)
-	case live && o.Force && o.Stop:
+	case live && o.Force && (o.Stop || held):
 		advice = fmt.Sprintf("re-run with --stop --force to %s", verb)
 	case live && o.Force:
 		advice = fmt.Sprintf("--force doesn't end sessions, so re-run with --stop --force to %s", verb)
 	case live:
 		advice = fmt.Sprintf("re-run with --stop to %s", verb)
+	case held && !problems:
+		advice = "run this command again"
 	default:
 		advice = fmt.Sprintf("fix the problems, or re-run with --force to %s anyway", verb)
+	}
+	if held {
+		advice = "end " + res.PaneProgram + ", then " + advice
 	}
 	fmt.Fprintf(w, "mh: %s; %s\n", state, advice)
 }

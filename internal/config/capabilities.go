@@ -23,8 +23,15 @@ type InteractiveHarness struct {
 	Subagents bool
 	// SubagentEffort means a subagent's definition can set its effort.
 	SubagentEffort bool
+	// SameModels means a separate process takes the same models as a subagent, so
+	// it's no way around Rule.
+	SameModels bool
 	// ReportsSessions means mh has hooks in the harness that record its sessions.
+	// Without them, there's no document history and no gate prompt either.
 	ReportsSessions bool
+	// NeedsProgress means the harness wakes the coordinator when a subagent's
+	// command prints nothing for a while, so mh agent run has to print something.
+	NeedsProgress bool
 	// What else the hooks record: permission prompts, the end of a session, and
 	// a turn that the user interrupts (harnesses design §8.5).
 	ReportsPermissions, ReportsEnds, ReportsInterrupts bool
@@ -34,6 +41,7 @@ var interactive = map[string]InteractiveHarness{
 	HarnessClaudeCode: {Rule: claudeSubagentModel, Command: "claude", DefaultModel: "opus", Subagents: true, SubagentEffort: true,
 		ReportsSessions: true, ReportsPermissions: true, ReportsEnds: true, ReportsInterrupts: true},
 	HarnessAgy: {Rule: agySubagentModel, Command: "agy", Subagents: true, ReportsSessions: true},
+	HarnessFx:  {Rule: fxSubagentModel, Command: "fx", Subagents: true, SubagentEffort: true, SameModels: true, NeedsProgress: true},
 }
 
 // IsInteractive reports whether mh can run the coordinator in the harness.
@@ -45,6 +53,14 @@ func IsInteractive(name string) bool {
 // ReportsSessions reports whether mh knows the harness's sessions. When it
 // doesn't, having no session records says nothing about the coordinator.
 func ReportsSessions(name string) bool { return interactive[name].ReportsSessions }
+
+// HidesSessions reports whether mh can run the coordinator in the harness without
+// having a record of its sessions.
+func HidesSessions(name string) bool { return IsInteractive(name) && !ReportsSessions(name) }
+
+// NeedsProgress reports whether mh agent run prints a line now and then for a
+// coordinator in the harness.
+func NeedsProgress(name string) bool { return interactive[name].NeedsProgress }
 
 // Unreported returns what mh can't know about a coordinator's sessions in the
 // harness, as plural nouns for a message. It's nil when nothing is missing, and
@@ -59,9 +75,10 @@ func Unreported(harness string) []string {
 		reported bool
 		name     string
 	}{
+		{h.ReportsSessions, "sessions"},
 		{h.ReportsPermissions, "permission prompts"},
 		{h.ReportsInterrupts, "interrupts"},
-		{h.ReportsEnds, "session ends"},
+		{h.ReportsEnds || !h.ReportsSessions, "session ends"}, // "sessions" covers them
 	} {
 		if !c.reported {
 			missing = append(missing, c.name)
@@ -174,4 +191,20 @@ func agySubagentModel(model string) (string, error) {
 	}
 	return "", errors.New("isn't a model agy subagents take; use " + strings.Join(agyModels, ", ") +
 		", or an empty value for the coordinator's model")
+}
+
+// fxSubagentModel only refuses the names that a role can have left over from a
+// Claude Code or agy coordinator, since mh doesn't know fx's models. That includes
+// any bare Claude ID: one with a dot in its version is spelled as fx does, but fx
+// lists it with its provider.
+func fxSubagentModel(model string) (string, error) {
+	claude := model != "" && KnownModel(HarnessClaudeCode, model)
+	if claude && strings.Contains(model, ".") && !strings.Contains(model, "[") {
+		return "", errors.New("has no provider; write the model with it, as in anthropic/claude-opus-5.5")
+	}
+	if claude || slices.Contains(agyModels, model) {
+		return "", errors.New("is another harness's model name; use an ID from `fx models`, such as <provider>/<model>, " +
+			"or an empty value for the coordinator's model")
+	}
+	return model, nil
 }

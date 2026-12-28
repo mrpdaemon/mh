@@ -28,9 +28,14 @@ const harnessVar = "MH_TEST_HARNESS"
 // tool call or a hook. With arguments, as when mh launches it, it then keeps
 // running.
 func actAsHarness(command string) int {
-	cmd := exec.Command("sh", "-c", command)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	err := cmd.Run()
+	var err error
+	if os.Getenv(helperVar) != "" {
+		err = runThroughHelpers(command)
+	} else {
+		cmd := exec.Command("sh", "-c", command)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		err = cmd.Run()
+	}
 	if len(os.Args) > 1 {
 		time.Sleep(1000 * time.Second)
 	}
@@ -41,6 +46,27 @@ func actAsHarness(command string) int {
 		return 99
 	}
 	return 0
+}
+
+// helperVar makes actAsHarness run each line of its command through a detached
+// copy of itself, as fx does.
+const helperVar = "MH_TEST_HARNESS_HELPER"
+
+func runThroughHelpers(commands string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	for line := range strings.Lines(commands) {
+		cmd := exec.Command(self)
+		cmd.Env = append(os.Environ(), harnessVar+"="+line, helperVar+"=")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // harnessBinary puts the test binary into dir under a harness's name. The stub
@@ -276,7 +302,7 @@ func TestTerminalOfHarness(t *testing.T) {
 	}
 
 	before := testutil.Tree(t, tasks)
-	for _, name := range []string{"claude", "agy"} {
+	for _, name := range []string{"claude", "agy", "fx"} {
 		for command, want := range map[string]string{
 			"mh task run t1 --set runner.kind=terminal": "mh task run t1",
 			"mh task run t1 --here":                     "mh task run --here t1",

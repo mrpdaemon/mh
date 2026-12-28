@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mrpdaemon/mh/internal/config"
 )
 
 const (
@@ -210,6 +212,17 @@ reviewer = { run_as = "" }
 			`; permissions = "full" has no effect for a subagent; timeout = "1h" has no effect for a subagent `+
 			"[remove roles.builder.permissions with mh config edit and roles.builder.timeout with mh config edit, unless the role is a process in some tasks]",
 	)
+}
+
+func TestCoordinatorWithoutSessions(t *testing.T) {
+	setup(t, "[roles.coordinator]\nharness = \"silent\"\nmodel = \"\"\neffort = \"\"\n")
+	t.Cleanup(config.RegisterInteractive("silent", config.InteractiveHarness{
+		Rule:      func(m string) (string, error) { return m, nil },
+		Subagents: true,
+	}))
+	wantIn(t, run(), "roles", "ok coordinator: silent, its default model; it doesn't report sessions, permission prompts and interrupts, "+
+		"so mh keeps no document history and can't have it ask before a landing or a deletion",
+		"ok builder: silent, the coordinator's model"+asSubagent, "ok explorer: silent, the coordinator's model"+asSubagent, reviewerLine)
 }
 
 // Where subagents don't take an effort, one that's set is a warning.

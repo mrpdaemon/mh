@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -50,6 +51,9 @@ type Request struct {
 	Cwd, Version     string
 	// Progress, if set, gets a line for each step of a wait for a service.
 	Progress func(line string)
+	// Heartbeat is how often Progress also gets a line that the run goes on, if the
+	// coordinator's harness needs that. Zero means never.
+	Heartbeat time.Duration
 	// Debug receives tmux command lines when MH_DEBUG=1.
 	Debug io.Writer
 
@@ -151,6 +155,7 @@ type run struct {
 	taskName              string // the event log envelope's task
 	session               string // the session to resume, or a fresh run's given one
 	briefText, promptText string
+	progressMu            sync.Mutex
 }
 
 // Run validates the request, waits for the services it needs, runs the harness
@@ -203,6 +208,9 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 		}
 	}
 
+	if req.Heartbeat > 0 && config.NeedsProgress(r.config.Roles.Coordinator.Harness) {
+		defer heartbeat(req.Heartbeat, r.progress)()
+	}
 	release, waitErr := r.waitForServices(ctx, o)
 	defer release()
 
@@ -298,6 +306,16 @@ func (r *run) save(o *Outcome, response string) {
 	o.Summary = Summary(findings)
 }
 
+// progress passes a line on. The heartbeat calls it from a goroutine of its own.
+func (r *run) progress(line string) {
+	if r.req.Progress == nil {
+		return
+	}
+	r.progressMu.Lock()
+	defer r.progressMu.Unlock()
+	r.req.Progress(line)
+}
+
 // waitForServices takes a place in each service that the run needs and brings
 // them up. The places are the run's until release, which is never nil.
 func (r *run) waitForServices(ctx context.Context, o *Outcome) (release func(), err error) {
@@ -309,7 +327,7 @@ func (r *run) waitForServices(ctx context.Context, o *Outcome) (release func(), 
 	if err != nil {
 		return release, err
 	}
-	m.Progress, m.Interval = r.req.Progress, r.req.ServiceInterval
+	m.Progress, m.Interval = r.progress, r.req.ServiceInterval
 	waiting := func(name, reason string) {
 		r.logEvent(o, events.RunWaiting, events.RunWaitingData{Role: r.req.Role, Out: r.out, Service: name, Reason: reason, PID: os.Getpid()})
 	}

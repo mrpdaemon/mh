@@ -33,13 +33,21 @@ func get(pid int) (Proc, error) {
 	if err != nil {
 		return Proc{}, err
 	}
-	return Proc{PID: pid, PPID: s.ppid, Start: boot.Add(s.sinceBoot), Name: s.name}, nil
+	return Proc{PID: pid, PPID: s.ppid, Start: boot.Add(s.sinceBoot), Name: s.name, detached: s.session == pid && s.tty == 0}, nil
+}
+
+// sameExe reports whether two processes run the same executable. These links
+// lead to the file itself, even if an update has replaced it on disk.
+func sameExe(a, b int) bool {
+	fa, errA := os.Stat(fmt.Sprintf("/proc/%d/exe", a))
+	fb, errB := os.Stat(fmt.Sprintf("/proc/%d/exe", b))
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }
 
 type stat struct {
-	name, state string
-	ppid        int
-	sinceBoot   time.Duration
+	name, state        string
+	ppid, session, tty int
+	sinceBoot          time.Duration
 }
 
 // parseStat parses /proc/<pid>/stat. The name can itself contain spaces and
@@ -53,15 +61,19 @@ func parseStat(line string) (stat, error) {
 	if len(f) < 20 {
 		return stat{}, errors.New("malformed stat: too few fields")
 	}
-	ppid, err := strconv.Atoi(f[1])
-	if err != nil {
-		return stat{}, fmt.Errorf("malformed stat: %w", err)
+	var ids [4]int // the parent, the process group, the session and the terminal
+	for i := range ids {
+		n, err := strconv.Atoi(f[1+i])
+		if err != nil {
+			return stat{}, fmt.Errorf("malformed stat: %w", err)
+		}
+		ids[i] = n
 	}
 	ticks, err := strconv.ParseInt(f[19], 10, 64)
 	if err != nil {
 		return stat{}, fmt.Errorf("malformed stat: %w", err)
 	}
-	return stat{line[open+1 : end], f[0], ppid, time.Duration(ticks) * tick}, nil
+	return stat{line[open+1 : end], f[0], ids[0], ids[2], ids[3], time.Duration(ticks) * tick}, nil
 }
 
 // bootTime is read once, since /proc/stat is slow on machines with many cores.

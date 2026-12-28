@@ -19,13 +19,16 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden files in testdata/")
 
-// agySampleData is a task whose coordinator runs in agy, reviewed by Claude Code.
-func agySampleData(role string) *Data {
+func agySampleData(role string) *Data { return sampleDataIn("agy", role) }
+func fxSampleData(role string) *Data  { return sampleDataIn("fx", role) }
+
+// sampleDataIn is a task whose coordinator runs in harness, reviewed by Claude Code.
+func sampleDataIn(harness, role string) *Data {
 	d := sampleData(role, true, "none")
-	d.Harness = "agy"
+	d.Harness = harness
 	d.Models = Models{}
-	d.Builder.Harness, d.Builder.Model = "agy", ""
-	d.Explorer.Harness, d.Explorer.Model = "agy", ""
+	d.Builder.Harness, d.Builder.Model = harness, ""
+	d.Explorer.Harness, d.Explorer.Model = harness, ""
 	d.Reviewer.Harness, d.Reviewer.Model = "claude-code", "opus"
 	return d
 }
@@ -181,31 +184,32 @@ func TestGolden(t *testing.T) {
 	for _, v := range variants() {
 		golden[v.name()] = sampleData(v.role, v.withTask, v.tracker)
 	}
-	for _, role := range []string{RoleCoordinator, RoleBuilder, RoleExplorer} {
-		golden[role+"-task-none-agy"] = agySampleData(role)
-	}
-	for _, role := range []string{RoleBuilder, RoleExplorer} {
-		golden[role+"-definition"] = definitionData(sampleData(role, true, "none"))
-		golden[role+"-definition-agy"] = definitionData(agySampleData(role))
-	}
 	for _, role := range []string{RoleBuilder, RoleExplorer, RoleReviewer} {
-		agy, claude := agySampleData(role), sampleData(role, true, "none")
+		claude := sampleData(role, true, "none")
 		claude.Harness = "claude-code"
-		golden[role+"-process-agy"], golden[role+"-process-claude-code"] = inProcess(agy), inProcess(claude)
+		golden[role+"-process-claude-code"] = inProcess(claude)
 	}
-	golden["coordinator-processes"] = withProcesses(sampleData(RoleCoordinator, true, "none"), RoleBuilder, RoleExplorer)
-	golden["coordinator-processes-agy"] = withProcesses(agySampleData(RoleCoordinator), RoleBuilder, RoleExplorer)
-	// The text about how roles run is in the core, so the shortest phase has all of it.
-	for _, role := range []string{RoleBuilder, RoleExplorer} {
-		golden["coordinator-process-"+role] = withProcesses(phaseData(frontmatter.PhaseDone, false), role)
-		agy := withProcesses(agySampleData(RoleCoordinator), role)
-		agy.Phase = frontmatter.PhaseDone
-		golden["coordinator-process-"+role+"-agy"] = agy
+	for suffix, base := range map[string]func(role string) *Data{"-agy": agySampleData, "-fx": fxSampleData} {
+		for _, role := range []string{RoleCoordinator, RoleBuilder, RoleExplorer} {
+			golden[role+"-task-none"+suffix] = base(role)
+		}
+		for _, role := range []string{RoleBuilder, RoleExplorer, RoleReviewer} {
+			golden[role+"-process"+suffix] = inProcess(base(role))
+		}
 	}
 	for suffix, base := range map[string]func(role string) *Data{
 		"":     func(role string) *Data { return sampleData(role, true, "none") },
 		"-agy": agySampleData,
+		"-fx":  fxSampleData,
 	} {
+		for _, role := range []string{RoleBuilder, RoleExplorer} {
+			golden[role+"-definition"+suffix] = definitionData(base(role))
+			// The text about how roles run is in the core, so the shortest phase has all of it.
+			d := withProcesses(base(RoleCoordinator), role)
+			d.Phase = frontmatter.PhaseDone
+			golden["coordinator-process-"+role+suffix] = d
+		}
+		golden["coordinator-processes"+suffix] = withProcesses(base(RoleCoordinator), RoleBuilder, RoleExplorer)
 		harness := base(RoleCoordinator).Harness
 		golden["reviewer-definition"+suffix] = definitionData(withSubagentReviewer(base(RoleReviewer), harness))
 		golden["coordinator-subagents"+suffix] = withSubagentReviewer(base(RoleCoordinator), harness)
@@ -418,6 +422,7 @@ func TestRunModeTexts(t *testing.T) {
 	for _, base := range []func() *Data{
 		func() *Data { return sampleData(RoleCoordinator, true, "none") },
 		func() *Data { return agySampleData(RoleCoordinator) },
+		func() *Data { return fxSampleData(RoleCoordinator) },
 	} {
 		for _, processes := range [][]string{
 			nil, {RoleBuilder}, {RoleExplorer}, {RoleBuilder, RoleExplorer},
@@ -455,6 +460,15 @@ func TestRunModeTexts(t *testing.T) {
 			check("says that the review no longer counts, ignore it and wait for the reviewer that replaced it", !reviewer)
 			check("written by `mh agent finish`", !reviewer)
 			check("--resume", len(processes) > 0)
+			if d.Harness == "fx" {
+				check("`mh-runner`", len(processes) > 0)
+				check("as under \"Processes\" below", len(processes) > 0 && len(processes) < 3)
+				check("\n- **Runners.**", len(processes) == 3)
+				check("\n- **Quiet messages.** While a subagent runs a long command of its own", len(processes) < 3)
+				check("look once with `action` `status`", len(processes) < 3)
+				check("another `message` to the same `agent`", len(processes) < 3)
+				check("command again with that brief and `--resume`, through a new `mh-runner`", slices.Contains(processes, RoleBuilder))
+			}
 		}
 	}
 }
@@ -503,6 +517,7 @@ func TestFileSet(t *testing.T) {
 		"facts/reviewer.md.tmpl", "facts/task-summary.md.tmpl",
 		"harness/agy/builder.md", "harness/agy/coordinator.md", "harness/agy/explorer.md", "harness/agy/reviewer.md",
 		"harness/claude-code/builder.md", "harness/claude-code/coordinator.md", "harness/claude-code/explorer.md",
+		"harness/fx/builder.md", "harness/fx/coordinator.md", "harness/fx/explorer.md", "harness/fx/reviewer.md",
 		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-steps.md",
 		"playbooks/coordinated/25-reviews.md", "playbooks/coordinated/30-parallelism.md",
 		"playbooks/coordinated/40-deliver.md", "playbooks/coordinated/50-delivered.md",
@@ -528,13 +543,15 @@ func TestFileSet(t *testing.T) {
 // Design §11.4: only harness sections may name harness tools.
 var toolNames = regexp.MustCompile(`\b(Agent tool|SendMessage|Bash|AskUserQuestion|TodoWrite|WebFetch|Grep|Glob|Claude Code|run_in_background|` +
 	`agy|BypassSandbox|invoke_subagent|send_message|run_command|read_file|write_file|edit_file|manage_task|` +
-	`WaitMsBeforeAsync|NotificationTimeoutSeconds|mh-(builder|explorer|reviewer))\b|(^|[^\w/])/(clear|compact|(mh[:-])?(new-task|task-summary|find-task-repos))\b`)
+	`WaitMsBeforeAsync|NotificationTimeoutSeconds|fx|read_tool_result|grep_files|glob_files|install_skill|yield_time_ms|mh-(builder|explorer|reviewer|runner))\b|` +
+	`(^|[^\w/])/(clear|compact|(mh[:-])?(new-task|task-summary|find-task-repos))\b|\$mh-new-task\b`)
 
 func TestNoToolNamesOutsideHarness(t *testing.T) {
 	for _, bad := range []string{"use the Agent tool", "suggest `/clear`", "run /new-task", "call SendMessage.",
 		"run `/mh-new-task`", "run `/mh:new-task`", "run `/mh:task-summary`",
 		"run /find-task-repos", "run `/mh:find-task-repos`", "run `/mh-find-task-repos`",
-		"set `BypassSandbox: true`", "with `invoke_subagent`"} {
+		"set `BypassSandbox: true`", "with `invoke_subagent`",
+		"run `$mh-new-task`", "through `mh-runner`", "with `read_tool_result`"} {
 		if !toolNames.MatchString(bad) {
 			t.Fatalf("toolNames misses %q", bad)
 		}

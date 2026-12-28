@@ -543,6 +543,60 @@ func TestTeardownLiveSession(t *testing.T) {
 	}
 }
 
+// Nothing is stopped or removed for a program that Stop can't end.
+func TestTeardownPaneProgram(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "t1", Repos: []string{"app"}})
+	dir := filepath.Join(f.tasks, "t1")
+	pid := sessiontest.Start(t, sessiontest.Sleep)
+	sessiontest.Put(t, dir, "s", session.RoleExtra, pid)
+	program := "vim"
+	pane := func() string { return program }
+	for _, o := range []TeardownOptions{{}, {Force: true}, {Stop: true}, {Force: true, Stop: true}} {
+		o.PaneProgram = pane
+		res := f.teardownWith("t1", o, false)
+		if !res.Refused || res.PaneProgram != "vim" || len(res.Sessions) != 1 || res.StopResult != nil {
+			t.Errorf("force %v, stop %v: %+v", o.Force, o.Stop, res)
+		}
+	}
+	if !alive(pid) || !exists(filepath.Join(dir, "app", ".git")) {
+		t.Fatal("a refused teardown changed something")
+	}
+	program = ""
+	if res := f.teardownWith("t1", TeardownOptions{Stop: true, PaneProgram: pane}, false); res.Refused || exists(dir) {
+		t.Errorf("an idle pane: %+v", res)
+	}
+}
+
+// The program in the pane can be the recorded coordinator, which Stop does end.
+func TestTeardownRecordedPaneProgram(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "t1", Repos: []string{"app"}})
+	dir := filepath.Join(f.tasks, "t1")
+	pid := sessiontest.Start(t, sessiontest.Sleep)
+	sessiontest.Put(t, dir, "s", session.RoleCoordinator, pid)
+	other := "vim"
+	o := TeardownOptions{PaneProgram: func() string {
+		if alive(pid) {
+			return "claude"
+		}
+		return other
+	}}
+	if res := f.teardownWith("t1", o, false); !res.Refused || res.PaneProgram != "" || len(res.Sessions) != 1 {
+		t.Errorf("without stop: %+v", res)
+	}
+	o.Stop = true
+	if res := f.teardownWith("t1", o, false); !res.Refused || res.PaneProgram != "vim" || len(res.StopResult.Stopped) != 1 || !exists(dir) {
+		t.Errorf("another program after the stop: %+v", res)
+	}
+	other = ""
+	pid = sessiontest.Start(t, sessiontest.Sleep)
+	sessiontest.Put(t, dir, "s2", session.RoleCoordinator, pid)
+	if res := f.teardownWith("t1", o, false); res.Refused || len(res.StopResult.Stopped) != 1 || exists(dir) {
+		t.Errorf("with stop: %+v", res)
+	}
+}
+
 func TestTeardownStopForce(t *testing.T) {
 	f := newFixture(t, "")
 	f.new(NewOptions{Name: "t1", Repos: []string{"app"}})

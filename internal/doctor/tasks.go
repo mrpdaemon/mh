@@ -90,7 +90,10 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 	}
 	for _, w := range warnings {
 		fix := "move your own settings to settings.local.json next to it, then delete it"
-		if w.Unreadable {
+		switch {
+		case w.Unused:
+			fix = "delete it if nothing else needs it, since its role isn't a subagent any more"
+		case w.Unreadable:
 			fix = "make it readable, or remove it"
 		}
 		c.warn(name, fix, "%s", w.Text)

@@ -43,6 +43,9 @@ func (f *TaskFiles) Warn(text string) {
 type FileWarning struct {
 	Text       string
 	Unreadable bool // mh can't read the file; otherwise it isn't mh's
+	// Unused means that mh would remove the file rather than generate it, since
+	// it's the definition of a role that isn't a subagent any more.
+	Unused bool
 }
 
 // Interactive is a harness that can run the coordinator in a terminal.

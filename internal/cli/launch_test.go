@@ -626,6 +626,10 @@ func (stubHarness) WriteTaskFiles(context.Context, *config.Loaded, harness.Launc
 	return harness.TaskFiles{Warnings: []string{"stub files"}}, nil
 }
 
+func (stubHarness) GeneratedFiles(context.Context, *config.Loaded, harness.Launch) (map[string][]byte, error) {
+	return nil, nil
+}
+
 func (stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, error) {
 	return []string{"stub", "--model", l.Config.ResolveModel(l.Config.Roles.Coordinator.Model), "start " + in.Source}, nil
 }
@@ -756,8 +760,29 @@ func TestStubHarnessPrepareFails(t *testing.T) {
 	}
 }
 
-// TestStartingPane covers a pane whose shell hasn't started, with a tmux that
-// gives the test's own process as the pane's and as the server.
+// startingPane gives the task a coordinator pane whose shell hasn't started, with a
+// tmux that has the test's own process as the pane's and as the server. It returns
+// the file that has the keys typed there.
+func startingPane(t *testing.T, dir string, submitted bool) (typed string) {
+	t.Helper()
+	writeTestFile(t, filepath.Join(dir, ".mh", "runner.toml"),
+		fmt.Sprintf("session = \"home\"\nwindow = \"@1\"\nagent_pane = \"%%2\"\nagent_submitted = %v\n", submitted))
+	bin := t.TempDir()
+	typed = filepath.Join(bin, "typed")
+	writeTestFile(t, filepath.Join(bin, "tmux"), fmt.Sprintf(`#!/bin/sh
+case "$*" in
+*list-windows*) printf 'home\t@1\t\tt1\n' ;;
+*list-panes*) printf 'home\t@1\t%%%%2\t0\t0\t%[1]d\t%[1]d\ttmux\t/\n' ;;
+*send-keys*) echo "$*" >> '%[2]s' ;;
+esac
+`, os.Getpid(), typed))
+	if err := os.Chmod(filepath.Join(bin, "tmux"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return typed
+}
+
 func TestStartingPane(t *testing.T) {
 	for _, submitted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("submitted=%v", submitted), func(t *testing.T) {
@@ -765,21 +790,7 @@ func TestStartingPane(t *testing.T) {
 			testutil.StubClaude(t)
 			setTerminal(t, true)
 			execs := countExecs(t)
-			writeTestFile(t, filepath.Join(dir, ".mh", "runner.toml"),
-				fmt.Sprintf("session = \"home\"\nwindow = \"@1\"\nagent_pane = \"%%2\"\nagent_submitted = %v\n", submitted))
-			bin := t.TempDir()
-			typed := filepath.Join(bin, "typed")
-			writeTestFile(t, filepath.Join(bin, "tmux"), fmt.Sprintf(`#!/bin/sh
-case "$*" in
-*list-windows*) printf 'home\t@1\t\tt1\n' ;;
-*list-panes*) printf 'home\t@1\t%%%%2\t0\t0\t%[1]d\t%[1]d\ttmux\t/\n' ;;
-*send-keys*) echo "$*" >> '%[2]s' ;;
-esac
-`, os.Getpid(), typed))
-			if err := os.Chmod(filepath.Join(bin, "tmux"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			typed := startingPane(t, dir, submitted)
 
 			const why = "the coordinator is still starting in its pane"
 			check := func(want, wantErr string, args ...string) {

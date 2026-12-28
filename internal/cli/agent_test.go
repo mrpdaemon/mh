@@ -11,6 +11,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -115,6 +118,59 @@ func TestAgentRun(t *testing.T) {
 	code, out, errOut = agentRun(t, "builder", "--brief", "notes/b.md", "--out", b, "--worktree", "app", "--step", "3")
 	if want := "report: " + b + "\nsession: fake-session\ncommits: 0 in app\n\nDone.\n"; code != ExitOK || out != want {
 		t.Errorf("builder: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
+func TestAgentRunHeartbeat(t *testing.T) {
+	e, tasks := taskSetup(t)
+	t.Setenv("MH_TEST_AS_MH", "1")
+	defer func(d time.Duration) { heartbeat = d }(heartbeat)
+	heartbeat = 20 * time.Millisecond
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
+		t.Fatalf("new: %s", errOut)
+	}
+	t.Chdir(filepath.Join(tasks, "t1"))
+	writeTestFile(t, filepath.Join("notes", "b.md"), "Review it.\n")
+	script := filepath.Join(e.Root, "script.json")
+	writeTestFile(t, script, `{"delay":"300ms"}`)
+	t.Setenv("MH_FAKE_SCRIPT", script)
+
+	for harness, want := range map[string]bool{"fx": true, "claude-code": false} {
+		code, out, errOut := agentRun(t, "reviewer", "--set", "roles.coordinator.harness="+harness, "--set", "roles.explorer.harness=fake", "--brief", "notes/b.md", "--out", "notes/r.md")
+		if code != ExitOK || !strings.HasPrefix(out, "findings: ") || strings.Contains(out, "still running") {
+			t.Errorf("%s: exit %d, stdout %q", harness, code, out)
+		}
+		if strings.HasPrefix(errOut, "mh: still running after ") != want || !want && errOut != "" {
+			t.Errorf("%s: stderr %q", harness, errOut)
+		}
+	}
+}
+
+// Only stderr counts, since that's where the lines go: stdout may be a pipe to tee.
+func TestNoHeartbeatOnTerminal(t *testing.T) {
+	tty, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer tty.Close()
+	if !isTerminal(tty) {
+		t.Skip("/dev/ptmx isn't a terminal here")
+	}
+	for _, tt := range []struct {
+		name        string
+		out, stderr io.Writer
+		want        time.Duration
+	}{
+		{"no terminal", &bytes.Buffer{}, &bytes.Buffer{}, heartbeat},
+		{"stderr", &bytes.Buffer{}, tty, 0},
+		{"stdout", tty, &bytes.Buffer{}, heartbeat},
+	} {
+		cmd := &cobra.Command{}
+		cmd.SetOut(tt.out)
+		cmd.SetErr(tt.stderr)
+		if got := heartbeatFor(cmd); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }
 

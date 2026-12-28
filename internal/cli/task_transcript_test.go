@@ -317,11 +317,15 @@ func TestTaskTranscriptAcrossHarnesses(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			note := ""
+			if config.HidesSessions(current) {
+				note = "mh: note: " + current + " doesn't report its sessions to mh, so mh can't tell whether the coordinator has had a later one in it\n"
+			}
 			// picks checks the session, and that its own harness read it.
 			picks := func(when, id, text string) {
 				t.Helper()
 				code, out, errOut := run(t, "task", "transcript", "t1")
-				if code != ExitOK || !strings.HasPrefix(out, "session "+id) || !strings.HasSuffix(out, "assistant\n"+text+"\n") || errOut != "" {
+				if code != ExitOK || !strings.HasPrefix(out, "session "+id) || !strings.HasSuffix(out, "assistant\n"+text+"\n") || errOut != note {
 					t.Errorf("%s: exit %d, %q, %q; want session %s", when, code, out, errOut, id)
 				}
 			}
@@ -372,9 +376,13 @@ func TestTaskTranscriptAcrossHarnesses(t *testing.T) {
 				}
 			}
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			none := "no record of an earlier coordinator conversation"
+			if current == config.HarnessFx {
+				none = "mh can't read fx's conversations"
+			}
 			if current == config.HarnessClaudeCode {
 				picks("fallback", "s-2", "ok")
-			} else if code, _, errOut := run(t, "task", "transcript", "t1"); code != ExitFailure || !strings.Contains(errOut, "no record of an earlier coordinator conversation") {
+			} else if code, _, errOut := run(t, "task", "transcript", "t1"); code != ExitFailure || !strings.Contains(errOut, none) {
 				t.Errorf("fallback: exit %d, %q", code, errOut)
 			}
 		})
@@ -422,6 +430,7 @@ func TestTaskTranscriptSession(t *testing.T) {
 				config.HarnessClaudeCode: "mh: no session x-1: there are no Claude Code transcripts in " +
 					filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(dir)) + "\nmh also looked in agy\n",
 				config.HarnessAgy: notInAgy("x-1") + "mh also looked in claude-code\n",
+				config.HarnessFx:  "mh: mh can't read fx's conversations; `fx sessions` lists them in the folder they ran in\nmh also looked in claude-code, agy\n",
 				"gone":            "mh: mh can't run a coordinator in harness \"gone\"\nmh also looked in claude-code, agy\n",
 			}[current])
 

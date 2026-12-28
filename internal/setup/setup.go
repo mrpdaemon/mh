@@ -291,11 +291,22 @@ func (w *wizard) askCoordinator(ctx context.Context) error {
 		w.notef("none of the harnesses on PATH that can run the coordinator fits the config files; it stays %s, which isn't on PATH", builtIn)
 		return use(builtIn)
 	}
-	def := names[0]
-	if slices.Contains(names, builtIn) {
-		def = builtIn
+	def := builtIn
+	if !slices.Contains(names, builtIn) {
+		// fx is experimental as a coordinator, so it takes a choice of the user's.
+		if i := slices.IndexFunc(names, func(name string) bool { return name != config.HarnessFx }); i >= 0 {
+			def = names[i]
+		} else {
+			w.notef("of the harnesses on PATH, only fx can run the coordinator, and it's never the default; that stays %s, which isn't on PATH", builtIn)
+			names = append(names, builtIn)
+			slices.Sort(names)
+		}
 	}
-	return w.choose("Coordinator's harness", names, def, use)
+	lines := slices.Clone(names)
+	if i := slices.Index(names, config.HarnessFx); i >= 0 {
+		lines[i] += " (experimental)"
+	}
+	return w.chooseFrom("Coordinator's harness", lines, names, def, use)
 }
 
 func (w *wizard) askBuilder(ctx context.Context) error {
@@ -589,8 +600,13 @@ func (w *wizard) askText(ctx context.Context, question, table, key, def string) 
 
 // choose asks for one of names, by number or name.
 func (w *wizard) choose(title string, names []string, def string, use func(string) error) error {
+	return w.chooseFrom(title, names, names, def, use)
+}
+
+// chooseFrom is choose with a menu that has a line of its own for each name.
+func (w *wizard) chooseFrom(title string, lines, names []string, def string, use func(string) error) error {
 	if !w.Yes {
-		w.menu(title, names)
+		w.menu(title, lines)
 	}
 	return w.ask("Number or name", def, func(answer string) error {
 		i, err := pick(names, answer)

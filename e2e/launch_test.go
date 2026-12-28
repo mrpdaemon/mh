@@ -202,6 +202,66 @@ func TestTaskNewLaunchAgy(t *testing.T) {
 	}
 }
 
+// TestTaskNewLaunchFx opens an fx coordinator from a profile, with a stub fx.
+func TestTaskNewLaunchFx(t *testing.T) {
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubAgent(t, "fx")
+	tasks := terminalSetup(t, e, "tmux.socket = \""+sock+"\"\n"+
+		"[harnesses.fx]\nlaunch_args = [\"--permission-mode\", \"ask\"]\n"+
+		"[profiles.fx.roles]\ncoordinator = { harness = \"fx\", effort = \"xhigh\" }\nbuilder.model = \"some-vendor/some-model\"\nreviewer.harness = \"fx\"")
+	dir := filepath.Join(tasks, "t1")
+
+	r := mh(t, e.Root, nil, "task", "new", "t1", "--repos", "app", "--profile", "fx", "--from", "ABC-1 it's; urgent")
+	const notIndependent = "mh: note: the coordinator and the reviewer both run in fx, so this task's reviews aren't independent\n"
+	if r.code != 0 || !strings.Contains(r.stdout, "coordinator started in tmux session home, window t1") || r.stderr != notIndependent {
+		t.Fatalf("task new: %+v", r)
+	}
+	want := "ARGS [--effort] [xhigh] [--permission-mode] [ask] [$mh-new-task ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
+	if got := waitFile(t, log, "ENV coordinator t1\n"); got != want {
+		t.Errorf("fx log = %q\nwant %q", got, want)
+	}
+	env, err := os.ReadFile(log + ".env")
+	if err != nil || !strings.Contains(string(env), "MH_TASK_DIR="+dir+"\n") {
+		t.Errorf("agent pane env: %v\n%s", err, env)
+	}
+	checkShellPane(t, e, sock, dir)
+
+	wantFiles := []string{".agents/skills/mh-new-task/SKILL.md"}
+	for agent, want := range map[string][2]string{ // model and effort
+		"mh-builder": {"some-vendor/some-model", ""}, "mh-explorer": {}, "mh-reviewer": {"", "high"}, "mh-runner": {},
+	} {
+		profile, prompt := ".fx/agents/"+agent+"/profile.json", ".fx/agents/"+agent+"/prompt.md"
+		wantFiles = append(wantFiles, profile, prompt)
+		var got struct{ Model, Effort string }
+		b, err := os.ReadFile(filepath.Join(dir, profile))
+		if err == nil {
+			err = json.Unmarshal(b, &got)
+		}
+		if err != nil || got.Model != want[0] || got.Effort != want[1] {
+			t.Errorf("%s = %s, %v; want model and effort %q", profile, b, err, want)
+		}
+		b, err = os.ReadFile(filepath.Join(dir, prompt))
+		start := "<!-- mh role " + strings.TrimPrefix(agent, "mh-") + ", mh "
+		if agent == "mh-runner" {
+			start = "# mh runner\n"
+		}
+		if err != nil || !strings.HasPrefix(string(b), start) {
+			t.Errorf("%s = %q, %v", prompt, b, err)
+		}
+	}
+	// The launch adds only those, and mh's records of its files and the window.
+	mustMH(t, e.Root, "task", "new", "t2", "--repos", "app", "--profile", "fx", "--no-run")
+	wantFiles = append(append(wantFiles, taskFiles(t, filepath.Join(tasks, "t2"))...), ".mh/runner.toml", ".mh/cache/generated.toml")
+	slices.Sort(wantFiles)
+	if got := taskFiles(t, dir); !slices.Equal(got, wantFiles) {
+		t.Errorf("task folder has %q\nwant %q", got, wantFiles)
+	}
+	if exists(filepath.Join(e.DataHome, "mh", "claude-code")) {
+		t.Error("the Claude Code plugin was generated")
+	}
+}
+
 // runAgyHooks runs the commands in the task's hooks.json through sh, as agy
 // does, with recorded payloads. It works on a copy, to leave the task's files alone.
 func runAgyHooks(t *testing.T, e *testutil.Environment, dir string) {

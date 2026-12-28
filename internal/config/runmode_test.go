@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,6 +47,7 @@ func TestRunModes(t *testing.T) {
 	for coordinator, want := range map[string]map[string][4]string{
 		"claude-code": normal,
 		"agy":         normal,
+		"fx":          normal,
 		"fake": {
 			"":       {noSubagents, errNone, processSet, errRunAs},
 			"=":      {noSubagents, errNone, processSet, errRunAs},
@@ -272,4 +274,45 @@ func TestDescribeRole(t *testing.T) {
 	tables := mustLoad(t, "models.local.id=haiku", "roles.explorer.model=local", "models.own.id=", "roles.reviewer.model=own")
 	check(tables, "explorer", "claude-code, model haiku (alias local), "+subagent)
 	check(tables, "reviewer", "agy, its default model (alias own), effort high, "+other+withAuto)
+}
+
+// fx's own roles are its subagents, with their effort, unless their model is one
+// left over from another harness. No run_as helps then, so the error offers none.
+func TestFxSubagents(t *testing.T) {
+	setup(t, nil)
+	fx := []string{"roles.coordinator.harness=fx", "roles.coordinator.model=", "roles.builder.model=", "roles.explorer.model=", "roles.reviewer.harness=fx"}
+	with := func(sets ...string) []string { return slices.Concat(fx, sets) }
+	l := mustLoad(t, with("roles.builder.effort=low", `harnesses.fx.launch_args=["--permission-mode", "ask"]`)...)
+	for role, want := range map[string]string{
+		"coordinator": "fx, its default model, effort high",
+		"builder":     "fx, the coordinator's model, effort low, " + subagent,
+		"explorer":    "fx, the coordinator's model, " + subagent,
+		"reviewer":    "fx, the coordinator's model, effort high, " + subagent,
+	} {
+		if got := l.DescribeRole(role); got != want {
+			t.Errorf("%s: %s\nwant %s", role, got, want)
+		}
+	}
+	if !config.SubagentEffort("fx") {
+		t.Error("the efforts have no effect")
+	}
+
+	for _, model := range []string{"some-vendor/some-model", "anthropic/claude-opus-5.5", "google/gemini-flash", "some-model"} {
+		if l := mustLoad(t, with("roles.builder.model="+model)...); l.DefinitionModels.Builder != model {
+			t.Errorf("%s: the definition has %q", model, l.DefinitionModels.Builder)
+		}
+	}
+	const others = "is another harness's model name; use an ID from `fx models`, such as <provider>/<model>, or an empty value for the coordinator's model"
+	const noProvider = "has no provider; write the model with it, as in anthropic/claude-opus-5.5"
+	for model, want := range map[string]string{
+		"opus": others, "opus[1m]": others, "claude-opus-5-6": others, "claude-opus-5.5[1m]": others, "default": others, "opusplan": others,
+		"inherit": others, "flash_lite": others, "flash": others, "pro": others,
+		"claude-opus-5.5": noProvider,
+	} {
+		_, err := config.Load(ctx, config.Options{Sets: with("roles.builder.model=" + model)})
+		want = fmt.Sprintf("roles.builder: can't be a subagent, since its model %q %s (roles.builder.model = %q from --set; roles.coordinator.harness = \"fx\" from --set)", model, want, model)
+		if err == nil || err.Error() != want {
+			t.Errorf("error = %v\nwant    %s", err, want)
+		}
+	}
 }

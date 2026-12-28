@@ -41,6 +41,12 @@ type ArchiveFile struct {
 type TeardownOptions struct {
 	Force bool // go ahead despite problems; live sessions still stop the teardown
 	Stop  bool // end the live sessions first
+	// PaneProgram, if set, returns what to end before the teardown can go on, since it
+	// may be a coordinator without a session record: a program, "the coordinator" while
+	// that's still starting, or "" for nothing. Like a live session, it stops the
+	// teardown even with force, but Stop can't end it. It's called only if no recorded
+	// coordinator is live.
+	PaneProgram func() string
 	// AbsorbedBy is the active task this one continues in: work that it has is
 	// safe to lose here. Archive only.
 	AbsorbedBy *Entry
@@ -58,6 +64,8 @@ type TeardownResult struct {
 	// Sessions are live, and stop the teardown even with force. With the Stop
 	// option they started after the others were stopped, if StopResult is set.
 	Sessions []*session.Record
+	// PaneProgram is what the option of that name returned.
+	PaneProgram string
 	// StopResult is what stopping the sessions did, or nil if that wasn't tried.
 	// StopErr can be set even when it succeeded.
 	StopResult *session.StopResult
@@ -196,6 +204,11 @@ func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, r
 	var err error
 	if res.Sessions, err = session.Live(e.Dir); err != nil {
 		return nil, fmt.Errorf("reading the task's sessions: %w", err)
+	}
+	res.PaneProgram = ""
+	if o.PaneProgram != nil && session.Coordinator(res.Sessions) == nil {
+		res.PaneProgram = o.PaneProgram()
+		res.Refused = res.Refused || res.PaneProgram != ""
 	}
 	return wts, nil
 }

@@ -151,6 +151,7 @@ func TestSubagentReviewEffort(t *testing.T) {
 	for _, tc := range []struct{ name, set, want string }{
 		{"Claude Code", asSubagent, "high"},
 		{"agy, by default", inAgy, ""},
+		{"fx", strings.ReplaceAll(inAgy, "=agy", "=fx"), "high"},
 		{"agy, set by the user", inAgy + ";roles.reviewer.effort=low", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

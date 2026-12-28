@@ -53,6 +53,12 @@ func printUp(cmd *cobra.Command, res *up.Result, r *tmux.Runner, dryRun bool, ta
 	for _, w := range res.Warnings {
 		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 	}
+	for _, w := range res.Windows {
+		if w.HiddenIn != "" {
+			name := printable(w.Name)
+			fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s doesn't report its sessions to mh, and %s had no open window before, so another coordinator of %s may be running elsewhere\n", w.HiddenIn, name, name)
+		}
+	}
 	if len(res.Windows) == 0 {
 		fmt.Fprintf(out, "nothing to open: no pinned windows, and no tasks in %s\n", tasksDir)
 		return nil

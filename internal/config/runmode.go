@@ -98,7 +98,7 @@ func (l *Loaded) roleFault(role, prefix string) *KeyError {
 		if _, err := ch.Rule(model); err != nil {
 			alias := c.AliasKey(r.Model)
 			message := fmt.Sprintf("can't be a subagent, since its model %q %v", model, err)
-			if c.Harnesses[harness].IsHeadless() {
+			if c.Harnesses[harness].IsHeadless() && !ch.SameModels {
 				message += fmt.Sprintf("; for another model, set %s = %q", prefix+KeyPath("roles", role, "run_as"), RunProcess)
 			}
 			return fault(message,

@@ -11,10 +11,10 @@ import (
 )
 
 func TestParseStat(t *testing.T) {
-	const tail = " S 41 42 42 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 1 0 12345 1000 200 18446744073709551615"
+	const tail = " S 41 42 43 34817 -1 4194304 100 0 0 0 1 2 0 0 20 0 1 0 12345 1000 200 18446744073709551615"
 	for _, name := range []string{"claude", "2.1.357", "tmux: server", "a) S 1 (b", ")", "(", "", "new\nline"} {
 		got, err := parseStat("77 (" + name + ")" + tail)
-		want := stat{name, "S", 41, 123450 * time.Millisecond}
+		want := stat{name, "S", 41, 43, 34817, 123450 * time.Millisecond}
 		if err != nil || got != want {
 			t.Errorf("%q: got %+v, %v; want %+v", name, got, err, want)
 		}

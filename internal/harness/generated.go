@@ -108,22 +108,14 @@ func RemoveGenerated(taskDir string, files map[string][]byte, renderErr error) (
 		}
 	}
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
-		path, want := filepath.Join(taskDir, rel), files[rel]
-		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			forget(rel)
-			continue
-		}
-		have, err := readPlain(taskDir, rel)
+		path := filepath.Join(taskDir, rel)
+		ok, problem := g.removable(taskDir, rel, files[rel], renderErr)
 		switch {
-		case err != nil:
-			warn("mh can't tell whether %s is still as mh wrote it, so it left the file alone: %v", path, err)
+		case problem != "":
+			warnings = append(warnings, problem)
 			continue
-		case g.Has(rel, have), want != nil && bytes.Equal(have, want):
-		case want == nil && renderErr != nil:
-			warn("mh can't tell whether %s is still as mh wrote it, so it left the file alone: %v", path, renderErr)
-			continue
-		default:
-			warn("%s isn't as mh last wrote it, so mh left it alone", path)
+		case !ok:
+			forget(rel)
 			continue
 		}
 		if err := os.Remove(path); err != nil {
@@ -142,6 +134,42 @@ func RemoveGenerated(taskDir string, files map[string][]byte, renderErr error) (
 		}
 	}
 	return removed, warnings
+}
+
+// CheckRemoval returns what RemoveGenerated would remove, sorted, and a warning
+// for each file that it would leave alone. It changes nothing.
+func CheckRemoval(taskDir string, files map[string][]byte) (removable []string, warnings []FileWarning) {
+	g := LoadGenerated(taskDir)
+	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		ok, problem := g.removable(taskDir, rel, files[rel], nil)
+		if problem != "" {
+			warnings = append(warnings, FileWarning{Text: problem, Unused: true})
+		} else if ok {
+			removable = append(removable, rel)
+		}
+	}
+	return removable, warnings
+}
+
+// removable reports whether RemoveGenerated may remove the file at rel, or else
+// the problem with that, which is "" if there's no file. want is the file's
+// content there.
+func (g Generated) removable(taskDir, rel string, want []byte, renderErr error) (ok bool, problem string) {
+	path := filepath.Join(taskDir, rel)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false, ""
+	}
+	const unknown = "mh can't tell whether %s is still as mh wrote it, so it left the file alone: %v"
+	have, err := readPlain(taskDir, rel)
+	switch {
+	case err != nil:
+		return false, fmt.Sprintf(unknown, path, err)
+	case g.Has(rel, have), want != nil && bytes.Equal(have, want):
+		return true, ""
+	case want == nil && renderErr != nil:
+		return false, fmt.Sprintf(unknown, path, renderErr)
+	}
+	return false, fmt.Sprintf("%s isn't as mh last wrote it, so mh left it alone", path)
 }
 
 // readPlain reads the file at rel in dir, unless it or a folder on the way is a

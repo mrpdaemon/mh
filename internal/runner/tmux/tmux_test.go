@@ -967,7 +967,7 @@ func ranOnce(t *testing.T, sock, agent, out, want string) {
 func TestStartingPane(t *testing.T) {
 	launching := func(t *testing.T, r *Runner, s runner.SessionSpec, want bool) {
 		t.Helper()
-		if got, launching, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir); err != nil || ok || got != "" || launching != want {
+		if got, launching, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir); err != nil || !ok || got != "" || launching != want {
 			t.Errorf("AgentCommand = %q, %v, %v, %v; want launching %v", got, launching, ok, err, want)
 		}
 	}
@@ -1044,7 +1044,7 @@ func TestPaneStartsMeanwhile(t *testing.T) {
 	t.Run("AgentCommand, submitted", func(t *testing.T) {
 		r, _, s, agent, _, release := lateShell(t, true)
 		start(t, r, agent, release)
-		if got, launching, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir); err != nil || ok || !launching || got != "" {
+		if got, launching, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir); err != nil || !ok || !launching || got != "" {
 			t.Errorf("AgentCommand = %q, %v, %v, %v; want launching", got, launching, ok, err)
 		}
 	})
