@@ -11,6 +11,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -99,10 +100,12 @@ func newTaskListCmd() *cobra.Command {
 			case len(tasks) == 0:
 				fmt.Fprintf(out, "no tasks in %s\n", l.Config.Paths.TasksDir)
 				return nil
-			case verbose:
-				return printWorktreeList(out, tasks)
 			}
-			return printList(out, tasks, now)
+			width := terminalWidth(out)
+			if verbose {
+				return printWorktreeList(out, tasks, width)
+			}
+			return printList(out, tasks, now, width)
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON, one status object per task")
@@ -110,9 +113,8 @@ func newTaskListCmd() *cobra.Command {
 	return cmd
 }
 
-func printList(out io.Writer, tasks []*status.Status, now time.Time) error {
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "TASK\tPHASE\tSTEPS\tLAST\tATTENTION")
+func printList(out io.Writer, tasks []*status.Status, now time.Time, width int) error {
+	rows := make([][]string, 0, len(tasks))
 	for _, s := range tasks {
 		name := s.Name
 		if s.Error != "" {
@@ -126,9 +128,47 @@ func printList(out io.Writer, tasks []*status.Status, now time.Time) error {
 		if t := lastActivity(s); !t.IsZero() {
 			last = age(t, now)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", name, listPhase(s), steps, last, listAttention(s, now))
+		rows = append(rows, []string{printable(name), printable(listPhase(s)), printable(steps), printable(last), printable(listAttention(s, now))})
+	}
+	header := []string{"TASK", "PHASE", "STEPS", "LAST", "ATTENTION"}
+	fitLastColumn(rows, header, width)
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, strings.Join(header, "\t"))
+	for _, row := range rows {
+		fmt.Fprintln(tw, strings.Join(row, "\t"))
 	}
 	return tw.Flush()
+}
+
+// fitLastColumn shortens the last column — the last header cell included — to
+// what is left of width once the fixed columns have taken their share, marking
+// each cut with "…". A fixed column is as wide as its widest cell plus the
+// tabwriter's padding of 2; the last column of a line is not padded. The fixed
+// headers stay whole: shortening one would narrow a column the fit already
+// counted. When the width is unknown or too narrow to leave one column of
+// room, nothing changes and the line wraps as before.
+func fitLastColumn(rows [][]string, header []string, width int) {
+	if width <= 0 {
+		return
+	}
+	fixed := 0
+	for i := range header[:len(header)-1] {
+		w := utf8.RuneCountInString(header[i])
+		for _, row := range rows {
+			if n := utf8.RuneCountInString(row[i]); n > w {
+				w = n
+			}
+		}
+		fixed += w + 2
+	}
+	available := width - fixed
+	if available < 1 {
+		return
+	}
+	header[len(header)-1] = truncateToWidth(header[len(header)-1], available)
+	for _, row := range rows {
+		row[len(row)-1] = truncateToWidth(row[len(row)-1], available)
+	}
 }
 
 func listPhase(s *status.Status) string {
@@ -177,9 +217,9 @@ func lastActivity(s *status.Status) time.Time {
 	return last
 }
 
-func printWorktreeList(out io.Writer, tasks []*status.Status) error {
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "TASK\tWORKTREE\tBRANCH\tSTATE")
+func printWorktreeList(out io.Writer, tasks []*status.Status, width int) error {
+	header := []string{"TASK", "WORKTREE", "BRANCH", "STATE"}
+	rows := make([][]string, 0, len(tasks))
 	for _, s := range tasks {
 		name := s.Name
 		switch {
@@ -189,11 +229,17 @@ func printWorktreeList(out io.Writer, tasks []*status.Status) error {
 			name += " (unmanaged)"
 		}
 		if len(s.Worktrees) == 0 {
-			fmt.Fprintf(tw, "%s\t-\t-\t-\n", name)
+			rows = append(rows, []string{printable(name), "-", "-", "-"})
 		}
 		for _, w := range s.Worktrees {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", name, w.Dir, orDash(w.Branch), worktreeState(w))
+			rows = append(rows, []string{printable(name), printable(w.Dir), printable(orDash(w.Branch)), printable(worktreeState(w))})
 		}
+	}
+	fitLastColumn(rows, header, width)
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, strings.Join(header, "\t"))
+	for _, row := range rows {
+		fmt.Fprintln(tw, strings.Join(row, "\t"))
 	}
 	return tw.Flush()
 }

@@ -45,9 +45,9 @@ maintainer's approval.
 - **Hermetic.** Every test that touches the environment, git, config or the
   binary calls `testutil.Env(t)` first. It points `HOME`, the XDG dirs,
   `MH_CONFIG` and git's global config at temp dirs, fixes the git identity, and
-  unsets inherited `MH_*` (except `MH_TEST_*` and `MH_E2E`), `GIT_*`, `TMUX*`
-  and `CLAUDE*` variables. Since it uses `t.Setenv`, those tests can't call
-  `t.Parallel`.
+  unsets inherited `MH_*` (except `MH_TEST_*` and `MH_E2E`), `GIT_*`, `TMUX*`,
+  `CLAUDE*` and `COLUMNS` variables. Since it uses `t.Setenv`, those tests can't
+  call `t.Parallel`.
 - **Never touch the user's machine:** no writes outside `t.TempDir()`, no reads
   of the real `~/.config/mh` or `~/.claude`, and no network access.
 - **tmux** tests use a private server (`-L mh-test-<random>`), kill it on

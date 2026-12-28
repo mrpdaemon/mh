@@ -306,6 +306,9 @@ and `-`, starting with a letter or digit.
     or else `invalid`.
   - `--verbose` prints a line per worktree instead: its branch, uncommitted
     changes, and commits ahead and behind `origin/<default>`.
+  - When the width is known — a terminal, or `COLUMNS` under `watch` — the
+    table's last column is shortened with `…` to fit. `mh task status` shows
+    the full text.
   - `--json` prints an array of the objects that `task status --json` prints.
 - `task status` (or `task show`) prints one task in full: what it needs, its phase
   and steps, its coordinator, the last run for each output file (under `runs:`,

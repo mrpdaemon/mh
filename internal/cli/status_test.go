@@ -3,15 +3,19 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/status"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -144,6 +148,7 @@ worktrees:
 
 func TestTaskStatusProblems(t *testing.T) {
 	dir, _ := statusSetup(t)
+
 	// The stop hook would save this snapshot.
 	snapshot := `{"phase":"implementing","approved":"2026-12-18","steps":[{"id":1,"title":"one","worktree":"app","status":"done","needs":[]}],"waiting":null,"next":"go on"}`
 	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: nope\n---\n")
@@ -270,6 +275,135 @@ zz (broken)  -             -      -     unknown
 	}
 }
 
+func TestTaskListWidth(t *testing.T) {
+	dir, _ := statusSetup(t)
+	// testutil.Env unsets COLUMNS, so these are the no-width outputs.
+	_, full, _ := run(t, "task", "list")
+	_, fullVerbose, _ := run(t, "task", "list", "--verbose")
+
+	// A width far above the output changes nothing.
+	t.Setenv("COLUMNS", "200")
+	if _, out, _ := run(t, "task", "list"); out != full {
+		t.Errorf("COLUMNS=200 changed the plain list:\n%s\nwant:\n%s", out, full)
+	}
+	if _, out, _ := run(t, "task", "list", "--verbose"); out != fullVerbose {
+		t.Errorf("COLUMNS=200 changed --verbose:\n%s\nwant:\n%s", out, fullVerbose)
+	}
+
+	// A width that leaves room for the fixed columns: every line is valid UTF-8
+	// no wider than the width, and the widest line is exactly that wide — the
+	// cut last column fills the room the fixed columns left.
+	checkFit := func(width int, out string) {
+		widest := 0
+		for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+			if !utf8.ValidString(line) {
+				t.Errorf("invalid UTF-8: %q", line)
+			}
+			if n := utf8.RuneCountInString(line); n > width {
+				t.Errorf("line wider than %d: %q", width, line)
+			} else if n > widest {
+				widest = n
+			}
+		}
+		if widest != width {
+			t.Errorf("widest line is %d runes, want %d:\n%s", widest, width, out)
+		}
+	}
+	t.Setenv("COLUMNS", "60")
+	_, out, _ := run(t, "task", "list")
+	checkFit(60, out)
+	if !strings.HasSuffix(strings.TrimSuffix(out, "\n"), "…") {
+		t.Errorf("no cut ATTENTION:\n%s", out)
+	}
+	t.Setenv("COLUMNS", "50")
+	_, out, _ = run(t, "task", "list", "--verbose")
+	checkFit(50, out)
+	if !strings.HasSuffix(strings.TrimSuffix(out, "\n"), "…") {
+		t.Errorf("no cut STATE:\n%s", out)
+	}
+
+	// The fixed columns with the tabwriter's padding of 2 total 33 for the
+	// plain list (TASK 4, PHASE 12, STEPS 5, LAST 4) and 29 for --verbose
+	// (TASK 4, WORKTREE 10, BRANCH 9). At or below that, nothing changes and
+	// the line wraps as before.
+	for _, width := range []int{20, 32, 33} {
+		t.Setenv("COLUMNS", strconv.Itoa(width))
+		if _, out, _ := run(t, "task", "list"); out != full {
+			t.Errorf("COLUMNS=%d changed the plain list:\n%s\nwant:\n%s", width, out, full)
+		}
+	}
+	for _, width := range []int{20, 28, 29} {
+		t.Setenv("COLUMNS", strconv.Itoa(width))
+		if _, out, _ := run(t, "task", "list", "--verbose"); out != fullVerbose {
+			t.Errorf("COLUMNS=%d changed --verbose:\n%s\nwant:\n%s", width, out, fullVerbose)
+		}
+	}
+
+	// Just above the fixed sum, only the last column is cut — the fixed
+	// headers stay whole — and every data line fills the width exactly.
+	plainPrefix, _, _ := strings.Cut(strings.SplitN(full, "\n", 2)[0], "ATTENTION")
+	verbosePrefix, _, _ := strings.Cut(strings.SplitN(fullVerbose, "\n", 2)[0], "STATE")
+	for _, c := range []struct {
+		verbose bool
+		width   int
+		prefix  string
+		tail    string // the last header cell: whole while it fits, else cut
+	}{
+		{false, 34, plainPrefix, "…"},
+		{false, 36, plainPrefix, "AT…"},
+		{false, 40, plainPrefix, "ATTENT…"},
+		{true, 30, verbosePrefix, "…"},
+		{true, 33, verbosePrefix, "STA…"},
+		{true, 36, verbosePrefix, "STATE"}, // the header fits; the cells still cut
+	} {
+		args := []string{"task", "list"}
+		if c.verbose {
+			args = append(args, "--verbose")
+		}
+		t.Setenv("COLUMNS", strconv.Itoa(c.width))
+		_, out, _ := run(t, args...)
+		if header, _, _ := strings.Cut(out, "\n"); header != c.prefix+c.tail {
+			t.Errorf("COLUMNS=%d %v: header %q, want %q", c.width, c.verbose, header, c.prefix+c.tail)
+		}
+		for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n")[1:] {
+			if n := utf8.RuneCountInString(line); n != c.width {
+				t.Errorf("COLUMNS=%d %v: line %q is %d runes, want %d", c.width, c.verbose, line, n, c.width)
+			}
+		}
+	}
+
+	// Non-ASCII attention text at a narrow width: the cut is rune-based. The
+	// 100-rune summary is first capped by listAttention to 59 é + …, and the
+	// 70-rune cell is then cut to the 33 the fixture's fixed columns leave at
+	// COLUMNS=60 (27 now that the phase is design): the line ends with exactly
+	// 22 é and the mark. A byte-based cut would land somewhere else.
+	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\nnext: "+strings.Repeat("é", 100)+"\n---\n")
+	t.Setenv("COLUMNS", "60")
+	_, out, _ = run(t, "task", "list")
+	want := "t1    design  -      3h    idle, 3h: " + strings.Repeat("é", 22) + "…"
+	if lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); len(lines) != 2 || lines[1] != want {
+		t.Errorf("non-ASCII list:\n%s\nwant the row:\n%s", out, want)
+	}
+}
+
+func TestTaskListWidthJSON(t *testing.T) {
+	_, _ = statusSetup(t)
+	// testutil.Env unset COLUMNS, so this run has no known width. It must come
+	// first: the t.Setenv below is in effect until the test returns.
+	_, plain, errOut := run(t, "task", "list", "--json")
+	if errOut != "" {
+		t.Fatalf("stderr %q", errOut)
+	}
+	t.Setenv("COLUMNS", "40")
+	_, narrow, errOut := run(t, "task", "list", "--json")
+	if errOut != "" {
+		t.Fatalf("stderr %q", errOut)
+	}
+	if narrow != plain {
+		t.Errorf("--json changed with COLUMNS=40:\n%s\nwant:\n%s", narrow, plain)
+	}
+}
+
 func TestTaskEnvFallback(t *testing.T) {
 	e, tasks := taskSetup(t)
 	for _, name := range []string{"t1", "t2"} {
@@ -356,6 +490,88 @@ func TestRequiredTaskArgument(t *testing.T) {
 	for name, want := range map[string]bool{"t1": false, "t2": true, "t3": false} {
 		if _, err := os.Stat(filepath.Join(tasks, name)); (err == nil) != want {
 			t.Errorf("%s: %v, want it kept: %v", name, err, want)
+		}
+	}
+}
+
+// A control character in a cell — a multi-line git error from worktreeState, a
+// tab — would split a row across lines or open a column fitLastColumn never
+// counted, so the table would run past the width it was fitted to. printable
+// around every cell keeps one row to one line. The test asserts the sanitized
+// text stays contiguous in the row, which a dropped printable breaks either way.
+func TestPrintListSanitizesControlCharacters(t *testing.T) {
+	now := time.Now()
+	verbose := &status.Status{}
+	verbose.Info = &task.Info{Name: "t1", Managed: true}
+	verbose.Worktrees = []task.WorktreeInfo{{Dir: "app", Branch: "t1", CurrentBranch: "t1", Exists: true, Error: "fatal:\n\tbad rev"}}
+	plain := &status.Status{}
+	plain.Info = &task.Info{Name: "t1", Managed: true}
+	plain.FrontMatter.Phase = "design\nin review\ttoday"
+	// A non-empty last column, so a narrow width has something to cut.
+	plain.Attention = status.Attention{State: "idle", Summary: "waiting on review"}
+
+	for _, c := range []struct {
+		print func(w io.Writer) error
+		text  string // the cell's text once the control characters are spaces
+	}{
+		{func(w io.Writer) error { return printWorktreeList(w, []*status.Status{verbose}, 100) }, "clean, error: fatal:  bad rev"},
+		{func(w io.Writer) error { return printList(w, []*status.Status{plain}, now, 100) }, "design in review today"},
+	} {
+		var b strings.Builder
+		if err := c.print(&b); err != nil {
+			t.Fatal(err)
+		}
+		out := b.String()
+		if lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); len(lines) != 2 {
+			t.Errorf("%d lines, want a header and one row:\n%s", len(lines), out)
+		}
+		if !strings.Contains(out, c.text) {
+			t.Errorf("no %q in:\n%s", c.text, out)
+		}
+	}
+
+	// Narrow widths, each strictly below that list's full width, so the fit
+	// really does cut the last column: the row is then exactly the width and
+	// ends with the cut mark, while the fixed columns and the whole header
+	// cell stay as they were. The fixtures' fixed columns total 24 for
+	// --verbose (TASK 4, WORKTREE 8, BRANCH 6, plus the tabwriter's padding of
+	// 2) and 43 for the plain list (TASK 4, PHASE 22, STEPS 5, LAST 4), and
+	// their last cells are 29 and 23 runes wide — wider than what is left of
+	// 40 and 55, so each cut row is exactly that wide.
+	for _, c := range []struct {
+		name   string
+		print  func(w io.Writer) error
+		width  int
+		header string // the whole header row: the last column is not cut at these widths
+	}{
+		{"--verbose", func(w io.Writer) error { return printWorktreeList(w, []*status.Status{verbose}, 40) }, 40,
+			"TASK  WORKTREE  BRANCH  STATE"},
+		{"", func(w io.Writer) error { return printList(w, []*status.Status{plain}, now, 55) }, 55,
+			"TASK  PHASE                   STEPS  LAST  ATTENTION"},
+	} {
+		var b strings.Builder
+		if err := c.print(&b); err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("%s: %d lines, want a header and one row:\n%s", c.name, len(lines), b.String())
+		}
+		if lines[0] != c.header {
+			t.Errorf("%s: header %q, want %q", c.name, lines[0], c.header)
+		}
+		for _, line := range lines {
+			if !utf8.ValidString(line) {
+				t.Errorf("%s: invalid UTF-8: %q", c.name, line)
+			}
+			if n := utf8.RuneCountInString(line); n > c.width {
+				t.Errorf("%s: line wider than %d (%d runes): %q", c.name, c.width, n, line)
+			}
+		}
+		if n := utf8.RuneCountInString(lines[1]); n != c.width {
+			t.Errorf("%s: row %q is %d runes, want %d", c.name, lines[1], n, c.width)
+		} else if !strings.HasSuffix(lines[1], "…") {
+			t.Errorf("%s: row is not cut:\n%s", c.name, b.String())
 		}
 	}
 }

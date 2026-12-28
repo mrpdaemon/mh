@@ -15,6 +15,7 @@ func TestEnv(t *testing.T) {
 	t.Setenv("GIT_DIR", "/somewhere/.git")
 	t.Setenv("CLAUDE_CONFIG_DIR", "/somewhere/.claude")
 	t.Setenv("MH_TEST_TMUX", "0")
+	t.Setenv("COLUMNS", "80")
 	e := Env(t)
 
 	for k, want := range map[string]string{
@@ -32,7 +33,7 @@ func TestEnv(t *testing.T) {
 	if got := os.Getenv("MH_TEST_TMUX"); got != "0" {
 		t.Errorf("MH_TEST_TMUX = %q, want it kept", got)
 	}
-	for _, k := range []string{"TMUX", "MH_SET", "MH_WORKTREE", "GIT_DIR", "CLAUDE_CONFIG_DIR"} {
+	for _, k := range []string{"TMUX", "MH_SET", "MH_WORKTREE", "GIT_DIR", "CLAUDE_CONFIG_DIR", "COLUMNS"} {
 		if v, ok := os.LookupEnv(k); ok {
 			t.Errorf("%s still set to %q", k, v)
 		}
