@@ -205,21 +205,21 @@ func TestBuildRunMode(t *testing.T) {
 		agy             = "[roles.coordinator]\nharness = \"agy\"\n"
 		builderProcess  = "[roles.builder]\nrun_as = \"process\"\n"
 		explorerProcess = "[roles.explorer]\nrun_as = \"process\"\n"
-		pendingReviewer = "[roles.reviewer]\nharness = \"\"\nrun_as = \"subagent\"\n"
-		pending         = "roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = \"subagent\" from "
+		follows         = "[roles.reviewer]\nharness = \"\"\n"
+		reviewerProcess = "[roles.reviewer]\nrun_as = \"process\"\n"
 	)
 	for _, tt := range []struct {
 		name, roles string
 		processes   []string
-		warning     string // for the reviewer
 	}{
-		{"subagents", claude, []string{RoleReviewer}, ""},
-		{"builder", claude + builderProcess, []string{RoleBuilder, RoleReviewer}, ""},
-		{"explorer", claude + explorerProcess, []string{RoleExplorer, RoleReviewer}, ""},
-		{"another harness", claude + "[roles.builder]\nharness = \"agy\"\n[roles.explorer]\nharness = \"agy\"\n", []string{RoleBuilder, RoleExplorer, RoleReviewer}, ""},
-		{"pending reviewer", claude + pendingReviewer, []string{RoleReviewer}, pending},
-		{"agy subagents", agy, []string{RoleReviewer}, ""},
-		{"agy processes", agy + builderProcess + explorerProcess, []string{RoleBuilder, RoleExplorer, RoleReviewer}, ""},
+		{"subagents", claude, []string{RoleReviewer}},
+		{"builder", claude + builderProcess, []string{RoleBuilder, RoleReviewer}},
+		{"explorer", claude + explorerProcess, []string{RoleExplorer, RoleReviewer}},
+		{"another harness", claude + "[roles.builder]\nharness = \"agy\"\n[roles.explorer]\nharness = \"agy\"\n", []string{RoleBuilder, RoleExplorer, RoleReviewer}},
+		{"subagent reviewer", claude + follows, nil},
+		{"agy subagents", agy, nil},
+		{"agy reviewer", agy + reviewerProcess, []string{RoleReviewer}},
+		{"agy processes", agy + builderProcess + explorerProcess + reviewerProcess, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			writeFile(t, task.FilePath(dir), "schema = 2\nname = \"t1\"\n"+tt.roles)
@@ -240,20 +240,19 @@ func TestBuildRunMode(t *testing.T) {
 					if d.Process != want {
 						t.Errorf("%s, roles from the %s: process %v, want %v", role, from, d.Process, want)
 					}
-					if role == RoleReviewer && tt.warning != "" {
-						if len(warnings) != 1 || !strings.HasPrefix(warnings[0], tt.warning) {
-							t.Errorf("roles from the %s: warnings %q, want %q", from, warnings, tt.warning)
-						}
-					} else if len(warnings) > 0 {
+					if len(warnings) > 0 {
 						t.Errorf("%s, roles from the %s: warnings %q", role, from, warnings)
 					}
 
-					if role == RoleBuilder || role == RoleExplorer {
-						var b bytes.Buffer
-						if err := Render(&b, d); err != nil {
-							t.Fatal(err)
+					checkReviewer := func(what string, d *Data, subagent bool) {
+						t.Helper()
+						if role == RoleReviewer && strings.Contains(render(t, d), "`mh agent finish`") != subagent {
+							t.Errorf("%s of the reviewer, roles from the %s: how to finish as a subagent: %v, want %v", what, from, !subagent, subagent)
 						}
-						if want := d.Harness == "agy" && !want; strings.Contains(b.String(), "with `send_message`") != want {
+					}
+					checkReviewer("prompt", d, !want)
+					if role == RoleBuilder || role == RoleExplorer {
+						if want := d.Harness == "agy" && !want; strings.Contains(render(t, d), "with `send_message`") != want {
 							t.Errorf("%s, roles from the %s: send_message %v, want %v", role, from, !want, want)
 						}
 					}
@@ -261,10 +260,14 @@ func TestBuildRunMode(t *testing.T) {
 					r.Definition = true
 					if d, warnings, err := Build(ctx, l, r); err != nil || d.Process || len(warnings) > 0 {
 						t.Errorf("definition of the %s, roles from the %s: %+v, %q, %v", role, from, d, warnings, err)
+					} else {
+						checkReviewer("definition", d, !want)
 					}
 					r.Definition, r.Process = false, true
 					if d, warnings, err := Build(ctx, l, r); err != nil || !d.Process || len(warnings) > 0 {
 						t.Errorf("process of the %s, roles from the %s: %+v, %q, %v", role, from, d, warnings, err)
+					} else {
+						checkReviewer("process", d, false)
 					}
 				}
 			}

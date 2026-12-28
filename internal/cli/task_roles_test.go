@@ -71,11 +71,11 @@ reviewer: agy, its default model, effort high, as a separate process (another ha
 		}
 	}
 
-	pending := "\nreviewer: claude-code, the coordinator's model, effort high, as a subagent (set by run_as); mh can't run the reviewer as a subagent yet\n" +
+	reviewer := "\nreviewer: claude-code, the coordinator's model, effort high, as a subagent (set by run_as)\n" +
 		"  harness = \"\"  # --set\n"
 	subagent := []string{"--set", "roles.reviewer.harness=", "--set", "roles.reviewer.run_as=subagent"}
-	if code, out, errOut := run(t, append([]string{"task", "roles"}, subagent...)...); code != ExitOK || !strings.Contains(out, pending) || strings.Count(out, "mh can't") != 1 || errOut != "" {
-		t.Errorf("a role that can't run yet: exit %d, stderr %q\n%s", code, errOut, out)
+	if code, out, errOut := run(t, append([]string{"task", "roles"}, subagent...)...); code != ExitOK || !strings.Contains(out, reviewer) || errOut != "" {
+		t.Errorf("a reviewer as a subagent: exit %d, stderr %q\n%s", code, errOut, out)
 	}
 
 	code, out, errOut := run(t, append([]string{"task", "roles", "--json", "--set", "roles.explorer.harness=fake"}, subagent...)...)
@@ -92,7 +92,7 @@ reviewer: agy, its default model, effort high, as a separate process (another ha
 			Sources: map[string]string{"harness": "task t1", "model": "task t1", "timeout": "default"}},
 		"explorer": {Harness: "fake", Model: "opus", RunAs: "process", Why: "another harness than the coordinator's",
 			Sources: map[string]string{"harness": "--set", "model": "default", "timeout": "default"}},
-		"reviewer": {Harness: "claude-code", Effort: "high", RunAs: "subagent", Why: "set by run_as", Pending: "mh can't run the reviewer as a subagent yet",
+		"reviewer": {Harness: "claude-code", Effort: "high", RunAs: "subagent", Why: "set by run_as",
 			Sources: map[string]string{"harness": "--set", "model": "default", "effort": "default", "run_as": "--set", "timeout": "default"}},
 	} {
 		if !reflect.DeepEqual(got.Roles[role], want) {
@@ -137,7 +137,7 @@ func TestTaskRolesChange(t *testing.T) {
 				"explorer: claude-code, model opus (alias strongest)" + subagent + " -> agy, the coordinator's model" + subagent + "\n" +
 				"reviewer: agy, its default model, effort low" + auto + " -> claude-code, model opus (alias strongest), effort high" + auto + "\n" + starts + othersApply, ""},
 		{[]string{"--reset", "reviewer"},
-			"reviewer: claude-code, model opus (alias strongest), effort high" + auto + " -> agy, its default model, effort high, as a separate process (mh can't run reviewers as subagents yet), with auto permissions\n" + othersApply,
+			"reviewer: claude-code, model opus (alias strongest), effort high" + auto + " -> agy, the coordinator's model, effort high" + subagent + "\n" + othersApply,
 			"mh: note: the coordinator and the reviewer both run in agy, so this task's reviews aren't independent\n"},
 	} {
 		if code, out, errOut := run(t, append([]string{"task", "roles", "t1"}, tc.args...)...); code != ExitOK || out != tc.out || errOut != tc.errOut {
@@ -187,7 +187,7 @@ func TestTaskRolesRefuses(t *testing.T) {
 	}
 	refused("unknown profile", `no profile named "nope"; want one of agy`, "--profile", "nope")
 	refused("invalid", `no harness named "gone"`, "--role", "reviewer.harness=gone")
-	refused("not yet", "mh can't run the reviewer as a subagent yet", "--role", "reviewer.harness=", "--role", "reviewer.run_as=subagent")
+	refused("a reviewer's model", `for another model, set roles.reviewer.run_as = "process"`, "--role", "reviewer.harness=", "--role", "reviewer.model=opus[1m]")
 	refused("invalid config", "invalid config:", "--reset", "builder", "--set", "runner.kind=nope")
 	if code, _, errOut := run(t, "task", "roles", "nope", "--reset", "builder"); code != ExitFailure || !strings.HasSuffix(errOut, suffix) {
 		t.Errorf("unknown task: exit %d, stderr %q", code, errOut)

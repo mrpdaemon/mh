@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,8 +10,6 @@ import (
 type RunMode struct {
 	As  string // RunSubagent or RunProcess; any other value of run_as is an error
 	Why string // completes "as a subagent (…)"
-	// Pending says what mh can't do yet for this mode. It's empty if the role can run.
-	Pending string
 }
 
 func (m RunMode) String() string {
@@ -25,11 +22,7 @@ func (m RunMode) String() string {
 
 // RunModeOf returns the run mode of a role other than the coordinator from its
 // run_as, the harness it runs in, and the coordinator's.
-func RunModeOf(role, runAs, harness, coordinator string) RunMode {
-	return notYet(role, runAs, deriveRunMode(runAs, harness, coordinator))
-}
-
-func deriveRunMode(runAs, harness, coordinator string) RunMode {
+func RunModeOf(runAs, harness, coordinator string) RunMode {
 	switch {
 	case runAs != "":
 		return RunMode{As: runAs, Why: "set by run_as"}
@@ -41,32 +34,10 @@ func deriveRunMode(runAs, harness, coordinator string) RunMode {
 	return RunMode{As: RunSubagent, Why: "the coordinator's harness"}
 }
 
-// notYet adapts a run mode to what mh can do so far. Reviewers as subagents come
-// with design M2.5's item AJ.
-func notYet(role, runAs string, mode RunMode) RunMode {
-	switch {
-	case pendingAllowed || role != roleReviewer:
-	case runAs == RunSubagent:
-		mode.Pending = "mh can't run the reviewer as a subagent yet"
-	case mode.As == RunSubagent:
-		return RunMode{As: RunProcess, Why: "mh can't run reviewers as subagents yet"}
-	}
-	return mode
-}
-
-var pendingAllowed bool
-
-// AllowPending makes mh take every run mode as one it can do, and returns a
-// function that ends that. For tests.
-func AllowPending() (restore func()) {
-	pendingAllowed = true
-	return func() { pendingAllowed = false }
-}
-
 // RunMode returns how a role other than the coordinator runs.
 func (l *Loaded) RunMode(role string) RunMode {
 	c := l.Config
-	return RunModeOf(role, c.Role(role).RunAs, c.RoleHarness(role), c.Roles.Coordinator.Harness)
+	return RunModeOf(c.Role(role).RunAs, c.RoleHarness(role), c.Roles.Coordinator.Harness)
 }
 
 // RunModeWith is RunMode when roles is the task layer.
@@ -74,35 +45,13 @@ func (l *Loaded) RunModeWith(role string, roles RoleOverrides) RunMode {
 	layers := l.withLayer(roles)
 	runAs, _ := lookup(layers, "roles", role, "run_as")
 	s, _ := runAs.(string)
-	return RunModeOf(role, s, effectiveHarness(layers, role), effectiveHarness(layers, roleCoordinator))
-}
-
-// CheckRunnable returns an error for each role that's configured to run in a way
-// that mh can't do yet. The config is valid all the same, so only what starts a
-// coordinator needs this.
-func (l *Loaded) CheckRunnable() error {
-	var errs []error
-	for _, role := range RoleNames[1:] {
-		if err := l.PendingError(role); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// PendingError returns CheckRunnable's error for one role, or nil.
-func (l *Loaded) PendingError(role string) *KeyError {
-	if ke, pending := l.roleFault(role); pending {
-		return ke
-	}
-	return nil
+	return RunModeOf(s, effectiveHarness(layers, role), effectiveHarness(layers, roleCoordinator))
 }
 
 // roleFault returns why a role can't run as configured, if it can't, with the
-// settings that lead to that. pending means that the config is valid, but mh
-// can't do it yet. It leaves out invalid harnesses, also a coordinator's that the
-// role follows, which are errors of their own.
-func (l *Loaded) roleFault(role string) (ke *KeyError, pending bool) {
+// settings that lead to that. It leaves out invalid harnesses, also a
+// coordinator's that the role follows, which are errors of their own.
+func (l *Loaded) roleFault(role string) *KeyError {
 	c := l.Config
 	r, mode := c.Role(role), l.RunMode(role)
 	harness, coordinator := c.RoleHarness(role), c.Roles.Coordinator.Harness
@@ -121,25 +70,25 @@ func (l *Loaded) roleFault(role string) (ke *KeyError, pending bool) {
 
 	switch {
 	case c.Harnesses[harness] == nil && !IsInteractive(harness) || !ok && r.Harness == "":
-		return nil, false
+		return nil
 	case mode.As == RunProcess:
 		settings := []Setting{own, runAs}
 		if r.Harness == "" || r.RunAs == "" && harness != coordinator {
 			settings = append(settings, coordinators)
 		}
 		if !c.Harnesses[harness].IsHeadless() {
-			return fault(fmt.Sprintf("can't be a separate process, since %q isn't headless", harness), settings...), false
+			return fault(fmt.Sprintf("can't be a separate process, since %q isn't headless", harness), settings...)
 		}
 		if message := l.permissionsFault(role, harness); message != "" {
 			settings = append([]Setting{setting(r.Permissions, "roles", role, "permissions")}, settings...)
-			return fault(message, settings...), false
+			return fault(message, settings...)
 		}
 	case mode.As != RunSubagent || !ok:
-		return nil, false
+		return nil
 	case harness != coordinator:
-		return fault(fmt.Sprintf("can't be a subagent, since it runs in %q and the coordinator in %q", harness, coordinator), own, runAs, coordinators), false
+		return fault(fmt.Sprintf("can't be a subagent, since it runs in %q and the coordinator in %q", harness, coordinator), own, runAs, coordinators)
 	case !ch.Subagents:
-		return fault(fmt.Sprintf("can't be a subagent, since %q has none", harness), own, runAs, coordinators), false
+		return fault(fmt.Sprintf("can't be a subagent, since %q has none", harness), own, runAs, coordinators)
 	default:
 		model := c.ResolveModel(r.Model)
 		if model == "" && role == roleReviewer {
@@ -147,14 +96,15 @@ func (l *Loaded) roleFault(role string) (ke *KeyError, pending bool) {
 		}
 		if _, err := ch.Rule(model); err != nil {
 			alias := c.AliasKey(r.Model)
-			return fault(fmt.Sprintf("can't be a subagent, since its model %q %v", model, err),
-				setting(r.Model, "roles", role, "model"), Setting{alias, model, l.Sources[alias]}, own, runAs, coordinators), false
+			message := fmt.Sprintf("can't be a subagent, since its model %q %v", model, err)
+			if c.Harnesses[harness].IsHeadless() {
+				message += fmt.Sprintf("; for another model, set %s = %q", KeyPath("roles", role, "run_as"), RunProcess)
+			}
+			return fault(message,
+				setting(r.Model, "roles", role, "model"), Setting{alias, model, l.Sources[alias]}, own, runAs, coordinators)
 		}
 	}
-	if mode.Pending == "" {
-		return nil, false
-	}
-	return fault(mode.Pending, runAs), true
+	return nil
 }
 
 // DescribeRole says which harness, model and effort a role runs with, how, and a

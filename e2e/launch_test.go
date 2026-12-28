@@ -32,7 +32,7 @@ func TestTaskNewLaunch(t *testing.T) {
 		t.Fatalf("task new: %+v", r)
 	}
 	plugin := filepath.Join(e.DataHome, "mh", "claude-code", "plugin")
-	want := "ARGS [--model] [opus] [--effort] [high] [--allowedTools] [Bash(mh role *)] [Bash(mh task status *)] [Bash(mh task preview *)] [Bash(mh task diff *)] [Bash(mh task transcript *)] " +
+	want := "ARGS [--model] [opus] [--effort] [high] [--allowedTools] [Bash(mh role *)] [Bash(mh task status *)] [Bash(mh task preview *)] [Bash(mh task diff *)] [Bash(mh task transcript *)] [Bash(mh agent begin *)] [Bash(mh agent finish *)] " +
 		"[--plugin-dir] [" + plugin + "] [/mh:new-task ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
 	if got := waitFile(t, log, "ENV coordinator t1\n"); got != want {
 		t.Errorf("claude log = %q\nwant %q", got, want)

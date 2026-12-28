@@ -105,12 +105,10 @@ func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, e
 	d := NewData(ctx, l, in)
 	d.Definition, d.Process = r.Definition, r.Process
 	if !r.Process && !r.Definition && slices.ContainsFunc(d.Agents(), func(a Agent) bool { return a.Role == r.Role }) {
-		// A role whose run mode is pending can still only run as a process.
-		pending := l.PendingError(r.Role)
-		d.Process = pending != nil || l.RunMode(r.Role).As == config.RunProcess
-		if pending != nil {
-			warnings = append(warnings, pending.Error())
-		}
+		d.Process = l.RunMode(r.Role).As == config.RunProcess
+	}
+	if d.Process && r.Role == RoleReviewer {
+		d.Reviewer.RunAs = config.RunProcess // the reviewer's sections go by this
 	}
 	if d.Layers, err = LoadLayers(l.Config.Paths.RolesDir, r.Role); err != nil {
 		return nil, nil, err

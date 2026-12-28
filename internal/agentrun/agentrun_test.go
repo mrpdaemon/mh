@@ -49,6 +49,7 @@ type fixture struct {
 	app     string // the app repo's main checkout
 	l       *config.Loaded
 	record  string // where the fake agent records its prompt
+	review  string // the ID of the review that begin began last
 }
 
 // newFixture makes task t1 with a worktree of repo app and a brief in notes/.

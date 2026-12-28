@@ -221,7 +221,7 @@ func TestTasksThatPickTheirHarness(t *testing.T) {
 	}
 }
 
-// Builders and explorers need a program only if they run as processes.
+// Other roles than the coordinator need a program only if they run as processes.
 func TestProcessesNeedTheirHarness(t *testing.T) {
 	e, bin := setup(t, `
 [roles.reviewer]
@@ -241,14 +241,11 @@ harness = "agy"
 		t.Errorf("a task: %s", got)
 	}
 	remove(t, filepath.Join(bin, "claude"))
-	if got := toolLine(t, "claude"); strings.Contains(got, "builder") || strings.Contains(got, "explorer") {
+	if got := toolLine(t, "claude"); strings.Contains(got, "builder") || strings.Contains(got, "explorer") || strings.Contains(got, "reviewer") {
 		t.Errorf("subagents: %s", got)
 	}
-
-	// A reviewer that is a subagent needs only the coordinator's.
-	t.Cleanup(config.AllowPending())
-	if got := toolLine(t, "claude"); strings.Contains(got, "reviewer") {
-		t.Errorf("a reviewer as a subagent: %s", got)
+	if got := toolLine(t, "claude", "roles.reviewer.run_as=process"); !strings.Contains(got, "needed by the coordinator, the reviewer and ") {
+		t.Errorf("a reviewer as a process: %s", got)
 	}
 }
 
@@ -263,6 +260,7 @@ argv = ["wrapper"]
 prompt_via = "stdin"
 [roles.reviewer]
 harness = "fake"
+run_as = "process"
 [profiles.clears.roles.reviewer]
 harness = ""
 [profiles.other.roles.coordinator]
@@ -280,7 +278,7 @@ harness = "agy"
 	}
 
 	// The configured reviewer follows too, so the coordinator's harness decides.
-	write(t, e.ConfigFile, "[harnesses.agy.headless]\nargv = [\"wrapper\"]\nprompt_via = \"stdin\"\n[roles.reviewer]\nharness = \"\"\n[profiles.other.roles.coordinator]\nharness = \"agy\"\n")
+	write(t, e.ConfigFile, "[harnesses.agy.headless]\nargv = [\"wrapper\"]\nprompt_via = \"stdin\"\n[roles.reviewer]\nharness = \"\"\nrun_as = \"process\"\n[profiles.other.roles.coordinator]\nharness = \"agy\"\n")
 	if got := toolLine(t, "wrapper"); got != "warn wrapper: not found on PATH; needed by profile other's reviewer [install wrapper, or change profiles.other.roles.reviewer.harness]" {
 		t.Errorf("another coordinator: %s", got)
 	}

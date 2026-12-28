@@ -304,7 +304,7 @@ func (w *wizard) askSubagentRole(ctx context.Context, role, title string) error 
 		if name == coordinator {
 			continue
 		}
-		if l, err := w.withHarness(ctx, role, name); err == nil && l.PendingError(role) == nil {
+		if _, err := w.withHarness(ctx, role, name); err == nil {
 			names = append(names, name)
 		}
 	}
@@ -345,7 +345,6 @@ func (w *wizard) askReviewer(ctx context.Context) error {
 	}
 	roles := w.cur.Config.Roles
 	coordinator := roles.Coordinator.Harness
-	// What mh can't do yet doesn't count: that's up to run_as, not to the harness.
 	names := slices.DeleteFunc(w.headlessOnPath(), func(name string) bool {
 		_, err := w.withHarness(ctx, "reviewer", name)
 		return err != nil
@@ -367,7 +366,8 @@ func (w *wizard) askReviewer(ctx context.Context) error {
 	if reviewer == coordinator {
 		w.notef("the coordinator runs in %s too, so reviews won't be independent", coordinator)
 	}
-	if h := w.cur.Config.Harnesses[reviewer]; h.IsHeadless() && !slices.Contains(h.Headless.Argv, "@"+config.ArgReadOnly) {
+	process := w.cur.RunMode("reviewer").As == config.RunProcess // a subagent's definition denies the tools
+	if h := w.cur.Config.Harnesses[reviewer]; process && h.IsHeadless() && !slices.Contains(h.Headless.Argv, "@"+config.ArgReadOnly) {
 		w.notef("mh has no read-only arguments for %s, so reviews being read-only rests on the reviewer's prompt and on mh's check of the worktrees", reviewer)
 	}
 	return nil

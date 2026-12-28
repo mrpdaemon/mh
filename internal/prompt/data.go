@@ -183,17 +183,32 @@ func newAgent(l *config.Loaded, role string) Agent {
 func (d Data) Agents() []Agent { return []Agent{d.Builder, d.Explorer, d.Reviewer} }
 
 // RolesAs names the roles that run as runAs, as in "builders and explorers", or
-// returns "" if there are none. It leaves out a reviewer that's a subagent, since
-// the prompts can't say yet how to start one (design M2.5's item AJ).
+// returns "" if there are none.
 func (d Data) RolesAs(runAs string) string {
 	var names []string
 	for _, a := range d.Agents() {
-		if a.RunAs == runAs && (a.Role != RoleReviewer || a.IsProcess()) {
+		if a.RunAs == runAs {
 			names = append(names, a.Role+"s")
 		}
 	}
+	return enumerate(names, "and")
+}
+
+// SubagentNames names the generated definitions of the roles that are subagents,
+// as in "`mh-builder` or `mh-explorer`".
+func (d Data) SubagentNames() string {
+	var names []string
+	for _, a := range d.Agents() {
+		if a.RunAs == config.RunSubagent {
+			names = append(names, "`mh-"+a.Role+"`")
+		}
+	}
+	return enumerate(names, "or")
+}
+
+func enumerate(names []string, conjunction string) string {
 	if n := len(names); n > 1 {
-		return strings.Join(names[:n-1], ", ") + " and " + names[n-1]
+		return strings.Join(names[:n-1], ", ") + " " + conjunction + " " + names[n-1]
 	}
 	return strings.Join(names, "")
 }

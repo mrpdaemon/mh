@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/agentrun"
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/internal/session"
@@ -70,7 +71,13 @@ func attention(in inputs) Attention {
 			agents = agents || len(steps) > 0
 		} else if n := *c.Subagents; n > 0 {
 			agents = true
-			running = append(running, plural(n, "subagent"))
+			// A review by a subagent is among the runs already.
+			switch reviews := len(runsIn(in.runs, activeSubagent)); {
+			case reviews == 0:
+				running = append(running, plural(n, "subagent"))
+			case n > reviews:
+				running = append(running, plural(n-reviews, "other subagent"))
+			}
 		}
 		if agents {
 			return Attention{WaitingOnAgents, join(steps, running), c.Since}
@@ -169,6 +176,10 @@ func outOfUsage(runs []agentrun.RunStatus, now time.Time) string {
 		out[i] = strings.TrimSpace(harness + " " + agentrun.UntilReset(limits[harness], now))
 	}
 	return join(out)
+}
+
+func activeSubagent(r agentrun.RunStatus) bool {
+	return r.Active() && r.RunAs == config.RunSubagent
 }
 
 func interrupted(r agentrun.RunStatus) bool { return r.State == agentrun.StateInterrupted }

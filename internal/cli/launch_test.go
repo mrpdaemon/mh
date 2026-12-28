@@ -35,8 +35,8 @@ func waitCalls(t *testing.T, log string, n int) string {
 	return ""
 }
 
-// allowArgs is how the stub claude logs the rules for mh's read-only commands.
-const allowArgs = "[--allowedTools] [Bash(mh role *)] [Bash(mh task status *)] [Bash(mh task preview *)] [Bash(mh task diff *)] [Bash(mh task transcript *)]"
+// allowArgs is how the stub claude logs the rules for mh's commands that run without a prompt.
+const allowArgs = "[--allowedTools] [Bash(mh role *)] [Bash(mh task status *)] [Bash(mh task preview *)] [Bash(mh task diff *)] [Bash(mh task transcript *)] [Bash(mh agent begin *)] [Bash(mh agent finish *)]"
 
 func TestTaskNewAndRunTmux(t *testing.T) {
 	e, tasks := taskSetup(t)

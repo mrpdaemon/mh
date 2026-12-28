@@ -116,6 +116,7 @@ role can run that way.`,
 					}
 					return updateTaskFiles(cmd, l, d, warnings)
 				}
+				return checkTaskFiles(cmd, l, d)
 			}
 			return nil
 		},
@@ -154,6 +155,20 @@ func updateTaskFiles(cmd *cobra.Command, l *config.Loaded, d *prompt.Data, warne
 	}
 	if files.DefinitionsChanged && d.Harness == config.HarnessClaudeCode {
 		_, err := fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", claudecode.DefinitionsChangedNote)
+		return err
+	}
+	return nil
+}
+
+// checkTaskFiles tells the coordinator if updateTaskFiles has something to write.
+// A failure is only a warning, since the prompt has been printed.
+func checkTaskFiles(cmd *cobra.Command, l *config.Loaded, d *prompt.Data) error {
+	stale, _, err := launch.CheckTaskFiles(cmd.Context(), l, harness.Launch{Task: d.Task.FullName, TaskDir: d.Task.Dir, Version: d.Version})
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: checking the generated files: %v\n", err)
+	}
+	if len(stale) > 0 {
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", launch.StaleFilesNote)
 		return err
 	}
 	return nil

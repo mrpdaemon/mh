@@ -412,7 +412,7 @@ func TestNewRefusesRoles(t *testing.T) {
 		{"reviewer can't run headless", "", roles{"reviewer": {"harness": "other"}}, `"other" isn't headless`},
 		{"builder model", "", roles{"builder": {"model": "gemini"}}, "isn't a Claude model"},
 		{"empty explorer model", "", roles{"explorer": {"model": ""}}, "isn't a Claude model"},
-		{"reviewer subagent", "", roles{"reviewer": {"harness": "", "run_as": "subagent"}}, "roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = \"subagent\" from task "},
+		{"reviewer model", "", roles{"reviewer": {"harness": "", "model": "opus[1m]"}}, `for another model, set roles.reviewer.run_as = "process"`},
 	} {
 		for _, name := range []string{"t1", "v2"} {
 			_, err := New(context.Background(), f.l, NewOptions{Name: name, Repos: []string{"app"}, Profile: tc.profile, Roles: tc.given})
@@ -429,23 +429,6 @@ func TestNewRefusesRoles(t *testing.T) {
 	res := f.new(NewOptions{Name: "v2", Repos: []string{"app"}, Profile: "other"})
 	if tf, err := Load(adopted); err != nil || !res.Created || tf.Profile != "other" || tf.Roles["coordinator"]["harness"] != "other" {
 		t.Errorf("adopted: %+v, %v", tf, err)
-	}
-}
-
-// A config that mh can't run yet stops only new tasks.
-func TestNewWithAPendingConfig(t *testing.T) {
-	f := rolesFixture(t)
-	f.new(NewOptions{Name: "t1"})
-	t.Setenv("MH_SET", "roles.reviewer.harness=;roles.reviewer.run_as=subagent")
-	f.reload()
-	_, err := New(context.Background(), f.l, NewOptions{Name: "t2"})
-	want := "the new task can't start with these roles (nothing was changed):\n" +
-		`roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = "subagent" from MH_SET)`
-	if err == nil || err.Error() != want || exists(filepath.Join(f.tasks, "t2")) {
-		t.Errorf("error = %v\nwant    %s", err, want)
-	}
-	if res := f.new(NewOptions{Name: "t1", Issues: []string{"ABC-1"}}); len(res.Added) != 1 {
-		t.Errorf("adding to a task: %+v", res)
 	}
 }
 
@@ -770,7 +753,7 @@ func TestChangeRolesRefuses(t *testing.T) {
 		{"harness", ChangeOptions{Roles: roles{"reviewer": {"harness": "gone"}}}, `invalid roles for t1:` + "\n" + `roles.reviewer.harness (from task t1): no harness named "gone"`},
 		{"empty coordinator harness", ChangeOptions{Roles: roles{"coordinator": {"harness": ""}}}, `"" can't run the coordinator`},
 		{"builder model", ChangeOptions{Roles: roles{"builder": {"model": "gemini"}}}, "isn't a Claude model"},
-		{"not yet", ChangeOptions{Roles: roles{"reviewer": {"harness": "", "run_as": "subagent"}}}, "t1 can't run with these roles:\nroles.reviewer: mh can't run the reviewer as a subagent yet"},
+		{"reviewer model", ChangeOptions{Roles: roles{"reviewer": {"harness": "", "model": "opus[1m]"}}}, `for another model, set roles.reviewer.run_as = "process"`},
 		{"live coordinator", ChangeOptions{Roles: roles{"coordinator": {"harness": "other"}}}, running.Error()},
 		{"live coordinator, by a profile", ChangeOptions{Profile: "other"}, running.Error()},
 	} {

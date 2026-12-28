@@ -103,6 +103,16 @@ func withProcesses(d *Data, roles ...string) *Data {
 	return d
 }
 
+// withSubagentReviewer makes the reviewer a subagent in harness, the coordinator's,
+// on the coordinator's model. withProcesses has to come first, if at all.
+func withSubagentReviewer(d *Data, harness string) *Data {
+	d.Reviewer.Harness, d.Reviewer.Model, d.Reviewer.RunAs = harness, "", config.RunSubagent
+	if d.Role == RoleReviewer {
+		d.Harness = harness
+	}
+	return d
+}
+
 func phaseData(phase string, only bool) *Data {
 	d := sampleData(RoleCoordinator, true, "none")
 	d.Phase, d.PhaseOnly = phase, only
@@ -191,6 +201,17 @@ func TestGolden(t *testing.T) {
 		agy := withProcesses(agySampleData(RoleCoordinator), role)
 		agy.Phase = frontmatter.PhaseDone
 		golden["coordinator-process-"+role+"-agy"] = agy
+	}
+	for suffix, base := range map[string]func(role string) *Data{
+		"":     func(role string) *Data { return sampleData(role, true, "none") },
+		"-agy": agySampleData,
+	} {
+		harness := base(RoleCoordinator).Harness
+		golden["reviewer-definition"+suffix] = definitionData(withSubagentReviewer(base(RoleReviewer), harness))
+		golden["coordinator-subagents"+suffix] = withSubagentReviewer(base(RoleCoordinator), harness)
+		only := withSubagentReviewer(withProcesses(base(RoleCoordinator), RoleBuilder, RoleExplorer), harness)
+		only.Phase = frontmatter.PhaseDone
+		golden["coordinator-subagent-reviewer"+suffix] = only
 	}
 	for _, phase := range Phases() {
 		golden["coordinator-phase-"+phase] = phaseData(phase, false)
@@ -387,52 +408,66 @@ func TestRolesAs(t *testing.T) {
 	withProcesses(d, RoleExplorer)
 	check("", "builders, explorers and reviewers")
 	d.Reviewer.RunAs = config.RunSubagent
-	check("", "builders and explorers")
+	check("reviewers", "builders and explorers")
+	d.Builder.RunAs, d.Explorer.RunAs = config.RunSubagent, config.RunSubagent
+	check("builders, explorers and reviewers", "")
 }
 
-// The coordinator's prompt names a harness's subagent only for a role that is one.
-func TestSubagentNames(t *testing.T) {
+// The coordinator's prompt has the instructions for how each role runs, and only those.
+func TestRunModeTexts(t *testing.T) {
 	for _, base := range []func() *Data{
 		func() *Data { return sampleData(RoleCoordinator, true, "none") },
 		func() *Data { return agySampleData(RoleCoordinator) },
 	} {
-		for _, processes := range [][]string{nil, {RoleBuilder}, {RoleExplorer}, {RoleBuilder, RoleExplorer}} {
+		for _, processes := range [][]string{
+			nil, {RoleBuilder}, {RoleExplorer}, {RoleBuilder, RoleExplorer},
+			{RoleReviewer}, {RoleBuilder, RoleReviewer}, {RoleExplorer, RoleReviewer}, {RoleBuilder, RoleExplorer, RoleReviewer},
+		} {
 			d := withProcesses(base(), processes...)
+			reviewer := slices.Contains(processes, RoleReviewer)
+			if !reviewer {
+				withSubagentReviewer(d, d.Harness)
+			}
 			out := render(t, d)
-			for _, role := range []string{RoleBuilder, RoleExplorer} {
-				process := slices.Contains(processes, role)
-				if strings.Contains(out, "mh-"+role) == process || strings.Contains(out, "`mh agent run "+role+" --brief ") != process {
-					t.Errorf("%s, processes %q: the text about the %s is for the other run mode", d.Harness, processes, role)
+			check := func(text string, want bool) {
+				t.Helper()
+				if strings.Contains(out, text) != want {
+					t.Errorf("%s, processes %q: has %q: %v, want %v", d.Harness, processes, text, !want, want)
 				}
 			}
-			if len(processes) == 2 && strings.Contains(out, "**Subagents**") {
-				t.Errorf("%s, processes %q: there are notes about subagents", d.Harness, processes)
+			for _, role := range []string{RoleBuilder, RoleExplorer, RoleReviewer} {
+				process := slices.Contains(processes, role)
+				check("`mh-"+role+"`", !process)
+				check("`mh agent run "+role+" --brief ", process)
 			}
+			for _, bad := range []string{" as ,", "()", "explicitly: ."} {
+				check(bad, false)
+			}
+			check("\n- **Subagents** (", len(processes) < 3)
+			check("\n- **Processes** (", len(processes) > 0)
+			check("are started with `mh agent run`:\n1. ", !reviewer && len(processes) > 0)
+			check("For reviews, see", reviewer && len(processes) > 1)
+			check("**Reviews** are separate processes", reviewer && len(processes) == 1)
+			check("Continue an explorer with", slices.Contains(processes, RoleBuilder) && !slices.Contains(processes, RoleExplorer))
+			check("- **Re-reviews.**", !reviewer)
+			check("For what to send a reviewer, see", !reviewer)
+			check("`REVIEW FAILED`", reviewer)
+			check("says that the review no longer counts, ignore it and wait for the reviewer that replaced it", !reviewer)
+			check("written by `mh agent finish`", !reviewer)
+			check("--resume", len(processes) > 0)
 		}
 	}
 }
 
-// The config takes a reviewer that's a subagent, though mh can't run one yet.
-func TestSubagentReviewer(t *testing.T) {
-	for _, base := range []func() *Data{
-		func() *Data { return sampleData(RoleCoordinator, true, "none") },
-		func() *Data { return agySampleData(RoleCoordinator) },
-	} {
-		for _, processes := range [][]string{nil, {RoleBuilder}, {RoleExplorer}, {RoleBuilder, RoleExplorer}} {
-			d := withProcesses(base(), processes...)
-			d.Reviewer.RunAs = config.RunSubagent
-			out := render(t, d)
-			for _, bad := range []string{" as ,", "()", "For the others", "For reviews, see", "**Reviews** are separate processes"} {
-				if strings.Contains(out, bad) {
-					t.Errorf("%s, processes %q: the prompt has %q", d.Harness, processes, bad)
-				}
-			}
-			if notes := strings.Contains(out, "\n- **Subagents** ("); notes != (len(processes) < 2) {
-				t.Errorf("%s, processes %q: notes about subagents: %v", d.Harness, processes, notes)
-			}
-			if start := strings.Contains(out, "are started with `mh agent run`:\n1. "); start != (len(processes) > 0) {
-				t.Errorf("%s, processes %q: instructions for processes: %v", d.Harness, processes, start)
-			}
+// How a reviewer that's a subagent records its review is in protected sections.
+func TestSubagentReviewerReplaced(t *testing.T) {
+	d := withSubagentReviewer(sampleData(RoleReviewer, true, "none"), "claude-code")
+	d.Layers = &Layers{Replacement: &File{Label: "roles/reviewer.md", Text: "Mine."}}
+	out := render(t, d)
+	for _, want := range []string{"Mine.", "`mh agent begin reviewer --brief <brief> --out <findings file>`", "as a command of its own and with the two paths",
+		"One that only asks you to finish doesn't start a round", "**Hand in the findings**", "Don't run `mh agent begin` again", "**Your reply**"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("a full replacement lost %q", want)
 		}
 	}
 }
@@ -493,7 +528,7 @@ func TestFileSet(t *testing.T) {
 // Design §11.4: only harness sections may name harness tools.
 var toolNames = regexp.MustCompile(`\b(Agent tool|SendMessage|Bash|AskUserQuestion|TodoWrite|WebFetch|Grep|Glob|Claude Code|run_in_background|` +
 	`agy|BypassSandbox|invoke_subagent|send_message|run_command|read_file|write_file|edit_file|manage_task|` +
-	`WaitMsBeforeAsync|NotificationTimeoutSeconds|mh-(builder|explorer))\b|(^|[^\w/])/(clear|compact|(mh[:-])?(new-task|task-summary|find-task-repos))\b`)
+	`WaitMsBeforeAsync|NotificationTimeoutSeconds|mh-(builder|explorer|reviewer))\b|(^|[^\w/])/(clear|compact|(mh[:-])?(new-task|task-summary|find-task-repos))\b`)
 
 func TestNoToolNamesOutsideHarness(t *testing.T) {
 	for _, bad := range []string{"use the Agent tool", "suggest `/clear`", "run /new-task", "call SendMessage.",

@@ -43,6 +43,7 @@ const (
 // Request is one `mh agent run`. Brief, Out and Worktree are resolved against Cwd.
 type Request struct {
 	Role, Brief, Out string
+	Review           string // for Finish only: the ID from Begin
 	Worktree         string // for a builder only
 	Step             int    // for a builder only: a step of design.md, or 0
 	Resume           bool
@@ -65,6 +66,7 @@ type Request struct {
 type Outcome struct {
 	Role         string
 	Harness      string
+	RunAs        string // config.RunSubagent, or "" for a process
 	Out          string // absolute path of the findings or report
 	Session      string
 	Warnings     []string
@@ -81,7 +83,7 @@ type Outcome struct {
 }
 
 // Paths are a run's state files in <task>/.mh/runs/, keyed by the name of --out.
-type Paths struct{ Session, JSON, Log, Prompt, Record string }
+type Paths struct{ Session, JSON, Log, Prompt, Record, Begin string }
 
 // StatePaths returns the state files for --out of the task in taskDir.
 func StatePaths(taskDir, out string) Paths {
@@ -92,6 +94,7 @@ func StatePaths(taskDir, out string) Paths {
 		Log:     base + ".log",
 		Prompt:  base + ".prompt.md",
 		Record:  base + recordExt,
+		Begin:   base + ".begin", // without recordExt, which would make it a run record
 	}
 }
 
@@ -100,10 +103,11 @@ func runsDir(taskDir string) string { return filepath.Join(taskDir, task.MetaDir
 // Record is the run record in <out-basename>.toml.
 type Record struct {
 	Role        string    `toml:"role"`
+	RunAs       string    `toml:"run_as,omitempty"` // config.RunSubagent, or empty for a process
 	Harness     string    `toml:"harness"`
 	Model       string    `toml:"model"`
 	Effort      string    `toml:"effort"`
-	Permissions string    `toml:"permissions"`        // empty if only the harness's argv decided
+	Permissions string    `toml:"permissions"`        // empty for a subagent, or if only the harness's argv decided
 	Worktree    string    `toml:"worktree,omitempty"` // a builder's
 	Step        int       `toml:"step,omitzero"`
 	Resume      bool      `toml:"resume"`
@@ -183,6 +187,10 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 	if err := os.MkdirAll(filepath.Dir(r.paths.Session), 0o755); err != nil {
 		return nil, err
 	}
+	// A late mh agent finish mustn't replace this run's findings.
+	if err := removeFile(r.paths.Begin); err != nil {
+		return nil, err
+	}
 	if r.adapter.PromptVia != headless.ViaFile {
 		if err := fsx.WriteFileAtomic(r.paths.Prompt, []byte(r.promptText), 0o600); err != nil {
 			return nil, err
@@ -218,13 +226,7 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 	res, runErr := r.invoke(ctx)
 	// A cancelled run still gets its second snapshot.
 	after := snapshot(context.WithoutCancel(ctx), r.taskDir, r.worktree)
-	changed := slices.DeleteFunc(before.changed(after), func(dir string) bool { return dir == r.worktree })
-	if len(changed) > 0 {
-		o.Warnings = append(o.Warnings, "HEAD or status changed during the run in: "+strings.Join(changed, ", "))
-	}
-	if fileState(r.out) != outBefore {
-		o.Warnings = append(o.Warnings, r.out+" was modified during the run")
-	}
+	r.checkUntouched(o, before, after, outBefore)
 	if req.Role == prompt.RoleBuilder {
 		r.checkWork(context.WithoutCancel(ctx), o, rec, before[r.worktree], after[r.worktree])
 	}
@@ -260,6 +262,18 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 	}
 	r.finish(o, rec)
 	return o, nil
+}
+
+// checkUntouched warns about changes since before that no agent should have made:
+// to a worktree that isn't a builder's own, or to --out.
+func (r *run) checkUntouched(o *Outcome, before, after state, outBefore string) {
+	changed := slices.DeleteFunc(before.changed(after), func(dir string) bool { return dir == r.worktree })
+	if len(changed) > 0 {
+		o.Warnings = append(o.Warnings, "HEAD or status changed during the run in: "+strings.Join(changed, ", "))
+	}
+	if fileState(r.out) != outBefore {
+		o.Warnings = append(o.Warnings, r.out+" was modified during the run")
+	}
 }
 
 // save writes the response, or only the findings in a reviewer's, to --out.
@@ -366,8 +380,10 @@ func (r *run) saveSession(session string) error {
 	return r.removeSession()
 }
 
-func (r *run) removeSession() error {
-	if err := os.Remove(r.paths.Session); err != nil && !errors.Is(err, fs.ErrNotExist) {
+func (r *run) removeSession() error { return removeFile(r.paths.Session) }
+
+func removeFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -387,8 +403,9 @@ func newSessionID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) {
-	r := &run{req: req}
+// open checks --out and returns the config with the task's roles.
+func (r *run) open(ctx context.Context, l *config.Loaded) (*config.Loaded, error) {
+	req := r.req
 	r.out = abs(req.Cwd, req.Out)
 	notes := filepath.Dir(r.out)
 	r.taskDir = filepath.Dir(notes)
@@ -408,10 +425,25 @@ func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) 
 		return nil, err
 	}
 	r.taskName = f.FullName
-	if l, err = task.Config(ctx, l, r.taskDir, f); err != nil {
+	return task.Config(ctx, l, r.taskDir, f)
+}
+
+func (r *run) readBrief() error {
+	r.brief = abs(r.req.Cwd, r.req.Brief)
+	if fi, err := os.Stat(r.brief); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("--brief %s: no such file", r.req.Brief)
+	}
+	b, err := os.ReadFile(r.brief)
+	r.briefText = string(b)
+	return err
+}
+
+func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) {
+	r := &run{req: req}
+	l, err := r.open(ctx, l)
+	if err != nil {
 		return nil, err
 	}
-
 	c := l.Config
 	if r.harnessName, r.adapter, err = roleHarness(l, req.Role); err != nil {
 		return nil, err
@@ -433,16 +465,9 @@ func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) 
 		}
 	}
 
-	r.brief = abs(req.Cwd, req.Brief)
-	if fi, err := os.Stat(r.brief); err != nil || !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("--brief %s: no such file", req.Brief)
-	}
-	b, err := os.ReadFile(r.brief)
-	if err != nil {
+	if err := r.readBrief(); err != nil {
 		return nil, err
 	}
-	r.briefText = string(b)
-
 	return r, nil
 }
 
@@ -452,14 +477,18 @@ func roleHarness(l *config.Loaded, role string) (string, *config.Headless, error
 	switch role {
 	case prompt.RoleCoordinator:
 		return "", nil, errors.New("the coordinator runs interactively, not through mh agent run")
-	case prompt.RoleBuilder, prompt.RoleExplorer:
+	case prompt.RoleBuilder, prompt.RoleExplorer, prompt.RoleReviewer:
 		if mode := l.RunMode(role); mode.As != config.RunProcess {
-			return "", nil, fmt.Errorf("the %s runs %s, so the coordinator starts it, not mh agent run; roles.%s.run_as = %q makes it a separate process",
+			why := fmt.Sprintf("the %s runs %s, so the coordinator starts it, not mh agent run; roles.%s.run_as = %q makes it a separate process",
 				role, mode, role, config.RunProcess)
+			if role == prompt.RoleReviewer {
+				// It may have become a subagent since the coordinator loaded its instructions.
+				why += "; if your instructions say to run this command, load them again with mh role coordinator"
+			}
+			return "", nil, errors.New(why)
 		}
 	case prompt.RoleTaskSummary, prompt.RoleFindTaskRepos:
 		return "", nil, fmt.Errorf("%s runs in the session that asks for it, not through mh agent run", role)
-	case prompt.RoleReviewer:
 	default:
 		return "", nil, fmt.Errorf("unknown role %q", role)
 	}
@@ -555,7 +584,7 @@ func (r *run) invoke(ctx context.Context) (*headless.Result, error) {
 	return res, err
 }
 
-func writeRecord(path string, rec *Record) error {
+func writeRecord(path string, rec any) error {
 	var buf bytes.Buffer
 	enc := toml.NewEncoder(&buf)
 	enc.Indent = ""

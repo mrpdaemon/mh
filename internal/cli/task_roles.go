@@ -254,13 +254,7 @@ func writeRoles(w io.Writer, l *config.Loaded, name string, f *task.File) error 
 	}
 	fmt.Fprintf(&b, "task %s, %s\n", name, profile)
 	for _, role := range config.RoleNames {
-		text := l.DescribeRole(role)
-		if role != "coordinator" {
-			if pending := l.RunMode(role).Pending; pending != "" {
-				text += "; " + pending
-			}
-		}
-		fmt.Fprintf(&b, "%s: %s\n", role, text)
+		fmt.Fprintf(&b, "%s: %s\n", role, l.DescribeRole(role))
 		for _, v := range roleValues(l, role) {
 			fmt.Fprintf(&b, "  %s = %s  # %s\n", v.Path[2], v.TOML(), v.Source)
 		}
@@ -282,7 +276,6 @@ type roleJSON struct {
 	Effort  string            `json:"effort"`
 	RunAs   string            `json:"run_as,omitempty"`
 	Why     string            `json:"why,omitempty"`
-	Pending string            `json:"pending,omitempty"`
 	Sources map[string]string `json:"sources"`
 }
 
@@ -293,7 +286,7 @@ func writeRolesJSON(w io.Writer, l *config.Loaded, name string, f *task.File) er
 		r := roleJSON{Harness: l.Config.RoleHarness(role), Model: l.Config.ResolveModel(c.Model), Effort: c.Effort, Sources: map[string]string{}}
 		if role != "coordinator" {
 			mode := l.RunMode(role)
-			r.RunAs, r.Why, r.Pending = mode.As, mode.Why, mode.Pending
+			r.RunAs, r.Why = mode.As, mode.Why
 		}
 		for _, v := range roleValues(l, role) {
 			r.Sources[v.Path[2]] = v.Source

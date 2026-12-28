@@ -41,8 +41,8 @@ var sectionPhases = map[string][]string{
 	"playbooks/coordinated/50-delivered.md":   append(slices.Clone(deliverPhases), frontmatter.PhaseDone),
 }
 
-// protectedSections can't be replaced: they hold the approval points, or
-// describe what mh parses (design M2 §7.2).
+// protectedSections can't be replaced: they hold the approval points, or say what
+// mh parses and how a review is recorded (design M2 §7.2, M2.5 §7).
 var protectedSections = map[string][]string{
 	RoleCoordinator: {"state", "gates"},
 	RoleReviewer:    {"read-only", "format"},

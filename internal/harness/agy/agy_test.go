@@ -48,13 +48,14 @@ func TestCommand(t *testing.T) {
 
 func TestFiles(t *testing.T) {
 	builder, explorer, skill := ".agents/agents/mh-builder.md", ".agents/agents/mh-explorer.md", ".agents/skills/mh-new-task/SKILL.md"
-	hooks := ".agents/hooks.json"
+	reviewer, hooks := ".agents/agents/mh-reviewer.md", ".agents/hooks.json"
 	files := Definitions(harness.Subagents{
 		Builder:  &harness.Subagent{Model: `gemini-"x"`, Effort: "low", Prompt: "Build.\n"},
 		Explorer: &harness.Subagent{Prompt: "Explore.\n"},
+		Reviewer: &harness.Subagent{Effort: "high", Prompt: "Review.\n"},
 	})
 	maps.Copy(files, fixedFiles())
-	if got := slices.Sorted(maps.Keys(files)); !slices.Equal(got, []string{builder, explorer, hooks, skill}) {
+	if got := slices.Sorted(maps.Keys(files)); !slices.Equal(got, []string{builder, explorer, reviewer, hooks, skill}) {
 		t.Fatalf("files = %q", got)
 	}
 	want := "---\nname: \"mh-builder\"\ndescription: \"" + harness.BuilderDescription + "\"\nmodel: \"gemini-\\\"x\\\"\"\n" +
@@ -67,6 +68,11 @@ func TestFiles(t *testing.T) {
 		`tools: ["read_file", "run_command", "send_message"]` + "\n---\n\nExplore.\n"
 	if got := string(files[explorer]); got != want {
 		t.Errorf("explorer = %q\nwant %q", got, want)
+	}
+	want = "---\nname: \"mh-reviewer\"\ndescription: \"" + harness.ReviewerDescription + "\"\nmodel: \"inherit\"\n" +
+		`tools: ["read_file", "run_command", "send_message"]` + "\n---\n\nReview.\n"
+	if got := string(files[reviewer]); got != want {
+		t.Errorf("reviewer = %q\nwant %q", got, want)
 	}
 	want = `{
   "mh": {
@@ -125,6 +131,7 @@ func TestWriteTaskFiles(t *testing.T) {
 		for name, want := range map[string]string{
 			"mh-builder.md":  "\nmodel: \"" + builder + "\"\ntools: " + builderTools + "\n---\n\n<!-- mh role builder, mh 1.2.3 -->\n",
 			"mh-explorer.md": "\nmodel: \"inherit\"\ntools: " + explorerTools + "\n---\n\n<!-- mh role explorer, mh 1.2.3 -->\n",
+			"mh-reviewer.md": "\nmodel: \"inherit\"\ntools: " + explorerTools + "\n---\n\n<!-- mh role reviewer, mh 1.2.3 -->\n",
 			"hooks.json":     hooks,
 		} {
 			if b, err := os.ReadFile(path(name)); err != nil || !strings.Contains(string(b), want) {
@@ -169,7 +176,7 @@ func TestWriteTaskFiles(t *testing.T) {
 			entries++
 		}
 		return err
-	}); err != nil || entries != len(others)+4 {
+	}); err != nil || entries != len(others)+5 {
 		t.Errorf("%d files, %v", entries, err)
 	}
 
@@ -262,7 +269,7 @@ func TestCheckTaskFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	definitions := []string{filepath.Join(agentsDir, "mh-builder.md"), filepath.Join(agentsDir, "mh-explorer.md")}
+	definitions := []string{filepath.Join(agentsDir, "mh-builder.md"), filepath.Join(agentsDir, "mh-explorer.md"), filepath.Join(agentsDir, "mh-reviewer.md")}
 	fixed := slices.Sorted(maps.Keys(fixedFiles()))
 	all := slices.Concat(definitions, fixed)
 	check("nothing written", all...)

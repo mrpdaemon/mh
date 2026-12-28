@@ -18,7 +18,9 @@ import (
 
 const settingsFile = ".claude/settings.json"
 
-// Read-only commands. `mh agent run` isn't one: with --set it could start any program.
+// Commands that run without a prompt: read-only ones, and those with which a
+// reviewer that's a subagent begins and finishes a review, which start no other
+// program. `mh agent run` isn't one: with --set it could start any program.
 // They're allowed at launch, not in settings.json: Claude Code asks whether to
 // trust each folder that has allow rules, even below a trusted one.
 var allowed = []gates.Command{
@@ -27,6 +29,8 @@ var allowed = []gates.Command{
 	{"mh", "task", "preview"},
 	{"mh", "task", "diff"},
 	{"mh", "task", "transcript"},
+	{"mh", "agent", "begin"},
+	{"mh", "agent", "finish"},
 }
 
 // Settings returns the task's settings.json with the gate rules (design M2 §8.2).

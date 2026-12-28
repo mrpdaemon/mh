@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/prompt"
 )
@@ -81,7 +82,10 @@ func PrintSuccess(w io.Writer, o *Outcome) {
 	if o.Role == prompt.RoleReviewer {
 		what = "findings"
 	}
-	fmt.Fprintf(w, "%s: %s\nsession: %s\n", what, o.Out, cmp.Or(o.Session, "none"))
+	fmt.Fprintf(w, "%s: %s\n", what, o.Out)
+	if o.RunAs != config.RunSubagent {
+		fmt.Fprintf(w, "session: %s\n", cmp.Or(o.Session, "none"))
+	}
 	printWarnings(w, o)
 	if o.CommitsKnown {
 		printCommits(w, o)

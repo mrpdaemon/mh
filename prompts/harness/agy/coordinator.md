@@ -4,13 +4,16 @@
 - **Sandbox.** Run every `mh` and git command with `BypassSandbox: true`: the sandbox hides mh's config and the repos' main checkouts. Leave builds and tests in the sandbox, unless they need the network or a container; those need `BypassSandbox: true` too.
 - **Long output.** When a command's output is cut, read the saved file before relying on it.
 {{- with .RolesAs "subagent"}}
-- **Subagents** ({{.}}). Start one with `invoke_subagent` as {{if not $.Builder.IsProcess}}`mh-builder`{{if not $.Explorer.IsProcess}} or {{end}}{{end}}{{if not $.Explorer.IsProcess}}`mh-explorer`{{end}}, always with `Workspace: "inherit"`. Never use `branch` or `share`: they work in a copy, outside the task's worktrees. Their instructions and models are set in their definitions, so don't pass another model.
+- **Subagents** ({{.}}). Start one with `invoke_subagent` as {{$.SubagentNames}}, always with `Workspace: "inherit"`. Never use `branch` or `share`: they work in a copy, outside the task's worktrees. Their instructions and models are set in their definitions, so don't pass another model.
 - **Parallel starts.** Start independent subagents in the same turn, with one `invoke_subagent` call each.
 - **Hand-backs.** A subagent reports with `send_message`, which wakes you. Don't poll.
 {{- if not $.Builder.IsProcess}}
 - **Fixes.** Continue a step's builder with `send_message`, passing the findings file's path. A new step, or later work on a finished one, gets a new subagent.
-{{- else}}
+{{- else if not $.Explorer.IsProcess}}
 - **Follow-ups.** Continue an explorer with `send_message`. An unrelated question gets a new subagent.
+{{- end}}
+{{- if not $.Reviewer.IsProcess}}
+- **Re-reviews.** Continue the same reviewer with `send_message`, passing the paths of the new brief and of the same findings file. A review of another step, or the final review, gets a new subagent.
 {{- end}}
 {{- end}}
 {{- with .RolesAs "process"}}

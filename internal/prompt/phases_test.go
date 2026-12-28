@@ -85,29 +85,36 @@ func TestSectionsByPhase(t *testing.T) {
 
 // Design M1 §12.1. A phase alone has to fit in the reason of a blocked turn end.
 func TestCoordinatorLength(t *testing.T) {
-	longest := 0
+	longest, largest := 0, map[string]int{}
 	for _, phase := range append(Phases(), PhaseAll) {
 		limit := 400
 		if phase == PhaseAll {
 			limit = 600
 		}
-		d := largeData(phase)
 		for _, processes := range [][]string{nil, {RoleBuilder}, {RoleExplorer}, {RoleBuilder, RoleExplorer}} {
-			n := strings.Count(render(t, withProcesses(largeData(phase), processes...)), "\n")
-			if n >= limit {
-				t.Errorf("%s with processes %q renders to %d lines, want under %d", phase, processes, n, limit)
+			for _, reviewer := range []string{config.RunProcess, config.RunSubagent} {
+				d := withProcesses(largeData(phase), processes...)
+				if reviewer == config.RunSubagent {
+					withSubagentReviewer(d, d.Harness)
+				}
+				n := strings.Count(render(t, d), "\n")
+				if n >= limit {
+					t.Errorf("%s with processes %q and the reviewer as a %s renders to %d lines, want under %d", phase, processes, reviewer, n, limit)
+				}
+				longest = max(longest, n)
+				if phase == PhaseAll {
+					continue
+				}
+				d.PhaseOnly = true
+				n = len(render(t, d))
+				if n >= 8500 {
+					t.Errorf("%s alone with processes %q and the reviewer as a %s renders to %d bytes, want under 8500", phase, processes, reviewer, n)
+				}
+				largest[reviewer] = max(largest[reviewer], n)
 			}
-			longest = max(longest, n)
-		}
-		if phase == PhaseAll {
-			continue
-		}
-		d.PhaseOnly = true
-		if n := len(render(t, d)); n >= 8500 {
-			t.Errorf("%s alone renders to %d bytes, want under 8500", phase, n)
 		}
 	}
-	t.Logf("the longest is %d lines", longest)
+	t.Logf("the longest is %d lines; the largest phase alone, by how the reviewer runs: %v bytes", longest, largest)
 }
 
 var (
@@ -139,7 +146,12 @@ func TestCrossReferences(t *testing.T) {
 		}
 	}
 	for _, phase := range Phases() {
-		for _, d := range []*Data{phaseData(phase, false), withProcesses(phaseData(phase, false), RoleBuilder, RoleExplorer)} {
+		for _, d := range []*Data{
+			phaseData(phase, false),
+			withProcesses(phaseData(phase, false), RoleBuilder, RoleExplorer),
+			withSubagentReviewer(phaseData(phase, false), "claude-code"),
+			withSubagentReviewer(withProcesses(phaseData(phase, false), RoleBuilder, RoleExplorer), "claude-code"),
+		} {
 			out := render(t, d)
 			for _, line := range strings.Split(out, "\n") {
 				for _, m := range quotedRef.FindAllStringSubmatch(line, -1) {

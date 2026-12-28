@@ -52,8 +52,8 @@ type Loaded struct {
 	// Models holds the builder's and explorer's models as the coordinator's
 	// harness names them, or as configured for one that runs as a process.
 	Models SubagentModels
-	// DefinitionModels holds them as configured, with aliases resolved, for the
-	// generated subagent definitions, which also take full model IDs.
+	// DefinitionModels holds them, and the reviewer's, as configured, with aliases
+	// resolved, for the generated subagent definitions, which also take full model IDs.
 	DefinitionModels SubagentModels
 
 	repoSources map[string][]string // repo name -> sources that define it
@@ -61,8 +61,9 @@ type Loaded struct {
 	files, sets []layer
 }
 
-// SubagentModels are the builder and explorer models.
-type SubagentModels struct{ Builder, Explorer string }
+// SubagentModels are the models of the roles that can be subagents. The
+// reviewer's is only in Loaded.DefinitionModels.
+type SubagentModels struct{ Builder, Explorer, Reviewer string }
 
 // ResolveModel returns the model an alias names, or m itself if it isn't an alias.
 func (c *Config) ResolveModel(m string) string {

@@ -64,13 +64,13 @@ func TestMain(m *testing.M) {
 	os.Exit(0)
 }
 
-// harness is a stand-in harness process, and a hook process under it.
-type harness struct {
+// fakeHarness is a stand-in harness process, and a hook process under it.
+type fakeHarness struct {
 	pid, hook int
 	stop      func()
 }
 
-func startHarness(t testing.TB) harness {
+func startHarness(t testing.TB) fakeHarness {
 	t.Helper()
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), helperVar+"=1")
@@ -92,14 +92,14 @@ func startHarness(t testing.TB) harness {
 	if err != nil {
 		t.Fatalf("the helper printed %q", line)
 	}
-	return harness{cmd.Process.Pid, hook, stop}
+	return fakeHarness{cmd.Process.Pid, hook, stop}
 }
 
 type fixture struct {
 	t   testing.TB
 	e   *testutil.Environment
 	dir string // the task's folder
-	h   harness
+	h   fakeHarness
 	env map[string]string
 	now time.Time
 	log string // what hooks.log should mention at the end; "" for no log

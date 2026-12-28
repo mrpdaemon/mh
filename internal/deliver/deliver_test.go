@@ -91,13 +91,30 @@ func (f *fixture) work() {
 // review records a final review of the worktree heads.
 func (f *fixture) review(name, failure string, heads map[string]agentrun.WorktreeHead) {
 	f.Helper()
-	out := filepath.Join(f.taskDir, "notes", name)
-	rec := agentrun.Record{Role: "reviewer", Out: out, Finished: time.Now(), Failure: failure, Warnings: []string{"w"}, Worktrees: heads}
+	f.record(agentrun.Record{Role: "reviewer", Out: filepath.Join(f.taskDir, "notes", name), Finished: time.Now(), Failure: failure, Warnings: []string{"w"}, Worktrees: heads})
+}
+
+func (f *fixture) record(rec agentrun.Record) {
+	f.Helper()
 	var buf bytes.Buffer
 	if err := toml.NewEncoder(&buf).Encode(rec); err != nil {
 		f.Fatal(err)
 	}
-	f.write(agentrun.StatePaths(f.taskDir, out).Record, buf.String())
+	f.write(agentrun.StatePaths(f.taskDir, rec.Out).Record, buf.String())
+}
+
+// begin logs that a subagent of the harness process pid begins the final review,
+// and finish that it's done, having begun with head.
+func (f *fixture) begin(pid int) {
+	f.Helper()
+	f.event(events.RunStarted, events.RunStartedData{Role: "reviewer", RunAs: config.RunSubagent, Out: filepath.Join(f.taskDir, "notes", "final-review.md"), PID: pid})
+}
+
+func (f *fixture) finish(head string) {
+	f.Helper()
+	out := filepath.Join(f.taskDir, "notes", "final-review.md")
+	f.record(agentrun.Record{Role: "reviewer", RunAs: config.RunSubagent, Out: out, Finished: time.Now(), Worktrees: map[string]agentrun.WorktreeHead{"app": {Head: head}}})
+	f.event(events.RunFinished, events.RunFinishedData{Out: out})
 }
 
 func (f *fixture) reviewHead(head string, dirty bool) {
@@ -263,6 +280,21 @@ func TestProblems(t *testing.T) {
 			pid, _ := testutil.Sleeper(f)
 			f.event(events.RunStarted, events.RunStartedData{Role: "reviewer", Out: filepath.Join(f.taskDir, "notes", "final-review.md"), PID: pid})
 		}, []string{CheckFinalReview}, "still running"},
+		{"review by a subagent isn't finished", func(f *fixture) {
+			pid, _ := testutil.Sleeper(f)
+			f.begin(pid)
+		}, []string{CheckFinalReview}, "the final review notes/final-review.md has begun, but the reviewer hasn't handed in its findings; wait for it, or run the review again if it's gone"},
+		{"review by a subagent never finished", func(f *fixture) {
+			pid, stop := testutil.Sleeper(f)
+			stop()
+			f.begin(pid)
+		}, []string{CheckFinalReview}, "didn't finish (interrupted); run a final review of HEAD"},
+		{"fix after a review by a subagent began", func(f *fixture) {
+			pid, _ := testutil.Sleeper(f)
+			f.begin(pid)
+			testutil.Commit(f, f.wt, "work.txt", "one\n2\n", "Fix")
+			f.finish(f.reviewed)
+		}, []string{CheckFinalReview}, "isn't the same change"},
 		{"review waiting", func(f *fixture) {
 			pid, _ := testutil.Sleeper(f)
 			f.event(events.RunWaiting, events.RunWaitingData{Role: "reviewer", Out: filepath.Join(f.taskDir, "notes", "final-review.md"), Service: "llama", Reason: events.WaitPlace, PID: pid})
@@ -305,6 +337,17 @@ func TestProblems(t *testing.T) {
 				t.Errorf("got %+v", r)
 			}
 		})
+	}
+}
+
+func TestSubagentReviewCovers(t *testing.T) {
+	f := newFixture(t)
+	f.work()
+	pid, _ := testutil.Sleeper(t)
+	f.begin(pid)
+	f.finish(f.reviewed)
+	if r := f.one(); len(r.Problems) != 0 || !r.Review.CoversHead || r.Review.RunAs != config.RunSubagent {
+		t.Errorf("problems %+v, review %+v", r.Problems, r.Review)
 	}
 }
 

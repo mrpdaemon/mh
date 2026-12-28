@@ -30,9 +30,6 @@ func newRoles(ctx context.Context, l *config.Loaded, o NewOptions) (config.RoleO
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid roles for the new task (nothing was changed):\n%w", err)
 	}
-	if err := merged.CheckRunnable(); err != nil {
-		return nil, nil, fmt.Errorf("the new task can't start with these roles (nothing was changed):\n%w", err)
-	}
 	return roles, merged, nil
 }
 
@@ -162,9 +159,6 @@ func ChangeRoles(ctx context.Context, l *config.Loaded, taskDir string, o Change
 		}
 		if res.New, err = l.WithTask(ctx, f.nameIn(taskDir), roles); err != nil {
 			return fmt.Errorf("invalid roles for %s:\n%w", f.nameIn(taskDir), err)
-		}
-		if err := res.New.CheckRunnable(); err != nil {
-			return fmt.Errorf("%s can't run with these roles:\n%w", f.nameIn(taskDir), err)
 		}
 		if res.Old, _ = Config(ctx, l, taskDir, f); res.Old == nil {
 			res.Old = l

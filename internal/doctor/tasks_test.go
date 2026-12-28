@@ -42,7 +42,7 @@ func TestTaskFiles(t *testing.T) {
 	)
 	wantIn(t, run(), "tasks",
 		"warn task a: missing or out of date: .claude/agents/mh-builder.md, .claude/agents/mh-explorer.md and .claude/settings.json"+fixA,
-		"warn task b: missing or out of date: .agents/agents/mh-builder.md, .agents/agents/mh-explorer.md, .agents/hooks.json and 1 more"+fixB)
+		"warn task b: missing or out of date: .agents/agents/mh-builder.md, .agents/agents/mh-explorer.md, .agents/agents/mh-reviewer.md and 2 more"+fixB)
 	generate(t, "a", claude, "0.9")
 	generate(t, "b", agy, testVersion)
 	wantIn(t, run(), "tasks", "warn task a: missing or out of date: .claude/agents/mh-builder.md and .claude/agents/mh-explorer.md"+fixA, fineB)
@@ -122,6 +122,22 @@ func TestTasksWithErrors(t *testing.T) {
 
 	remove(t, filepath.Join(bin, "git"))
 	check("without git", run(), "warn tasks: generated files not checked, since git doesn't work [fix git first]")
+}
+
+// Only a reviewer that's a subagent has a file that its customizations go into.
+func TestTasksWithAnUnreadableReviewer(t *testing.T) {
+	testutil.RequireGit(t)
+	e, _ := setup(t, "[roles.reviewer]\nharness = \"\"\n")
+	generate(t, "a", newTask(t, e, "a", task.File{}), testVersion)
+	link := filepath.Join(filepath.Dir(e.ConfigFile), "roles", "reviewer.md")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing", link); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, run("roles.reviewer.run_as=process"), "tasks", "ok task a: its generated files are up to date")
+	wantIn(t, run(), "tasks", "warn tasks: generated files not checked, since mh can't read the prompt customizations [correct those first]")
 }
 
 // The config group calls the config valid then, so tasks mustn't blame it.

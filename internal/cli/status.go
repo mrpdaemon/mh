@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/agentrun"
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/status"
@@ -389,7 +390,11 @@ func stepText(st frontmatter.Step) string {
 }
 
 func runText(r agentrun.RunStatus, now time.Time) string {
-	s := r.Activity() + ", "
+	s := r.Activity()
+	if r.RunAs == config.RunSubagent {
+		s += " (subagent)"
+	}
+	s += ", "
 	// A run that a signal ended has a reason, and At is its end.
 	if r.Active() || r.State == agentrun.StateInterrupted && r.Reason == "" {
 		s += "started "

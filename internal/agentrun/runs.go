@@ -10,13 +10,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/harness/headless"
 	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/session"
 )
 
 // Run states.
@@ -25,7 +28,7 @@ const (
 	StateRunning     = "running"
 	StateFinished    = "finished"
 	StateFailed      = "failed"
-	StateInterrupted = "interrupted" // ended by a signal, or started, never finished, and its process is gone
+	StateInterrupted = "interrupted" // ended by a signal, or started, never finished, and its process or subagent is gone
 )
 
 // RunStatus is the last known state of the runs for one --out file.
@@ -33,12 +36,14 @@ type RunStatus struct {
 	Out      string           `json:"out"` // relative to the task folder when inside it
 	Role     string           `json:"role"`
 	Harness  string           `json:"harness,omitempty"` // empty when unknown, as while waiting
-	Model    string           `json:"model,omitempty"`
+	Model    string           `json:"model,omitempty"`   // empty also for a process with its harness's default
+	RunAs    string           `json:"run_as,omitempty"`  // config.RunSubagent, or "" for a process
 	State    string           `json:"state"`
 	Service  string           `json:"service,omitempty"` // what a waiting run waits for
 	Findings *events.Findings `json:"findings"`          // nil when unknown
 	Reason   string           `json:"reason,omitempty"`
-	Limit    *events.Limit    `json:"limit,omitempty"` // set if a failed run's harness is out of usage
+	Limit    *events.Limit    `json:"limit,omitempty"`    // set if a failed run's harness is out of usage
+	Warnings []string         `json:"warnings,omitempty"` // from the run's record
 	At       time.Time        `json:"at"`
 	// LimitEnds is when Limit stops counting, zero if unknown: at its reset, or
 	// earlier if a newer run of the same harness and model says so.
@@ -69,10 +74,15 @@ func Runs(taskDir string, evs []events.Event) (runs []RunStatus, warnings []stri
 		switch {
 		case !logged || rec.At.After(ev.At):
 			last[name] = rec
-		case ev.Role == "":
-			ev.Role = rec.Role
-			if ev.Harness == "" {
-				ev.Harness, ev.Model = rec.Harness, rec.Model
+		default:
+			if ev.Role == "" {
+				ev.Role = rec.Role
+				if ev.Harness == "" {
+					ev.Harness, ev.Model = rec.Harness, rec.Model
+				}
+			}
+			if rec.At.After(lastStarted(evs, name)) { // else it's an earlier run's
+				ev.RunAs, ev.Warnings = rec.RunAs, rec.Warnings
 			}
 			last[name] = ev
 		}
@@ -114,6 +124,7 @@ func loggedRuns(taskDir string, evs []events.Event) (last map[string]RunStatus, 
 		}
 		var d struct {
 			Out, Role, Harness, Model, Service, Reason string
+			RunAs                                      string `json:"run_as"`
 			PID                                        int
 			Findings                                   *events.Findings
 			Limit                                      *events.Limit
@@ -121,33 +132,59 @@ func loggedRuns(taskDir string, evs []events.Event) (last map[string]RunStatus, 
 		if err := json.Unmarshal(ev.Data, &d); err != nil || d.Out == "" {
 			continue // an oversized event is stored without its data
 		}
+		name := filepath.Base(d.Out)
 		switch ev.Type {
 		case events.RunFailed:
 			state = failedState(d.Reason)
 		case events.RunWaiting:
 			d.Reason = "" // why it waits, not why it failed
+		case events.RunFinished:
+			d.RunAs = last[name].RunAs // only run.started has it, and only processes log run.failed
 		}
-		name := filepath.Base(d.Out)
+		if d.RunAs == config.RunProcess {
+			d.RunAs = ""
+		}
 		// Only run.waiting and run.started have the role.
 		role := cmp.Or(d.Role, last[name].Role)
 		// run.finished and older run.failed events have no harness. A waiting run's may differ from the last run's.
 		if d.Harness == "" && ev.Type != events.RunWaiting {
 			d.Harness, d.Model = last[name].Harness, last[name].Model
 		}
-		last[name] = RunStatus{Out: relOut(taskDir, d.Out), Role: role, Harness: d.Harness, Model: d.Model, State: state,
+		last[name] = RunStatus{Out: relOut(taskDir, d.Out), Role: role, Harness: d.Harness, Model: d.Model, RunAs: d.RunAs, State: state,
 			Service: d.Service, Findings: d.Findings, Reason: d.Reason, Limit: d.Limit, At: ev.TS.Time}
 		pids[name] = d.PID
 		if state == StateFinished || d.Limit != nil {
 			usage = append(usage, last[name])
 		}
 	}
+	// Read after the events, so a session is never older than a run's start.
+	sessions := sync.OnceValue(func() []*session.Record {
+		recs, _ := session.All(taskDir) // without them, it's unknown whether a subagent still runs
+		return recs
+	})
 	for name, r := range last {
-		if r.Active() && !procx.RunningSince(pids[name], r.At) {
+		if !r.Active() {
+			continue
+		}
+		if !procx.RunningSince(pids[name], r.At) || r.RunAs == config.RunSubagent && noSubagents(sessions(), pids[name], r.At) {
 			r.State, r.Service = StateInterrupted, ""
 			last[name] = r
 		}
 	}
 	return last, usage
+}
+
+// noSubagents reports whether the session in process pid is known to be idle
+// without any subagent. During a turn it isn't: the harness reports its
+// subagents only when one ends. A session that started after since, as with
+// /clear, may not count those from before.
+func noSubagents(recs []*session.Record, pid int, since time.Time) bool {
+	p, err := procx.Get(pid)
+	if err != nil {
+		return false
+	}
+	r := session.ByProcess(recs, p)
+	return r != nil && !r.Started.After(since) && !r.InTurn && r.Activity == session.Idle && r.SubagentsKnown && r.Subagents == 0
 }
 
 // failedState is the state of a run that ended with reason.
@@ -180,8 +217,8 @@ func recordedRuns(taskDir string) (runs map[string]RunStatus, warnings []string)
 			continue
 		}
 		// Events have milliseconds, and a run's event is logged just after this time.
-		r := RunStatus{Out: relOut(taskDir, rec.Out), Role: rec.Role, Harness: rec.Harness, Model: rec.Model, State: StateFinished,
-			Limit: rec.Limit, At: rec.Finished.UTC().Truncate(time.Millisecond)}
+		r := RunStatus{Out: relOut(taskDir, rec.Out), Role: rec.Role, Harness: rec.Harness, Model: rec.Model, RunAs: rec.RunAs, State: StateFinished,
+			Limit: rec.Limit, Warnings: rec.Warnings, At: rec.Finished.UTC().Truncate(time.Millisecond)}
 		if rec.Failure != "" {
 			r.State, r.Reason = failedState(rec.Failure), events.Truncate(rec.Failure, maxReason)
 		}

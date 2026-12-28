@@ -37,7 +37,6 @@ func (c *checker) invalidRole(role string) bool {
 
 // problem is what's wrong with a valid role.
 type problem struct {
-	status  Status
 	text    string
 	fix     string // a format for the settings to change
 	setting string // the key, or several, and where to change it
@@ -55,16 +54,15 @@ func (c *checker) roleProblems(l *config.Loaded, role string) []problem {
 		process = l.RunMode(role).As == config.RunProcess
 		key := config.KeyPath("roles", role, "effort")
 		if source := l.Sources[key]; r.Effort != "" && !process && !config.SubagentEffort(harness) && !config.IsDefault(source) {
-			found = append(found, problem{Warn, fmt.Sprintf("effort = %q has no effect for a subagent in %s", r.Effort, harness),
+			found = append(found, problem{fmt.Sprintf("effort = %q has no effect for a subagent in %s", r.Effort, harness),
 				"remove %s, unless another harness uses it", c.setting(key, source)})
 		}
-		if ke := l.PendingError(role); ke != nil {
-			found = append(found, problem{Fail, ke.Message, "change %s", c.changeable(ke.Settings)})
-		}
-		if r.Permissions != "" && !process {
-			key := config.KeyPath("roles", role, "permissions")
-			found = append(found, problem{Warn, fmt.Sprintf("permissions = %q has no effect for a subagent", r.Permissions),
-				"remove %s, unless the role is a process in some tasks", c.setting(key, l.Sources[key])})
+		for _, s := range []struct{ name, value string }{{"permissions", r.Permissions}, {"timeout", r.Timeout}} {
+			key := config.KeyPath("roles", role, s.name)
+			if source := l.Sources[key]; s.value != "" && !process && !config.IsDefault(source) {
+				found = append(found, problem{fmt.Sprintf("%s = %q has no effect for a subagent", s.name, s.value),
+					"remove %s, unless the role is a process in some tasks", c.setting(key, source)})
+			}
 		}
 	}
 	if model := l.Config.ResolveModel(r.Model); process && !config.KnownModel(harness, model) {
@@ -72,7 +70,7 @@ func (c *checker) roleProblems(l *config.Loaded, role string) []problem {
 		if model != r.Model {
 			key = l.Config.AliasKey(r.Model)
 		}
-		found = append(found, problem{Warn, fmt.Sprintf("%q is neither an alias nor a Claude model that mh knows", model),
+		found = append(found, problem{fmt.Sprintf("%q is neither an alias nor a Claude model that mh knows", model),
 			"correct %s, unless Claude Code takes it", c.setting(key, l.Sources[key])})
 	}
 	return found
@@ -100,19 +98,15 @@ func (c *checker) changeable(settings []config.Setting) string {
 	return strings.Join(names, " or ")
 }
 
-// report adds a finding with the parts and problems, as severe as the worst of those.
+// report adds a finding with the parts and problems, a warning if there are any.
 func (c *checker) report(name string, parts []string, problems []problem) {
 	if len(problems) == 0 {
 		c.ok(name, "%s", strings.Join(parts, "; "))
 		return
 	}
-	status := Warn
 	var texts, fixes []string
 	settings := map[string][]string{} // by fix
 	for _, p := range problems {
-		if p.status == Fail {
-			status = Fail
-		}
 		texts = append(texts, p.text)
 		fixes = append(fixes, p.fix)
 		settings[p.fix] = append(settings[p.fix], p.setting)
@@ -121,7 +115,7 @@ func (c *checker) report(name string, parts []string, problems []problem) {
 	for i, fix := range fixes {
 		fixes[i] = fmt.Sprintf(fix, list(unique(settings[fix])))
 	}
-	c.add(Finding{Name: name, Status: status, Message: strings.Join(append(parts, unique(texts)...), "; "), Fix: strings.Join(fixes, "; ")})
+	c.warn(name, strings.Join(fixes, "; "), "%s", strings.Join(append(parts, unique(texts)...), "; "))
 }
 
 func (c *checker) checkProfiles(ctx context.Context) {
@@ -166,7 +160,6 @@ func (c *checker) checkProfile(ctx context.Context, name string) {
 		configured := c.roleProblems(c.l, role)
 		for _, p := range c.roleProblems(l, role) {
 			if !slices.ContainsFunc(configured, p.same) {
-				p.status = Warn // nothing runs with it unless a task takes it
 				problems = append(problems, p)
 			}
 		}

@@ -235,50 +235,6 @@ func TestCoordinator(t *testing.T) {
 	}
 }
 
-// Roles that mh can't run yet stop a launch before anything is written, but not
-// a window without a coordinator.
-func TestRolesThatMhCantRunYet(t *testing.T) {
-	testutil.Env(t)
-	ctx := context.Background()
-	h := &stubHarness{}
-	t.Cleanup(Register(h))
-	t.Cleanup(config.RegisterInteractive("stub", config.InteractiveHarness{
-		Rule:      func(m string) (string, error) { return m, nil },
-		Subagents: true,
-	}))
-	l, err := config.Load(ctx, config.Options{Sets: []string{"roles.reviewer.harness=", "roles.reviewer.run_as=subagent"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\n[roles.builder]\nharness = \"fake\"\n")
-	in := harness.Launch{Task: "x", TaskDir: dir}
-	const want = `roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = "subagent" from --set)`
-	starts := map[string]func() error{
-		"Coordinator":    func() error { _, _, err := Coordinator(ctx, l, in, true); return err },
-		"WriteTaskFiles": func() error { _, err := WriteTaskFiles(ctx, l, in); return err },
-		"CheckTaskFiles": func() error { _, _, err := CheckTaskFiles(ctx, l, in); return err },
-	}
-	for name, start := range starts {
-		if err := start(); err == nil || err.Error() != want {
-			t.Errorf("%s: %v\nwant %s", name, err, want)
-		}
-	}
-	if len(h.calls) != 0 {
-		t.Errorf("calls = %v", h.calls)
-	}
-	if spec, err := Idle(ctx, l, in); err != nil || spec.TaskDir != dir {
-		t.Errorf("Idle: %+v, %v", spec, err)
-	}
-
-	t.Cleanup(config.AllowPending())
-	for name, start := range starts {
-		if err := start(); err != nil {
-			t.Errorf("%s, once mh can run them: %v", name, err)
-		}
-	}
-}
-
 // A launch starts what the coordinator and its subagents need, but not what a
 // role that's a process does.
 func TestServicesByRunMode(t *testing.T) {
@@ -311,7 +267,6 @@ func TestServicesByRunMode(t *testing.T) {
 	if got := services(reviewer); !slices.Equal(got, []string{"s1"}) {
 		t.Errorf("an explorer as a subagent and a reviewer as a process: %q", got)
 	}
-	t.Cleanup(config.AllowPending()) // for the reviewer
 	const builder = "[roles.builder]\nharness = \"fake\"\nmodel = \"m1\"\n[roles.reviewer]\nharness = \"\"\nmodel = \"m2\"\n"
 	if got := services(builder); !slices.Equal(got, []string{"s2"}) {
 		t.Errorf("a builder as a process and a reviewer as a subagent: %q", got)
@@ -367,6 +322,51 @@ func TestDefinitionsOnlyForSubagents(t *testing.T) {
 		}
 		if !write("") {
 			t.Errorf("%s: the old definition wasn't replaced once the builder is a subagent", name)
+		}
+	}
+}
+
+// The reviewer's definition is written only if it's a subagent, with inherit for no model.
+func TestReviewerDefinition(t *testing.T) {
+	testutil.Env(t)
+	ctx := context.Background()
+	for name, tt := range map[string]struct{ folder, model, effort, tools string }{
+		"claude-code": {".claude", "claude-opus-5-6", "effort: \"max\"\n", "disallowedTools: Edit, Write, NotebookEdit, Agent\n"},
+		"agy":         {".agents", "pro", "", `tools: ["read_file", "run_command", "send_message"]` + "\n"},
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, tt.folder, "agents", "mh-reviewer.md")
+		write := func(reviewer string) string {
+			t.Helper()
+			writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n[roles.reviewer]\n"+reviewer)
+			l, err := config.Load(ctx, config.Options{Sets: []string{"models.special=" + tt.model}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
+			if _, err := WriteTaskFiles(ctx, l, in); err != nil {
+				t.Fatal(err)
+			}
+			if stale, _, err := CheckTaskFiles(ctx, l, in); err != nil || len(stale) > 0 {
+				t.Errorf("%s: stale after writing: %q, %v", name, stale, err)
+			}
+			b, err := os.ReadFile(path)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			return string(b)
+		}
+		if got := write("harness = \"\"\nrun_as = \"process\"\n"); got != "" {
+			t.Errorf("%s: a process has a definition:\n%s", name, got)
+		}
+		const body = "---\n\n<!-- mh role reviewer, mh 1.2.3 -->\n"
+		for reviewer, want := range map[string]string{
+			"harness = \"\"\nrun_as = \"subagent\"\neffort = \"\"\n":  "\nmodel: \"inherit\"\n" + tt.tools + body,
+			"harness = \"\"\nmodel = \"special\"\neffort = \"max\"\n": "\nmodel: \"" + tt.model + "\"\n" + tt.effort + tt.tools + body,
+		} {
+			if got := write(reviewer); !strings.HasPrefix(got, "---\nname: ") || !strings.Contains(got, want) {
+				t.Errorf("%s: with %q, want %q in\n%s", name, reviewer, want, got)
+			}
 		}
 	}
 }
@@ -550,7 +550,7 @@ func TestInteractiveCommand(t *testing.T) {
 func TestRemoveTaskFiles(t *testing.T) {
 	e := testutil.Env(t)
 	ctx := context.Background()
-	const builder = "[roles.builder]\nmodel = \"special\"\n"
+	const roles = "[roles.builder]\nmodel = \"special\"\n[roles.reviewer]\nharness = \"\"\n"
 	names := config.InteractiveHarnesses()
 	for i, name := range names {
 		other := names[(i+1)%len(names)]
@@ -563,24 +563,24 @@ func TestRemoveTaskFiles(t *testing.T) {
 			{"recorded", nil, "1.2.3", 0},
 			{"written by an older mh", nil, "1.2.4", 0},
 			{"not recorded", func(_, record string) error { return os.Remove(record) }, "1.2.3", 0},
-			{"not recorded, by an older mh", func(_, record string) error { return os.Remove(record) }, "1.2.4", 2},
+			{"not recorded, by an older mh", func(_, record string) error { return os.Remove(record) }, "1.2.4", 3},
 			{"broken customization", func(string, string) error {
 				return os.WriteFile(filepath.Join(filepath.Dir(e.ConfigFile), "roles", "builder.d"), []byte("not a folder"), 0o644)
 			}, "1.2.3", 0},
 		} {
-			roles := filepath.Join(filepath.Dir(e.ConfigFile), "roles")
-			if err := errors.Join(os.RemoveAll(roles), os.MkdirAll(roles, 0o755)); err != nil {
+			custom := filepath.Join(filepath.Dir(e.ConfigFile), "roles")
+			if err := errors.Join(os.RemoveAll(custom), os.MkdirAll(custom, 0o755)); err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
-			writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n"+builder)
+			writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n"+roles)
 			l, err := config.Load(ctx, config.Options{Sets: []string{"models.special=" + config.DefaultModel(name)}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
 			want, _, err := CheckTaskFiles(ctx, l, in)
-			if err != nil || len(want) < 3 {
+			if err != nil || len(want) < 4 {
 				t.Fatalf("%s: to write: %q, %v", name, want, err)
 			}
 			if files, err := WriteTaskFiles(ctx, l, in); err != nil || len(files.Warnings) > 0 {

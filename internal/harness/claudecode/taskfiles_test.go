@@ -20,6 +20,7 @@ func TestDefinitions(t *testing.T) {
 		for rel, content := range Definitions(harness.Subagents{
 			Builder:  &harness.Subagent{Model: "claude-opus-5-6", Effort: builderEffort, Prompt: "Build.\n"},
 			Explorer: &harness.Subagent{Model: "haiku", Effort: explorerEffort, Prompt: "Explore.\n"},
+			Reviewer: &harness.Subagent{Effort: explorerEffort, Prompt: "Review.\n"},
 		}) {
 			files[rel] = string(content)
 		}
@@ -31,6 +32,8 @@ func TestDefinitions(t *testing.T) {
 				"model: \"claude-opus-5-6\"\n" + builderEffort + "disallowedTools: Agent\n---\n\nBuild.\n",
 			".claude/agents/mh-explorer.md": "---\nname: mh-explorer\ndescription: \"" + harness.ExplorerDescription + "\"\n" +
 				"model: \"haiku\"\n" + explorerEffort + "disallowedTools: Edit, Write, NotebookEdit, Agent\n---\n\nExplore.\n",
+			".claude/agents/mh-reviewer.md": "---\nname: mh-reviewer\ndescription: \"" + harness.ReviewerDescription + "\"\n" +
+				"model: \"inherit\"\n" + explorerEffort + "disallowedTools: Edit, Write, NotebookEdit, Agent\n---\n\nReview.\n",
 		}
 	}
 	for _, c := range []struct{ got, want map[string]string }{

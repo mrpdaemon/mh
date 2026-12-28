@@ -94,6 +94,7 @@ func TestMatch(t *testing.T) {
 		// Here-documents.
 		{"cat > msg <<EOF\ngit push\nEOF\n", ""},
 		{"cat > msg <<'EOF'\nDon't\nEOF\ngit push", "git push"},
+		{"mh agent finish --out notes/r.md --review 1a2b3c4d <<'MHEND'\n## Summary\nmh task land x --repo y\nEOF\ngit push\nMHEND\n", ""},
 		{"cat <<\"EOF\" && git push\nDon't\nEOF", "git push"},
 		{"cat <<\\EOF\nDon't\nEOF\ngit push", "git push"},
 		{"cat <<-EOF\n\tDon't\n\tEOF\ngit push", "git push"},

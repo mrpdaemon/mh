@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/session/sessiontest"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -119,6 +121,121 @@ func TestRunsStates(t *testing.T) {
 			runs, warnings := Runs(dir, tc.evs)
 			if len(warnings) > 0 || !reflect.DeepEqual(runs, []RunStatus{tc.want}) {
 				t.Errorf("got %+v, warnings %q; want %+v", runs, warnings, tc.want)
+			}
+		})
+	}
+}
+
+func TestSubagentRunStates(t *testing.T) {
+	testutil.Env(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	live, _ := testutil.Sleeper(t)
+	other, _ := testutil.Sleeper(t)
+	gone, stop := testutil.Sleeper(t)
+	stop()
+
+	type change = func(r *session.Record)
+	idle := func(r *session.Record) {
+		r.Started, r.Activity, r.SubagentsKnown = now.Add(-time.Hour), session.Idle, true
+	}
+	and := func(cs ...change) change {
+		return func(r *session.Record) {
+			for _, c := range cs {
+				c(r)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		runAs   string
+		pid     int // of the run
+		session int // its process, 0 for no session
+		change  change
+		want    string
+	}{
+		{"harness gone", "subagent", gone, 0, nil, StateInterrupted},
+		{"idle without a subagent", "subagent", live, live, idle, StateInterrupted},
+		{"in an extra session", "subagent", live, live, and(idle, func(r *session.Record) { r.Role = session.RoleExtra }), StateInterrupted},
+		{"a subagent runs", "subagent", live, live, and(idle, func(r *session.Record) { r.Subagents = 1 }), StateRunning},
+		{"unknown count", "subagent", live, live, and(idle, func(r *session.Record) { r.SubagentsKnown = false }), StateRunning},
+		{"working", "subagent", live, live, and(idle, func(r *session.Record) { r.Activity, r.InTurn = session.Working, true }), StateRunning},
+		{"in a turn", "subagent", live, live, and(idle, func(r *session.Record) { r.InTurn = true }), StateRunning},
+		{"at a permission prompt", "subagent", live, live, and(idle, func(r *session.Record) { r.Activity = session.Permission }), StateRunning},
+		{"another conversation since", "subagent", live, live, and(idle, func(r *session.Record) { r.Started = now.Add(time.Second) }), StateRunning},
+		{"no session", "subagent", live, 0, nil, StateRunning},
+		{"another process's session", "subagent", live, other, idle, StateRunning},
+		{"ended session", "subagent", live, live, and(idle, func(r *session.Record) { r.Ended = now }), StateRunning},
+		{"a process", "process", live, live, idle, StateRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.session != 0 {
+				if err := os.Mkdir(filepath.Join(dir, task.MetaDir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				sessiontest.Put(t, dir, "s1", session.RoleCoordinator, tc.session)
+				if err := session.Update(dir, "s1", func(r *session.Record, _ bool) (bool, error) { tc.change(r); return true, nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			evs := []events.Event{runEvent(t, now, events.RunStarted, events.RunStartedData{Role: "reviewer", RunAs: tc.runAs, Out: filepath.Join(dir, "notes", "r.md"), PID: tc.pid})}
+			want := RunStatus{Out: "notes/r.md", Role: "reviewer", State: tc.want, At: now}
+			if tc.runAs == "subagent" {
+				want.RunAs = "subagent"
+			}
+			if runs, warnings := Runs(dir, evs); len(warnings) > 0 || !reflect.DeepEqual(runs, []RunStatus{want}) {
+				t.Errorf("got %+v, warnings %q; want %+v", runs, warnings, want)
+			}
+		})
+	}
+}
+
+// How a run ran and its warnings are those of the last run for the file.
+func TestRunsRunAsAndWarnings(t *testing.T) {
+	testutil.Env(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ago := func(min int) time.Time { return now.Add(-time.Duration(min) * time.Minute) }
+	live, _ := testutil.Sleeper(t)
+	const out = "/t1/notes/r.md"
+	started := func(at time.Time, runAs string) events.Event {
+		return runEvent(t, at, events.RunStarted, events.RunStartedData{Role: "reviewer", RunAs: runAs, Out: out, PID: live})
+	}
+	finished := func(at time.Time) events.Event {
+		return runEvent(t, at, events.RunFinished, events.RunFinishedData{Out: out})
+	}
+	failed := runEvent(t, ago(1), events.RunFailed, events.RunFailedData{Out: out, Reason: "llama isn't running"})
+	record := func(at time.Time, runAs string) *Record {
+		return &Record{Role: "reviewer", RunAs: runAs, Out: out, Finished: at, Warnings: []string{"w"}}
+	}
+	for _, tc := range []struct {
+		name  string
+		evs   []events.Event
+		rec   *Record
+		state string
+		runAs string
+		warns bool
+	}{
+		{"finished", []events.Event{started(ago(9), "subagent"), finished(ago(5))}, record(ago(5), "subagent"), StateFinished, "subagent", true},
+		{"finished as a process", []events.Event{started(ago(9), "process"), finished(ago(5))}, record(ago(5), ""), StateFinished, "", true},
+		{"without a record", []events.Event{started(ago(9), "subagent"), finished(ago(5))}, nil, StateFinished, "subagent", false},
+		{"only a record", nil, record(ago(5), "subagent"), StateFinished, "subagent", true},
+		{"begun again", []events.Event{started(ago(9), "subagent"), finished(ago(5)), started(now, "subagent")}, record(ago(5), "subagent"), StateRunning, "subagent", false},
+		{"a subagent right after a process", []events.Event{started(ago(9), "process"), finished(now), started(now, "subagent")}, record(now, ""), StateRunning, "subagent", false},
+		{"a process after a subagent", []events.Event{started(ago(9), "subagent"), finished(ago(5)), started(now, "process")}, record(ago(5), "subagent"), StateRunning, "", false},
+		{"an earlier run's record", []events.Event{started(ago(9), ""), finished(ago(8)), started(ago(7), "subagent"), finished(ago(5))}, record(ago(8), ""), StateFinished, "subagent", false},
+		{"a process that failed before it started", []events.Event{started(ago(9), "subagent"), failed}, nil, StateFailed, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.rec != nil {
+				saveRecord(t, dir, *tc.rec)
+			}
+			runs, warnings := Runs(dir, tc.evs)
+			if len(runs) != 1 || len(warnings) > 0 {
+				t.Fatalf("runs %+v, warnings %q", runs, warnings)
+			}
+			if r := runs[0]; r.State != tc.state || r.RunAs != tc.runAs || tc.warns != reflect.DeepEqual(r.Warnings, []string{"w"}) || !tc.warns && r.Warnings != nil {
+				t.Errorf("got %+v, want %s, run as %q, warnings: %v", r, tc.state, tc.runAs, tc.warns)
 			}
 		})
 	}

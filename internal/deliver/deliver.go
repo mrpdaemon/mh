@@ -341,6 +341,8 @@ func (r *Repo) checkReview(ctx context.Context, taskDir string, required bool) {
 	head, known := rv.Heads[r.Worktree]
 	r.Review = &Review{RunStatus: rv.RunStatus, Head: head.Head, Warnings: append([]string{}, rv.Warnings...)}
 	switch {
+	case rv.Active() && rv.RunAs == config.RunSubagent:
+		problem("the final review %s has begun, but the reviewer hasn't handed in its findings; wait for it, or run the review again if it's gone", rv.Out)
 	case rv.Active():
 		problem("the final review %s is still %s; wait for it", rv.Out, rv.Activity())
 	case rv.State != agentrun.StateFinished:

@@ -85,16 +85,23 @@ func (s state) heads() map[string]WorktreeHead {
 	return out
 }
 
-// fileState is a hash of the file at path, "missing", or the error reading it.
+const fileMissing = "missing"
+
+// fileState is a hash of the file at path, fileMissing, or the error reading it.
 func fileState(path string) string {
 	b, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return "missing"
+		return fileMissing
 	case err != nil:
 		return "error: " + err.Error()
 	}
-	sum := sha256.Sum256(b)
+	return contentState(b)
+}
+
+// contentState is the fileState of a file with this content.
+func contentState(content []byte) string {
+	sum := sha256.Sum256(content)
 	return hex.EncodeToString(sum[:])
 }
 

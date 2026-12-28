@@ -463,13 +463,13 @@ func TestLayersResetModels(t *testing.T) {
 			want: models{kept, kept, kept, "reviewer"}, sources: map[string]string{"reviewer": "default"}, reviewer: "x"},
 		{name: "models.reviewer from --set over a profile's harness", config: "[models]\nreviewer = 'y'", profile: overrides{"reviewer": {"harness": "fake"}}, sets: []string{"models.reviewer=x"},
 			want: models{kept, kept, kept, "reviewer"}, sources: map[string]string{"reviewer": "default"}, reviewer: "x"},
-		{name: "models.reviewer from MH_SET over a task's harness", config: "reviewer.harness = 'fake'", task: overrides{"reviewer": {"harness": "claude-code"}}, env: "models.reviewer=x",
+		{name: "models.reviewer from MH_SET over a task's harness", config: "reviewer.harness = 'fake'", task: overrides{"reviewer": {"harness": "claude-code", "run_as": "process"}}, env: "models.reviewer=x",
 			want: models{kept, kept, kept, "reviewer"}, sources: map[string]string{"reviewer": "default"}, reviewer: "x"},
 		{name: "models.reviewer from --set with another reviewer model below", config: "reviewer.model = 'r'", more: "reviewer.harness = 'fake'", sets: []string{"models.reviewer=x"},
 			want: models{kept, kept, kept, ""}, sources: map[string]string{"reviewer": "default for fake"}},
 		{name: "other aliases from --set aren't kept", config: "builder.harness = 'fake'", sets: []string{"models.strongest=opus", "models.reviewer=x"},
 			want: models{kept, "", kept, "reviewer"}, sources: map[string]string{"builder": "default for fake"}, reviewer: "x"},
-		{name: "other aliases aren't kept", config: "coordinator.harness = 'agy'\nbuilder = {harness = 'fake', model = 'reviewer'}\nexplorer.harness = 'fake'\n[models]\nstrongest = 'x'\nreviewer = 'x'",
+		{name: "other aliases aren't kept", config: "coordinator.harness = 'agy'\nbuilder = {harness = 'fake', model = 'reviewer'}\nexplorer.harness = 'fake'\nreviewer.run_as = 'process'\n[models]\nstrongest = 'x'\nreviewer = 'x'",
 			more: "builder.harness = 'claude-code'", want: models{"", "opus", "", "reviewer"},
 			sources: map[string]string{"coordinator": "default for agy", "builder": ccDefault, "explorer": "default for fake"}},
 	} {
@@ -508,7 +508,7 @@ func TestLayersResetModels(t *testing.T) {
 }
 
 func TestSetHarnessResetsModels(t *testing.T) {
-	e := setup(t, map[string]string{"config.toml": "[roles.reviewer]\nmodel = \"r\"\n"})
+	e := setup(t, map[string]string{"config.toml": "[roles.reviewer]\nmodel = \"r\"\nrun_as = \"process\"\n"})
 	if _, err := config.Set(ctx, []string{"roles", "coordinator", "harness"}, "agy", ""); err != nil {
 		t.Fatal(err)
 	}

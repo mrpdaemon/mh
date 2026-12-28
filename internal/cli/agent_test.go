@@ -1,11 +1,19 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -152,5 +160,143 @@ func TestRolePrintsWhatAgentRunSends(t *testing.T) {
 			t.Errorf("mh role %s %q printed\n%s\nbut %q sent\n%s", tt.role, tt.roleArgs, printed, args, sent)
 		}
 		t.Chdir(e.Root)
+	}
+}
+
+// finishCommand returns the finish command that begin printed, its --out and its --review.
+func finishCommand(t *testing.T, begun string) []string {
+	t.Helper()
+	m := regexp.MustCompile(`(?s)mh agent finish --out (\S+) --review ([0-9a-f]{8}) <<'MHEND'\n<findings>\nMHEND\n$`).FindStringSubmatch(begun)
+	if m == nil || m[1] != "notes/r.md" {
+		t.Fatalf("begin printed no command to finish with:\n%s", begun)
+	}
+	return m
+}
+
+func TestAgentBeginFinish(t *testing.T) {
+	e, tasks := taskSetup(t)
+	cfg, err := os.ReadFile(e.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, e.ConfigFile, string(cfg)+"[roles.reviewer]\nharness = \"claude-code\"\nrun_as = \"subagent\"\nmodel = \"opus\"\n")
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
+		t.Fatalf("new: %s", errOut)
+	}
+	dir := filepath.Join(tasks, "t1")
+	writeTestFile(t, filepath.Join(dir, "notes", "b.md"), "Review it.\n")
+	t.Chdir(filepath.Join(dir, "notes"))
+
+	for _, args := range [][]string{
+		{"begin", "--brief", "b.md", "--out", "r.md"},
+		{"begin", "builder", "--brief", "b.md", "--out", "r.md"},
+		{"begin", "nobody", "--brief", "b.md", "--out", "r.md"},
+		{"begin", "reviewer", "--out", "r.md"},
+		{"begin", "reviewer", "--brief", "b.md"},
+		{"finish", "--review", "1a2b3c4d"},
+		{"finish", "--out", "r.md"},
+		{"finish", "reviewer", "--out", "r.md", "--review", "1a2b3c4d"},
+	} {
+		if code, _, errOut := run(t, append([]string{"agent"}, args...)...); code != ExitUsage {
+			t.Errorf("%v: exit %d, stderr %q", args, code, errOut)
+		}
+	}
+
+	// The process above the test binary stands in for the harness.
+	p, err := procx.Harness(os.Getpid())
+	if err != nil {
+		t.Skipf("no process to stand in for the harness: %v", err)
+	}
+	if err := session.Update(dir, "s1", func(r *session.Record, _ bool) (bool, error) {
+		*r = session.Record{Role: session.RoleCoordinator, PID: p.PID, PIDStart: p.Start}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	review := "1a2b3c4d"
+	finishFrom := func(stdin io.Reader) (code int, stdout, stderr string) {
+		var out, errb bytes.Buffer
+		code = execute("test", []string{"agent", "finish", "--out", "r.md", "--review", review}, stdin, &out, &errb)
+		return code, out.String(), errb.String()
+	}
+	finish := func(findings string) (code int, stdout, stderr string) {
+		return finishFrom(strings.NewReader(findings))
+	}
+	if code, out, errOut := finish("## Summary\n- ok\n"); code != ExitFailure || out != "" || !strings.Contains(errOut, "no review is open") {
+		t.Errorf("finish without begin: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+
+	code, out, errOut := run(t, "agent", "begin", "reviewer", "--brief", "b.md", "--out", "r.md")
+	if code != ExitOK || errOut != "" || !strings.HasPrefix(out, "- Task folder: "+dir+"\n") || !strings.Contains(out, "\n\n## Brief\n\nReview it.\n\n") {
+		t.Errorf("begin: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if code, _, errOut := finish("## Summary\n- ok\n"); code != ExitFailure || !strings.Contains(errOut, "another review has begun") {
+		t.Errorf("finish with another ID: exit %d, stderr %q", code, errOut)
+	}
+	command := finishCommand(t, out)
+	review = command[2]
+	if code, out, _ := run(t, "task", "status", "t1"); code != ExitOK || !strings.Contains(out, "runs:\n  notes/r.md  running (subagent), started <1m ago\n") {
+		t.Errorf("status: exit %d, %s", code, out)
+	}
+	if code, out, _ := run(t, "task", "events", "t1", "--json"); code != ExitOK || !strings.Contains(out, `"run_as":"subagent"`) {
+		t.Errorf("events: exit %d, %s", code, out)
+	}
+	if code, out, errOut := finish("Fine.\n"); code != ExitFailure || out != "" || !strings.Contains(errOut, `no "## Summary" line`) {
+		t.Errorf("finish without a summary: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	// Reading a new pseudoterminal would block.
+	if tty, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0); err == nil {
+		defer tty.Close()
+		if isTerminal(tty) {
+			if code, out, errOut := finishFrom(tty); code != ExitFailure || out != "" || !strings.Contains(errOut, "no findings on stdin") {
+				t.Errorf("finish at a terminal: exit %d, stdout %q, stderr %q", code, out, errOut)
+			}
+		}
+	}
+
+	// The printed command, as a shell runs it in the task folder.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.Symlink(exe, filepath.Join(bin, "mh")); err != nil {
+		t.Fatal(err)
+	}
+	const findings = "## Summary\n- `x` $HOME $(false) \\ 'q' \"q\"\nEOF\n MHEND\n"
+	cmd := exec.Command("sh", "-c", strings.Replace(command[0], "<findings>\n", findings, 1))
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "MH_TEST_AS_MH=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r := filepath.Join(dir, "notes", "r.md")
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "findings: "+r+"\n\n"+findings {
+		t.Errorf("finish: %v, output %q", err, out)
+	}
+	if b, err := os.ReadFile(r); err != nil || string(b) != findings {
+		t.Errorf("findings %q, %v", b, err)
+	}
+
+	// A change of the findings file in between is a warning, also in the status.
+	code, out, errOut = run(t, "agent", "begin", "reviewer", "--brief", "b.md", "--out", "r.md")
+	if code != ExitOK {
+		t.Fatalf("a second begin: exit %d, stderr %q", code, errOut)
+	}
+	review = finishCommand(t, out)[2]
+	writeTestFile(t, r, "by hand\n")
+	if code, _, errOut := finish("## Summary\n- ok\n"); code != ExitOK {
+		t.Fatalf("a second finish: exit %d, stderr %q", code, errOut)
+	}
+	_, out, _ = run(t, "task", "status", "t1", "--json")
+	var st struct {
+		Runs []struct {
+			State    string   `json:"state"`
+			RunAs    string   `json:"run_as"`
+			Warnings []string `json:"warnings"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Runs) != 1 || st.Runs[0].State != "finished" || st.Runs[0].RunAs != "subagent" || !slices.Equal(st.Runs[0].Warnings, []string{r + " was modified during the run"}) {
+		t.Errorf("runs %+v", st.Runs)
 	}
 }

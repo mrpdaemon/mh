@@ -377,20 +377,15 @@ func TestRoleHarnesses(t *testing.T) {
 func TestReviewerAsSubagent(t *testing.T) {
 	const none = "no harness that can run the reviewer is on PATH; it stays agy"
 	for _, tc := range []struct {
-		name    string
-		path    []string
-		pending bool // without AllowPending
+		name string
+		path []string
 	}{
-		{"both", []string{"claude", "agy"}, false},
-		{"both, pending", []string{"claude", "agy"}, true},
-		{"none that can", []string{"claude"}, false},
+		{"both", []string{"claude", "agy"}},
+		{"none that can", []string{"claude"}},
 	} {
 		for _, yes := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, yes %v", tc.name, yes), func(t *testing.T) {
 				f := newFixture(t)
-				if !tc.pending {
-					t.Cleanup(config.AllowPending())
-				}
 				f.path = append(tc.path, "tmux")
 				// The builder and explorer are set so that they aren't asked for.
 				write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"),
@@ -488,7 +483,9 @@ func TestReviewerWithoutReadOnly(t *testing.T) {
 			f := newFixture(t)
 			f.path = append(f.path, "fx", "myagent")
 			write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"),
-				"[harnesses.myagent.headless]\nargv = [\"myagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n")
+				"[harnesses.myagent.headless]\nargv = [\"myagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n"+
+					// It doesn't matter for a subagent.
+					"[harnesses.claude-code.headless]\nargv = [\"claude\", \"-p\", \"@access\"]\n")
 			// The folders and the other roles; then the tracker, branch template and confirmation.
 			out := f.mustRun(t, false, slices.Concat(enter(5), []string{tc.reviewer}, enter(3))...)
 			if want := cmp.Or(tc.reviewer, "agy"); load(t).Roles.Reviewer.Harness != want {
@@ -497,7 +494,7 @@ func TestReviewerWithoutReadOnly(t *testing.T) {
 			if tc.noted != "" {
 				contains(t, out, note+tc.noted+",")
 			} else if strings.Contains(out, note) {
-				t.Errorf("noted for a harness with read-only arguments:\n%s", out)
+				t.Errorf("noted for a reviewer that has no edit tools:\n%s", out)
 			}
 		})
 	}

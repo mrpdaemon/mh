@@ -291,9 +291,9 @@ func TestHereLaunch(t *testing.T) {
 	}
 }
 
-// TestStartWithPendingRole checks that a role that mh can't run yet keeps every
-// way to start a coordinator from doing so, before anything is written.
-func TestStartWithPendingRole(t *testing.T) {
+// TestStartWithInvalidRole checks that a task's role that doesn't fit the config
+// keeps every way to start a coordinator from doing so, before anything is written.
+func TestStartWithInvalidRole(t *testing.T) {
 	e, tasks := taskSetup(t)
 	sock := testutil.Tmux(t)
 	testutil.StubClaude(t)
@@ -301,8 +301,14 @@ func TestStartWithPendingRole(t *testing.T) {
 	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
 		t.Fatalf("task new: %s", errOut)
 	}
-	const refused = "roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = \"subagent\" from --set)\n"
-	set := []string{"--set", "runner.tmux.socket=" + sock, "--set", "roles.reviewer.harness=", "--set", "roles.reviewer.run_as=subagent"}
+	file := task.FilePath(filepath.Join(tasks, "t1"))
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, file, string(b)+"[roles.reviewer]\nharness = \"\"\nmodel = \"opus[1m]\"\n")
+	refused := "invalid config with the roles in " + file + ":\nroles.reviewer: can't be a subagent, since its model "
+	set := []string{"--set", "runner.tmux.socket=" + sock}
 	for _, tt := range []struct {
 		terminal bool
 		flags    []string
@@ -345,11 +351,6 @@ func TestStartWithPendingRole(t *testing.T) {
 		check("task run", code, ExitFailure, errOut, runErr)
 		code, _, errOut = run(t, slices.Concat([]string{"task", "new", "t1", "--repos", "app"}, flags)...)
 		check("task new again", code, ExitOK, errOut, newErr)
-		code, _, errOut = run(t, slices.Concat([]string{"task", "new", "t2", "--repos", "app"}, flags)...)
-		check("task new", code, ExitFailure, errOut, "mh: the new task can't start with these roles (nothing was changed):\n"+refused)
-		if _, err := os.Stat(filepath.Join(tasks, "t2")); !os.IsNotExist(err) {
-			t.Errorf("%q created the task: %v", tt.flags, err)
-		}
 	}
 }
 

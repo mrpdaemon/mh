@@ -282,3 +282,31 @@ func TestLimitEnds(t *testing.T) {
 		}
 	}
 }
+
+// A subagent without a model has the coordinator's, not the default that a process gets.
+func TestSubagentReviewAndLimit(t *testing.T) {
+	for _, tc := range []struct {
+		model, recorded string
+		ends            bool
+	}{
+		{"", "inherit", false},
+		{"opus", "opus", true},
+	} {
+		f := newSubagentFixture(t)
+		f.set(asSubagent + ";roles.reviewer.model=" + tc.model)
+		failed := runEvent(t, time.Now().Add(-time.Minute), events.RunFailed, events.RunFailedData{
+			Harness: "claude-code", Model: tc.model, Out: filepath.Join(f.taskDir, "notes", "explore.md"), Reason: "exit status 1", Limit: &events.Limit{}})
+		f.mustBegin()
+		f.mustFinish("## Summary\n- Findings: 0 high, 0 medium, 0 low\n")
+		runs, warnings := Runs(f.taskDir, append([]events.Event{failed}, f.runEvents()...))
+		if len(runs) != 2 || len(warnings) > 0 {
+			t.Fatalf("runs %+v, warnings %q", runs, warnings)
+		}
+		if r := runs[0]; r.Harness != "claude-code" || r.Model != tc.recorded || readRecord(t, f.paths().Record).Model != tc.recorded {
+			t.Errorf("model %q: %+v", tc.model, r)
+		}
+		if ends := !runs[1].LimitEnds.IsZero(); ends != tc.ends {
+			t.Errorf("model %q: the limit ends: %v, want %v", tc.model, ends, tc.ends)
+		}
+	}
+}

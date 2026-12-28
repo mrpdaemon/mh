@@ -16,7 +16,8 @@ const (
 
 	// Without a tools list, agy gives an agent no shell and no file editing.
 	builderTools = `["read_file", "write_file", "edit_file", "run_command", "manage_task", "send_message"]`
-	// The shell can still write files, so the prompt also keeps the explorer read-only.
+	// Also the reviewer's. The shell can still write files, so their prompts also
+	// keep them read-only.
 	explorerTools = `["read_file", "run_command", "send_message"]`
 
 	skillBody = "1. Run `mh role coordinator` with `BypassSandbox: true`.\n" +
@@ -54,6 +55,7 @@ func Definitions(s harness.Subagents) map[string][]byte {
 	}
 	add(harness.BuilderAgent, harness.BuilderDescription, builderTools, s.Builder)
 	add(harness.ExplorerAgent, harness.ExplorerDescription, explorerTools, s.Explorer)
+	add(harness.ReviewerAgent, harness.ReviewerDescription, explorerTools, s.Reviewer)
 	return files
 }
 

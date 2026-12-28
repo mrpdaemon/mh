@@ -18,8 +18,10 @@ import (
 const (
 	BuilderAgent        = "mh-builder"
 	ExplorerAgent       = "mh-explorer"
+	ReviewerAgent       = "mh-reviewer"
 	BuilderDescription  = "Implements one step of an mh task's design in the task's worktrees."
 	ExplorerDescription = "Answers one research question for an mh task. Read-only: never edits files."
+	ReviewerDescription = "Reviews one change of an mh task and hands the findings to mh. Read-only: never edits files."
 )
 
 // Subagent is what a role's definition is made of. Model and Effort are as
@@ -28,7 +30,11 @@ type Subagent struct{ Model, Effort, Prompt string }
 
 // Subagents are the roles that run as the coordinator's subagents. One that's a
 // process is nil: a definition may not be able to name its model.
-type Subagents struct{ Builder, Explorer *Subagent }
+type Subagents struct{ Builder, Explorer, Reviewer *Subagent }
+
+// EverySubagent returns an empty subagent for each role that can be one, for the
+// paths of all definitions. Unkeyed, so that a new role can't be left out.
+func EverySubagent() Subagents { return Subagents{&Subagent{}, &Subagent{}, &Subagent{}} }
 
 // LoadSubagents returns the task's subagents with their full prompts
 // (design M2 §8.1), and warnings for the user. l has the task's roles.
@@ -53,10 +59,14 @@ func LoadSubagents(ctx context.Context, l *config.Loaded, in Launch) (Subagents,
 	}
 	var s Subagents
 	var err error
-	roles := l.Config.Roles
-	if s.Builder, err = load(prompt.RoleBuilder, l.DefinitionModels.Builder, roles.Builder.Effort); err == nil {
-		s.Explorer, err = load(prompt.RoleExplorer, l.DefinitionModels.Explorer, roles.Explorer.Effort)
+	roles, models := l.Config.Roles, l.DefinitionModels
+	if s.Builder, err = load(prompt.RoleBuilder, models.Builder, roles.Builder.Effort); err != nil {
+		return s, warnings, err
 	}
+	if s.Explorer, err = load(prompt.RoleExplorer, models.Explorer, roles.Explorer.Effort); err != nil {
+		return s, warnings, err
+	}
+	s.Reviewer, err = load(prompt.RoleReviewer, models.Reviewer, roles.Reviewer.Effort)
 	return s, warnings, err
 }
 

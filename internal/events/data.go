@@ -132,7 +132,7 @@ type RunWaitingData struct {
 }
 
 // RunStartedData is run.started's data. Worktree and Step are a builder's, and
-// PID is the mh agent run process's own.
+// PID is the mh agent run process's own, or the harness's if RunAs is a subagent.
 type RunStartedData struct {
 	Role     string `json:"role"`
 	RunAs    string `json:"run_as,omitempty"`

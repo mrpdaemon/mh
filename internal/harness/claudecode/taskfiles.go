@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,10 +16,10 @@ import (
 )
 
 const (
-	// Deny lists, so that subagents keep MCP servers and skills. The explorer's
-	// shell can still write files, so its prompt also keeps it read-only.
+	// Deny lists, so that subagents keep MCP servers and skills. An explorer's or
+	// reviewer's shell can still write files, so its prompt also keeps it read-only.
 	builderDenied  = "Agent"
-	explorerDenied = "Edit, Write, NotebookEdit, Agent"
+	readOnlyDenied = "Edit, Write, NotebookEdit, Agent"
 )
 
 // DefinitionsChangedNote tells the coordinator what a changed definition needs:
@@ -33,14 +34,16 @@ func Definitions(s harness.Subagents) map[string][]byte {
 		if a == nil {
 			return
 		}
-		fields := []string{"name", name, "description", strconv.Quote(description), "model", strconv.Quote(a.Model)}
+		// Only a reviewer can have no model.
+		fields := []string{"name", name, "description", strconv.Quote(description), "model", strconv.Quote(cmp.Or(a.Model, "inherit"))}
 		if a.Effort != "" {
 			fields = append(fields, "effort", strconv.Quote(a.Effort))
 		}
 		files[filepath.Join(".claude", "agents", name+".md")] = harness.Markdown(a.Prompt, append(fields, "disallowedTools", denied)...)
 	}
 	add(harness.BuilderAgent, harness.BuilderDescription, builderDenied, s.Builder)
-	add(harness.ExplorerAgent, harness.ExplorerDescription, explorerDenied, s.Explorer)
+	add(harness.ExplorerAgent, harness.ExplorerDescription, readOnlyDenied, s.Explorer)
+	add(harness.ReviewerAgent, harness.ReviewerDescription, readOnlyDenied, s.Reviewer)
 	return files
 }
 
@@ -96,7 +99,7 @@ func (Harness) CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.
 
 func (Harness) GeneratedFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (map[string][]byte, error) {
 	files := map[string][]byte{}
-	for rel := range Definitions(harness.Subagents{Builder: &harness.Subagent{}, Explorer: &harness.Subagent{}}) {
+	for rel := range Definitions(harness.EverySubagent()) {
 		files[rel] = nil
 	}
 	defs, _, err := renderDefinitions(ctx, l, in)

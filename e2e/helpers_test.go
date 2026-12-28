@@ -26,10 +26,21 @@ func mh(t *testing.T, dir string, env []string, args ...string) result {
 // mhInput is mh with stdin.
 func mhInput(t *testing.T, dir string, env []string, stdin string, args ...string) result {
 	t.Helper()
-	var out, errb bytes.Buffer
 	cmd := exec.Command(mhBin, args...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &out, &errb
 	cmd.Env, cmd.Stdin = append(os.Environ(), env...), strings.NewReader(stdin)
+	return runIn(t, dir, cmd)
+}
+
+// shell runs a shell command in dir.
+func shell(t *testing.T, dir, command string) result {
+	t.Helper()
+	return runIn(t, dir, exec.Command("sh", "-c", command))
+}
+
+func runIn(t *testing.T, dir string, cmd *exec.Cmd) result {
+	t.Helper()
+	var out, errb bytes.Buffer
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &out, &errb
 	var r result
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError

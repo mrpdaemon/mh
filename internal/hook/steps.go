@@ -16,7 +16,9 @@ import (
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/internal/fsx"
+	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/history"
+	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
@@ -242,6 +244,8 @@ func noteCompaction(r *run) error {
 		}
 		rec.SetActivity(session.Idle, r.now())
 		rec.InTurn, rec.Reload = false, true
+		// Esc ends a turn without a Stop, so the last count can be outdated.
+		rec.Subagents, rec.SubagentsKnown = r.payload.BackgroundTasks.subagents()
 		r.noteInput(rec)
 		return nil
 	})
@@ -563,8 +567,9 @@ func fullyReplaced() bool {
 	return err == nil && yes
 }
 
-// instructions renders the phase's sections. It loads the whole config, which
-// runs git for each repo, so only a reminder that is due may call it.
+// instructions returns what `mh role coordinator --phase` prints: the phase's
+// sections, and a note if the generated files are out of date. It loads the whole
+// config, which runs git for each repo, so only a reminder that is due may call it.
 func (r *run) instructions(phase string) (string, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, promptTimeout)
 	defer cancel()
@@ -579,8 +584,18 @@ func (r *run) instructions(phase string) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	err = prompt.Render(&b, d)
-	return strings.TrimSpace(b.String()), err
+	if err := prompt.Render(&b, d); err != nil {
+		return "", err
+	}
+	text := strings.TrimSpace(b.String())
+	stale, _, err := launch.CheckTaskFiles(ctx, l, harness.Launch{Task: d.Task.FullName, TaskDir: r.taskDir, Version: r.in.Version})
+	if err != nil {
+		r.fail(fmt.Errorf("checking the generated files: %w", err))
+	}
+	if len(stale) > 0 {
+		text += "\n\n" + launch.StaleFilesNote
+	}
+	return text, nil
 }
 
 // endTurn does nothing about a blocked turn but keep it working, whichever step

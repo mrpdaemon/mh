@@ -1008,6 +1008,9 @@ func TestDefinitionModels(t *testing.T) {
 	if want := (config.SubagentModels{Builder: "claude-sonnet-5-6", Explorer: "claude-haiku-5-5"}); l.DefinitionModels != want {
 		t.Errorf("definition models = %+v, want %+v", l.DefinitionModels, want)
 	}
+	if l = mustLoad(t, "models.cheap=claude-haiku-5-5", "roles.reviewer.model=cheap"); l.DefinitionModels.Reviewer != "claude-haiku-5-5" {
+		t.Errorf("the reviewer's = %q", l.DefinitionModels.Reviewer)
+	}
 }
 
 func TestShow(t *testing.T) {

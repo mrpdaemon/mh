@@ -3,7 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -261,7 +263,15 @@ func TestRunRolesRunAs(t *testing.T) {
 	setTerminal(t, true)
 	r.saved(ExitOK, []string{`profile = "process"`, `run_as = "process"`}, "--profile", "process")
 	r.saved(ExitOK, []string{"[roles.explorer]\nrun_as = \"process\""}, "--role", "explorer.run_as=process")
-	if *execs != 2 {
+	definition := filepath.Join(r.dir, ".claude", "agents", "mh-reviewer.md")
+	if _, err := os.Stat(definition); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a definition for a reviewer in another harness: %v", err)
+	}
+	r.saved(ExitOK, []string{"[roles.reviewer]\nharness = \"\""}, "--role", "reviewer.harness=")
+	if _, err := os.Stat(definition); err != nil {
+		t.Errorf("a reviewer in the coordinator's harness: %v", err)
+	}
+	if *execs != 3 {
 		t.Errorf("%d launches", *execs)
 	}
 	const suffix = " (nothing was changed)\n"
@@ -270,7 +280,7 @@ func TestRunRolesRunAs(t *testing.T) {
 		args []string
 	}{
 		{"roles.builder.run_as", []string{"--role", "builder.harness=agy", "--role", "builder.run_as=subagent"}},
-		{"mh can't run the reviewer as a subagent yet", []string{"--role", "reviewer.harness=", "--role", "reviewer.run_as=subagent"}},
+		{"for another model, set roles.reviewer.run_as", []string{"--role", "reviewer.model=opus[1m]"}},
 		{`no profile named "nope"`, []string{"--profile", "nope"}},
 		{`no harness named "gone"`, []string{"--role", "reviewer.harness=gone"}},
 	} {
@@ -278,7 +288,7 @@ func TestRunRolesRunAs(t *testing.T) {
 			t.Errorf("%q: stderr %q", tt.args, errOut)
 		}
 	}
-	if *execs != 2 {
+	if *execs != 3 {
 		t.Errorf("%d launches after the refusals", *execs)
 	}
 }
@@ -294,8 +304,8 @@ func TestRunRolesNoTerminal(t *testing.T) {
 	}{
 		{"mh task run --profile quick t1", []string{"--profile", "quick", "--set=runner.kind=terminal"}},
 		{"mh task run --here --role 'builder.model=haiku' t1", []string{"--role", "builder.model=haiku", "--here"}},
-		{"mh task run --continue --here --profile agy --role 'reviewer.model=big model' --role 'builder.effort=low' --role 'reviewer.harness=agy' t1",
-			[]string{"--role", "reviewer.model=big model", "--profile", "agy", "--role", "builder.effort=low", "--here", "--continue", "--role", "reviewer.harness=agy"}},
+		{"mh task run --continue --here --profile agy --role 'reviewer.model=big model' --role 'builder.effort=low' --role 'reviewer.harness=claude-code' t1",
+			[]string{"--role", "reviewer.model=big model", "--profile", "agy", "--role", "builder.effort=low", "--here", "--continue", "--role", "reviewer.harness=claude-code"}},
 	} {
 		before := testutil.Tree(t, r.dir)
 		want := "mh: not started: there's no terminal here. In a terminal, run:\n  " + tt.command + "\n"

@@ -102,9 +102,9 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 }
 
 // unreadablePrompts reports whether mh can't read the customizations of the
-// roles that have generated files, which checkPrompts reports.
+// roles that can have generated files, which checkPrompts reports.
 func (c *checker) unreadablePrompts() bool {
-	return slices.ContainsFunc([]string{prompt.RoleBuilder, prompt.RoleExplorer}, func(role string) bool {
+	return slices.ContainsFunc([]string{prompt.RoleBuilder, prompt.RoleExplorer, prompt.RoleReviewer}, func(role string) bool {
 		_, err := prompt.LoadLayers(c.l.Config.Paths.RolesDir, role)
 		return err != nil
 	})

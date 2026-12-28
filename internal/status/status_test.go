@@ -332,6 +332,34 @@ func TestDescribeHookFields(t *testing.T) {
 	wantAttention(t, s, NeedsYou, "permission prompt: Bash")
 }
 
+// A review by a subagent is over once the coordinator is idle without one.
+func TestDescribeSubagentReview(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	progress(t, dir, "phase: implementing\napproved: 2026-12-18\nsteps:\n  - {id: 1, worktree: app, status: in-review}")
+	pid := sessiontest.Start(t, sessiontest.Sleep)
+	put(t, dir, "s-1", session.RoleCoordinator, pid, session.Idle)
+	if err := task.LogEvent(dir, "t1", events.RunStarted, events.RunStartedData{Role: "reviewer", RunAs: "subagent", Out: filepath.Join(dir, "notes", "r.md"), PID: pid}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(subagents int, state, attention, summary string) {
+		t.Helper()
+		if err := session.Update(dir, "s-1", func(r *session.Record, _ bool) (bool, error) {
+			r.SubagentsKnown, r.Subagents = true, subagents
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		s := f.describe("t1")
+		if len(s.Runs) != 1 || s.Runs[0].State != state || s.Runs[0].RunAs != "subagent" {
+			t.Errorf("runs %+v, want %s", s.Runs, state)
+		}
+		wantAttention(t, s, attention, summary)
+	}
+	check(1, agentrun.StateRunning, WaitingOnAgents, "step 1 in review, notes/r.md running")
+	check(0, agentrun.StateInterrupted, Idle, "step 1 is in review, but no agent is running")
+}
+
 // Records of an older mh lack the fields that later hooks fill in.
 func TestDescribeOldRecord(t *testing.T) {
 	f := newFixture(t)

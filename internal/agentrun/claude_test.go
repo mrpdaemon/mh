@@ -29,7 +29,7 @@ func newClaudeFixture(t *testing.T) *claudeFixture {
 	t.Helper()
 	f := &claudeFixture{fixture: newFixture(t, "")}
 	f.log = testutil.StubClaude(t)
-	f.set("roles.reviewer.harness=" + config.HarnessClaudeCode + ";roles.reviewer.model=opus")
+	f.set("roles.reviewer.harness=" + config.HarnessClaudeCode + ";roles.reviewer.run_as=process;roles.reviewer.model=opus")
 	return f
 }
 

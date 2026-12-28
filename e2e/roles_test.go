@@ -31,7 +31,7 @@ func TestSwitchHarness(t *testing.T) {
 
 	files := map[string][]string{
 		"claude-code": {".claude/agents/mh-builder.md", ".claude/agents/mh-explorer.md", ".claude/settings.json"},
-		"agy":         {".agents/agents/mh-builder.md", ".agents/agents/mh-explorer.md", ".agents/hooks.json", ".agents/skills/mh-new-task/SKILL.md"},
+		"agy":         {".agents/agents/mh-builder.md", ".agents/agents/mh-explorer.md", ".agents/agents/mh-reviewer.md", ".agents/hooks.json", ".agents/skills/mh-new-task/SKILL.md"},
 	}
 	// generated returns the task's files in .claude and .agents.
 	generated := func() []string {

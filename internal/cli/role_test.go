@@ -10,6 +10,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
+	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
@@ -169,8 +170,9 @@ func TestRoleRunMode(t *testing.T) {
 
 	check(true, []string{noAgents}, "", "reviewer")
 	check(true, []string{noAgents}, "", "reviewer", "--task", "subagents")
-	check(true, []string{noAgents}, "mh: warning: roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = \"subagent\" from --set)\n",
-		"reviewer", "--set", "roles.reviewer.harness=", "--set", "roles.reviewer.run_as=subagent")
+	check(false, []string{noAgents}, "", "reviewer", "--set", "roles.reviewer.harness=")
+	check(false, []string{noAgents}, "", "reviewer", "--task", "subagents", "--set", "roles.reviewer.harness=", "--set", "roles.reviewer.run_as=subagent")
+	check(true, []string{noAgents}, "", "reviewer", "--set", "roles.reviewer.harness=", "--set", "roles.reviewer.run_as=process")
 }
 
 func TestRoleCustomized(t *testing.T) {
@@ -642,12 +644,16 @@ func TestRoleWritesTaskFiles(t *testing.T) {
 		}
 	}
 	builder := filepath.Join(dir, ".claude", "agents", "mh-builder.md")
-	// role runs mh role coordinator and reports whether it ended with the note.
+	wantStale := false // whether --phase says that the files are out of date
+	// role runs mh role coordinator and reports whether it ended with the note about changed definitions.
 	role := func(wantErr string, args ...string) (noted bool) {
 		t.Helper()
 		code, out, errOut := run(t, append([]string{"role", "coordinator"}, args...)...)
 		if code != ExitOK || !strings.Contains(errOut, wantErr) || wantErr == "" && errOut != "" {
 			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
+		}
+		if stale := strings.HasSuffix(out, "\n\n"+launch.StaleFilesNote+"\n"); stale != (wantStale && slices.Contains(args, "--phase")) {
+			t.Errorf("%q: says that the files are out of date: %v", args, stale)
 		}
 		if strings.Contains(out, "**Subagent definitions changed.**") {
 			if !strings.HasPrefix(out, "<!-- mh role coordinator") || !strings.HasSuffix(out, "\n\n"+claudecode.DefinitionsChangedNote+"\n") {
@@ -662,8 +668,10 @@ func TestRoleWritesTaskFiles(t *testing.T) {
 		return err == nil
 	}
 
-	if role("") || exists(builder) {
-		t.Error("wrote the definitions without a session")
+	for _, args := range [][]string{nil, {"--phase", "design"}} {
+		if role("", args...) || exists(builder) {
+			t.Errorf("%q wrote the definitions without a session", args)
+		}
 	}
 	save("me", "", p)
 	save("holder", "coordinator", self)
@@ -671,6 +679,7 @@ func TestRoleWritesTaskFiles(t *testing.T) {
 		t.Error("wrote the definitions while another coordinator is live")
 	}
 	save("holder", "", self)
+	wantStale = true
 	for _, args := range [][]string{{"--sections"}, {"--phase", "design"}, {"--phase", "all"}} {
 		if role("", args...) || exists(builder) {
 			t.Errorf("%q wrote the definitions", args)
@@ -682,7 +691,8 @@ func TestRoleWritesTaskFiles(t *testing.T) {
 	if b, err := os.ReadFile(builder); err != nil || !strings.Contains(string(b), "<!-- mh role builder, mh 1.2.3-test -->") {
 		t.Errorf("builder = %q, %v", b, err)
 	}
-	if role("") {
+	wantStale = false
+	if role("") || role("", "--phase", "design") {
 		t.Error("noted unchanged definitions")
 	}
 
@@ -699,9 +709,11 @@ func TestRoleWritesTaskFiles(t *testing.T) {
 	}
 
 	writeTestFile(t, filepath.Join(filepath.Dir(e.ConfigFile), "roles", "builder.d", "house.md"), "House rules.\n")
+	wantStale = true
 	if role("", "--phase", "design") {
-		t.Error("--phase printed the note")
+		t.Error("--phase printed the note about changed definitions")
 	}
+	wantStale = false
 	if !role("") {
 		t.Error("no note about a changed definition")
 	}
@@ -717,17 +729,21 @@ func TestRoleWritesTaskFiles(t *testing.T) {
 		t.Error("noted a failed write")
 	}
 
-	// Roles that mh can't run yet leave the files alone.
 	if err := os.Remove(filepath.Join(dir, ".claude")); err != nil {
 		t.Fatal(err)
-	}
-	if role("mh: warning: roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = \"subagent\" from --set)\n", "--set", "roles.reviewer.harness=", "--set", "roles.reviewer.run_as=subagent") || exists(builder) {
-		t.Error("wrote the definitions for a role that can't run")
 	}
 
 	// agy gets its files, but not Claude Code's note.
 	writeTestFile(t, task.FilePath(dir), "schema = 2\nname = \"one\"\n[roles.coordinator]\nharness = \"agy\"\n")
 	agyBuilder := filepath.Join(dir, ".agents", "agents", "mh-builder.md")
+	writeTestFile(t, agyBuilder, "old\n")
+	wantStale = true
+	role("", "--phase", "design")
+	// So does a role that has become a subagent, which has no definition yet.
+	writeTestFile(t, task.FilePath(dir), "schema = 2\nname = \"one\"\n[roles.coordinator]\nharness = \"agy\"\n[roles.reviewer]\nrun_as = \"process\"\n")
+	role("")
+	writeTestFile(t, task.FilePath(dir), "schema = 2\nname = \"one\"\n[roles.coordinator]\nharness = \"agy\"\n")
+	role("", "--phase", "design")
 	writeTestFile(t, agyBuilder, "old\n")
 	if role("") {
 		t.Error("printed Claude Code's note in agy")

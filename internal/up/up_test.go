@@ -375,23 +375,6 @@ func TestRunDone(t *testing.T) {
 	}
 }
 
-// Without a coordinator, it doesn't matter that mh can't run the other roles yet.
-func TestRunRolesThatMhCantRunYet(t *testing.T) {
-	const failed = `active home failed: roles.reviewer: mh can't run the reviewer as a subagent yet (roles.reviewer.run_as = "subagent" from --set)`
-	f := newFixture(t)
-	f.managed("finished", "01", config.HarnessClaudeCode)
-	f.write("tasks/finished/progress.md", doneFrontMatter)
-	f.managed("active", "02", config.HarnessClaudeCode)
-	l := f.load("", "roles.reviewer.harness=", "roles.reviewer.run_as=subagent")
-	_, got := f.up(l, Options{DryRun: true})
-	f.equal("dry run", got, []string{"finished home would create: " + doneReason, failed})
-	_, got = f.up(l, Options{})
-	f.equal("windows", got, []string{"finished home created: " + doneReason, failed})
-	if _, err := os.Stat(filepath.Join(f.tasks, "active", ".claude")); !os.IsNotExist(err) {
-		t.Errorf("the active task's files were written: %v", err)
-	}
-}
-
 // TestRunAgy covers what differs from claude-code: agy's files go into the task folder.
 func TestRunAgy(t *testing.T) {
 	f := newFixture(t)

@@ -334,7 +334,7 @@ func TestNeedsOfTheResolvedRole(t *testing.T) {
 		{name: "reset", more: "roles.reviewer.harness = 'fake2'", harness: "fake2", needs: []string{"b"}},
 		{name: "a new alias", more: "roles.reviewer.harness = 'fake2'\nmodels.reviewer = {id = 'm2', needs = ['c']}", harness: "fake2", model: "m2", needs: []string{"b", "c"}},
 		{name: "not reset by MH_SET", set: "roles.reviewer.harness=fake2", harness: "fake2", model: "m1", needs: []string{"a", "b"}},
-		{name: "the coordinator's harness", more: "roles.reviewer.harness = ''", set: "roles.coordinator.harness=fake2", harness: "fake2", needs: []string{"b"}},
+		{name: "the coordinator's harness", more: "roles.reviewer = {harness = '', run_as = 'process'}", set: "roles.coordinator.harness=fake2", harness: "fake2", needs: []string{"b"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			write(t, filepath.Join(confd, "20-more.toml"), tt.more)

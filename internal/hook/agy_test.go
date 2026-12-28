@@ -654,6 +654,25 @@ func TestAgyCompact(t *testing.T) {
 	}
 }
 
+// A turn that Esc ended had no Stop, so the count from before it is outdated.
+func TestAgyCompactCountsSubagents(t *testing.T) {
+	f := setupAgy(t)
+	for _, idle := range []bool{true, false} {
+		f.quiet("PreInvocation-turn-start")
+		f.quiet("Stop-idle")
+		if !f.load(agyMain).SubagentsKnown {
+			t.Error("unknown count after an idle turn")
+		}
+		f.call("PreInvocation-turn-start")
+		f.quiet("PreInvocation-compact")
+		f.quiet("Stop-compact", `"fullyIdle":true`, fmt.Sprintf(`"fullyIdle":%v`, idle))
+		if r := f.load(agyMain); r.SubagentsKnown != idle || r.Subagents != 0 {
+			t.Errorf("fully idle %v: %d subagents, known: %v", idle, r.Subagents, r.SubagentsKnown)
+		}
+		f.call("PreInvocation-turn-start") // takes the reminder
+	}
+}
+
 // Work that ends after /compact wakes the agent with /compact as the last
 // prompt, for a turn of its own.
 func TestAgyWakeAfterCompact(t *testing.T) {

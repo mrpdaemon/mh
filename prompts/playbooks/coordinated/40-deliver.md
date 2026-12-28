@@ -6,11 +6,11 @@ Each repo is delivered from its main task worktree, according to its delivery mo
 
 1. **Rebase** the task branch onto a freshly fetched `origin/<default>`, resolving conflicts. Note any conflict resolution that changed behavior.
 2. **Check:** run the repo's full checks (build, lint, tests) and record the result.
-3. **Final review:** write `notes/final-review-brief.md`, covering every `merge` repo's whole diff (`origin/<default>..<task branch>`) against `task.md` and `design.md`. With everything committed, run it as in "Running reviews":
+3. **Final review:** write `notes/final-review-brief.md`, covering every `merge` repo's whole diff (`origin/<default>..<task branch>`) against `task.md` and `design.md`. With everything committed, run it as in "Running reviews"{{if .Reviewer.IsProcess}}:
 
    `{{.Reviewer.Command}} --brief notes/final-review-brief.md --out notes/final-review.md`
 
-   Keep that `--out`: landing finds the review by its name. Findings go to a fresh builder; then re-review with `--resume`.
+   Keep that `--out`: landing finds the review by its name.{{else}}, with `notes/final-review.md` as the findings file. Keep that name: landing finds the review by it.{{end}} Findings go to a fresh builder; then re-review with {{if .Reviewer.IsProcess}}`--resume`{{else}}the same reviewer{{end}}.
 4. **Shape the commits** the way the facts say the repo lands, unless the user prefers the other: `squash` is one commit, `rebase` a tidied series. Never use merge commits. Write the messages as in "Commit messages".
 5. **Preview:** run `mh task preview`, and fix every problem it reports before you ask the user. The final review still covers the work after a squash or a clean rebase. After any other change, repeat the checks and the review.
 6. **Landing summary:** per repo, in ship order:

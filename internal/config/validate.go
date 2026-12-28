@@ -417,7 +417,7 @@ func (v *validator) roles() {
 		if h := r.Harness; h != "" && c.Harnesses[h] == nil && !IsInteractive(h) {
 			errorf("harness", "no harness named %q", h)
 		}
-		if ke, pending := v.l.roleFault(role); ke != nil && !pending {
+		if ke := v.l.roleFault(role); ke != nil {
 			if v.prefix != "" {
 				ke.Key, ke.Message, ke.Role = strings.TrimSuffix(v.prefix, "."), "the "+role+" "+ke.Message, ""
 			}
@@ -435,6 +435,7 @@ func (v *validator) roles() {
 	v.l.DefinitionModels = SubagentModels{
 		Builder:  c.ResolveModel(c.Roles.Builder.Model),
 		Explorer: c.ResolveModel(c.Roles.Explorer.Model),
+		Reviewer: c.ResolveModel(c.Roles.Reviewer.Model),
 	}
 }
 

@@ -271,6 +271,8 @@ model   = "opus"
   - **the review command,** `command(regex:mh\s+agent\s+run\s+reviewer\s+--brief\s+notes/[A-Za-z0-9._-]+\s+--out\s+notes/[A-Za-z0-9._-]+(\s+--resume)?)`;
   - **`mh role`,** `command(regex:mh\s+role\s+(coordinator|builder|explorer)(\s+--task\s+[A-Za-z0-9._-]+)?(\s+--step\s+[0-9]+)?(\s+--phase\s+[a-z-]+)?)`. M1's item I added `--phase`, which the coordinator uses at each phase change.
 
+  The README has more rules by now, and matches spaces with `\x20+`, since `\s+` also lets a second command through after a line break (M2.5 §19, item AJ).
+
   The patterns have no plain spaces, so agy matches them against the whole command. With spaces it matches word by word, as a prefix, which lets `--set` through. A command the rules don't match isn't blocked: in Auto mode agy's own review checks it, and may approve it without asking.
 - The runner and panes are as for Claude Code:
   - `MH_TASK` and `MH_TASK_DIR` in both panes;
@@ -383,7 +385,7 @@ agy coordinators get the state tracking that M1 built for Claude Code: session r
   Typing the very same prompt again right after `/resume` looks like a wake-up too. Any other prompt takes the role back.
 
 ### 8.3 Compaction
-`/compact` shows as a `PreInvocation` and a `Stop` with `lastUserInput: "/compact"`. It isn't a turn, so there's no event and no check. Its `Stop` sets `reload` in the record, and the next turn's start tells the coordinator to run `mh role coordinator` again. An automatic compaction hasn't been seen, so the notes also tell the agent what to do when it finds a summary in place of its conversation.
+`/compact` shows as a `PreInvocation` and a `Stop` with `lastUserInput: "/compact"`. It isn't a turn, so there's no event and no check. Its `Stop` sets `reload` in the record, and the next turn's start tells the coordinator to run `mh role coordinator` again. Since item AJ (M2.5 §7), it also sets the number of subagents from its `fullyIdle`: 0, or unknown. Otherwise the number from before a turn that Esc ended, which had no `Stop`, would still count. An automatic compaction hasn't been seen, so the notes also tell the agent what to do when it finds a summary in place of its conversation.
 
 ### 8.4 Conversations
 - **The harness interface** (§3.3) gets `NewTaskCommand`, `ContinueCommand`, `FindTranscript` and `Condense`. The harness-neutral half of M1's transcript reader is in `internal/transcript`.

@@ -2,12 +2,15 @@
 
 - **Arguments.** The arguments this session was started with are under **Arguments** at the end of the `/mh:new-task` prompt.
 {{- with .RolesAs "subagent"}}
-- **Subagents** ({{.}}). Start one with the Agent tool as {{if not $.Builder.IsProcess}}`mh-builder`{{if not $.Explorer.IsProcess}} or {{end}}{{end}}{{if not $.Explorer.IsProcess}}`mh-explorer`{{end}}, without a `model`: their instructions and models are set in their definitions. If the tool doesn't know the type, ask the user to run `/reload-plugins`. For a built-in agent type, always set `model` explicitly: {{if $.Builder.IsProcess}}`{{$.Models.Explorer}}`{{else if $.Explorer.IsProcess}}`{{$.Models.Builder}}`{{else}}`{{$.Models.Explorer}}` for exploration, which may otherwise use a smaller model, and `{{$.Models.Builder}}` for anything else{{end}}.
+- **Subagents** ({{.}}). Start one with the Agent tool as {{$.SubagentNames}}, without a `model`: their instructions and models are set in their definitions. If the tool doesn't know the type, ask the user to run `/reload-plugins`.{{if not (and $.Builder.IsProcess $.Explorer.IsProcess)}} For a built-in agent type, always set `model` explicitly: {{if $.Builder.IsProcess}}`{{$.Models.Explorer}}`{{else if $.Explorer.IsProcess}}`{{$.Models.Builder}}`{{else}}`{{$.Models.Explorer}}` for exploration, which may otherwise use a smaller model, and `{{$.Models.Builder}}` for anything else{{end}}.{{end}}
 - **Parallel starts.** Start independent subagents in a single message, with one Agent call each.
 {{- if not $.Builder.IsProcess}}
 - **Fixes.** Continue a step's builder with SendMessage, passing the findings file's path. A new step, or later work on a finished one, gets a new Agent call.
-{{- else}}
+{{- else if not $.Explorer.IsProcess}}
 - **Follow-ups.** Continue an explorer with SendMessage. An unrelated question gets a new Agent call.
+{{- end}}
+{{- if not $.Reviewer.IsProcess}}
+- **Re-reviews.** Continue the same reviewer with SendMessage, passing the paths of the new brief and of the same findings file. A review of another step, or the final review, gets a new Agent call.
 {{- end}}
 {{- end}}
 {{- with .RolesAs "process"}}

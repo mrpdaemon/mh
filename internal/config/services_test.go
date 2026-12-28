@@ -348,22 +348,17 @@ explorer.model = "explorer"
 reviewer = {harness = "fake", model = "rev"}
 `
 	for _, tt := range []struct {
-		name    string
-		sets    []string
-		pending bool // with AllowPending
-		want    []string
+		name string
+		sets []string
+		want []string
 	}{
-		{"the reviewer as a process", nil, false, []string{"b", "c", "cc", "e"}},
-		{"in the coordinator's harness, but still a process", []string{"roles.reviewer.harness="}, false, []string{"b", "c", "cc", "e"}},
-		{"the reviewer as a subagent", []string{"roles.reviewer.harness="}, true, []string{"b", "c", "cc", "e", "r"}},
-		{"the reviewer as a process by run_as", []string{"roles.reviewer.harness=", "roles.reviewer.run_as=process"}, true, []string{"b", "c", "cc", "e"}},
-		{"the builder in another harness", []string{"roles.builder.harness=fake"}, false, []string{"c", "cc", "e"}},
-		{"the explorer as a process by run_as", []string{"roles.explorer.run_as=process", "roles.explorer.harness=fake"}, false, []string{"b", "c", "cc"}},
+		{"the reviewer as a process", nil, []string{"b", "c", "cc", "e"}},
+		{"the reviewer as a subagent", []string{"roles.reviewer.harness="}, []string{"b", "c", "cc", "e", "r"}},
+		{"the reviewer as a process by run_as", []string{"roles.reviewer.harness=", "roles.reviewer.run_as=process"}, []string{"b", "c", "cc", "e"}},
+		{"the builder in another harness", []string{"roles.builder.harness=fake"}, []string{"c", "cc", "e"}},
+		{"the explorer as a process by run_as", []string{"roles.explorer.run_as=process", "roles.explorer.harness=fake"}, []string{"b", "c", "cc"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.pending {
-				t.Cleanup(config.AllowPending())
-			}
 			setup(t, map[string]string{"config.toml": cfg})
 			if got := mustLoad(t, tt.sets...).CoordinatorNeeds(); !slices.Equal(got, tt.want) {
 				t.Errorf("CoordinatorNeeds() = %q, want %q", got, tt.want)
@@ -402,7 +397,8 @@ reviewer  = {id = "x", needs = ["b"]}
 		{name: "an id from --set", more: "roles.reviewer.harness = 'fake'", sets: []string{"models.reviewer.id=y"}, coordinator: []string{"a"}, reviewer: []string{"b"}, model: "y"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			setup(t, map[string]string{"config.toml": tt.config + "\n" + cfg, "config.d/z.toml": tt.more})
+			// As a subagent, the reviewer couldn't have these models.
+			setup(t, map[string]string{"config.toml": "roles.reviewer.run_as = 'process'\n" + tt.config + "\n" + cfg, "config.d/z.toml": tt.more})
 			l := mustLoad(t, tt.sets...)
 			if tt.task != nil {
 				l = withTask(t, l, tt.task)

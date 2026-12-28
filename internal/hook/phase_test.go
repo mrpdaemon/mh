@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -10,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/harness"
+	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
@@ -97,6 +101,57 @@ func TestRemindPhaseInline(t *testing.T) {
 		t.Errorf("back in design: %s", got)
 	}
 	f.wantLoaded("design", recordedID, f.now)
+}
+
+// The reminder has the same note about generated files as mh role coordinator --phase.
+func TestRemindPhaseStaleFiles(t *testing.T) {
+	f := setup(t)
+	f.set(func(*session.Record) {})
+	remind := func(phase string, wantNote bool) {
+		t.Helper()
+		f.load("outline", recordedID)
+		f.set(func(r *session.Record) { r.RemindedPhase = "" })
+		f.phase(phase)
+		got := f.blockReason()
+		if !strings.HasPrefix(got, reminder(phase)+" Here they are:\n\n") || len(got) > maxText {
+			t.Errorf("%s: %d bytes: %.300s", phase, len(got), got)
+		}
+		if noted := strings.HasSuffix(got, "\n\n"+launch.StaleFilesNote); noted != wantNote || strings.Contains(got, launch.StaleFilesNote) != wantNote {
+			t.Errorf("%s: noted %v, want %v", phase, noted, wantNote)
+		}
+		f.wantLoaded(phase, recordedID, f.now)
+	}
+
+	for _, phase := range prompt.Phases() {
+		if phase != "outline" {
+			remind(phase, true)
+		}
+	}
+	l, err := config.Load(context.Background(), config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := harness.Launch{Task: "demo-fix-foo", TaskDir: f.dir, Version: "1.2.3-test"}
+	if _, err := launch.WriteTaskFiles(context.Background(), l, in); err != nil {
+		t.Fatal(err)
+	}
+	remind("delivering", false)
+	// The reviewer becomes a subagent, which has no definition yet.
+	b, err := os.ReadFile(f.e.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, f.e.ConfigFile, string(b)+"[roles.reviewer]\nharness = \"claude-code\"\n")
+	remind("delivering", true)
+}
+
+// A phase alone renders to less than 8,500 bytes (TestCoordinatorLength in prompt).
+func TestRemindPhaseNoteFits(t *testing.T) {
+	for _, phase := range prompt.Phases() {
+		if n := len(reminder(phase)+" Here they are:\n\n") + 8500 + len("\n\n"+launch.StaleFilesNote); n > maxText {
+			t.Errorf("%s: up to %d bytes, over %d", phase, n, maxText)
+		}
+	}
 }
 
 // With a config that doesn't load, the reminder names the command, and since
