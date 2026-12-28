@@ -47,7 +47,8 @@ make check        # lint, unit tests and end-to-end tests, all at the same time
 
 If `go` isn't on your `PATH`, the Makefile runs Go inside a
 [Toolbx](https://containertoolbx.org/) container, named by `GO_TOOLBOX`
-(default `go-dev`).
+(default `go-dev`). The container needs Go, gofmt and golangci-lint: a target
+fails if the one it runs is missing there.
 
 ## Getting started
 

@@ -22,7 +22,12 @@ FORWARD_VARS := $(foreach v,$(filter GO% CGO_% MH_%,$(.VARIABLES)),$(if $(filter
 ifneq ($(shell command -v go 2>/dev/null),)
   WITH_GO :=
 else ifneq ($(shell command -v toolbox 2>/dev/null),)
-  WITH_GO := toolbox run -c $(GO_TOOLBOX) env $(foreach v,$(FORWARD_VARS),$(call sq,$(v)=$(value $(v))))
+  # toolbox run reports exit code 127 (command not found) as 0, so turn it into 1.
+  CATCH_127 = env "$$@"; rc=$$?; [ $$rc -ne 127 ] || { \
+    echo "command not found in toolbox container $$0: install it there, or set GO_TOOLBOX to a container with Go, gofmt and golangci-lint" >&2; \
+    exit 1; }; exit $$rc
+  WITH_GO := toolbox run -c $(GO_TOOLBOX) env $(foreach v,$(FORWARD_VARS),$(call sq,$(v)=$(value $(v)))) \
+    sh -c $(call sq,$(CATCH_127)) $(call sq,$(GO_TOOLBOX))
   # scripts/check.sh stops what has this variable. Only processes in the container
   # may get it: what toolbox and podman start outside can outlive the run.
   unexport MH_TEST_CHECK
@@ -58,7 +63,7 @@ e2e:
 
 lint:
 	$(call gorun,golangci-lint run ./...)
-	$(call gorun,sh -c 'files=$$(gofmt -l .); test -z "$$files" || { echo "gofmt needed:"; echo "$$files"; exit 1; }')
+	$(call gorun,sh -c 'files=$$(gofmt -l .) || exit; test -z "$$files" || { echo "gofmt needed:"; echo "$$files"; exit 1; }')
 
 fmt:
 	$(call gorun,gofmt -w .)
