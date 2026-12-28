@@ -97,7 +97,7 @@ func TestRunServiceCleansUp(t *testing.T) {
 			e := testutil.Env(t)
 			r := &Runner{Socket: testutil.Tmux(t)}
 			tmuxOut(t, r.Socket, "new-session", "-d", "-s", "home", "-n", "w")
-			failTmux(t, sub)
+			testutil.FailTmux(t, sub)
 			if _, err := r.RunService(context.Background(), "home", "llama", e.Home, []string{"true"}); err == nil || !strings.Contains(err.Error(), "boom") {
 				t.Errorf("RunService = %v", err)
 			}

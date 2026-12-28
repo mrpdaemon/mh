@@ -116,7 +116,8 @@ func TestTaskRunInOwnPane(t *testing.T) {
 	}
 
 	out := filepath.Join(e.Root, "run.out")
-	why := "coordinator window already open in tmux session home; nothing was started: mh itself runs in the coordinator's pane, without a terminal\n"
+	why := "coordinator window already open in tmux session home; nothing was started: mh itself runs in the coordinator's pane, without a terminal\n" +
+		"attach with: tmux -L " + sock + " attach -t home\n"
 	typeLine("mh task run t1 > " + out + " 2>&1; echo END >> " + out)
 	if got := waitFile(t, out, "END\n"); got != why+"END\n" {
 		t.Errorf("without a terminal on stdout: %q", got)

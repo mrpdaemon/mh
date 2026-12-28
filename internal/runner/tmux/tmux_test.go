@@ -233,6 +233,61 @@ func TestInsideTmux(t *testing.T) {
 	}
 }
 
+func TestFocusClients(t *testing.T) {
+	for name, c := range map[string]struct {
+		inside func(t *testing.T, sock string)
+		client string // the session it shows afterwards
+		hint   bool
+	}{
+		"no client on the server": {func(t *testing.T, sock string) {
+			testutil.InsideDetachedTmux(t, sock, "work")
+		}, "", true},
+		"a client on another session": {func(t *testing.T, sock string) {
+			testutil.InsideTmux(t, sock, "user")
+			testutil.InsideDetachedTmux(t, sock, "work")
+		}, "user", true},
+		"the window's session, without a client": {func(t *testing.T, sock string) {
+			testutil.InsideDetachedTmux(t, sock, "home")
+		}, "", true},
+		"the window's session, with a client": {func(t *testing.T, sock string) {
+			testutil.InsideTmux(t, sock, "home")
+		}, "home", false},
+		"unknown pane": {func(t *testing.T, sock string) {
+			testutil.InsideTmux(t, sock, "user")
+			if exec.Command("tmux", "-L", sock, "display-message", "-p", "-t", "%99", "").Run() != nil {
+				t.Skip("tmux before 3.2 fails for an unknown pane")
+			}
+			t.Setenv("TMUX_PANE", "%99")
+		}, "user", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := testutil.Env(t)
+			sock := testutil.Tmux(t)
+			c.inside(t, sock)
+			var hint bytes.Buffer
+			r := &Runner{Socket: sock, Out: &hint}
+			h, err := r.Open(context.Background(), spec("t1", taskDir(t, e.Root, "t1"), filepath.Join(e.Root, "t1.out")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tmuxOut(t, sock, "new-window", "-t", "=home:", "-n", "front")
+			want := ""
+			if c.hint {
+				want = "attach with: tmux -L " + sock + " attach -t home\n"
+			}
+			if err := r.Focus(context.Background(), h); err != nil || hint.String() != want {
+				t.Errorf("Focus: %v, printed %q, want %q", err, hint.String(), want)
+			}
+			if got := tmuxOut(t, sock, "display-message", "-p", "-t", "=home:", "#{window_id}"); got != h.Window {
+				t.Errorf("window %s is selected, want %s", got, h.Window)
+			}
+			if got := testutil.TmuxClientSession(t, sock); got != c.client {
+				t.Errorf("the client shows %q, want %q", got, c.client)
+			}
+		})
+	}
+}
+
 func TestWindowOrder(t *testing.T) {
 	for name, c := range map[string]struct {
 		conf  string
@@ -380,21 +435,6 @@ func TestOpenWindowInvalid(t *testing.T) {
 	}
 }
 
-// failTmux makes one tmux subcommand fail, by putting a wrapper first on PATH.
-func failTmux(t *testing.T, sub string) {
-	t.Helper()
-	real, err := exec.LookPath("tmux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	script := "#!/bin/sh\n[ \"$4\" = " + sub + " ] && { echo boom >&2; exit 1; }\nexec '" + real + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
-
 func TestOpenWindowCleansUp(t *testing.T) {
 	for _, existing := range []bool{false, true} {
 		for _, sub := range []string{"new-window", "move-window", "split-window", "select-layout", "send-keys"} {
@@ -411,7 +451,7 @@ func TestOpenWindowCleansUp(t *testing.T) {
 					tmuxOut(t, sock, "new-session", "-d", "-s", "home", "-n", "w")
 				}
 				before := list()
-				failTmux(t, sub)
+				testutil.FailTmux(t, sub)
 				h, err := (&Runner{Socket: sock}).OpenWindow(context.Background(),
 					WindowSpec{Session: "home", Name: "w", Dir: e.Root, Panes: []Pane{{}, {}, {Keys: "true"}}})
 				if err == nil || !strings.Contains(err.Error(), "boom") || h != (runner.Handle{}) {
@@ -544,7 +584,7 @@ func TestFindPane(t *testing.T) {
 			t.Errorf("FindPane(%q) = %v, %v", pane, ok, err)
 		}
 	}
-	failTmux(t, "list-panes")
+	testutil.FailTmux(t, "list-panes")
 	if _, _, err := r.FindPane(ctx, "%99"); err == nil {
 		t.Error("FindPane hid a tmux failure")
 	}
@@ -803,7 +843,7 @@ func TestRelaunchReplaceCleansUp(t *testing.T) {
 	h, s, agent, _ := relaunchable(t, r, e.Root)
 	tmuxOut(t, r.Socket, "kill-pane", "-t", agent)
 	before := panesOf(t, r.Socket, h)
-	failTmux(t, "send-keys")
+	testutil.FailTmux(t, "send-keys")
 	if got, err := r.Relaunch(context.Background(), h, s.TaskDir, built(s)); err == nil || got != (runner.Relaunched{}) {
 		t.Errorf("Relaunch = %+v, %v", got, err)
 	}
@@ -991,7 +1031,7 @@ func TestAgentCommand(t *testing.T) {
 		e := testutil.Env(t)
 		r := &Runner{Socket: testutil.Tmux(t)}
 		_, s, _, _ := relaunchable(t, r, e.Root)
-		failTmux(t, "list-panes")
+		testutil.FailTmux(t, "list-panes")
 		if got, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir); err == nil || ok || got != "" {
 			t.Errorf("AgentCommand = %q, %v, %v; want an error", got, ok, err)
 		}

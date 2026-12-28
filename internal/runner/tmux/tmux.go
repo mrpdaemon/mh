@@ -28,7 +28,7 @@ const StateFile = ".mh/runner.toml"
 type Runner struct {
 	// Socket adds -L <socket> to every call (runner.tmux.socket, for tests).
 	Socket string
-	// Out receives the attach hint from Focus outside tmux.
+	// Out receives the attach hint from Focus when there's no client to switch.
 	Out io.Writer
 	// DebugOut receives every tmux command line when MH_DEBUG=1.
 	DebugOut io.Writer
@@ -305,11 +305,16 @@ func (r *Runner) typeKeys(ctx context.Context, pane string, p Pane) error {
 
 // currentSession is the session mh runs in. Only call it inside tmux.
 func (r *Runner) currentSession(ctx context.Context) (string, error) {
+	return r.displayCurrent(ctx, "#{session_name}")
+}
+
+// displayCurrent expands format for the pane mh runs in. Only call it inside tmux.
+func (r *Runner) displayCurrent(ctx context.Context, format string) (string, error) {
 	args := []string{"display-message", "-p"}
 	if pane := os.Getenv("TMUX_PANE"); pane != "" {
 		args = append(args, "-t", pane)
 	}
-	return r.run(ctx, append(args, "#{session_name}")...)
+	return r.run(ctx, append(args, format)...)
 }
 
 // ensureSession creates session if missing and returns its initial window's ID.
@@ -491,22 +496,29 @@ func preferred(found []runner.Handle, sessions []string) (runner.Handle, bool) {
 	return found[0], true
 }
 
+// Focus selects the window, and switches the client of the session mh runs in to
+// it. If that session has none, or outside tmux, it prints how to attach.
 func (r *Runner) Focus(ctx context.Context, h runner.Handle) error {
 	if _, err := r.run(ctx, "select-window", "-t", h.Window); err != nil {
 		return err
 	}
-	if !Inside() {
-		fmt.Fprintf(r.Out, "attach with: %s\n", r.AttachCommand(h.Session))
-		return nil
+	if Inside() {
+		out, err := r.displayCurrent(ctx, "#{session_attached} #{session_name}")
+		if err != nil {
+			return err
+		}
+		clients, current, _ := strings.Cut(out, " ")
+		// Without a client in this session, switch-client would take one from another.
+		// For an unknown pane, clients is empty in tmux 3.2 and later; older ones fail above.
+		if clients != "" && clients != "0" {
+			if current != h.Session {
+				_, err = r.run(ctx, "switch-client", "-t", exactSession(h.Session))
+			}
+			return err
+		}
 	}
-	current, err := r.currentSession(ctx)
-	if err != nil {
-		return err
-	}
-	if current != h.Session {
-		_, err = r.run(ctx, "switch-client", "-t", exactSession(h.Session))
-	}
-	return err
+	fmt.Fprintf(r.Out, "attach with: %s\n", r.AttachCommand(h.Session))
+	return nil
 }
 
 // AttachCommand is the shell command that attaches to session.

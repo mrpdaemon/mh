@@ -982,9 +982,11 @@ The runner (`runner.kind`) decides where the session runs:
   `MH_TASK_DIR`, and the coordinator pane also `MH_ROLE=coordinator`. With
   `runner.tmux.layout = "per-project"` (the default) the window goes into the
   session `runner.tmux.home_session`; with `"single"`, into `runner.tmux.session`.
-  mh creates the session if needed and appends the window. Inside tmux it then
-  switches to the window; outside, it prints the `tmux attach` command. The window
-  and the coordinator's pane are recorded in `.mh/runner.toml`.
+  mh creates the session if needed and appends the window. If you're attached to
+  the tmux session that mh runs in, it then switches to the window. Otherwise,
+  such as outside tmux or in a detached session, it prints the `tmux attach`
+  command. The window and the coordinator's pane are recorded in
+  `.mh/runner.toml`.
 - **terminal** runs the coordinator in the
   [current terminal](#the-current-terminal), in place of `mh`. It doesn't need
   tmux. Its old name, `foreground`, still works, but `mh doctor` warns about it.

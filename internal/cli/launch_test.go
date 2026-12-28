@@ -497,6 +497,65 @@ func TestTaskSessionLayouts(t *testing.T) {
 	}
 }
 
+// TestTaskDetachedTmux runs mh in a tmux session without a client to switch.
+func TestTaskDetachedTmux(t *testing.T) {
+	taskSetup(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubClaude(t)
+	testutil.InsideDetachedTmux(t, sock, "work")
+	want := "coordinator started in tmux session home, window t1\nattach with: tmux -L " + sock + " attach -t home\n"
+	for i, args := range [][]string{{"task", "new", "t1", "--repos", "app"}, {"task", "run", "t1"}} {
+		code, out, errOut := run(t, append(args, "--set", "runner.tmux.socket="+sock)...)
+		if code != ExitOK || !strings.HasSuffix(out, want) || strings.Contains(errOut, "switch") || strings.Contains(errOut, "start it later") {
+			t.Fatalf("%v: exit %d, stdout %q, stderr %q", args, code, out, errOut)
+		}
+		waitCalls(t, log, i+1)
+		waitShell(t, sock, "=home:t1.1")
+	}
+}
+
+// TestTaskFocusFails checks each way to the coordinator's window when only going
+// there fails: mh must not say that the coordinator didn't start.
+func TestTaskFocusFails(t *testing.T) {
+	_, tasks := taskSetup(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubClaude(t)
+	testutil.FailTmux(t, "select-window")
+	const failed = "couldn't switch to the window: tmux select-window: boom\n"
+	taskNew, taskRun := []string{"task", "new", "t1", "--repos", "app"}, []string{"task", "run", "t1"}
+	check := func(args []string, wantOut string) {
+		t.Helper()
+		wantCode, wantErr := ExitFailure, "mh: "+failed
+		if args[1] == "new" {
+			wantCode, wantErr = ExitOK, "mh: warning: "+failed
+		}
+		code, out, errOut := run(t, append(slices.Clone(args), "--set", "runner.tmux.socket="+sock)...)
+		if code != wantCode || !strings.HasSuffix(out, wantOut+"\n") || !strings.HasSuffix(errOut, wantErr) {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q; want %q and %q", args, code, out, errOut, wantOut, wantErr)
+		}
+	}
+	agent := "=home:t1.1"
+	started := "coordinator started in tmux session home, window t1"
+	check(taskNew, started) // in a new window
+	waitCalls(t, log, 1)
+	waitShell(t, sock, agent)
+	check(taskRun, started) // in the open one
+	waitCalls(t, log, 2)
+	waitShell(t, sock, agent)
+
+	tmuxOutput(t, sock, "send-keys", "-t", agent, "sleep 1000", "Enter")
+	waitCommand(t, sock, agent, "sleep")
+	pid, _ := testutil.Sleeper(t)
+	for _, want := range []string{
+		"coordinator window already open in tmux session home; nothing was started: sleep is running in the coordinator's pane",
+		fmt.Sprintf("coordinator already running in tmux session home (process %d)", pid),
+	} {
+		check(taskNew, want)
+		check(taskRun, want)
+		recordCoordinator(t, filepath.Join(tasks, "t1"), pid, tmuxOutput(t, sock, "display-message", "-p", "-t", agent, "#{pane_id}"))
+	}
+}
+
 func tmuxOutput(t *testing.T, sock string, args ...string) string {
 	t.Helper()
 	out, err := exec.Command("tmux", append([]string{"-L", sock}, args...)...).Output()

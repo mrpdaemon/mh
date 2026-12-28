@@ -86,6 +86,35 @@ func InsideTmux(t testing.TB, socket, session string) {
 	t.Setenv("TMUX_PANE", pane)
 }
 
+// InsideDetachedTmux is InsideTmux without a client: it creates session and only
+// points TMUX and TMUX_PANE at it.
+func InsideDetachedTmux(t testing.TB, socket, session string) {
+	t.Helper()
+	out, err := exec.Command("tmux", "-L", socket, "new-session", "-d", "-s", session, "-n", "shell", "-P", "-F", "#{pane_id}").CombinedOutput()
+	if err != nil {
+		t.Fatalf("tmux new-session: %v: %s", err, out)
+	}
+	t.Setenv("TMUX", "inside")
+	t.Setenv("TMUX_PANE", strings.TrimSpace(string(out)))
+}
+
+// FailTmux makes one tmux subcommand of mh fail with "boom", by putting a wrapper
+// first on PATH. The test's own calls, without -u, still work.
+func FailTmux(t testing.TB, sub string) {
+	t.Helper()
+	real, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	path := filepath.Join(bin, "tmux")
+	writeFile(t, path, "#!/bin/sh\n[ \"$4\" = "+sub+" ] && { echo boom >&2; exit 1; }\nexec '"+real+"' \"$@\"\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // TmuxClientSession returns the session shown by the client InsideTmux attached.
 func TmuxClientSession(t testing.TB, socket string) string {
 	t.Helper()

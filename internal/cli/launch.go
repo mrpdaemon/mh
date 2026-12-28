@@ -56,6 +56,21 @@ type serviceError struct{ error }
 
 func (e *serviceError) Unwrap() error { return e.error }
 
+// focusError means that only going to the coordinator's window failed. What mh did
+// before that, such as starting the coordinator, is done and printed.
+type focusError struct{ err error }
+
+func (e *focusError) Error() string { return "couldn't switch to the window: " + e.err.Error() }
+
+func (e *focusError) Unwrap() error { return e.err }
+
+func focus(cmd *cobra.Command, r runner.Runner, h runner.Handle) error {
+	if err := r.Focus(cmd.Context(), h); err != nil {
+		return &focusError{err}
+	}
+	return nil
+}
+
 // tryAgain is what mh adds to a service's error where a coordinator would have started.
 func tryAgain(name, command string) error {
 	return fmt.Errorf("the coordinator of %s wasn't started; to try again: %s", name, command)
@@ -147,7 +162,7 @@ func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, f
 		return fmt.Errorf("%s runner: %w", r.Name(), err)
 	}
 	printStarted(cmd, h, in.Task)
-	return r.Focus(cmd.Context(), h)
+	return focus(cmd, r, h)
 }
 
 // errPaneFree keeps a relaunch that only looks at the pane from starting anything.
@@ -322,7 +337,7 @@ func focusCoordinator(cmd *cobra.Command, r runner.Runner, name string, c *sessi
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "coordinator already running in tmux session %s (%s)\n", h.Session, c.Process())
-	return r.Focus(cmd.Context(), h)
+	return focus(cmd, r, h)
 }
 
 // relaunchCoordinator starts the coordinator in its open window h, or only
@@ -346,7 +361,7 @@ func relaunchCoordinator(cmd *cobra.Command, r runner.Runner, h runner.Handle, n
 	case runner.PaneReused, runner.PaneReplaced:
 		warnPath(cmd)
 		printStarted(cmd, h, name)
-		return r.Focus(cmd.Context(), h)
+		return focus(cmd, r, h)
 	case runner.PaneOwn:
 		// Without a terminal, an agent that mh has no record of probably ran mh as a tool call.
 		if atTerminal(cmd) {
@@ -361,7 +376,7 @@ func relaunchCoordinator(cmd *cobra.Command, r runner.Runner, h runner.Handle, n
 		return fmt.Errorf("%s runner: unknown relaunch outcome %q", r.Name(), res.Outcome)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "coordinator window already open in tmux session %s; nothing was started: %s\n", h.Session, why)
-	return r.Focus(cmd.Context(), h)
+	return focus(cmd, r, h)
 }
 
 func printStarted(cmd *cobra.Command, h runner.Handle, name string) {

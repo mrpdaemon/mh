@@ -225,7 +225,9 @@ func newTaskNewCmd(version string) *cobra.Command {
 				fmt.Fprintln(out, err)
 			} else if err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err)
-				if _, ok := errors.AsType[refusedError](err); !ok {
+				_, refused := errors.AsType[refusedError](err)
+				_, unfocused := errors.AsType[*focusError](err)
+				if !refused && !unfocused {
 					fmt.Fprintf(cmd.ErrOrStderr(), "mh: start it later with: %s\n", taskRunCommand(args[0], runFlags{here: here}))
 				}
 			}

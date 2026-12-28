@@ -590,11 +590,11 @@ func TestChangesDuringWait(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	testutil.InsideTmux(t, sock, "user")
+	t.Setenv("TMUX", "inside")
 	t.Setenv("TMUX_PANE", own)
 	pid, _ = testutil.Sleeper(t)
 	code, out, errOut := during(pid, other, "task", "run", "t1", "--set=runner.kind=tmux", socket)
-	if want := fmt.Sprintf("coordinator already running in tmux session other (process %d)\n", pid); code != ExitOK || out != want || argv != nil {
+	if want := fmt.Sprintf("coordinator already running in tmux session other (process %d)\nattach with: tmux -L %s attach -t other\n", pid, sock); code != ExitOK || out != want || argv != nil {
 		t.Errorf("own pane: exit %d, launched %q, stdout %q, stderr %q", code, argv, out, errOut)
 	}
 }
