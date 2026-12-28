@@ -23,6 +23,9 @@ ifneq ($(shell command -v go 2>/dev/null),)
   WITH_GO :=
 else ifneq ($(shell command -v toolbox 2>/dev/null),)
   WITH_GO := toolbox run -c $(GO_TOOLBOX) env $(foreach v,$(FORWARD_VARS),$(call sq,$(v)=$(value $(v))))
+  # scripts/check.sh stops what has this variable. Only processes in the container
+  # may get it: what toolbox and podman start outside can outlive the run.
+  unexport MH_TEST_CHECK
 else
   WITH_GO = $(error go is not on PATH and toolbox is not installed: install Go 1.27+, or create a toolbox container with Go and set GO_TOOLBOX (default go-dev))
 endif
@@ -66,4 +69,7 @@ golden:
 tidy:
 	$(call gorun,go mod tidy)
 
-check: lint test e2e
+# Runs lint, test and e2e at the same time, and all of them even if one fails.
+check:
+	@$(WITH_GO) true # starts the container if needed, once and outside the phases
+	@sh scripts/check.sh $(MAKE) --no-print-directory

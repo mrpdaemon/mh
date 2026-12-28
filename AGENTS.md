@@ -26,7 +26,7 @@ available inside a toolbox container, and the Makefile is what reaches it
 | `make fmt` | gofmt the module |
 | `make golden` | regenerate prompt golden files |
 | `make tidy` | `go mod tidy`, after adding or removing imports |
-| `make check` | lint, test and e2e: run once at the end of a round |
+| `make check` | lint, test and e2e at the same time, all to their end, with failures printed last: run once at the end of a round |
 
 `GO*`, `CGO_*` and `MH_*` variables reach the tests whether they're set in the
 environment or on the make command line, e.g. `MH_DEBUG=1 make test` or
@@ -61,7 +61,10 @@ maintainer's approval.
 - **Prompt output** is covered by golden files. Regenerate with `make golden`
   and review the diff.
 - **e2e** tests live in `e2e/`, build the binary once, and only run under
-  `make e2e`.
+  `make e2e`. In a full run, each test has a process of its own, up to eight at
+  a time. `make e2e TESTFLAGS=-parallel=1` runs them one after the other in a
+  single process, which tells a real failure from one caused by load. So does
+  `RUN`, and flags that need one process, such as `-failfast` or `-cover`.
 - Iterate with focused tests and run `make check` once at the end.
 
 ## Prompt authoring rules (design §11.4)

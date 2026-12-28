@@ -34,6 +34,10 @@ const (
 // tailLines is how many lines of output an Error has.
 const tailLines = 15
 
+// DefaultInterval is a string so that a test build can shorten it with
+// -ldflags -X. Users have no setting for it.
+var DefaultInterval = "1s"
+
 // Manager checks, starts and stops services. New makes one for the config.
 type Manager struct {
 	Services map[string]*config.Service
@@ -45,8 +49,8 @@ type Manager struct {
 	// Progress, if set, gets a line for each thing worth telling the user.
 	Progress func(line string)
 
-	// Zero values mean the defaults: 5 seconds for a check, a second between
-	// two tries of anything, and 10 seconds from SIGTERM to SIGKILL.
+	// Zero values mean the defaults: 5 seconds for a check, DefaultInterval
+	// between two tries of anything, and 10 seconds from SIGTERM to SIGKILL.
 	CheckTimeout, Interval, KillGrace time.Duration
 }
 
@@ -96,7 +100,14 @@ func (m *Manager) progress(format string, a ...any) {
 	}
 }
 
-func (m *Manager) interval() time.Duration { return cmp.Or(m.Interval, time.Second) }
+func (m *Manager) interval() time.Duration { return cmp.Or(m.Interval, defaultInterval()) }
+
+func defaultInterval() time.Duration {
+	if d, err := time.ParseDuration(DefaultInterval); err == nil && d > 0 {
+		return d
+	}
+	return time.Second
+}
 
 // Up returns once the service's check passes, and starts the service if needed.
 // It calls starting, if set, when it's about to wait for that. If the service

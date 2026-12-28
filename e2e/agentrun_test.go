@@ -197,7 +197,7 @@ func TestAgentRunService(t *testing.T) {
 	}
 
 	// The service is down beforehand and gets ready.
-	config("sleep 1; touch " + up + "; ")
+	config("sleep 0.2; touch " + up + "; ")
 	r := mh(t, taskDir, nil, review...)
 	waitPID(t, pidFile)
 	if r.code != 0 || !strings.HasPrefix(r.stdout, "findings: "+filepath.Join(taskDir, "notes", "r.md")+"\nsession: fake-session\n") ||

@@ -1,14 +1,17 @@
 package testutil
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -51,8 +54,12 @@ func Tmux(t testing.TB) string {
 
 // HaveTmux reports whether tmux tests may run: tmux is installed and MH_TEST_TMUX isn't 0.
 func HaveTmux() bool {
-	return os.Getenv("MH_TEST_TMUX") != "0" && exec.Command("tmux", "-L", "mh-test-probe", "-V").Run() == nil
+	return os.Getenv("MH_TEST_TMUX") != "0" && tmuxRuns()
 }
+
+var tmuxRuns = sync.OnceValue(func() bool {
+	return exec.Command("tmux", "-L", "mh-test-probe", "-V").Run() == nil
+})
 
 // InsideTmux creates session, attaches a client to it, and points TMUX and
 // TMUX_PANE at it, so that mh believes it runs there. The client itself runs in
@@ -89,9 +96,19 @@ func TmuxClientSession(t testing.TB, socket string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// tmuxSocketPath is where tmux puts the socket of -L.
+func tmuxSocketPath(socket string) string {
+	return filepath.Join(cmp.Or(os.Getenv("TMUX_TMPDIR"), "/tmp"), "tmux-"+strconv.Itoa(os.Getuid()), socket)
+}
+
 // KillTmux kills the server and waits for its processes, so none outlive the
-// test or write into its temp dirs during cleanup.
+// test or write into its temp dirs during cleanup. Then it waits until tmux finds
+// no server, since for a moment the socket can still take a connection and drop it.
 func KillTmux(socket string) {
+	// Most tests with a socket never start its server.
+	if _, err := os.Stat(tmuxSocketPath(socket)); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
 	var pids []int
 	for _, args := range [][]string{{"list-panes", "-a", "-F", "#{pane_pid}"}, {"display-message", "-p", "#{pid}"}} {
 		out, _ := exec.Command("tmux", append([]string{"-L", socket}, args...)...).Output()
@@ -111,13 +128,21 @@ func KillTmux(socket string) {
 		}
 		pids = alive
 		if len(pids) == 0 {
-			return
+			break
 		}
 		if time.Now().After(deadline) {
 			for _, pid := range pids {
 				_ = syscall.Kill(pid, syscall.SIGKILL)
 			}
-			return
+			break
 		}
 	}
+	for deadline := time.Now().Add(5 * time.Second); !noTmuxServer(socket) && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func noTmuxServer(socket string) bool {
+	out, _ := exec.Command("tmux", "-L", socket, "list-sessions").CombinedOutput()
+	return strings.Contains(string(out), "no server running") || strings.Contains(string(out), "error connecting to")
 }

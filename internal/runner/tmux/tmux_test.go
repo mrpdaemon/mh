@@ -962,8 +962,8 @@ func TestAgentCommand(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, ""},
-		"no server": {func(t *testing.T, r *Runner, _ runner.Handle, _, _ string) {
-			tmuxOut(t, r.Socket, "kill-server")
+		"no server": {func(_ *testing.T, r *Runner, _ runner.Handle, _, _ string) {
+			testutil.KillTmux(r.Socket)
 		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {

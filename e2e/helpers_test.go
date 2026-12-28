@@ -81,6 +81,8 @@ func waitFile(t *testing.T, path, want string) string {
 // screen has its exit code, as "exit 0". No argument may need quoting.
 func onTerminal(t *testing.T, sock, answer, want string, args ...string) string {
 	t.Helper()
+	// A second session keeps the server up between calls: tmux can fail to start one on the socket of one that just ended.
+	_ = exec.Command("tmux", "-L", sock, "new-session", "-d", "-s", "keep", "exec sleep 1000").Run()
 	cmd := mhBin + " " + strings.Join(args, " ") + "; echo exit $?; exec sleep 1000"
 	if b, err := exec.Command("tmux", "-L", sock, "new-session", "-d", "-s", "mh", "-x", "200", "-y", "50", cmd).CombinedOutput(); err != nil {
 		t.Fatalf("tmux: %v: %s", err, b)

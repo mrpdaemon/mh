@@ -2,10 +2,12 @@ package testutil
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -39,10 +41,86 @@ func Origin(t testing.TB) string {
 	return OriginOn(t, "main")
 }
 
-// OriginOn is Origin with another name for the default branch.
+// OriginOn is Origin with another name for the default branch. Origins with the
+// same branch are copies of one repo, so they share commit IDs and times.
 func OriginOn(t testing.TB, branch string) string {
 	t.Helper()
 	RequireGit(t)
+	origin := filepath.Join(tempDir(t), "origin.git")
+	for _, e := range originTemplate(t, branch) {
+		path := filepath.Join(origin, e.path)
+		var err error
+		if e.mode.IsDir() {
+			err = os.Mkdir(path, e.mode.Perm())
+		} else {
+			err = os.WriteFile(path, e.data, e.mode.Perm())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return origin
+}
+
+// treeEntry is a file or folder of an origin, with its path relative to the origin.
+type treeEntry struct {
+	path string
+	mode fs.FileMode
+	data []byte
+}
+
+// originTemplates has the origins built so far by branch. They're kept in memory,
+// since the temp dir of the test that built one is gone when the next test needs it.
+var originTemplates = struct {
+	sync.Mutex
+	byBranch map[string][]treeEntry
+}{byBranch: map[string][]treeEntry{}}
+
+// originTemplate returns an origin's folders and files, each folder before what's in it.
+func originTemplate(t testing.TB, branch string) []treeEntry {
+	t.Helper()
+	originTemplates.Lock()
+	defer originTemplates.Unlock()
+	if tree, ok := originTemplates.byBranch[branch]; ok {
+		return tree
+	}
+	tree := readTree(t, buildOrigin(t, branch))
+	originTemplates.byBranch[branch] = tree
+	return tree
+}
+
+// readTree returns everything under root, except git's sample hooks.
+func readTree(t testing.TB, root string) []treeEntry {
+	t.Helper()
+	var tree []treeEntry
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || strings.HasSuffix(path, ".sample") {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		e := treeEntry{mode: fi.Mode()}
+		if e.path, err = filepath.Rel(root, path); err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			if e.data, err = os.ReadFile(path); err != nil {
+				return err
+			}
+		}
+		tree = append(tree, e)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+func buildOrigin(t testing.TB, branch string) string {
+	t.Helper()
 	root := tempDir(t)
 	origin := filepath.Join(root, "origin.git")
 	Git(t, root, "init", "--quiet", "--bare", "--initial-branch="+branch, origin)
@@ -50,10 +128,9 @@ func OriginOn(t testing.TB, branch string) string {
 	Git(t, root, "clone", "--quiet", origin, seed)
 	Commit(t, seed, "README.md", "# origin\n", "Initial commit")
 	Commit(t, seed, "file.txt", "one\ntwo\nthree\n", "Add file.txt")
-	Git(t, seed, "push", "--quiet", "origin", branch)
-	if err := os.RemoveAll(seed); err != nil {
-		t.Fatal(err)
-	}
+	// Without autogc, no detached maintenance changes the origin after the push.
+	// A local push doesn't pass -c on to the receiving side.
+	Git(t, seed, "push", "--quiet", "--receive-pack=git -c receive.autogc=false receive-pack", "origin", branch)
 	return origin
 }
 

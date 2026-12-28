@@ -42,7 +42,7 @@ Building needs GNU make and Go 1.27 or later.
 ```sh
 make build        # produces bin/mh
 make install      # installs mh and its bash completion in ~/.local (override with PREFIX=...)
-make check        # lint, unit tests and end-to-end tests
+make check        # lint, unit tests and end-to-end tests, all at the same time
 ```
 
 If `go` isn't on your `PATH`, the Makefile runs Go inside a

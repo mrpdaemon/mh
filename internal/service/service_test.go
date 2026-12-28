@@ -691,3 +691,20 @@ func TestNew(t *testing.T) {
 		}
 	}
 }
+
+func TestInterval(t *testing.T) {
+	saved := DefaultInterval
+	t.Cleanup(func() { DefaultInterval = saved })
+	if got := (&Manager{}).interval(); got != time.Second {
+		t.Errorf("default interval %s", got)
+	}
+	for value, want := range map[string]time.Duration{"20ms": 20 * time.Millisecond, "": time.Second, "20": time.Second, "0s": time.Second, "-1s": time.Second} {
+		DefaultInterval = value
+		if got := (&Manager{}).interval(); got != want {
+			t.Errorf("DefaultInterval %q: %s, want %s", value, got, want)
+		}
+		if got := (&Manager{Interval: time.Minute}).interval(); got != time.Minute {
+			t.Errorf("DefaultInterval %q replaced Interval: %s", value, got)
+		}
+	}
+}
