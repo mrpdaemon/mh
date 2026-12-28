@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,6 +46,9 @@ type state struct {
 	Window  string `toml:"window"`
 	// AgentPane is empty when an older mh opened the window.
 	AgentPane string `toml:"agent_pane"`
+	// AgentSubmitted: mh pressed Enter after the last command it typed into the
+	// agent pane. It only counts while the pane is starting, see checkStarting.
+	AgentSubmitted bool `toml:"agent_submitted"`
 }
 
 func (r *Runner) Name() string { return "tmux" }
@@ -68,13 +72,13 @@ type Pane struct {
 	Submit bool
 }
 
+func (p Pane) submits() bool { return p.Submit && p.Keys != "" }
+
 func (r *Runner) Open(ctx context.Context, s runner.SessionSpec) (runner.Handle, error) {
-	w := WindowSpec{Session: s.Session, Name: s.Task, Dir: s.TaskDir, Stacked: s.Stacked, Panes: []Pane{
-		{Env: s.Env},
-		agentPane(s),
-	}}
+	agent := agentPane(s)
+	w := WindowSpec{Session: s.Session, Name: s.Task, Dir: s.TaskDir, Stacked: s.Stacked, Panes: []Pane{{Env: s.Env}, agent}}
 	return r.openWindow(ctx, w, func(h runner.Handle, panes []string) error {
-		return writeState(s.TaskDir, state{Session: h.Session, Window: h.Window, AgentPane: panes[1]})
+		return writeState(s.TaskDir, state{Session: h.Session, Window: h.Window, AgentPane: panes[1], AgentSubmitted: agent.submits()})
 	})
 }
 
@@ -120,7 +124,10 @@ func (r *Runner) Relaunch(ctx context.Context, h runner.Handle, taskDir string, 
 	if i < 0 {
 		return r.replaceAgentPane(ctx, h, taskDir, build, st)
 	}
-	p := panes[i]
+	p, err := r.checkStarting(ctx, panes[i], st.AgentSubmitted)
+	if err != nil {
+		return runner.Relaunched{}, err
+	}
 	switch {
 	case p.window != h.Window: // moved, so what's in it may not be the task's
 		return unknown, nil
@@ -128,7 +135,9 @@ func (r *Runner) Relaunch(ctx context.Context, h runner.Handle, taskDir string, 
 		return r.replaceAgentPane(ctx, h, taskDir, build, st)
 	case Inside() && os.Getenv("TMUX_PANE") == p.id:
 		return runner.Relaunched{Outcome: runner.PaneOwn}, nil
-	case !procx.IsShell(p.command):
+	case p.starting && st.AgentSubmitted: // C-u wouldn't remove that command
+		return runner.Relaunched{Outcome: runner.PaneLaunching}, nil
+	case !p.starting && !procx.IsShell(p.command):
 		return runner.Relaunched{Outcome: runner.PaneBusy, Command: p.command}, nil
 	}
 
@@ -147,6 +156,10 @@ func (r *Runner) Relaunch(ctx context.Context, h runner.Handle, taskDir string, 
 	}
 	if !sameFolder(p.path, taskDir) {
 		agent.Keys = runner.Quote([]string{"cd", taskDir}) + " && " + agent.Keys
+	}
+	st.AgentSubmitted = agent.submits()
+	if err := writeState(taskDir, st); err != nil {
+		return runner.Relaunched{}, err
 	}
 	if err := r.typeKeys(ctx, p.id, agent); err != nil {
 		return runner.Relaunched{}, err
@@ -184,7 +197,7 @@ func (r *Runner) replaceAgentPane(ctx context.Context, h runner.Handle, taskDir 
 			_, _ = r.run(context.WithoutCancel(ctx), "kill-pane", "-t", id)
 		}
 	}()
-	st.AgentPane = id
+	st.AgentPane, st.AgentSubmitted = id, agent.submits()
 	if err := writeState(taskDir, st); err != nil {
 		return runner.Relaunched{}, err
 	}
@@ -379,12 +392,52 @@ func (r *Runner) windows(ctx context.Context) ([]win, error) {
 type pane struct {
 	session, window, id string
 	dead, inMode        bool
+	pid, server         int // the pane's process and the tmux server
 	command, path       string
+	// starting is set by checkStarting: tmux hasn't run the pane's program yet, or
+	// only just did. command says nothing then, and typed keys wait for the program.
+	starting bool
+}
+
+// starting reports whether a pane's process is still the child that the tmux
+// server forked for it: that has the server's name until it execs the pane's
+// program. Tests replace it.
+var starting = func(pid, server int) bool {
+	s, err := procx.Get(server)
+	if err != nil {
+		return false
+	}
+	p, err := procx.Get(pid)
+	return err == nil && p.Name == s.Name
+}
+
+// checkStarting returns p with starting set. If p shows a program that isn't a
+// shell, it reads the pane again, since p can be from just before the shell
+// started. With a submitted command, such a shell counts as starting, since it may
+// not have read the command yet, and so does a starting pane that reads as a
+// shell: tmux names the pane's shell when it can't tell what runs there.
+func (r *Runner) checkStarting(ctx context.Context, p pane, submitted bool) (pane, error) {
+	shell := procx.IsShell(p.command)
+	if p.dead || shell && !submitted {
+		return p, nil
+	}
+	if p.starting = starting(p.pid, p.server); p.starting || shell {
+		return p, nil
+	}
+	panes, err := r.panes(ctx)
+	if err != nil {
+		return pane{}, err
+	}
+	if i := slices.IndexFunc(panes, func(q pane) bool { return q.id == p.id && q.pid == p.pid }); i >= 0 {
+		p = panes[i]
+		p.starting = submitted && !p.dead && procx.IsShell(p.command)
+	}
+	return p, nil
 }
 
 // panes lists every session's panes, or none when no server is running or it's just ending.
 func (r *Runner) panes(ctx context.Context) ([]pane, error) {
-	out, err := r.run(ctx, "list-panes", "-a", "-F", "#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_dead}\t#{pane_in_mode}\t#{pane_current_command}\t#{pane_current_path}")
+	out, err := r.run(ctx, "list-panes", "-a", "-F", "#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_dead}\t#{pane_in_mode}\t#{pane_pid}\t#{pid}\t#{pane_current_command}\t#{pane_current_path}")
 	if err != nil {
 		if noServer(err) {
 			return nil, nil
@@ -393,8 +446,11 @@ func (r *Runner) panes(ctx context.Context) ([]pane, error) {
 	}
 	var panes []pane
 	for line := range strings.SplitSeq(out, "\n") {
-		if f := strings.SplitN(line, "\t", 7); len(f) == 7 {
-			panes = append(panes, pane{f[0], f[1], f[2], f[3] == "1", f[4] != "0", f[5], f[6]})
+		if f := strings.SplitN(line, "\t", 9); len(f) == 9 {
+			p := pane{session: f[0], window: f[1], id: f[2], dead: f[3] == "1", inMode: f[4] != "0", command: f[7], path: f[8]}
+			p.pid, _ = strconv.Atoi(f[5])
+			p.server, _ = strconv.Atoi(f[6])
+			panes = append(panes, p)
 		}
 	}
 	return panes, nil
@@ -460,30 +516,36 @@ func (r *Runner) FindPane(ctx context.Context, id string) (runner.Handle, bool, 
 // AgentCommand returns the name of the program in the foreground of the task's
 // recorded agent pane, such as a shell's when the pane is idle. In that pane
 // itself, it's the caller's own name. ok is false if the task has no open window,
-// or the pane isn't known, was closed, moved to another window, or has exited.
+// or the pane isn't known, was closed, moved to another window, has exited, or
+// is still starting. In that last case, launching reports whether mh already
+// submitted a command there.
 // It only runs tmux's list commands, which don't start a server.
-func (r *Runner) AgentCommand(ctx context.Context, task, taskDir string) (command string, ok bool, err error) {
+func (r *Runner) AgentCommand(ctx context.Context, task, taskDir string) (command string, launching, ok bool, err error) {
 	st, _ := readState(taskDir)
 	if st.Window == "" || st.AgentPane == "" {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	wins, err := r.windows(ctx)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	// As in Find: after a restart, tmux may reuse the ID for another window.
 	if !slices.ContainsFunc(wins, func(w win) bool { return w.id == st.Window && w.name == task }) {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	panes, err := r.panes(ctx)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	i := slices.IndexFunc(panes, func(p pane) bool { return p.id == st.AgentPane && p.window == st.Window })
-	if i < 0 || panes[i].dead {
-		return "", false, nil
+	if i < 0 {
+		return "", false, false, nil
 	}
-	return panes[i].command, true, nil
+	p, err := r.checkStarting(ctx, panes[i], st.AgentSubmitted)
+	if err != nil || p.dead || p.starting {
+		return "", p.starting && st.AgentSubmitted, false, err
+	}
+	return p.command, false, true, nil
 }
 
 // InAgentPane reports whether mh itself runs in the task's recorded agent pane.

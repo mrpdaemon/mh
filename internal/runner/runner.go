@@ -69,6 +69,8 @@ const (
 	PaneOwn RelaunchOutcome = "own pane"
 	// PaneBusy: something other than a shell runs in the agent pane.
 	PaneBusy RelaunchOutcome = "busy"
+	// PaneLaunching: mh already submitted a command there, and the pane's shell is still starting.
+	PaneLaunching RelaunchOutcome = "launching"
 	// PaneUnknown: mh doesn't know which of the window's panes is the agent's.
 	PaneUnknown RelaunchOutcome = "unknown"
 )

@@ -227,9 +227,8 @@ func checkNoCoordinator(cmd *cobra.Command, c *config.Config, name, taskDir, nex
 	if c.Runner.InTerminal() {
 		return nil
 	}
-	if program := agentPaneProgram(cmd, newTmuxRunner(cmd, c), name, taskDir); program != "" {
-		return fmt.Errorf("%s is running in the coordinator's pane, so the coordinator's harness can't change; end it, then run this command again%s",
-			program, next)
+	if use := agentPaneUse(cmd, newTmuxRunner(cmd, c), name, taskDir); use != "" {
+		return fmt.Errorf("%s, so the coordinator's harness can't change; end it, then run this command again%s", use, next)
 	}
 	return nil
 }

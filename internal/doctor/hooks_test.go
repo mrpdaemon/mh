@@ -34,12 +34,19 @@ func window(t *testing.T, dir string) {
 // panes makes tmux list that window for a task, with command in its agent pane.
 func panes(t *testing.T, bin, task, command string) {
 	t.Helper()
+	panesWithPID(t, bin, task, command, 0)
+}
+
+// panesWithPID also makes pid both the pane's process and the server. If it
+// exists, the two have the same name, so the pane reads as starting.
+func panesWithPID(t *testing.T, bin, task, command string, pid int) {
+	t.Helper()
 	script(t, bin, "tmux", fmt.Sprintf(`case "$*" in
 -V) echo tmux 3.4 ;;
-*list-windows*) printf 'home\t@1\t\t%%s\n' '%s' ;;
-*list-panes*) printf 'home\t@1\t%%%%2\t0\t0\t%%s\t/\n' '%s' ;;
+*list-windows*) printf 'home\t@1\t\t%%s\n' '%[1]s' ;;
+*list-panes*) printf 'home\t@1\t%%%%2\t0\t0\t%[3]d\t%[3]d\t%%s\t/\n' '%[2]s' ;;
 *) exit 1 ;;
-esac`, task, command))
+esac`, task, command, pid))
 }
 
 // installPlugin records a global install of the plugin at path.
@@ -225,6 +232,9 @@ func TestSessions(t *testing.T) {
 	check("mh itself", clean)
 	panes(t, bin, "fix", filepath.Base(os.Args[0]))
 	check("this binary", clean)
+
+	panesWithPID(t, bin, "fix", "tmux", os.Getpid())
+	check("a starting pane", clean)
 
 	panes(t, bin, "fix", "claude")
 	const unknown = "warn task fix: claude runs in the coordinator's pane, but mh has no record of a running session [exit it, then run mh task run fix]"

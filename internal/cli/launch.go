@@ -257,30 +257,41 @@ func checkTerminal(cmd *cobra.Command, c *config.Config, in harness.Launch, flag
 		return &noTerminalError{command: taskRunCommand(in.Task, flags)}
 	}
 	if windows != nil {
-		if program := agentPaneProgram(cmd, windows, in.Task, in.TaskDir); program != "" {
-			return refusedError(fmt.Sprintf("nothing was started: %s is running in the coordinator's pane; mh task run %s goes to it", program, in.Task))
+		if use := agentPaneUse(cmd, windows, in.Task, in.TaskDir); use != "" {
+			return refusedError(fmt.Sprintf("nothing was started: %s; mh task run %s goes to it", use, in.Task))
 		}
 	}
 	return nil
 }
 
-// agentPaneProgram returns the name of the program in the task's recorded
-// coordinator pane, or "" for a shell or no such pane. The program may be a
-// coordinator that mh has no record of. In that pane itself, mh is what runs
-// there, so only a harness that runs mh counts. A failed lookup is a warning.
-func agentPaneProgram(cmd *cobra.Command, r *tmux.Runner, name, taskDir string) string {
+// stillStarting is why nothing starts in a pane whose shell has yet to run the
+// command that mh submitted.
+const stillStarting = "the coordinator is still starting in its pane"
+
+func runningInPane(program string) string {
+	return printable(program) + " is running in the coordinator's pane"
+}
+
+// agentPaneUse says what the task's recorded coordinator pane is in use for, or
+// "" for an idle shell or no such pane. A program there may be a coordinator that
+// mh has no record of. In that pane itself, mh is what runs there, so only a
+// harness that runs mh counts. A failed lookup is a warning.
+func agentPaneUse(cmd *cobra.Command, r *tmux.Runner, name, taskDir string) string {
 	if tmux.InAgentPane(taskDir) {
 		if p, err := procx.Harness(os.Getpid()); isHarness(p, err) {
-			return printable(p.Name)
+			return runningInPane(p.Name)
 		}
 		return ""
 	}
-	command, ok, err := r.AgentCommand(cmd.Context(), name, taskDir)
+	command, launching, ok, err := r.AgentCommand(cmd.Context(), name, taskDir)
 	warnTmux(cmd, err)
+	if launching {
+		return stillStarting
+	}
 	if !ok || procx.IsShell(command) {
 		return ""
 	}
-	return printable(command)
+	return runningInPane(command)
 }
 
 // warnTmux reports a failed lookup of the task's window, unless tmux isn't
@@ -369,7 +380,9 @@ func relaunchCoordinator(cmd *cobra.Command, r runner.Runner, h runner.Handle, n
 		}
 		why = "mh itself runs in the coordinator's pane, without a terminal"
 	case runner.PaneBusy:
-		why = printable(res.Command) + " is running in the coordinator's pane"
+		why = runningInPane(res.Command)
+	case runner.PaneLaunching:
+		why = stillStarting
 	case runner.PaneUnknown:
 		why = "mh doesn't know which pane is the coordinator's. If none is running there, close the window and run mh task run " + name + " again"
 	default:

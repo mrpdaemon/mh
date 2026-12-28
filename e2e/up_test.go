@@ -104,7 +104,9 @@ func TestUp(t *testing.T) {
 	}
 
 	// task run replaces the command that up left typed, so it runs once.
-	mustMH(t, e.Root, "task", "run", "second")
+	if r := mustMH(t, e.Root, "task", "run", "second"); !strings.Contains(r.stdout, "coordinator started in tmux session home, window second\n") {
+		t.Errorf("task run second: %+v", r)
+	}
 	waitFile(t, log, "ENV coordinator second\n")
 	tmux("send-keys", "-t", "=home:second.1", "echo done >> "+log, "Enter")
 	if got := waitFile(t, log, "done\n"); strings.Count(got, "ENV coordinator second\n") != 1 {

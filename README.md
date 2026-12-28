@@ -251,10 +251,13 @@ and `-`, starting with a letter or digit.
     can't see one, it prints the process ID and exits 1. mh knows about running
     coordinators from its [hooks](#hooks).
   - **None is known, but the task's window is open:** it starts the coordinator
-    in that window's coordinator pane if a shell is waiting there, or in a new
-    pane if that one was closed. If something else runs in the pane, or an older
-    mh opened the window, it only focuses the window and says so. Run in that
-    pane yourself, `mh task run` turns into the coordinator.
+    in that window's coordinator pane if a shell is waiting or still starting
+    there, or in a new pane if that one was closed. If something else runs in the
+    pane, or an older mh opened the window, it only focuses the window and says
+    so. Run in that pane yourself, `mh task run` turns into the coordinator.
+    Right after mh has started a coordinator in a pane whose shell isn't up yet,
+    it also only focuses the window: `the coordinator is still starting in its
+    pane`.
   - **No window:** it opens one.
   - With `--here`, or with the terminal runner, it starts the coordinator in the
     [current terminal](#the-current-terminal) instead, or refuses if one is
@@ -1069,7 +1072,8 @@ terminal runner does the same every time.
   its process name, so not one that runs as `node`, for example.
 - **With the tmux runner,** `--here` also refuses if something other than a shell
   runs in the coordinator's pane of the task's window, since that may be a
-  coordinator that mh doesn't know of. An idle window stays as it is.
+  coordinator that mh doesn't know of, or if mh has just started one there that
+  isn't up yet. An idle window stays as it is.
 - **If the coordinator needs [services](#services),** mh starts them once none of the
   above applies, and waits here until they're up. If one can't start, or you press
   Ctrl-C, the coordinator doesn't start, and mh prints the command to try again.
@@ -1994,7 +1998,8 @@ mh task roles fix-login --profile main             # move it to the default prof
   suggest a change.
 - **The coordinator's harness can't change while a coordinator is running,** or, with
   the tmux runner, while a program other than a shell runs in its pane, since that
-  may be one that mh has no record of. Its model and effort can. To switch:
+  may be one that mh has no record of, or while one that mh has just started there
+  isn't up yet. Its model and effort can. To switch:
 
   ```sh
   mh task stop fix-login
@@ -2048,9 +2053,9 @@ here, and its model has to be one that [agy's subagents take](#how-roles-run).
 - **If the coordinator is running,** mh changes the roles and goes to its window. With
   the terminal runner, which has no window to go to, the command is refused; use
   `mh task roles` there.
-- If something else runs in the coordinator's pane, or mh doesn't know the pane, the
-  roles are changed, but nothing is started. A change of the coordinator's own then
-  applies the next time it starts.
+- If something else runs in the coordinator's pane, a coordinator is still starting
+  there, or mh doesn't know the pane, the roles are changed, but nothing is started. A
+  change of the coordinator's own then applies the next time it starts.
 - If the task has these roles already, mh says `roles: nothing to change` and starts
   the coordinator.
 

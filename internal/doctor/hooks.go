@@ -149,7 +149,7 @@ func (c *checker) checkSessions(ctx context.Context) {
 		if !config.ReportsSessions(harness) {
 			continue
 		}
-		command, ok, err := windows.AgentCommand(ctx, task, e.Dir)
+		command, _, ok, err := windows.AgentCommand(ctx, task, e.Dir)
 		if err != nil {
 			c.warn(name, "fix tmux first", "not checked, since tmux doesn't work: %v", err)
 			return

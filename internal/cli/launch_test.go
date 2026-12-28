@@ -755,3 +755,56 @@ func TestStubHarnessPrepareFails(t *testing.T) {
 		t.Errorf("task run: exit %d, stderr %q", code, errOut)
 	}
 }
+
+// TestStartingPane covers a pane whose shell hasn't started, with a tmux that
+// gives the test's own process as the pane's and as the server.
+func TestStartingPane(t *testing.T) {
+	for _, submitted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("submitted=%v", submitted), func(t *testing.T) {
+			dir := rolesTask(t)
+			testutil.StubClaude(t)
+			setTerminal(t, true)
+			execs := countExecs(t)
+			writeTestFile(t, filepath.Join(dir, ".mh", "runner.toml"),
+				fmt.Sprintf("session = \"home\"\nwindow = \"@1\"\nagent_pane = \"%%2\"\nagent_submitted = %v\n", submitted))
+			bin := t.TempDir()
+			typed := filepath.Join(bin, "typed")
+			writeTestFile(t, filepath.Join(bin, "tmux"), fmt.Sprintf(`#!/bin/sh
+case "$*" in
+*list-windows*) printf 'home\t@1\t\tt1\n' ;;
+*list-panes*) printf 'home\t@1\t%%%%2\t0\t0\t%[1]d\t%[1]d\ttmux\t/\n' ;;
+*send-keys*) echo "$*" >> '%[2]s' ;;
+esac
+`, os.Getpid(), typed))
+			if err := os.Chmod(filepath.Join(bin, "tmux"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			const why = "the coordinator is still starting in its pane"
+			check := func(want, wantErr string, args ...string) {
+				t.Helper()
+				code, out, errOut := run(t, args...)
+				if (code == ExitOK) != (wantErr == "") || !strings.HasPrefix(out, want) || wantErr != "" && errOut != wantErr {
+					t.Errorf("%q: exit %d, stdout %q, stderr %q", args, code, out, errOut)
+				}
+			}
+			here := []string{"task", "run", "t1", "--here"}
+			roles := []string{"task", "roles", "t1", "--role", "coordinator.harness=agy"}
+			if submitted {
+				check("", "mh: nothing was started: "+why+"; mh task run t1 goes to it\n", here...)
+				check("", "mh: "+why+", so the coordinator's harness can't change; end it, then run this command again, then mh task run t1 (nothing was changed)\n", roles...)
+				check("coordinator window already open in tmux session home; nothing was started: "+why+"\nattach with: ", "", "task", "run", "t1")
+			} else {
+				check("", "", here...)
+				check("coordinator started in tmux session home, window t1\n", "", "task", "run", "t1")
+			}
+			if _, err := os.Stat(typed); (err == nil) == submitted {
+				t.Errorf("typed keys: %v", err)
+			}
+			if want := map[bool]int{false: 1}[submitted]; *execs != want {
+				t.Errorf("%d launches here, want %d", *execs, want)
+			}
+		})
+	}
+}

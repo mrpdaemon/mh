@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,6 +19,22 @@ import (
 	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
+
+// gateVar makes the test binary a shell that starts only once the file it names exists.
+const gateVar = "MH_TEST_SHELL_GATE"
+
+func TestMain(m *testing.M) {
+	if gate := os.Getenv(gateVar); gate != "" {
+		for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(gate); err == nil {
+				fmt.Fprintln(os.Stderr, syscall.Exec("/bin/sh", []string{"sh"}, os.Environ()))
+				break
+			}
+		}
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
 
 func tmuxOut(t *testing.T, socket string, args ...string) string {
 	t.Helper()
@@ -92,7 +109,7 @@ func TestOpenFindFocusClose(t *testing.T) {
 		t.Errorf("shell pane got %q, want %q", got, want)
 	}
 	state, err := os.ReadFile(filepath.Join(dir1, StateFile))
-	if want := fmt.Sprintf("session = \"home\"\nwindow = %q\nagent_pane = %q\n", h1.Window, panes[1]); err != nil || string(state) != want {
+	if want := fmt.Sprintf("session = \"home\"\nwindow = %q\nagent_pane = %q\nagent_submitted = true\n", h1.Window, panes[1]); err != nil || string(state) != want {
 		t.Errorf("runner.toml = %q, %v", state, err)
 	}
 
@@ -899,6 +916,179 @@ func TestRelaunchClearsTypedCommand(t *testing.T) {
 	}
 }
 
+// lateShell opens a task window whose shells start only once release is called.
+// The command in its agent pane appends "opened" to out, and the returned spec's
+// "run". Without submit, the first waits for Enter, as after `mh up`.
+func lateShell(t *testing.T, submit bool) (r *Runner, h runner.Handle, s runner.SessionSpec, agent, out string, release func()) {
+	t.Helper()
+	e := testutil.Env(t)
+	r = &Runner{Socket: testutil.Tmux(t)}
+	gate := filepath.Join(e.Root, "gate")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", self)
+	t.Setenv(gateVar, gate)
+	out = filepath.Join(e.Root, "out")
+	command := func(line string) []string { return []string{"sh", "-c", `echo "$1" >> "$2"`, "sh", line, out} }
+	s = spec("t1", taskDir(t, e.Root, "t1"), "")
+	s.AgentCommand, s.Submit = command("opened"), submit
+	if h, err = r.Open(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	s.AgentCommand, s.Submit = command("run"), true
+	return r, h, s, panesOf(t, r.Socket, h)[1], out, func() {
+		t.Helper()
+		if err := os.WriteFile(gate, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func stubStarting(t *testing.T, fn func() bool) {
+	old := starting
+	starting = func(int, int) bool { return fn() }
+	t.Cleanup(func() { starting = old })
+}
+
+// ranOnce checks that one command ran, once, and that it was the one that prints want.
+func ranOnce(t *testing.T, sock, agent, out, want string) {
+	t.Helper()
+	waitFile(t, out)
+	done := out + ".done"
+	tmuxOut(t, sock, "send-keys", "-t", agent, "echo done > "+done, "Enter")
+	waitFile(t, done)
+	if got := waitFile(t, out); got != want+"\n" {
+		t.Errorf("the commands printed %q, want %s once", got, want)
+	}
+}
+
+func TestStartingPane(t *testing.T) {
+	launching := func(t *testing.T, r *Runner, s runner.SessionSpec, want bool) {
+		t.Helper()
+		if got, launching, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir); err != nil || ok || got != "" || launching != want {
+			t.Errorf("AgentCommand = %q, %v, %v, %v; want launching %v", got, launching, ok, err, want)
+		}
+	}
+	// left checks that a relaunch types nothing.
+	left := func(t *testing.T, r *Runner, h runner.Handle, s runner.SessionSpec) {
+		t.Helper()
+		launching(t, r, s, true)
+		var debug bytes.Buffer
+		r.DebugOut = &debug
+		t.Setenv("MH_DEBUG", "1")
+		relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneLaunching})
+		if strings.Contains(debug.String(), "send-keys") {
+			t.Errorf("commands:\n%s", debug.String())
+		}
+	}
+	t.Run("typed only", func(t *testing.T) {
+		r, h, s, agent, out, release := lateShell(t, false)
+		stubStarting(t, func() bool { return true })
+		launching(t, r, s, false)
+		relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReused})
+		left(t, r, h, s)
+		release()
+		ranOnce(t, r.Socket, agent, out, "run")
+	})
+	t.Run("submitted", func(t *testing.T) {
+		r, h, s, agent, out, release := lateShell(t, true)
+		stubStarting(t, func() bool { return true })
+		left(t, r, h, s)
+		release()
+		ranOnce(t, r.Socket, agent, out, "opened")
+	})
+	t.Run("submitted, reads as a shell", func(t *testing.T) {
+		r, h, s, agent, out, release := lateShell(t, true)
+		release()
+		waitShell(t, r.Socket, agent)
+		stubStarting(t, func() bool { return true })
+		left(t, r, h, s)
+		ranOnce(t, r.Socket, agent, out, "opened")
+	})
+	t.Run("replaced", func(t *testing.T) {
+		r, h, s, agent, out, release := lateShell(t, false)
+		stubStarting(t, func() bool { return true })
+		tmuxOut(t, r.Socket, "kill-pane", "-t", agent)
+		relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReplaced})
+		left(t, r, h, s)
+		release()
+		ranOnce(t, r.Socket, panesOf(t, r.Socket, h)[1], out, "run")
+	})
+}
+
+// TestPaneStartsMeanwhile has the shell start after tmux listed the pane, and
+// before mh looks at the pane's process.
+func TestPaneStartsMeanwhile(t *testing.T) {
+	start := func(t *testing.T, r *Runner, agent string, release func()) {
+		stubStarting(t, func() bool {
+			release()
+			waitShell(t, r.Socket, agent)
+			return false
+		})
+	}
+	t.Run("Relaunch", func(t *testing.T) {
+		r, h, s, agent, out, release := lateShell(t, false)
+		start(t, r, agent, release)
+		relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReused})
+		ranOnce(t, r.Socket, agent, out, "run")
+	})
+	t.Run("Relaunch, submitted", func(t *testing.T) {
+		r, h, s, agent, out, release := lateShell(t, true)
+		start(t, r, agent, release)
+		relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneLaunching})
+		ranOnce(t, r.Socket, agent, out, "opened")
+		relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReused}) // idle by now
+	})
+	t.Run("AgentCommand, submitted", func(t *testing.T) {
+		r, _, s, agent, _, release := lateShell(t, true)
+		start(t, r, agent, release)
+		if got, launching, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir); err != nil || ok || !launching || got != "" {
+			t.Errorf("AgentCommand = %q, %v, %v, %v; want launching", got, launching, ok, err)
+		}
+	})
+	t.Run("AgentCommand", func(t *testing.T) {
+		r, _, s, agent, _, release := lateShell(t, false)
+		start(t, r, agent, release)
+		if got, launching, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir); err != nil || !ok || launching || !procx.IsShell(got) {
+			t.Errorf("AgentCommand = %q, %v, %v, %v; want a shell", got, launching, ok, err)
+		}
+	})
+}
+
+// TestStarting doesn't cover a real forked child, since a test can't hold one
+// before its exec: that it has the server's name until then is taken for granted.
+func TestStarting(t *testing.T) {
+	e := testutil.Env(t)
+	r := &Runner{Socket: testutil.Tmux(t)}
+	_, _, agent, _ := relaunchable(t, r, e.Root)
+	pid := func(format string) int {
+		t.Helper()
+		n, err := strconv.Atoi(tmuxOut(t, r.Socket, "display-message", "-p", "-t", agent, format))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	shell, server := pid("#{pane_pid}"), pid("#{pid}")
+	for _, c := range []struct {
+		name        string
+		pid, server int
+		want        bool
+	}{
+		{"a process with the server's name", server, server, true},
+		{"a shell", shell, server, false},
+		{"no pane process", 0, server, false},
+		{"no server", shell, 0, false},
+		{"neither", 0, 0, false},
+	} {
+		if got := starting(c.pid, c.server); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestRelaunchReplacesPane(t *testing.T) {
 	for _, dead := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dead=%v", dead), func(t *testing.T) {
@@ -1109,9 +1299,9 @@ func TestAgentCommand(t *testing.T) {
 			t.Setenv("TMUX", "inside")
 			t.Setenv("MH_DEBUG", "1")
 			debug.Reset()
-			got, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir)
-			if err != nil || ok != (c.want != "") || (c.want == "shell" && !procx.IsShell(got)) || (c.want != "shell" && got != c.want) {
-				t.Errorf("AgentCommand = %q, %v, %v; want %q", got, ok, err, c.want)
+			got, launching, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir)
+			if err != nil || launching || ok != (c.want != "") || (c.want == "shell" && !procx.IsShell(got)) || (c.want != "shell" && got != c.want) {
+				t.Errorf("AgentCommand = %q, %v, %v, %v; want %q", got, launching, ok, err, c.want)
 			}
 			for line := range strings.Lines(debug.String()) {
 				if !strings.Contains(line, " list-windows ") && !strings.Contains(line, " list-panes ") {
@@ -1125,8 +1315,8 @@ func TestAgentCommand(t *testing.T) {
 		r := &Runner{Socket: testutil.Tmux(t)}
 		_, s, _, _ := relaunchable(t, r, e.Root)
 		testutil.FailTmux(t, "list-panes")
-		if got, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir); err == nil || ok || got != "" {
-			t.Errorf("AgentCommand = %q, %v, %v; want an error", got, ok, err)
+		if got, launching, ok, err := r.AgentCommand(context.Background(), s.Task, s.TaskDir); err == nil || launching || ok || got != "" {
+			t.Errorf("AgentCommand = %q, %v, %v, %v; want an error", got, launching, ok, err)
 		}
 	})
 }
@@ -1141,7 +1331,7 @@ func TestAgentCommandAfterKillServer(t *testing.T) {
 	}
 	tmuxOut(t, r.Socket, "new-session", "-d", "-s", "home", "-n", "t1")
 	tmuxOut(t, r.Socket, "kill-server")
-	if got, ok, err := r.AgentCommand(context.Background(), "t1", dir); err != nil || ok {
-		t.Errorf("AgentCommand = %q, %v, %v", got, ok, err)
+	if got, launching, ok, err := r.AgentCommand(context.Background(), "t1", dir); err != nil || ok || launching {
+		t.Errorf("AgentCommand = %q, %v, %v, %v", got, launching, ok, err)
 	}
 }
