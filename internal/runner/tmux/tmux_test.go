@@ -465,6 +465,72 @@ func TestOpenWindowCleansUp(t *testing.T) {
 	}
 }
 
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// TestOpenWindowAfterLastClosed closes the server's last window right before a
+// command, which then usually reaches the server while it's ending: one that has
+// only just started takes longest to end.
+func TestOpenWindowAfterLastClosed(t *testing.T) {
+	for _, before := range []string{"has-session", "new-session"} {
+		t.Run(before, func(t *testing.T) {
+			e := testutil.Env(t)
+			t.Setenv("MH_DEBUG", "1")
+			sock := testutil.Tmux(t)
+			tmuxOut(t, sock, "new-session", "-d", "-s", "other")
+			closed := false
+			// mh prints a command before it runs it.
+			r := &Runner{Socket: sock, DebugOut: writerFunc(func(line []byte) (int, error) {
+				if !closed && strings.Contains(string(line), " "+before+" ") {
+					closed = true
+					tmuxOut(t, sock, "kill-window", "-t", "=other:")
+				}
+				return len(line), nil
+			})}
+			if _, err := r.OpenWindow(context.Background(), WindowSpec{Session: "home", Name: "w", Dir: e.Root, Panes: []Pane{{}}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := tmuxOut(t, sock, "list-windows", "-a", "-F", "#{session_name} #{window_name}"); got != "home w" || !closed {
+				t.Errorf("windows = %q, closed the last one: %v", got, closed)
+			}
+		})
+	}
+}
+
+func TestOpenWindowRetriesWhileServerEnds(t *testing.T) {
+	e := testutil.Env(t)
+	t.Setenv("MH_DEBUG", "1")
+	var debug bytes.Buffer
+	r := &Runner{Socket: testutil.Tmux(t), DebugOut: &debug}
+	testutil.EndingTmux(t, "new-session", 2)
+	if _, err := r.OpenWindow(context.Background(), WindowSpec{Session: "home", Name: "w", Dir: e.Root, Panes: []Pane{{}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := tmuxOut(t, r.Socket, "list-windows", "-a", "-F", "#{session_name} #{window_name}"); got != "home w" {
+		t.Errorf("windows = %q", got)
+	}
+	if n := strings.Count(debug.String(), " new-session "); n != 3 {
+		t.Errorf("%d new-session calls, want 3:\n%s", n, debug.String())
+	}
+}
+
+func TestOpenWindowGivesUpOnEndingServer(t *testing.T) {
+	e := testutil.Env(t)
+	r := &Runner{Socket: testutil.Tmux(t)}
+	wait := endingWait
+	t.Cleanup(func() { endingWait = wait })
+	endingWait = 50 * time.Millisecond
+	testutil.EndingTmux(t, "new-session", 0)
+	_, err := r.OpenWindow(context.Background(), WindowSpec{Session: "home", Name: "w", Dir: e.Root, Panes: []Pane{{}}})
+	if err == nil || !strings.Contains(err.Error(), "server exited unexpectedly") {
+		t.Errorf("OpenWindow = %v", err)
+	}
+	if exec.Command("tmux", "-L", r.Socket, "has-session").Run() == nil {
+		t.Error("a session was created")
+	}
+}
+
 func TestOpenCleansUpWithoutState(t *testing.T) {
 	e := testutil.Env(t)
 	sock := testutil.Tmux(t)
@@ -490,6 +556,23 @@ func TestFindWithoutServer(t *testing.T) {
 	r := &Runner{Socket: sock}
 	if _, ok, err := r.Find(context.Background(), "t1", taskDir(t, e.Root, "t1")); err != nil || ok {
 		t.Errorf("Find = %v, %v", ok, err)
+	}
+}
+
+func TestFindWhileServerEnds(t *testing.T) {
+	e := testutil.Env(t)
+	r := &Runner{Socket: testutil.Tmux(t)}
+	ctx := context.Background()
+	s := spec("t1", taskDir(t, e.Root, "t1"), filepath.Join(e.Root, "out"))
+	if _, err := r.Open(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	testutil.EndingTmux(t, "list-windows", 0)
+	if h, ok, err := r.Find(ctx, s.Task, s.TaskDir); err != nil || ok {
+		t.Errorf("Find = %+v, %v, %v", h, ok, err)
+	}
+	if h, ok, err := r.FindIn(ctx, s.Session, s.Task); err != nil || ok {
+		t.Errorf("FindIn = %+v, %v, %v", h, ok, err)
 	}
 }
 
@@ -583,6 +666,10 @@ func TestFindPane(t *testing.T) {
 		if _, ok, err := r.FindPane(ctx, pane); err != nil || ok {
 			t.Errorf("FindPane(%q) = %v, %v", pane, ok, err)
 		}
+	}
+	testutil.EndingTmux(t, "list-panes", 0)
+	if _, ok, err := r.FindPane(ctx, panesOf(t, sock, want[0])[0]); err != nil || ok {
+		t.Errorf("while the server ends: %v, %v", ok, err)
 	}
 	testutil.FailTmux(t, "list-panes")
 	if _, _, err := r.FindPane(ctx, "%99"); err == nil {
@@ -1005,6 +1092,12 @@ func TestAgentCommand(t *testing.T) {
 		"no server": {func(_ *testing.T, r *Runner, _ runner.Handle, _, _ string) {
 			testutil.KillTmux(r.Socket)
 		}, ""},
+		"server ends before list-windows": {func(t *testing.T, _ *Runner, _ runner.Handle, _, _ string) {
+			testutil.EndingTmux(t, "list-windows", 0)
+		}, ""},
+		"server ends before list-panes": {func(t *testing.T, _ *Runner, _ runner.Handle, _, _ string) {
+			testutil.EndingTmux(t, "list-panes", 0)
+		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := testutil.Env(t)
@@ -1036,4 +1129,19 @@ func TestAgentCommand(t *testing.T) {
 			t.Errorf("AgentCommand = %q, %v, %v; want an error", got, ok, err)
 		}
 	})
+}
+
+// TestAgentCommandAfterKillServer usually reaches the server while it's ending.
+func TestAgentCommandAfterKillServer(t *testing.T) {
+	e := testutil.Env(t)
+	r := &Runner{Socket: testutil.Tmux(t)}
+	dir := taskDir(t, e.Root, "t1")
+	if err := writeState(dir, state{Session: "home", Window: "@0", AgentPane: "%0"}); err != nil {
+		t.Fatal(err)
+	}
+	tmuxOut(t, r.Socket, "new-session", "-d", "-s", "home", "-n", "t1")
+	tmuxOut(t, r.Socket, "kill-server")
+	if got, ok, err := r.AgentCommand(context.Background(), "t1", dir); err != nil || ok {
+		t.Errorf("AgentCommand = %q, %v, %v", got, ok, err)
+	}
 }

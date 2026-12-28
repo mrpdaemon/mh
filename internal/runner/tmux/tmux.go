@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -24,6 +25,11 @@ import (
 
 // StateFile is where Open records the session, window and agent pane, relative to the task folder.
 const StateFile = ".mh/runner.toml"
+
+// endingWait is how long starting a session waits for a server that is just ending.
+var endingWait = 2 * time.Second
+
+const endingPause = 20 * time.Millisecond
 
 type Runner struct {
 	// Socket adds -L <socket> to every call (runner.tmux.socket, for tests).
@@ -319,24 +325,39 @@ func (r *Runner) displayCurrent(ctx context.Context, format string) (string, err
 
 // ensureSession creates session if missing and returns its initial window's ID.
 func (r *Runner) ensureSession(ctx context.Context, session, dir string) (string, error) {
-	if _, err := r.run(ctx, "has-session", "-t", exactSession(session)); err == nil {
+	exists := func() bool {
+		_, err := r.run(ctx, "has-session", "-t", exactSession(session))
+		return err == nil
+	}
+	if exists() {
 		return "", nil
 	}
-	w, err := r.run(ctx, "new-session", "-d", "-P", "-F", "#{window_id}", "-s", literal(session), "-c", literal(dir))
-	if err != nil {
+	for deadline := time.Now().Add(endingWait); ; {
+		w, err := r.run(ctx, "new-session", "-d", "-P", "-F", "#{window_id}", "-s", literal(session), "-c", literal(dir))
+		if err == nil {
+			return w, nil
+		}
 		// Lost a race with another mh creating the same session.
-		if _, herr := r.run(ctx, "has-session", "-t", exactSession(session)); herr == nil {
+		if exists() {
 			return "", nil
 		}
-		return "", err
+		// An ending server's socket took the call, so tmux didn't start a new server.
+		if !serverEnding(err) || time.Now().After(deadline) {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(endingPause):
+		}
 	}
-	return w, nil
 }
 
 type win struct{ session, id, name string }
 
-// windows lists every session's windows, or none when no server is running. It
-// leaves out services' windows, whose names can be the same as a task's.
+// windows lists every session's windows, or none when no server is running or
+// it's just ending. It leaves out services' windows, whose names can be the same
+// as a task's.
 func (r *Runner) windows(ctx context.Context) ([]win, error) {
 	out, err := r.run(ctx, "list-windows", "-a", "-F", "#{session_name}\t#{window_id}\t#{"+serviceOption+"}\t#{window_name}")
 	if err != nil {
@@ -361,7 +382,7 @@ type pane struct {
 	command, path       string
 }
 
-// panes lists every session's panes, or none when no server is running.
+// panes lists every session's panes, or none when no server is running or it's just ending.
 func (r *Runner) panes(ctx context.Context) ([]pane, error) {
 	out, err := r.run(ctx, "list-panes", "-a", "-F", "#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_dead}\t#{pane_in_mode}\t#{pane_current_command}\t#{pane_current_path}")
 	if err != nil {
@@ -579,11 +600,16 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() error { return e.Err }
 
 func noServer(err error) bool {
-	var te *Error
-	if !errors.As(err, &te) {
-		return false
-	}
-	return strings.Contains(te.Stderr, "no server running") || strings.Contains(te.Stderr, "error connecting to")
+	return stderrHas(err, "no server running") || stderrHas(err, "error connecting to") || serverEnding(err)
+}
+
+// serverEnding reports whether tmux reached a server that is just ending: for a
+// moment, its socket still takes connections and drops them.
+func serverEnding(err error) bool { return stderrHas(err, "server exited") }
+
+func stderrHas(err error, msg string) bool {
+	te, ok := errors.AsType[*Error](err)
+	return ok && strings.Contains(te.Stderr, msg)
 }
 
 // run executes tmux and returns its stdout without the final newline.

@@ -107,3 +107,27 @@ func TestRunServiceCleansUp(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceWhileServerEnds(t *testing.T) {
+	for _, sub := range []string{"list-windows", "list-panes"} {
+		t.Run(sub, func(t *testing.T) {
+			e := testutil.Env(t)
+			r := &Runner{Socket: testutil.Tmux(t)}
+			ctx := context.Background()
+			first, err := r.RunService(ctx, "home", "llama", e.Home, []string{"true"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitShell(t, r.Socket, panesOf(t, r.Socket, first)[0])
+			testutil.EndingTmux(t, sub, 0)
+			if sub == "list-windows" {
+				if h, _, err := r.ServiceOutput(ctx, "llama"); err == nil || !strings.Contains(err.Error(), "service llama has no tmux window") {
+					t.Errorf("ServiceOutput = %+v, %v", h, err)
+				}
+			}
+			if h, err := r.RunService(ctx, "home", "llama", e.Home, []string{"true"}); err != nil || h == first {
+				t.Errorf("RunService = %+v, %v; want a new window", h, err)
+			}
+		})
+	}
+}

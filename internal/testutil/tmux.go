@@ -98,9 +98,29 @@ func InsideDetachedTmux(t testing.TB, socket, session string) {
 	t.Setenv("TMUX_PANE", strings.TrimSpace(string(out)))
 }
 
-// FailTmux makes one tmux subcommand of mh fail with "boom", by putting a wrapper
-// first on PATH. The test's own calls, without -u, still work.
+// FailTmux makes one tmux subcommand of mh fail with "boom". The test's own calls
+// still work.
 func FailTmux(t testing.TB, sub string) {
+	t.Helper()
+	wrapTmux(t, sub, "echo boom >&2; exit 1")
+}
+
+// EndingTmux makes one tmux subcommand of mh fail as it does for a moment after
+// the server was told to end: the first times calls, or all of them if times is 0.
+// The test's own calls still work.
+func EndingTmux(t testing.TB, sub string, times int) {
+	t.Helper()
+	script := "echo 'server exited unexpectedly' >&2; exit 1"
+	if times > 0 {
+		calls := "'" + filepath.Join(t.TempDir(), "calls") + "'"
+		script = "echo >>" + calls + "; [ $(wc -l <" + calls + ") -gt " + strconv.Itoa(times) + " ] || { " + script + "; }"
+	}
+	wrapTmux(t, sub, script)
+}
+
+// wrapTmux puts a wrapper first on PATH that runs script before one tmux
+// subcommand of mh. mh passes -u, and the tests' own calls don't.
+func wrapTmux(t testing.TB, sub, script string) {
 	t.Helper()
 	real, err := exec.LookPath("tmux")
 	if err != nil {
@@ -108,7 +128,7 @@ func FailTmux(t testing.TB, sub string) {
 	}
 	bin := t.TempDir()
 	path := filepath.Join(bin, "tmux")
-	writeFile(t, path, "#!/bin/sh\n[ \"$4\" = "+sub+" ] && { echo boom >&2; exit 1; }\nexec '"+real+"' \"$@\"\n")
+	writeFile(t, path, "#!/bin/sh\n[ \"$4\" = "+sub+" ] && { "+script+"; }\nexec '"+real+"' \"$@\"\n")
 	if err := os.Chmod(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
