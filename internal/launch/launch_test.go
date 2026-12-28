@@ -280,6 +280,11 @@ func TestServicesByRunMode(t *testing.T) {
 	}
 }
 
+// withTaskFiles returns the interactive harnesses that have generated files in the task folder.
+func withTaskFiles() []string {
+	return slices.DeleteFunc(config.InteractiveHarnesses(), func(name string) bool { return name == config.HarnessPi })
+}
+
 // definitionFile returns the file with a subagent's model and effort, relative to the task folder.
 func definitionFile(harnessName, agent string) string {
 	switch harnessName {
@@ -295,7 +300,7 @@ func definitionFile(harnessName, agent string) string {
 func TestDefinitionsOnlyForSubagents(t *testing.T) {
 	testutil.Env(t)
 	ctx := context.Background()
-	for _, name := range config.InteractiveHarnesses() {
+	for _, name := range withTaskFiles() {
 		dir := t.TempDir()
 		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
 		builder, explorer := filepath.Join(dir, definitionFile(name, "mh-builder")), filepath.Join(dir, definitionFile(name, "mh-explorer"))
@@ -392,7 +397,7 @@ func TestReviewerDefinition(t *testing.T) {
 func TestTaskFilesWithTheRolesWrittenOut(t *testing.T) {
 	e := testutil.Env(t)
 	ctx := context.Background()
-	for _, name := range config.InteractiveHarnesses() {
+	for _, name := range withTaskFiles() {
 		dir := t.TempDir()
 		writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n")
 		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
@@ -568,9 +573,9 @@ func TestRemoveTaskFiles(t *testing.T) {
 	e := testutil.Env(t)
 	ctx := context.Background()
 	const roles = "[roles.builder]\nmodel = \"special\"\n[roles.reviewer]\nharness = \"\"\n"
-	names := config.InteractiveHarnesses()
-	for i, name := range names {
-		other := names[(i+1)%len(names)]
+	all := config.InteractiveHarnesses()
+	for _, name := range withTaskFiles() {
+		other := all[(slices.Index(all, name)+1)%len(all)]
 		for _, tt := range []struct {
 			name    string
 			change  func(dir, record string) error
@@ -651,7 +656,7 @@ func TestRemoveLeftoverDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range config.InteractiveHarnesses() {
+	for _, name := range withTaskFiles() {
 		dir := t.TempDir()
 		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
 		var old *config.Loaded
@@ -827,7 +832,7 @@ func TestTaskFilesWithoutRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range config.InteractiveHarnesses() {
+	for _, name := range withTaskFiles() {
 		dir := t.TempDir()
 		writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n")
 		if err := os.WriteFile(filepath.Join(dir, task.MetaDir, "cache"), nil, 0o644); err != nil {
@@ -841,5 +846,34 @@ func TestTaskFilesWithoutRecord(t *testing.T) {
 		if stale, _, err := CheckTaskFiles(ctx, l, in); err != nil || len(stale) > 0 {
 			t.Errorf("%s: not written: %q, %v", name, stale, err)
 		}
+	}
+}
+
+// A launch in pi and a change to another harness leave the task folder alone.
+func TestPiHasNoTaskFiles(t *testing.T) {
+	e := testutil.Env(t)
+	ctx := context.Background()
+	l, err := config.Load(ctx, config.Options{Sets: []string{"roles.coordinator.harness=pi"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles]\ncoordinator.harness = \"pi\"\nreviewer.harness = \"\"\n")
+	before := testutil.Tree(t, dir)
+	in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
+	if stale, warnings, err := CheckTaskFiles(ctx, l, in); len(stale)+len(warnings) > 0 || err != nil {
+		t.Errorf("CheckTaskFiles: %q, %+v, %v", stale, warnings, err)
+	}
+	if _, warnings, err := Coordinator(ctx, l, in, true); len(warnings) > 0 || err != nil {
+		t.Errorf("Coordinator: %q, %v", warnings, err)
+	}
+	if removed, warnings := RemoveTaskFiles(ctx, l, in, config.HarnessPi); len(removed)+len(warnings) > 0 {
+		t.Errorf("RemoveTaskFiles: %q, %q", removed, warnings)
+	}
+	if after := testutil.Tree(t, dir); !maps.Equal(before, after) {
+		t.Errorf("the task folder has %v\nwas %v", after, before)
+	}
+	if _, err := os.Stat(filepath.Join(e.DataHome, "mh", "pi", "mh.ts")); err != nil {
+		t.Error(err)
 	}
 }

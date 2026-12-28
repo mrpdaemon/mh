@@ -181,6 +181,8 @@ func TestBeginRefusals(t *testing.T) {
 	}{
 		{"a process", func(f *fixture) { f.set("") }, Request{},
 			"the reviewer runs as a separate process (another harness than the coordinator's), so mh agent run reviewer starts it"},
+		{"a pi coordinator's", func(f *fixture) { f.set("roles.coordinator.harness=pi;roles.reviewer.harness=pi") }, Request{},
+			"the reviewer runs as a separate process (pi has no subagents), so mh agent run reviewer starts it"},
 		{"in a builder's process", func(f *fixture) { f.t.Setenv("MH_ROLE", "builder") }, Request{}, "refused for a builder that's a process of its own (MH_ROLE=builder)"},
 		{"in an explorer's process", func(f *fixture) { f.t.Setenv("MH_ROLE", "explorer") }, Request{}, "(MH_ROLE=explorer)"},
 		{"in a reviewer's process", func(f *fixture) { f.t.Setenv("MH_ROLE", "reviewer") }, Request{}, "(MH_ROLE=reviewer)"},

@@ -18,7 +18,7 @@ type payload struct {
 	Cwd              string
 	HookEventName    string
 	Source           string   // SessionStart
-	Reason           string   // SessionEnd; agy's Stop
+	Reason           string   // SessionEnd; agy's and pi's Stop
 	Prompt           string   // UserPromptSubmit
 	StopHookActive   bool     // Stop
 	Message          string   // Notification
@@ -27,12 +27,13 @@ type payload struct {
 	AgentType        string   // set on a subagent's calls
 	ToolName         string   // PermissionRequest, PostToolUse, PostToolUseFailure
 	BackgroundTasks  taskList // Stop
+	CommandLine      string   // for the gate, which Claude Code doesn't have
+	HasCommand       bool     // CommandLine could be read
 
 	// From agy only.
-	CommandLine string // PreToolUse
-	LastInput   string // of the last prompt the user typed, which work that wakes the agent repeats
-	Compact     bool   // that prompt was /compact
-	MidTurn     bool   // the model call isn't the first of its turn
+	LastInput string // of the last prompt the user typed, which work that wakes the agent repeats
+	Compact   bool   // that prompt was /compact
+	MidTurn   bool   // the model call isn't the first of its turn
 }
 
 // Types of background tasks.

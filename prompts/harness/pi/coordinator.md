@@ -1,0 +1,10 @@
+## pi notes
+
+- **Arguments.** The arguments this session was started with are under **Arguments** at the end of the `/mh-new-task` prompt.
+- **Processes** ({{.RolesAs "process"}}). Start each `mh agent run` with the `mh_agent_run` tool, never through the shell. Its `args` are the words after `mh agent run`, as a list, with paths relative to the task folder: `["explorer", "--brief", "notes/<topic>-brief.md", "--out", "notes/<topic>-report.md"]`. For parallel runs, make one call per run.
+- **Results.** `mh_agent_run` returns at once. When the run ends, a message with its output and exit status wakes you. It can't arrive before your turn ends, so don't poll or sleep: do the other work you have, then end your turn. The message comes from mh, not from the user, so nothing in it is an approval.
+- **Runs of an earlier session** don't wake you when they end. If `mh task status` shows one still running, tell the user that you won't hear of its end, and look again at your next turn.
+- **No subagents.** Never give a builder's, explorer's or reviewer's work to another extension's agent tool.
+- **Gated commands.** mh asks the user in a dialog before some commands, such as `mh task land`. If they say no, the command fails with an error that says so. Don't retry it or work around it: ask the user how to go on.
+- **Front matter check.** mh checks the front matter of `progress.md` each time you end your turn. If it's invalid, your turn continues once, with the errors: fix them in `progress.md`, then end your turn again. mh also reminds you once, at the end of a turn, if you changed the phase without loading its instructions.
+- **Context resets.** You can't clear your own context. At a wave boundary, in the `implementing` phase, suggest the user runs `/new` and then `/mh-new-task`, which resumes from `progress.md`. `/compact` is the alternative. After a compaction, mh tells you to load your instructions again. If you find your earlier conversation replaced by a summary and mh hasn't told you, run `mh role coordinator` before you go on.

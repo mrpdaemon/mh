@@ -253,14 +253,14 @@ func TestCoordinatorThatDoesntFit(t *testing.T) {
 		name, dropIn string
 		path         []string
 		answers      int
-		asks         bool
+		menu         []string // of coordinators; nil: not asked
 		notes        []string
 	}{
-		{"only agy", model, []string{"agy"}, 8, false, []string{noModel, `roles.builder.model = "haiku" from `, stays}},
-		{"only agy, reviewer as a subagent", subagent, []string{"agy"}, 7, false, []string{"left out agy: roles.reviewer: can't be a subagent", stays}},
-		{"both", model, []string{"claude", "agy"}, 9, true, []string{noModel}},
-		{"both, alias table", alias, []string{"claude", "agy"}, 9, true, []string{noModel, `roles.builder.model = "local" from `, `models.local.id = "haiku" from `}},
-		{"none", model, nil, 6, true, []string{noModel, "is on PATH (agy, claude, fx)"}},
+		{"only agy", model, []string{"agy"}, 8, nil, []string{noModel, `roles.builder.model = "haiku" from `, stays}},
+		{"only agy, reviewer as a subagent", subagent, []string{"agy"}, 7, nil, []string{"left out agy: roles.reviewer: can't be a subagent", stays}},
+		{"both", model, []string{"claude", "agy"}, 9, []string{"claude-code"}, []string{noModel}},
+		{"both, alias table", alias, []string{"claude", "agy"}, 9, []string{"claude-code"}, []string{noModel, `roles.builder.model = "local" from `, `models.local.id = "haiku" from `}},
+		{"none", model, nil, 6, []string{"claude-code", "pi"}, []string{noModel, "is on PATH (agy, claude, fx, pi)"}},
 	} {
 		for _, yes := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, yes %v", tc.name, yes), func(t *testing.T) {
@@ -269,12 +269,12 @@ func TestCoordinatorThatDoesntFit(t *testing.T) {
 				write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"), tc.dropIn)
 				out := f.mustRun(t, yes, enter(tc.answers)...)
 				contains(t, out, tc.notes...)
-				if tc.asks && !yes {
-					contains(t, out, menuOf("Coordinator", "claude-code")+"Number")
+				if tc.menu != nil && !yes {
+					contains(t, out, menuOf("Coordinator", tc.menu...)+"Number")
 				} else if strings.Contains(out, "Coordinator's harness:") {
 					t.Errorf("it asked:\n%s", out)
 				}
-				if tc.asks && strings.Contains(out, "it stays claude-code") {
+				if tc.menu != nil && strings.Contains(out, "it stays claude-code") {
 					t.Errorf("claude-code fits:\n%s", out)
 				}
 				want := defaultConfig
@@ -423,7 +423,7 @@ func TestHarnessesOnPath(t *testing.T) {
 		{[]string{"claude"}, "claude-code", "claude-code", "reviews won't be independent"},
 		{[]string{"agy"}, "agy", "agy", "reviews won't be independent"},
 		{[]string{"claude", "fx"}, "claude-code", "fx", "mh has no read-only arguments for fx"},
-		{nil, "claude-code", "agy", "is on PATH (agy, claude, fx)"},
+		{nil, "claude-code", "agy", "is on PATH (agy, claude, fx, pi)"},
 		{[]string{"agy", "fx"}, "agy", "fx", ""},
 		{[]string{"fx"}, "claude-code", "fx", "of the harnesses on PATH, only fx can run the coordinator, and it's never the default; that stays claude-code, which isn't on PATH"},
 		{nil, "claude-code", "agy", "no harness that can run the reviewer is on PATH; it stays agy"},
@@ -431,7 +431,10 @@ func TestHarnessesOnPath(t *testing.T) {
 		{[]string{"claude", "pi"}, "claude-code", "claude-code", "reviews won't be independent"},
 		{[]string{"agy", "pi"}, "agy", "agy", "reviews won't be independent"},
 		{[]string{"claude", "agy", "pi"}, "claude-code", "agy", ""},
+		{[]string{"pi"}, "claude-code", "agy", "of the harnesses on PATH, only pi can run the coordinator, and it's never the default; that stays claude-code, which isn't on PATH"},
 		{[]string{"pi"}, "claude-code", "agy", "no harness on PATH can run the reviewer with auto permissions; the default stays agy, which isn't on PATH"},
+		{[]string{"fx", "pi"}, "claude-code", "fx", "of the harnesses on PATH, only fx and pi can run the coordinator, and they're never the default; that stays claude-code, which isn't on PATH"},
+		{[]string{"agy", "fx", "pi"}, "agy", "fx", ""},
 	} {
 		t.Run(strings.Join(tc.path, ","), func(t *testing.T) {
 			f := newFixture(t)
@@ -442,6 +445,38 @@ func TestHarnessesOnPath(t *testing.T) {
 				t.Errorf("roles %+v", r)
 			}
 		})
+	}
+}
+
+func TestCoordinatorMenuWithPi(t *testing.T) {
+	for _, tc := range []struct {
+		path                  []string
+		menu                  []string
+		answer, prompt        string
+		coordinator, reviewer string
+	}{
+		{[]string{"claude", "pi"}, []string{"claude-code", "pi"}, "", "[claude-code]", "claude-code", "claude-code"},
+		{[]string{"claude", "pi"}, []string{"claude-code", "pi"}, "pi", "[claude-code]", "pi", "claude-code"},
+		{[]string{"agy", "pi"}, []string{"agy", "pi"}, "", "[agy]", "agy", "agy"},
+		{[]string{"pi"}, []string{"claude-code", "pi"}, "", "[claude-code]", "claude-code", "agy"},
+	} {
+		t.Run(strings.Join(tc.path, ",")+" "+tc.answer, func(t *testing.T) {
+			f := newFixture(t)
+			f.path = append(tc.path, "tmux")
+			// The folders; then the builder, explorer, reviewer, tracker, branch template and confirmation.
+			out := f.mustRun(t, false, slices.Concat(enter(2), []string{tc.answer}, enter(6))...)
+			contains(t, out, menuOf("Coordinator", tc.menu...)+"Number or name "+tc.prompt)
+			if r := load(t).Roles; r.Coordinator.Harness != tc.coordinator || r.Reviewer.Harness != tc.reviewer || r.Builder.Harness+r.Explorer.Harness != "" {
+				t.Errorf("roles %+v", r)
+			}
+		})
+	}
+	// Alone on PATH, a chosen pi isn't asked about again for the builder and explorer.
+	f := newFixture(t)
+	f.path = []string{"pi", "tmux"}
+	f.mustRun(t, false, slices.Concat(enter(2), []string{"pi"}, enter(4))...)
+	if r := load(t).Roles; r.Coordinator.Harness != "pi" || r.Reviewer.Harness != "pi" || r.Builder.Harness+r.Explorer.Harness != "" {
+		t.Errorf("roles %+v", r)
 	}
 }
 
@@ -457,6 +492,9 @@ func TestCoordinatorMenuWithFx(t *testing.T) {
 		{[]string{"claude", "fx"}, []string{"claude-code", "fx (experimental)"}, "fx", "[claude-code]", "fx", "claude-code"},
 		{[]string{"agy", "fx"}, []string{"agy", "fx (experimental)"}, "2", "[agy]", "fx", "agy"},
 		{[]string{"fx"}, []string{"claude-code", "fx (experimental)"}, "", "[claude-code]", "claude-code", "fx"},
+		{[]string{"fx", "pi"}, []string{"claude-code", "fx (experimental)", "pi"}, "", "[claude-code]", "claude-code", "fx"},
+		{[]string{"fx", "pi"}, []string{"claude-code", "fx (experimental)", "pi"}, "pi", "[claude-code]", "pi", "fx"},
+		{[]string{"fx", "pi"}, []string{"claude-code", "fx (experimental)", "pi"}, "2", "[claude-code]", "fx", "fx"},
 	} {
 		t.Run(strings.Join(tc.path, ",")+" "+tc.answer, func(t *testing.T) {
 			f := newFixture(t)

@@ -135,7 +135,7 @@ func TestAgentRunHeartbeat(t *testing.T) {
 	writeTestFile(t, script, `{"delay":"300ms"}`)
 	t.Setenv("MH_FAKE_SCRIPT", script)
 
-	for harness, want := range map[string]bool{"fx": true, "claude-code": false} {
+	for harness, want := range map[string]bool{"fx": true, "claude-code": false, "pi": false} {
 		code, out, errOut := agentRun(t, "reviewer", "--set", "roles.coordinator.harness="+harness, "--set", "roles.explorer.harness=fake", "--brief", "notes/b.md", "--out", "notes/r.md")
 		if code != ExitOK || !strings.HasPrefix(out, "findings: ") || strings.Contains(out, "still running") {
 			t.Errorf("%s: exit %d, stdout %q", harness, code, out)

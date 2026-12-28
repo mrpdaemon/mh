@@ -174,7 +174,19 @@ func TestTaskTranscript(t *testing.T) {
 const (
 	agyPrompt = `{"type":"USER_INPUT","created_at":"2026-12-20T18:00:01Z","content":"<USER_REQUEST>\nfix it\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>"}` + "\n"
 	agyReply  = `{"type":"PLANNER_RESPONSE","created_at":"2026-12-20T18:00:05Z","content":"Fixed."}` + "\n"
+
+	piConversation = `{"type":"session","version":3,"id":"p"}` + "\n" +
+		`{"type":"message","id":"1","parentId":null,"message":{"role":"user","content":"fix it"}}` + "\n" +
+		`{"type":"message","id":"2","parentId":"1","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}` + "\n"
 )
+
+func writePiConversation(t *testing.T, e *testutil.Environment, taskDir, id string) string {
+	t.Helper()
+	folder := "--" + strings.ReplaceAll(taskDir[1:], "/", "-") + "--"
+	path := filepath.Join(e.Home, ".pi", "agent", "sessions", folder, "2026-12-20T18-00-00-000Z_"+id+".jsonl")
+	writeTestFile(t, path, piConversation)
+	return path
+}
 
 func writeAgyConversation(t *testing.T, e *testutil.Environment, id, content string) string {
 	t.Helper()
@@ -341,6 +353,9 @@ func TestTaskTranscriptAcrossHarnesses(t *testing.T) {
 			picks("newer ones without a reply or in an unknown harness", "c-1", "Fixed.")
 			claude("s-2", claudeConversation, 30*time.Minute, procx.Proc{})
 			picks("Claude Code last", "s-2", "ok")
+			putCoordinator(t, dir, "p-1", config.HarnessPi, writePiConversation(t, e, dir, "p-1"), 20*time.Minute, procx.Proc{})
+			picks("pi last", "p-1", "Done.")
+			forget("p-1")
 
 			claude("s-caller", claudeConversation, 0, self)
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "s-caller")
@@ -428,16 +443,19 @@ func TestTaskTranscriptSession(t *testing.T) {
 
 			fails("x-1", map[string]string{
 				config.HarnessClaudeCode: "mh: no session x-1: there are no Claude Code transcripts in " +
-					filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(dir)) + "\nmh also looked in agy\n",
-				config.HarnessAgy: notInAgy("x-1") + "mh also looked in claude-code\n",
-				config.HarnessFx:  "mh: mh can't read fx's conversations; `fx sessions` lists them in the folder they ran in\nmh also looked in claude-code, agy\n",
-				"gone":            "mh: mh can't run a coordinator in harness \"gone\"\nmh also looked in claude-code, agy\n",
+					filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(dir)) + "\nmh also looked in agy, pi\n",
+				config.HarnessAgy: notInAgy("x-1") + "mh also looked in claude-code, pi\n",
+				config.HarnessPi: "mh: no pi session x-1: there's no *_x-1.jsonl in " +
+					filepath.Dir(writePiConversation(t, e, dir, "p-1")) + "\nmh also looked in claude-code, agy\n",
+				config.HarnessFx: "mh: mh can't read fx's conversations; `fx sessions` lists them in the folder they ran in\nmh also looked in claude-code, agy, pi\n",
+				"gone":           "mh: mh can't run a coordinator in harness \"gone\"\nmh also looked in claude-code, agy, pi\n",
 			}[current])
 
 			claude("s-1")
 			writeAgyConversation(t, e, "c-1", agyPrompt+agyReply)
 			reads("s-1", config.HarnessClaudeCode, "ok")
 			reads("c-1", config.HarnessAgy, "Fixed.")
+			reads("p-1", config.HarnessPi, "Done.")
 
 			// An ID that both have is the current harness's, or else Claude Code's.
 			claude("both")

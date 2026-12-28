@@ -2,7 +2,7 @@ package hook
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,62 +12,92 @@ import (
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
-// gateEvent runs before each of agy's shell commands. It isn't a pipeline, as it
+// gateEvent runs before each shell command, if the harness has a gate. It isn't a pipeline, as it
 // needs no session: its answer is the same for every role, subagent and payload
 // that has a command.
 const gateEvent = "pre-tool"
 
 const gateTimeout = 5 * time.Second // of loading the config, well within the hook's 10 s
 
-// gate has agy ask the user before a gated command (design M2 §8.2). Its other
-// answer has no decision, and must never be "allow".
-func (r *run) gate() error {
-	r.dialect, r.payload = agy, readAgy(r.in.Stdin)
-	if r.findTask(); r.taskDir == "" {
+// The reasons to ask when mh can't tell whether a command is gated.
+const (
+	uncheckedCommand = "mh asks the user, since it couldn't check this command."
+	uncheckedPush    = "mh asks the user, since it couldn't check this push: its config or the task's can't be loaded."
+)
+
+// gate has the harness ask the user before a gated command (design M2 §8.2).
+func (r *run) gate(d dialect) error {
+	var reason string
+	var active bool
+	if err := safely(func() error { reason, active = r.judge(d); return nil }); err != nil {
+		if !d.asksUnchecked {
+			return err
+		}
+		r.fail(err)
+		reason, active = uncheckedCommand, true
+	}
+	if !active {
 		return nil
 	}
-	line := r.payload.CommandLine
-	cmd := gates.Match(line, gates.Always)
+	answer := d.gate(reason)
+	if answer == nil {
+		return nil
+	}
+	return r.write(answer)
+}
+
+// judge returns the reason to ask the user, or "" for a command that isn't
+// gated. active is false outside active tasks, where the call gets no answer.
+func (r *run) judge(d dialect) (reason string, active bool) {
+	r.dialect, r.payload = d, d.read(r.in.Stdin)
+	if r.findTask(); r.taskDir == "" {
+		return "", false
+	}
+	cmd := gates.Match(r.payload.CommandLine, gates.Always)
+	push := gates.Match(r.payload.CommandLine, gates.Pushes)
 	if !r.managed && !r.confirmTask() {
-		if cmd == nil {
-			return nil
+		unsure := d.asksUnchecked && (push != nil || !r.payload.HasCommand)
+		if cmd == nil && !unsure {
+			return "", false
 		}
 		// Without a tasks_dir, mh can't tell whether the task is active, so it asks.
 		if paths, _ := loadPaths(); filepath.IsAbs(paths.TasksDir) {
-			return nil
+			return "", false
 		}
 	}
-	if line == "" {
-		r.fail(errors.New("the payload has no toolCall.args.CommandLine"))
+	if !r.payload.HasCommand {
+		r.fail(fmt.Errorf("the payload has no %s", d.commandField))
+		if d.asksUnchecked {
+			return uncheckedCommand, true
+		}
+	}
+	if cmd == nil && push != nil { // most commands don't push, and don't need the config
+		var gated, known bool
+		r.fail(safely(func() (err error) { gated, known, err = r.gatesPushes(); return err }))
+		if gated {
+			cmd = push
+		} else if !known && d.asksUnchecked {
+			return uncheckedPush, true
+		}
 	}
 	if cmd == nil {
-		r.fail(safely(func() (err error) { cmd, err = r.gatedPush(line); return err }))
+		return "", true
 	}
-	var out agyOutput
-	if cmd != nil {
-		out.Decision, out.Reason = "force_ask", "mh asks the user before every `"+strings.Join(cmd, " ")+"`."
-	}
-	return r.write(out)
+	return "mh asks the user before every `" + strings.Join(cmd, " ") + "`.", true
 }
 
-// gatedPush loads the config only if line pushes, since most commands don't.
-func (r *run) gatedPush(line string) (gates.Command, error) {
-	cmd := gates.Match(line, gates.Pushes)
-	if cmd == nil {
-		return nil, nil
-	}
+// gatesPushes reports whether the task's pushes are gated. known is false if mh
+// can't load what it needs to tell.
+func (r *run) gatesPushes() (gated, known bool, err error) {
 	f, err := task.Load(r.taskDir)
 	if err != nil {
-		return nil, err
+		return false, false, err
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, gateTimeout)
 	defer cancel()
 	l, err := config.Load(ctx, config.Options{})
 	if l == nil {
-		return nil, err
+		return false, false, err
 	}
-	if !gates.GatesPushes(l.Config, f.Worktrees) {
-		cmd = nil
-	}
-	return cmd, err // an invalid config still says how the repos deliver
+	return gates.GatesPushes(l.Config, f.Worktrees), true, err // an invalid config still says how the repos deliver
 }

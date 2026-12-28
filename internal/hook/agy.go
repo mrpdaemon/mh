@@ -18,11 +18,13 @@ const (
 )
 
 var agy = dialect{
-	harness:  config.HarnessAgy,
-	idField:  "rootConversationId",
-	read:     readAgy,
-	pipeline: agyPipeline,
-	encode:   encodeAgy,
+	harness:      config.HarnessAgy,
+	idField:      "rootConversationId",
+	commandField: "toolCall.args.CommandLine",
+	read:         readAgy,
+	pipeline:     agyPipeline,
+	encode:       encodeAgy,
+	gate:         gateAgy,
 }
 
 func readAgy(in io.Reader) payload {
@@ -44,7 +46,7 @@ func readAgy(in io.Reader) payload {
 		"fullyIdle":          &idle,
 		"toolCall":           &tool,
 	})
-	p.CommandLine = tool.Args.CommandLine
+	p.CommandLine, p.HasCommand = tool.Args.CommandLine, tool.Args.CommandLine != ""
 	if conversation != p.SessionID {
 		p.AgentID = conversation
 	}
@@ -103,6 +105,14 @@ type agyStep struct {
 
 type agyMessage struct {
 	SystemMessage string `json:"systemMessage"`
+}
+
+// gateAgy's other answer has no decision, and must never be "allow".
+func gateAgy(reason string) any {
+	if reason == "" {
+		return agyOutput{}
+	}
+	return agyOutput{Decision: "force_ask", Reason: reason}
 }
 
 func encodeAgy(_ *payload, reason, added string) any {

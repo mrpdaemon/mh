@@ -11,6 +11,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
+	"github.com/mrpdaemon/mh/internal/harness/pi"
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/session/sessiontest"
@@ -135,6 +136,52 @@ func TestPlugin(t *testing.T) {
 	newTask(t, e, "fix", task.File{})
 	if got := names(); !slices.Equal(got, []string{"mh", "plugin", "global plugin", "Claude Code settings", "sessions"}) {
 		t.Errorf("with one in a task: %q", got)
+	}
+}
+
+func TestPiExtension(t *testing.T) {
+	e, _ := setup(t, "roles.coordinator = { harness = \"pi\", model = \"\" }\n")
+	const (
+		name  = "pi extension"
+		shown = "~/.local/share/mh/pi/mh.ts"
+		fix   = " [start a coordinator in pi, with mh task new or mh task run; that writes it]"
+	)
+	path, err := pi.ExtensionPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLine(t, "hooks", name, "warn pi extension: not written yet: there's no "+shown+fix)
+	write(t, path, "// an older one")
+	wantLine(t, "hooks", name, "warn pi extension: "+shown+" isn't what this mh writes"+fix)
+	if err := pi.EnsureExtension(path); err != nil {
+		t.Fatal(err)
+	}
+	wantLine(t, "hooks", name, "ok pi extension: "+shown+" is up to date")
+	remove(t, path)
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantLine(t, "hooks", name, "warn pi extension: mh can't read it: read "+path+": is a directory [make it readable, or remove it]")
+
+	// Only a pi coordinator needs it.
+	checked := func() bool {
+		return slices.ContainsFunc(run(), func(f Finding) bool { return f.Name == name })
+	}
+	write(t, e.ConfigFile, "roles.reviewer.harness = \"pi\"\nprofiles.p.roles.coordinator.harness = \"pi\"\n")
+	if checked() {
+		t.Error("checked without a pi coordinator")
+	}
+	write(t, e.ConfigFile, "roles.profile = \"p\"\nprofiles.p.roles.coordinator.harness = \"pi\"\n")
+	if !checked() {
+		t.Error("not checked with one in the default profile")
+	}
+	write(t, e.ConfigFile, "roles.profile = \"none\"\nroles.coordinator = { harness = \"pi\", model = \"\" }\n")
+	if checked() {
+		t.Error("checked while the default profile is unknown")
+	}
+	newTask(t, e, "fix", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "pi"}}})
+	if !checked() {
+		t.Error("not checked with one in a task")
 	}
 }
 

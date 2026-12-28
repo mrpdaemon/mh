@@ -33,6 +33,17 @@ func sampleDataIn(harness, role string) *Data {
 	return d
 }
 
+// piSampleData is a task whose coordinator runs in pi, so every role is a process,
+// also the builder and the reviewer, which run in pi too.
+func piSampleData(role string) *Data {
+	d := withProcesses(sampleData(role, true, "none"), RoleBuilder, RoleExplorer)
+	d.Harness = "pi"
+	d.Models = Models{}
+	d.Builder.Harness, d.Builder.Model = "pi", "local/model-x"
+	d.Reviewer.Harness, d.Reviewer.Model = "pi", ""
+	return d
+}
+
 func sampleData(role string, withTask bool, trackerKind string) *Data {
 	d := &Data{
 		Role:     role,
@@ -184,6 +195,7 @@ func TestGolden(t *testing.T) {
 	for _, v := range variants() {
 		golden[v.name()] = sampleData(v.role, v.withTask, v.tracker)
 	}
+	golden["coordinator-task-none-pi"] = piSampleData(RoleCoordinator)
 	for _, role := range []string{RoleBuilder, RoleExplorer, RoleReviewer} {
 		claude := sampleData(role, true, "none")
 		claude.Harness = "claude-code"
@@ -518,6 +530,7 @@ func TestFileSet(t *testing.T) {
 		"harness/agy/builder.md", "harness/agy/coordinator.md", "harness/agy/explorer.md", "harness/agy/reviewer.md",
 		"harness/claude-code/builder.md", "harness/claude-code/coordinator.md", "harness/claude-code/explorer.md",
 		"harness/fx/builder.md", "harness/fx/coordinator.md", "harness/fx/explorer.md", "harness/fx/reviewer.md",
+		"harness/pi/coordinator.md",
 		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-steps.md",
 		"playbooks/coordinated/25-reviews.md", "playbooks/coordinated/30-parallelism.md",
 		"playbooks/coordinated/40-deliver.md", "playbooks/coordinated/50-delivered.md",
@@ -543,15 +556,16 @@ func TestFileSet(t *testing.T) {
 // Design §11.4: only harness sections may name harness tools.
 var toolNames = regexp.MustCompile(`\b(Agent tool|SendMessage|Bash|AskUserQuestion|TodoWrite|WebFetch|Grep|Glob|Claude Code|run_in_background|` +
 	`agy|BypassSandbox|invoke_subagent|send_message|run_command|read_file|write_file|edit_file|manage_task|` +
-	`WaitMsBeforeAsync|NotificationTimeoutSeconds|fx|read_tool_result|grep_files|glob_files|install_skill|yield_time_ms|mh-(builder|explorer|reviewer|runner))\b|` +
-	`(^|[^\w/])/(clear|compact|(mh[:-])?(new-task|task-summary|find-task-repos))\b|\$mh-new-task\b`)
+	`WaitMsBeforeAsync|NotificationTimeoutSeconds|mh_agent_run|fx|read_tool_result|grep_files|glob_files|install_skill|yield_time_ms|mh-(builder|explorer|reviewer|runner))\b|` +
+	`(^|[^\w/])/(clear|compact|new|(mh[:-])?(new-task|task-summary|find-task-repos))\b|\$mh-new-task\b`)
 
 func TestNoToolNamesOutsideHarness(t *testing.T) {
 	for _, bad := range []string{"use the Agent tool", "suggest `/clear`", "run /new-task", "call SendMessage.",
 		"run `/mh-new-task`", "run `/mh:new-task`", "run `/mh:task-summary`",
 		"run /find-task-repos", "run `/mh:find-task-repos`", "run `/mh-find-task-repos`",
 		"set `BypassSandbox: true`", "with `invoke_subagent`",
-		"run `$mh-new-task`", "through `mh-runner`", "with `read_tool_result`"} {
+		"run `$mh-new-task`", "through `mh-runner`", "with `read_tool_result`",
+		"start it with `mh_agent_run`", "suggest `/new`"} {
 		if !toolNames.MatchString(bad) {
 			t.Fatalf("toolNames misses %q", bad)
 		}

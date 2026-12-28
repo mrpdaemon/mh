@@ -16,13 +16,14 @@ import (
 	"github.com/mrpdaemon/mh/internal/harness/agy"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
 	"github.com/mrpdaemon/mh/internal/harness/fx"
+	"github.com/mrpdaemon/mh/internal/harness/pi"
 	"github.com/mrpdaemon/mh/internal/runner"
 	registry "github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
 // harnesses holds the implementations; config lists the same names.
-var harnesses = []harness.Interactive{claudecode.Harness{}, agy.Harness{}, fx.Harness{}}
+var harnesses = []harness.Interactive{claudecode.Harness{}, agy.Harness{}, pi.Harness{}, fx.Harness{}}
 
 // Harnesses returns every interactive harness, always in the same order.
 func Harnesses() []harness.Interactive { return slices.Clone(harnesses) }

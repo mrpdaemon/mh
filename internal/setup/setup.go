@@ -293,11 +293,16 @@ func (w *wizard) askCoordinator(ctx context.Context) error {
 	}
 	def := builtIn
 	if !slices.Contains(names, builtIn) {
-		// fx is experimental as a coordinator, so it takes a choice of the user's.
-		if i := slices.IndexFunc(names, func(name string) bool { return name != config.HarnessFx }); i >= 0 {
+		// pi never asks before it acts, and fx is experimental as a coordinator, so each takes a choice of the user's.
+		chosen := []string{config.HarnessPi, config.HarnessFx}
+		if i := slices.IndexFunc(names, func(name string) bool { return !slices.Contains(chosen, name) }); i >= 0 {
 			def = names[i]
 		} else {
-			w.notef("of the harnesses on PATH, only fx can run the coordinator, and it's never the default; that stays %s, which isn't on PATH", builtIn)
+			never := "it's"
+			if len(names) > 1 {
+				never = "they're"
+			}
+			w.notef("of the harnesses on PATH, only %s can run the coordinator, and %s never the default; that stays %s, which isn't on PATH", strings.Join(names, " and "), never, builtIn)
 			names = append(names, builtIn)
 			slices.Sort(names)
 		}

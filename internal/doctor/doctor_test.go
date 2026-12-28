@@ -201,7 +201,7 @@ func TestRunWritesNothing(t *testing.T) {
 	write(t, filepath.Join(clone, "untracked"), "x")
 
 	newTask(t, e, "new", task.File{Worktrees: []task.Worktree{{Dir: "lib", Repo: "lib"}}})
-	for name, harnessName := range map[string]string{"claude": "claude-code", "agy": "agy"} {
+	for name, harnessName := range map[string]string{"claude": "claude-code", "agy": "agy", "pi": "pi", "fx": "fx"} {
 		roles := config.RoleOverrides{"coordinator": {"harness": harnessName}}
 		dir := newTask(t, e, name, task.File{Roles: roles, Worktrees: []task.Worktree{{Dir: "app", Repo: "app"}}})
 		generate(t, name, dir, "0.9")
@@ -239,8 +239,8 @@ func TestRunWritesNothing(t *testing.T) {
 
 	// Each check that could have written something had a reason to.
 	for _, want := range []string{
-		"warn hooks/plugin", "warn hooks/global plugin", "fail hooks/Claude Code settings", "warn hooks/task claude",
-		"warn tasks/task new", "warn tasks/task claude", "warn tasks/task agy", "ok roles/profile p", "ok repos/repo app",
+		"warn hooks/plugin", "warn hooks/pi extension", "warn hooks/global plugin", "fail hooks/Claude Code settings", "warn hooks/task claude",
+		"warn tasks/task new", "warn tasks/task claude", "warn tasks/task agy", "ok tasks/task pi", "warn tasks/task fx", "ok roles/profile p", "ok repos/repo app",
 	} {
 		if !slices.ContainsFunc(findings, func(f Finding) bool { return fmt.Sprintf("%s %s/%s", f.Status, f.Group, f.Name) == want }) {
 			t.Errorf("no %s in %+v", want, findings)

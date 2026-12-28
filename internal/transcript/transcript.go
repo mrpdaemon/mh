@@ -25,6 +25,7 @@ type Entry struct {
 	Kind        string    `json:"kind"`
 	Text        string    `json:"text"`
 	To          string    `json:"to,omitempty"`          // message
+	From        string    `json:"from,omitempty"`        // message to the agent, instead of To
 	Description string    `json:"description,omitempty"` // dispatch
 	Status      string    `json:"status,omitempty"`      // agent-run
 }
@@ -77,7 +78,11 @@ func (e Entry) render(prev time.Time) string {
 	case KindDispatch:
 		s += "subagent: " + e.Description
 	case KindMessage:
-		s += "message to " + e.To
+		if e.From != "" {
+			s += "message from " + e.From
+		} else {
+			s += "message to " + e.To
+		}
 	case KindAgentRun:
 		s += "agent run (" + e.Status + ")"
 	default:

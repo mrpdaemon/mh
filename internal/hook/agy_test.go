@@ -24,47 +24,24 @@ const (
 	agyMain  = "11111111-1111-4111-8111-111111111111"
 	agySub   = "22222222-2222-4222-8222-222222222222"
 	agyNext  = "33333333-3333-4333-8333-333333333333" // the conversation after /clear
-	agyCwd   = "/home/user/tasks/demo"
-	agyFirst = "Do the first thing." // the prompt in most of them
+	agyFirst = "Do the first thing."                  // the prompt in most of them
 
 	agyClaimed = `session.claimed {"role":"coordinator"}`
 	replaced   = "This conversation was replaced by a newer one in the same window, which now coordinates the mh task `demo-fix-foo`. " +
 		"Only background work has woken it. Start nothing, change nothing, and end your turn."
 )
 
-type agyFixture struct{ *fixture }
+type agyFixture struct{ harnessFixture }
 
-func setupAgy(t testing.TB) agyFixture { return agyFixture{setup(t)} }
+func setupAgy(t testing.TB) agyFixture { return agyIn(setup(t)) }
 
-func (f agyFixture) payload(name string, replace ...string) string {
-	f.t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "agy", name+".json"))
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	s := strings.TrimSuffix(string(b), "\n")
-	for pair := range slices.Chunk(append([]string{agyCwd, f.dir}, replace...), 2) {
-		if !strings.Contains(s, pair[0]) {
-			f.t.Fatalf("%s has no %s", name, pair[0])
-		}
-		s = strings.ReplaceAll(s, pair[0], pair[1])
-	}
-	return s
-}
+// agyIn sends agy's payloads for f's task and process.
+func agyIn(f *fixture) agyFixture { return agyFixture{harnessFixture{f, "agy", agyEvent}} }
 
-// call sends a recorded payload to the command that hooks.json has for it.
-func (f agyFixture) call(name string, replace ...string) string {
-	f.t.Helper()
+// agyEvent is the event that hooks.json has for a recorded payload.
+func agyEvent(name string) string {
 	kind, _, _ := strings.Cut(name, "-")
-	event := map[string]string{"SessionStart": "session-start", "PreInvocation": "model-call", "PreToolUse": "pre-tool", "Stop": "stop"}[kind]
-	return f.runAs("agy", event, f.payload(name, replace...))
-}
-
-func (f agyFixture) quiet(name string, replace ...string) {
-	f.t.Helper()
-	if out := f.call(name, replace...); out != "" {
-		f.t.Errorf("%s printed %s", name, out)
-	}
+	return map[string]string{"SessionStart": "session-start", "PreInvocation": "model-call", "PreToolUse": "pre-tool", "Stop": "stop"}[kind]
 }
 
 // turn sends the first model call of a turn in conversation id, whose last
@@ -79,54 +56,10 @@ func (f agyFixture) stop(id, input string) string {
 	return f.call("Stop-idle", agyMain, id, agyFirst, input)
 }
 
-// silent checks that a call printed nothing.
-func (f agyFixture) silent(out string) {
-	f.t.Helper()
-	if out != "" {
-		f.t.Errorf("printed %s", out)
-	}
-}
-
-func (f agyFixture) load(id string) *session.Record {
-	f.t.Helper()
-	r, err := session.Load(f.dir, id)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return r
-}
-
-func (f agyFixture) wantState(id, activity string, inTurn bool) {
-	f.t.Helper()
-	if r := f.load(id); !running(r) || r.Activity != activity || r.InTurn != inTurn {
-		f.t.Errorf("%c: activity %s, in turn %v, ended %v; want %s, %v", id[0], r.Activity, r.InTurn, r.Ended, activity, inTurn)
-	}
-}
-
 func (f agyFixture) wantEnded(id string) {
 	f.t.Helper()
 	if r := f.load(id); running(r) || r.EndReason != session.ReasonGone {
 		f.t.Errorf("%c hasn't ended as gone: %+v", id[0], r)
-	}
-}
-
-// wantLog compares the log, "<first character of the session> <type> <data>"
-// per event, and empties it.
-func (f agyFixture) wantLog(want ...string) {
-	f.t.Helper()
-	l, err := events.Read(f.dir, 0)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	var got []string
-	for _, ev := range l.Events {
-		got = append(got, ev.Session[:1]+" "+ev.Type+" "+string(ev.Data))
-	}
-	if !slices.Equal(got, want) {
-		f.t.Errorf("events\n %s\nwant\n %s", strings.Join(got, "\n "), strings.Join(want, "\n "))
-	}
-	if err := os.Remove(f.meta(events.FileName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		f.t.Fatal(err)
 	}
 }
 
@@ -328,11 +261,6 @@ func TestAgyAborted(t *testing.T) {
 	}
 }
 
-func (f agyFixture) edit(name, content string) {
-	f.t.Helper()
-	write(f.t, filepath.Join(f.dir, name), content)
-}
-
 func TestAgyUserEdits(t *testing.T) {
 	f := setupAgy(t)
 	const edited = `1 docs.edited {"files":["task.md"]}`
@@ -383,7 +311,7 @@ func TestAgyWithoutInvocation(t *testing.T) {
 func TestAgyExtraSession(t *testing.T) {
 	f := setupAgy(t)
 	f.quiet("PreInvocation-turn-start")
-	other := agyFixture{f.other(true)}
+	other := agyIn(f.other(true))
 	out := other.turn(agyNext, "Hello.")
 	if want := `{"injectSteps":[{"systemMessage":{"systemMessage":"Another coordinator is live for the mh task ` + "`demo-fix-foo`"; !strings.HasPrefix(out, want) {
 		t.Errorf("printed %s", out)

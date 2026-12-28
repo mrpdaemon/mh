@@ -100,6 +100,13 @@ func TestUnusedTaskFiles(t *testing.T) {
 	wantIn(t, run(), "tasks", "ok task a: its generated files are up to date")
 }
 
+func TestTaskWithoutGeneratedFiles(t *testing.T) {
+	testutil.RequireGit(t)
+	e, _ := setup(t, "")
+	newTask(t, e, "a", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "pi"}}})
+	wantIn(t, run(), "tasks", "ok task a: its roles fit the config; with a pi coordinator, it has no generated files")
+}
+
 func TestTasksWithErrors(t *testing.T) {
 	testutil.RequireGit(t)
 	e, bin := setup(t, "")

@@ -60,6 +60,13 @@ func TestReadmeRequirements(t *testing.T) {
 			}
 			text = want.ReplaceAllString(text, " ")
 		}
+		if m.coordinator != "" {
+			want := regexp.MustCompile(`(^| )` + regexp.QuoteMeta(m.name+" "+m.coordinator+" or later") + ` can also run the coordinator`)
+			if !want.MatchString(text) {
+				t.Errorf("the README doesn't require %s %s for a coordinator", m.name, m.coordinator)
+			}
+			text = want.ReplaceAllString(text, " ")
+		}
 		if m.tested != "" {
 			want := regexp.MustCompile(`(^| )` + regexp.QuoteMeta(m.name) + `,? tested with ` + regexp.QuoteMeta(m.tested) + `(,| |$)`)
 			if !want.MatchString(text) {

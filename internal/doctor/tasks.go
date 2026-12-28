@@ -99,7 +99,11 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 		c.warn(name, fix, "%s", w.Text)
 	}
 	if err == nil && len(stale) == 0 && len(warnings) == 0 {
-		c.ok(name, "its generated files are up to date")
+		if c.l.Harness("coordinator", e.File.Roles) == config.HarnessPi {
+			c.ok(name, "its roles fit the config; with a pi coordinator, it has no generated files")
+		} else {
+			c.ok(name, "its generated files are up to date")
+		}
 	}
 	return skip, true
 }

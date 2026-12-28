@@ -16,13 +16,14 @@ import (
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
-// TestSwitchHarness moves a task from a Claude Code to an agy coordinator and
-// back. The stubs keep running, and the test records their sessions, as the hooks would.
+// TestSwitchHarness moves a task from a Claude Code to an agy coordinator, to pi,
+// and back. The stubs keep running, and the test records their sessions, as the hooks would.
 func TestSwitchHarness(t *testing.T) {
 	e := testutil.Env(t)
 	sock := testutil.Tmux(t)
 	testutil.StubClaude(t)
-	log := testutil.StubAgent(t, "agy") // both write to this one
+	testutil.StubAgent(t, "agy")
+	log := testutil.StubAgent(t, "pi") // all write to this one
 	pids := filepath.Join(e.Root, "pids")
 	t.Setenv("STUB_STAY", pids)
 	tasks := terminalSetup(t, e, "tmux.socket = \""+sock+"\"")
@@ -33,6 +34,7 @@ func TestSwitchHarness(t *testing.T) {
 	files := map[string][]string{
 		"claude-code": {".claude/agents/mh-builder.md", ".claude/agents/mh-explorer.md", ".claude/settings.json"},
 		"agy":         {".agents/agents/mh-builder.md", ".agents/agents/mh-explorer.md", ".agents/agents/mh-reviewer.md", ".agents/hooks.json", ".agents/skills/mh-new-task/SKILL.md"},
+		"pi":          nil,
 	}
 	// generated returns the task's files in .claude and .agents.
 	generated := func() []string {
@@ -43,8 +45,9 @@ func TestSwitchHarness(t *testing.T) {
 	change := []string{"task", "roles", "t1", "--role"}
 	for i, tc := range []struct{ harness, other, command string }{
 		{"claude-code", "agy", "[/mh:new-task]"},
-		{"agy", "claude-code", "[/mh-new-task]"},
-		{"claude-code", "agy", "[/mh:new-task]"},
+		{"agy", "pi", "[/mh-new-task]"},
+		{"pi", "claude-code", "[/mh-new-task]"},
+		{"claude-code", "pi", "[/mh:new-task]"},
 	} {
 		if r := mustMH(t, e.Root, "task", "run", "t1"); !strings.HasPrefix(r.stdout, "coordinator started in tmux session home, window t1\n") {
 			t.Fatalf("run in %s: %+v", tc.harness, r)
@@ -87,7 +90,7 @@ func TestSwitchHarness(t *testing.T) {
 			changes = append(changes, string(ev.Data))
 		}
 	}
-	if len(changes) != 6 || !strings.HasPrefix(changes[1], `{"from":{"profile":"","roles":{"coordinator":{"harness":"claude-code"},`) {
+	if len(changes) != 8 || !strings.HasPrefix(changes[1], `{"from":{"profile":"","roles":{"coordinator":{"harness":"claude-code"},`) {
 		t.Errorf("events: %q", changes)
 	}
 }

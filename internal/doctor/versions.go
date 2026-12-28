@@ -10,11 +10,12 @@ import (
 // minimum is the oldest version of a program that mh works with, the version
 // an adapter was tested with, or both.
 type minimum struct {
-	command string
-	name    string // as the README has it
-	version string // the oldest that mh works with; "" if any will do
-	tested  string // the version an adapter was tested with; "" if none
-	flag    string // prints the version
+	command     string
+	name        string // as the README has it
+	version     string // the oldest that mh works with; "" if any will do
+	coordinator string // the oldest that can run the coordinator; "" if that's version
+	tested      string // the version an adapter was tested with; "" if none
+	flag        string // prints the version
 }
 
 // minimums is the list in the README's Requirements.
@@ -24,7 +25,7 @@ var minimums = []minimum{
 	{command: "claude", name: "Claude Code", version: "2.1.357", flag: "--version"},
 	{command: "agy", name: "agy", version: "1.6.2", flag: "--version"},
 	{command: "fx", name: "fx", tested: "0.0.21", flag: "--version"},
-	{command: "pi", name: "pi", version: "1.1.0", tested: "1.12.0", flag: "--version"},
+	{command: "pi", name: "pi", version: "1.1.0", coordinator: "1.8.0", tested: "1.12.0", flag: "--version"},
 }
 
 // minimumFor returns the entry of a command, or nil.

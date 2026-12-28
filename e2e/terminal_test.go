@@ -302,7 +302,7 @@ func TestTerminalOfHarness(t *testing.T) {
 	}
 
 	before := testutil.Tree(t, tasks)
-	for _, name := range []string{"claude", "agy", "fx"} {
+	for _, name := range []string{"claude", "agy", "pi", "fx"} {
 		for command, want := range map[string]string{
 			"mh task run t1 --set runner.kind=terminal": "mh task run t1",
 			"mh task run t1 --here":                     "mh task run --here t1",

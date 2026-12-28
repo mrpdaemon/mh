@@ -423,7 +423,7 @@ func (v *validator) roles() {
 			errorf("harness", "no harness named %q", h)
 		}
 		// The missing harness could be this one, and the role then a subagent, not a process.
-		unclear := missing && r.RunAs == "" && IsInteractive(r.Harness)
+		unclear := missing && r.RunAs == "" && HasSubagents(r.Harness)
 		if ke := v.l.roleFault(role, v.prefix); ke != nil && !unclear {
 			if v.prefix != "" {
 				ke.Key, ke.Message = strings.TrimSuffix(v.prefix, "."), "the "+role+" "+ke.Message

@@ -161,7 +161,7 @@ func TestReopenedRolesChanged(t *testing.T) {
 	f.quiet("stop", f.payload("Stop"))
 	f.end("SessionEnd-exit", recordedID)
 
-	inAgy := agyFixture{f.relaunched()}
+	inAgy := agyIn(f.relaunched())
 	inAgy.silent(inAgy.turn(agyMain, agyFirst))
 	inAgy.silent(inAgy.stop(agyMain, agyFirst))
 	inAgy.h.stop() // agy doesn't report its end
@@ -183,7 +183,7 @@ func TestReopenedRolesChanged(t *testing.T) {
 	f.end("SessionEnd-exit", recordedID)
 
 	// The agy conversation is told too, though its first prompt is its last one again.
-	inAgy = agyFixture{f.relaunched()}
+	inAgy = agyIn(f.relaunched())
 	if out := inAgy.turn(agyMain, agyFirst); out != injected(session.RolesNotice) {
 		t.Errorf("agy's first turn printed %s", out)
 	}
@@ -193,7 +193,7 @@ func TestReopenedRolesChanged(t *testing.T) {
 
 	// New sessions aren't told.
 	f.markRoles()
-	inAgy = agyFixture{inAgy.relaunched()}
+	inAgy = agyIn(inAgy.relaunched())
 	inAgy.silent(inAgy.turn(agyNext, "Hello."))
 	inAgy.silent(inAgy.stop(agyNext, "Hello."))
 	f = inAgy.relaunched()

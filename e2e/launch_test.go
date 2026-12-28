@@ -326,6 +326,112 @@ func runAgyHooks(t *testing.T, e *testutil.Environment, dir string) {
 	}
 }
 
+// TestTaskNewLaunchPi opens a pi coordinator from a profile, with a stub pi, and
+// reopens the conversation that the hooks recorded, in a task with a copy of a default profile.
+func TestTaskNewLaunchPi(t *testing.T) {
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubAgent(t, "pi")
+	t.Setenv("PATH", filepath.Dir(mhBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	codeDir := filepath.Join(e.Root, "code")
+	app := testutil.Clone(t, testutil.Origin(t))
+	writeFile(t, e.ConfigFile, "[paths]\ncode_dir = \""+codeDir+"\"\n[repos.app]\npath = \""+app+"\"\n"+
+		"[runner.tmux]\nsocket = \""+sock+"\"\n"+
+		"[harnesses.pi]\nlaunch_args = [\"--verbose\"]\n"+
+		"[profiles.pi.roles.coordinator]\nharness = \"pi\"\nmodel = \"local/test-model\"\neffort = \"medium\"\n")
+	dir := filepath.Join(codeDir, "tasks", "t1")
+
+	r := mh(t, e.Root, nil, "task", "new", "t1", "--repos", "app", "--profile", "pi", "--from", "ABC-1 it's; urgent")
+	if r.code != 0 || !strings.Contains(r.stdout, "coordinator started in tmux session home, window t1") || r.stderr != "" {
+		t.Fatalf("task new: %+v", r)
+	}
+	extension := filepath.Join(e.DataHome, "mh", "pi", "mh.ts")
+	args := "ARGS [--model] [local/test-model] [--thinking] [medium] [--no-approve] [--verbose] [-e] [" + extension + "] "
+	want := args + "[/mh-new-task ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
+	if got := waitFile(t, log, "ENV coordinator t1\n"); got != want {
+		t.Errorf("pi log = %q\nwant %q", got, want)
+	}
+	env, err := os.ReadFile(log + ".env")
+	if err != nil || !strings.Contains(string(env), "MH_TASK_DIR="+dir+"\n") {
+		t.Errorf("agent pane env: %v\n%s", err, env)
+	}
+	checkShellPane(t, e, sock, dir)
+	source, err := os.ReadFile(filepath.Join("..", "internal", "harness", "pi", "mh.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(extension); err != nil || string(b) != string(source) {
+		t.Errorf("the extension isn't mh.ts: %v", err)
+	}
+
+	// The launch adds only mh's record of the window.
+	mustMH(t, e.Root, "task", "new", "t2", "--repos", "app", "--set", "roles.profile=pi", "--no-run")
+	other := filepath.Join(codeDir, "tasks", "t2")
+	wantFiles := append(taskFiles(t, other), ".mh/runner.toml")
+	slices.Sort(wantFiles)
+	if got := taskFiles(t, dir); !slices.Equal(got, wantFiles) {
+		t.Errorf("task folder has %q\nwant %q", got, wantFiles)
+	}
+	if exists(filepath.Join(e.DataHome, "mh", "claude-code")) {
+		t.Error("the Claude Code plugin was generated")
+	}
+
+	session := filepath.Join(e.Root, "session.jsonl")
+	writeFile(t, session, `{"type":"message","id":"1","parentId":null,"message":{"role":"assistant","content":[]}}`+"\n")
+	runPiHooks(t, other, session)
+	mustMH(t, e.Root, "task", "run", "--continue", "t2")
+	want += args + "[--session] [" + session + "]\nPWD " + other + "\nENV coordinator t2\n"
+	if got := waitFile(t, log, "ENV coordinator t2\n"); got != want {
+		t.Errorf("pi log with --continue = %q\nwant %q", got, want)
+	}
+}
+
+// runPiHooks feeds a session's payloads to mh, as the extension does.
+func runPiHooks(t *testing.T, dir, session string) {
+	t.Helper()
+	for _, name := range []string{
+		"session-start-startup", "prompt-submit-user", "post-tool-agent-start", "pre-tool-push", "notification-dialog-open",
+		"post-tool-dialog-closed", "stop-completed", "session-end-quit",
+	} {
+		b, err := os.ReadFile(filepath.Join("..", "internal", "hook", "testdata", "pi", name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(b, &payload); err != nil {
+			t.Fatal(err)
+		}
+		payload["cwd"], payload["transcript_path"] = dir, session
+		if b, err = json.Marshal(payload); err != nil {
+			t.Fatal(err)
+		}
+		event, want := "", ""
+		for _, e := range []string{"session-start", "prompt-submit", "post-tool", "pre-tool", "notification", "stop", "session-end"} {
+			if strings.HasPrefix(name, e+"-") {
+				event = e
+			}
+		}
+		if event == "pre-tool" {
+			want = "{\"ask\":\"mh asks the user before every `git push`.\"}\n"
+		}
+		cmd := exec.Command(mhBin, "hook", event, "pi")
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "MH_ROLE=coordinator", "MH_TASK_DIR="+dir)
+		cmd.Stdin = strings.NewReader(string(b))
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+			t.Errorf("%s: %v, printed %s, want %s", name, err, out, want)
+		}
+	}
+	want := []string{"session.started", "session.claimed", "permission.requested", "turn.ended", "session.ended"}
+	got := slices.DeleteFunc(eventTypes(readEvents(t, dir)), func(s string) bool { return !slices.Contains(want, s) })
+	if !slices.Equal(got, want) {
+		t.Errorf("events %q, want %q", got, want)
+	}
+	if exists(filepath.Join(dir, ".mh", "hooks.log")) {
+		t.Error("hooks.log was written")
+	}
+}
+
 // taskFiles lists every file under dir, sorted, by relative path.
 func taskFiles(t *testing.T, dir string) []string {
 	t.Helper()

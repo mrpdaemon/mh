@@ -84,6 +84,11 @@ reviewer    = { harness = "claude-code", model = "strongest" }
 			sources: map[string]string{"coordinator.model": "default for agy", "builder.model": "default for agy", "explorer.model": "default for agy"},
 		},
 		{
+			name: "in pi", config: "roles.profile = 'main'\nprofiles.main.roles.coordinator.harness = 'pi'",
+			want:    roles{coordinator: role{"pi", "", ""}},
+			sources: map[string]string{"coordinator.model": "default for pi", "builder.model": "default for pi", "reviewer.harness": "", "reviewer.model": "default for pi"},
+		},
+		{
 			name: "in fx", config: "roles.profile = 'main'\nprofiles.main.roles.coordinator.harness = 'fx'",
 			want:    roles{coordinator: role{"fx", "", ""}},
 			sources: map[string]string{"coordinator.model": "default for fx", "builder.model": "default for fx", "explorer.model": "default for fx"},
@@ -212,7 +217,7 @@ func TestDefaultProfileErrors(t *testing.T) {
 		},
 		{
 			name: "a coordinator that can't run", config: "roles.profile = 'main'\nprofiles.main.roles.coordinator.harness = 'fake'",
-			want:  []string{`profiles.main.roles.coordinator.harness (from ` + file + `): "fake" can't run the coordinator; interactive harnesses: agy, claude-code, fx`},
+			want:  []string{`profiles.main.roles.coordinator.harness (from ` + file + `): "fake" can't run the coordinator; interactive harnesses: agy, claude-code, fx, pi`},
 			roles: []string{"coordinator"},
 		},
 		{
@@ -237,12 +242,12 @@ func TestDefaultProfileErrors(t *testing.T) {
 			roles: []string{"builder"},
 		},
 		{
-			name: "keys it can't set, and all that's wrong besides", config: "roles.profile = 'main'\n[profiles.main.roles]\ncoordinator = { harness = 'pi', run_as = 'x' }\nbuilder = { harness = 'nope', timeout = '3h' }\nplanner.model = 'opus'",
+			name: "keys it can't set, and all that's wrong besides", config: "roles.profile = 'main'\n[profiles.main.roles]\ncoordinator = { harness = 'fake', run_as = 'x' }\nbuilder = { harness = 'nope', timeout = '3h' }\nplanner.model = 'opus'",
 			want: []string{
 				`profiles.main.roles.builder.timeout (from ` + file + `): can't be overridden; for the builder, only harness, model, effort, run_as, permissions can`,
 				`profiles.main.roles.coordinator.run_as (from ` + file + `): can't be overridden; for the coordinator, only harness, model, effort can`,
 				`profiles.main.roles.planner (from ` + file + `): unknown role; want one of builder, coordinator, explorer, reviewer`,
-				`profiles.main.roles.coordinator.harness (from ` + file + `): "pi" can't run the coordinator; interactive harnesses: agy, claude-code, fx`,
+				`profiles.main.roles.coordinator.harness (from ` + file + `): "fake" can't run the coordinator; interactive harnesses: agy, claude-code, fx, pi`,
 				`profiles.main.roles.builder.harness (from ` + file + `): no harness named "nope"`,
 			},
 			roles: []string{"builder", "coordinator", "", "coordinator", "builder"},
@@ -266,6 +271,22 @@ func TestDefaultProfileErrors(t *testing.T) {
 					`(roles.reviewer.permissions = "auto" from profile main; roles.reviewer.harness = "agy" from profile main; roles.reviewer.run_as = "process" from profile main)`,
 			},
 			roles: []string{"coordinator", "reviewer"},
+		},
+		{
+			// pi has no subagents, so there the reviewer is a process whatever the harness turns out to be.
+			name: "what doesn't follow from it, in pi", config: "roles.profile = 'main'\n[profiles.main.roles]\nreviewer = { harness = 'pi', permissions = 'auto' }",
+			want: []string{
+				`profiles.main.roles.coordinator.harness (from ` + file + `): must be set, since main is the default profile (roles.profile)`,
+				`profiles.main: the reviewer can't be a separate process with permissions = "auto", since "pi" has no harnesses.pi.headless.access.auto ` +
+					`(roles.reviewer.permissions = "auto" from profile main; roles.reviewer.harness = "pi" from profile main)`,
+			},
+			roles: []string{"coordinator", "reviewer"},
+		},
+		{
+			name: "a subagent in pi", config: "roles.profile = 'main'\n[profiles.main.roles]\ncoordinator.harness = 'pi'\nreviewer.run_as = 'subagent'",
+			want: []string{`profiles.main: the reviewer can't be a subagent, since "pi" has none ` +
+				`(roles.reviewer.run_as = "subagent" from profile main; roles.coordinator.harness = "pi" from profile main)`},
+			roles: []string{"reviewer"},
 		},
 		{
 			name: "a timeout is the config's", config: mainDefault + "[roles.builder]\ntimeout = 'soon'",

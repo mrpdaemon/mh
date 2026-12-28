@@ -290,7 +290,7 @@ func TestTranscriptWithoutSessions(t *testing.T) {
 
 	// It isn't named as a place that mh looked in.
 	writeTestFile(t, filepath.Join(dir, ".mh", "task.toml"), "schema = 2\nname = \"t1\"\nfull_name = \"t1\"\n[roles.coordinator]\nharness = \"claude-code\"\n")
-	if code, _, errOut := run(t, "task", "transcript", "t1", "--session", "x-1"); code != ExitFailure || !strings.HasSuffix(errOut, "\nmh also looked in agy\n") {
+	if code, _, errOut := run(t, "task", "transcript", "t1", "--session", "x-1"); code != ExitFailure || !strings.HasSuffix(errOut, "\nmh also looked in agy, pi\n") {
 		t.Errorf("an unknown ID: exit %d, stderr %q", code, errOut)
 	}
 }

@@ -2,7 +2,7 @@
 
 Every managed task has an append-only event log, `<task>/.mh/events.jsonl`. mh
 appends a line whenever it does something to the task, and when its hooks in
-Claude Code or agy see something happen in a session (fx has none). So it can
+Claude Code, agy or pi see something happen in a session (fx has none). So it can
 tell what happened and when without asking the task's agent. This document is the
 reference for the log's format. The format is versioned, and the rules below say
 what may change without a new version.
@@ -158,11 +158,12 @@ release; they're listed so readers can rely on their names and fields.
   continues in, as given with `--absorbed-by`.
 
 The types below come from hooks. They run in Claude Code sessions that have mh's
-plugin, and in agy sessions in the folder of a task with an agy coordinator. A
-coordinator in fx has none, so it logs none of these types: no `session.*`,
-`turn.ended`, `permission.requested` or `docs.edited`, and no changes of the front
-matter. Subagents' turns and tool calls aren't logged, but their permission
-prompts are. agy reports less than Claude Code:
+plugin, in agy sessions in the folder of a task with an agy coordinator, and in
+pi sessions that have mh's extension. A coordinator in fx has none, so it logs none
+of these types: no `session.*`, `turn.ended`, `permission.requested` or
+`docs.edited`, and no changes of the front matter. Subagents' turns and tool calls
+aren't logged, but their permission prompts are. agy reports less than Claude Code
+and pi:
 
 - a session logs nothing before its first prompt;
 - nothing tells mh that a session ended, a turn was interrupted with Esc, or the
@@ -173,17 +174,20 @@ prompts are. agy reports less than Claude Code:
     `extra` when another coordinator is live; or `""`.
   - `source` is Claude Code's: `startup`, `resume`, `clear` or `compact`. It's
     `""` when mh missed the real start, or had wrongly taken the session for
-    gone, and noticed at a later hook. For agy it's always `""`.
+    gone, and noticed at a later hook. For agy it's always `""`. pi's words are
+    translated: `new` is `clear`, and `fork` is `resume`. In pi, a conversation
+    that's reopened as pi starts has `startup`, and `/reload` logs nothing.
   - `transcript` is the path of the session's transcript. `pid` is the harness
     process, or 0 if mh couldn't tell, and `pane` its tmux pane, or `""`.
 - **`session.claimed`:** `role` is `coordinator`. It's logged when a session gets
   the role, and not again while it keeps it. A session gets it when it starts, if
   mh launched it, if it continues an ended coordinator session, or if it follows
   one in the same process, as after `/clear`; or later, when it runs
-  `/mh:new-task` (`/mh-new-task` in agy). None of these work while another
-  coordinator is live.
-- **`session.ended`:** `reason` is Claude Code's, such as `prompt_input_exit`,
-  `clear`, `resume` or `other`, or one of mh's own. Those events carry the ended
+  `/mh:new-task` (`/mh-new-task` in agy and pi). None of these work while
+  another coordinator is live.
+- **`session.ended`:** `reason` is the harness's or one of mh's own. Claude Code's
+  are such as `prompt_input_exit`, `clear`, `resume` or `other`, and pi's are
+  `quit`, `new`, `resume` or `fork`. Events with mh's own carry the ended
   session's ID, though another session or command logged them.
   - `gone`: the process no longer runs, or has moved on to another session. `ts`
     is when mh noticed, not when the process died. In agy, every session that
@@ -204,7 +208,10 @@ prompts are. agy reports less than Claude Code:
   permission request, and `agent_type` the type of the subagent that made it.
   Without `agent_type`, the session itself asked; without `tool` too, mh doesn't
   know who did. Claude Code sends the message some seconds after the prompt
-  appears, so a prompt answered at once isn't logged.
+  appears, so a prompt answered at once isn't logged. pi has no permission prompts
+  of its own, so for pi it's mh's question before a command that's gated or that mh
+  couldn't check: `message` is mh's text, which says which of the two, `tool` is
+  `bash`, and it's logged as soon as the question appears.
 - **`docs.edited`:** `files` lists the documents that changed since the last
   snapshot — `task.md`, `design.md`, or both, in that order. `progress.md` and
   `notes/` don't trigger it, and neither do mid-turn background-task

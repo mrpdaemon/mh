@@ -280,6 +280,7 @@ const SessionGiven = "given"
 const (
 	HarnessClaudeCode = "claude-code"
 	HarnessAgy        = "agy"
+	HarnessPi         = "pi"
 	HarnessFx         = "fx"
 	KindHeadless      = "headless"
 )

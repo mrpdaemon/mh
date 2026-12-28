@@ -34,6 +34,48 @@ type tool struct {
 	neededBy string
 	instead  string // what to change to do without it
 	optional bool   // a problem is only a warning
+
+	coordinator  bool  // a coordinator needs it, as neededBy says
+	coordinators *tool // the same for its coordinators alone, if they need a later version
+}
+
+// version returns the oldest version that will do, or "".
+func (t tool) version() string {
+	switch {
+	case t.min == nil:
+		return ""
+	case t.coordinator && t.min.coordinator != "":
+		return t.min.coordinator
+	}
+	return t.min.version
+}
+
+// what names the tool, with the version that it needs.
+func (t tool) what() string {
+	what := t.command
+	if t.min != nil {
+		what = t.min.name
+	}
+	if v := t.version(); v != "" {
+		what += " " + v + " or later"
+	}
+	return what
+}
+
+// problem says that t doesn't work. fix comes before what t is.
+func (t tool) problem(fix, format string, a ...any) Finding {
+	f := Finding{Name: t.command, Status: Fail, Message: fmt.Sprintf(format, a...) + "; needed by " + t.neededBy, Fix: fix + " " + t.what()}
+	if t.optional {
+		f.Status = Warn
+	}
+	if t.instead != "" {
+		f.Fix += ", or " + t.instead
+	}
+	return f
+}
+
+func (t tool) tooOld(version string) Finding {
+	return t.problem("upgrade to", "%s is older than the %s that mh needs", version, t.version())
 }
 
 func gitTool() tool {
@@ -69,29 +111,12 @@ func (c *checker) checkTools(ctx context.Context) {
 // checkTool looks for t on PATH, and compares its version with the entry in
 // minimums, if any.
 func checkTool(ctx context.Context, t tool) Finding {
-	what, orLater := t.command, ""
-	if t.min != nil {
-		what = t.min.name
-		if t.min.version != "" {
-			orLater = " " + t.min.version + " or later"
-		}
-	}
-	problem := func(fix, format string, a ...any) Finding {
-		f := Finding{Name: t.command, Status: Fail, Message: fmt.Sprintf(format, a...) + "; needed by " + t.neededBy, Fix: fix + " " + what + orLater}
-		if t.optional {
-			f.Status = Warn
-		}
-		if t.instead != "" {
-			f.Fix += ", or " + t.instead
-		}
-		return f
-	}
 	path, err := exec.LookPath(t.command)
 	switch {
 	case errors.Is(err, exec.ErrNotFound):
-		return problem("install", "not found on PATH")
+		return t.problem("install", "not found on PATH")
 	case err != nil:
-		return problem("install", "%v", err)
+		return t.problem("install", "%v", err)
 	case t.min == nil:
 		return Finding{Name: t.command, Status: OK, Message: "found at " + path}
 	}
@@ -99,21 +124,23 @@ func checkTool(ctx context.Context, t tool) Finding {
 	commandLine := strings.Join(append([]string{t.command}, args...), " ")
 	out, err := versionOutput(ctx, t.command, args)
 	if err != nil {
-		return problem("install a working", "%s failed: %v", commandLine, err)
+		return t.problem("install a working", "%s failed: %v", commandLine, err)
 	}
 	version := findVersion(out)
 	switch {
 	case version == "":
 		return Finding{
-			Name: t.command, Status: Warn, Fix: "check that it's " + what + orLater,
+			Name: t.command, Status: Warn, Fix: "check that it's " + t.what(),
 			Message: fmt.Sprintf("can't find a version in what %s prints: %q", commandLine, firstLine(out)),
 		}
 	case t.min.version != "" && compareVersions(version, t.min.version) < 0:
-		return problem("upgrade to", "%s is older than the %s that mh needs", version, t.min.version)
+		return t.tooOld(version)
+	case t.coordinators != nil && compareVersions(version, t.coordinators.version()) < 0:
+		return t.coordinators.tooOld(version)
 	}
 	var notes []string
-	if t.min.version != "" {
-		notes = append(notes, "needs "+t.min.version)
+	if v := t.version(); v != "" {
+		notes = append(notes, "needs "+v)
 	}
 	if t.min.tested != "" {
 		notes = append(notes, "the adapter was tested with "+t.min.tested)
@@ -156,10 +183,11 @@ func firstLine(s string) string {
 
 // use is one role that runs a command.
 type use struct {
-	command string
-	by      string
-	setting string // the key that picks the harness; "" if it can't change
-	profile bool   // only a profile has the role
+	command     string
+	by          string
+	setting     string // the key that picks the harness; "" if it can't change
+	profile     bool   // only a profile has the role
+	coordinator bool
 }
 
 // harnessTools returns the agent CLIs that the configured roles, the active
@@ -175,25 +203,44 @@ func (c *checker) harnessTools() []tool {
 	}
 	var tools []tool
 	for _, command := range commands {
-		us := uses[command]
-		t := tool{command: command, min: minimumFor(filepath.Base(command))}
-		if t.optional = us[0].profile; !t.optional { // profiles come last
-			us = slices.DeleteFunc(us, func(u use) bool { return u.profile })
-		}
-		var by, settings []string
-		fixed := false
-		for _, u := range us {
-			by = append(by, u.by)
-			settings = append(settings, u.setting)
-			fixed = fixed || u.setting == ""
-		}
-		t.neededBy = list(by)
-		if !fixed {
-			t.instead = "change " + list(settings)
+		t := harnessTool(command, uses[command])
+		if t.min != nil && t.min.coordinator != "" {
+			var coordinators []use
+			for _, u := range uses[command] {
+				if u.coordinator {
+					coordinators = append(coordinators, u)
+				}
+			}
+			if len(coordinators) > 0 {
+				c := harnessTool(command, coordinators)
+				t.coordinators = &c
+			}
 		}
 		tools = append(tools, t)
 	}
 	return tools
+}
+
+// harnessTool returns the agent CLI that uses run. Those of profiles come last
+// in uses, and don't count if there are others.
+func harnessTool(command string, uses []use) tool {
+	t := tool{command: command, min: minimumFor(filepath.Base(command)), optional: uses[0].profile}
+	var by, settings []string
+	fixed := false
+	for _, u := range uses {
+		if u.profile && !t.optional {
+			break
+		}
+		by = append(by, u.by)
+		settings = append(settings, u.setting)
+		fixed = fixed || u.setting == ""
+		t.coordinator = t.coordinator || u.coordinator
+	}
+	t.neededBy = list(by)
+	if !fixed {
+		t.instead = "change " + list(settings)
+	}
+	return t
 }
 
 // harnessUses lists what runs the coordinators, and the roles that run as
@@ -202,7 +249,7 @@ func (c *checker) harnessTools() []tool {
 func (c *checker) harnessUses() []use {
 	var uses []use
 	add := func(role, harness string, u use) {
-		if role == "coordinator" {
+		if u.coordinator = role == "coordinator"; u.coordinator {
 			u.command = config.InteractiveCommand(harness)
 		} else {
 			u.command = headlessCommand(c.l.Config.Harnesses[harness])

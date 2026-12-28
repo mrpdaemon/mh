@@ -41,6 +41,7 @@ var interactive = map[string]InteractiveHarness{
 	HarnessClaudeCode: {Rule: claudeSubagentModel, Command: "claude", DefaultModel: "opus", Subagents: true, SubagentEffort: true,
 		ReportsSessions: true, ReportsPermissions: true, ReportsEnds: true, ReportsInterrupts: true},
 	HarnessAgy: {Rule: agySubagentModel, Command: "agy", Subagents: true, ReportsSessions: true},
+	HarnessPi:  {Command: "pi", ReportsSessions: true, ReportsPermissions: true, ReportsEnds: true, ReportsInterrupts: true},
 	HarnessFx:  {Rule: fxSubagentModel, Command: "fx", Subagents: true, SubagentEffort: true, SameModels: true, NeedsProgress: true},
 }
 
@@ -49,6 +50,9 @@ func IsInteractive(name string) bool {
 	_, ok := interactive[name]
 	return ok
 }
+
+// HasSubagents reports whether the harness can run roles as the coordinator's subagents.
+func HasSubagents(name string) bool { return interactive[name].Subagents }
 
 // ReportsSessions reports whether mh knows the harness's sessions. When it
 // doesn't, having no session records says nothing about the coordinator.

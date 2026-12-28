@@ -76,6 +76,7 @@ func TestDefaultProfileWithoutACoordinatorHarness(t *testing.T) {
 		{"a reviewer that could be a subagent", `reviewer = { harness = "claude-code", model = "flash" }`, none},
 		{"a reviewer that's a process", `reviewer = { harness = "agy", run_as = "process" }`, "ok reviewer: agy, its default model" + setProcess},
 		{"a reviewer in a harness that can't be the coordinator's", `reviewer.harness = "fake"`, "ok reviewer: fake, "},
+		{"a reviewer in a harness without subagents", `reviewer.harness = "pi"`, "ok reviewer: pi, "},
 		{"a reviewer with an error", `reviewer = { harness = "agy", permissions = "x" }`, none},
 		{"a builder with its own harness", `builder = { harness = "agy", run_as = "process" }`, none},
 	} {

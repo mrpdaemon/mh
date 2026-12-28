@@ -115,8 +115,8 @@ func Run(ctx context.Context, in Input) {
 		// The harness may still be writing, and shouldn't get a broken pipe.
 		_, _ = io.Copy(io.Discard, in.Stdin)
 	}()
-	if in.Harness == config.HarnessAgy && in.Event == gateEvent {
-		r.fail(safely(r.gate))
+	if d := dialects[in.Harness]; d.gate != nil && in.Event == gateEvent {
+		r.fail(safely(func() error { return r.gate(d) }))
 		return
 	}
 	if role := in.Getenv("MH_ROLE"); role != "" && role != session.RoleCoordinator {

@@ -46,8 +46,8 @@ maintainer's approval.
   binary calls `testutil.Env(t)` first. It points `HOME`, the XDG dirs,
   `MH_CONFIG` and git's global config at temp dirs, fixes the git identity, and
   unsets inherited `MH_*` (except `MH_TEST_*` and `MH_E2E`), `GIT_*`, `TMUX*`,
-  `CLAUDE*` and `COLUMNS` variables. Since it uses `t.Setenv`, those tests can't
-  call `t.Parallel`.
+  `CLAUDE*`, `PI_*` and `COLUMNS` variables. Since it uses `t.Setenv`, those
+  tests can't call `t.Parallel`.
 - **Never touch the user's machine:** no writes outside `t.TempDir()`, no reads
   of the real `~/.config/mh` or `~/.claude`, and no network access.
 - **tmux** tests use a private server (`-L mh-test-<random>`), kill it on
@@ -62,7 +62,8 @@ maintainer's approval.
   real git CLI, always with the command's directory inside a temp dir, never the
   mh checkout itself.
 - **Agents** are exercised with the fake headless adapter (`mh internal
-  fake-agent`), never a real, paid harness.
+  fake-agent`), never a real, paid harness. `scripts/pi-check` runs the installed
+  pi with a fake model, to check mh's extension for pi by hand. No test calls it.
 - **Prompt output** is covered by golden files. Regenerate with `make golden`
   and review the diff.
 - **e2e** tests live in `e2e/`, build the binary once, and only run under

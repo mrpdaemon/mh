@@ -40,9 +40,9 @@ func (c *checker) checkRoles(ctx context.Context) {
 // the coordinator's harness if it depends on that.
 func (c *checker) invalidRole(role string) bool {
 	r := c.l.Config.Role(role)
-	// Without the coordinator's harness, a role in an interactive one could be a subagent.
+	// Without the coordinator's harness, a role in one with subagents could be one.
 	name, roles := c.l.DefaultProfile()
-	unclear := name != "" && roles["coordinator"]["harness"] == "" && r.RunAs == "" && config.IsInteractive(r.Harness)
+	unclear := name != "" && roles["coordinator"]["harness"] == "" && r.RunAs == "" && config.HasSubagents(r.Harness)
 	depends := unclear || role == "builder" || role == "explorer" || r.Harness == "" || r.RunAs == config.RunSubagent
 	return slices.ContainsFunc(roleErrors(c.loadErrs...), func(ke *config.KeyError) bool {
 		return ke.Role == role || depends && ke.Role == "coordinator" && strings.HasSuffix(ke.Key, ".harness")

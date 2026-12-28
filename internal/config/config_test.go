@@ -677,6 +677,7 @@ func TestValidation(t *testing.T) {
 	setup(t, nil)
 	mustLoad(t, "roles.builder.model=claude-sonnet-5-5", "models.strongest=claude-opus-5-5")
 	mustLoad(t, "roles.reviewer.harness=claude-code")
+	mustLoad(t, "roles.coordinator.harness=pi", "roles.coordinator.model=", `harnesses.pi.launch_args=["--verbose"]`)
 	mustLoad(t, "runner.tmux.split=stacked")
 	// Braces around anything but a lowercase name are literal in argv, so inline JSON works.
 	mustLoad(t, `harnesses.agy.headless.argv=["agy", "--settings", '{"permissions":{"deny":["write_file(*)"]}}', "@ro", "-p", "{prompt}"]`,
@@ -687,8 +688,7 @@ func TestValidation(t *testing.T) {
 	}{
 		{[]string{"models.strongest=gemini-3-pro"}, `roles.builder: can't be a subagent, since its model "gemini-3-pro" isn't a Claude model`},
 		{[]string{"roles.explorer.model=gpt-9"}, `roles.explorer: can't be a subagent, since its model "gpt-9" isn't a Claude model`},
-		{[]string{"roles.coordinator.harness=fake"}, `"fake" can't run the coordinator; interactive harnesses: agy, claude-code`},
-		{[]string{"roles.coordinator.harness=pi"}, `"pi" can't run the coordinator; interactive harnesses: agy, claude-code`},
+		{[]string{"roles.coordinator.harness=fake"}, `"fake" can't run the coordinator; interactive harnesses: agy, claude-code, fx, pi`},
 		{[]string{"roles.reviewer.harness=nope"}, `no harness named "nope"`},
 		{[]string{"roles.reviewer.timeout=soon"}, "roles.reviewer.timeout"},
 		{[]string{"roles.reviewer.timeout=-1m"}, "roles.reviewer.timeout"},
@@ -730,7 +730,7 @@ func TestValidation(t *testing.T) {
 		{[]string{"harnesses.x.headless.prompt_via=arg"}, "harnesses.x.headless.argv"},
 		{[]string{"harnesses.claude-code.headless.prompt_via=arg"}, `harnesses.claude-code.headless.argv (from default): prompt_via "arg" needs {prompt} in argv`},
 		{[]string{"roles.builder.model="}, `roles.builder: can't be a subagent, since its model "" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…`},
-		{[]string{"harnesses.fake.launch_args=[\"x\"]"}, "harnesses.fake.launch_args (from --set): only applies to interactive harnesses (agy, claude-code, fx)"},
+		{[]string{"harnesses.fake.launch_args=[\"x\"]"}, "harnesses.fake.launch_args (from --set): only applies to interactive harnesses (agy, claude-code, fx, pi)"},
 		{[]string{`harnesses.agy.unset_env=["A=B"]`}, `harnesses.agy.unset_env (from --set): "A=B" is not a variable name`},
 		{[]string{`harnesses.agy.unset_env=["OK", ""]`}, `harnesses.agy.unset_env (from --set): "" is not a variable name`},
 		{[]string{`harnesses.claude-code.unset_env=["MH_ROLE"]`}, "harnesses.claude-code.unset_env (from --set): MH_ROLE can't be removed"},
@@ -903,7 +903,7 @@ func TestInteractiveCapability(t *testing.T) {
 		return model, nil
 	}})
 	t.Cleanup(remove)
-	if got := config.InteractiveHarnesses(); !slices.Equal(got, []string{"agy", "claude-code", "fx", "stub"}) {
+	if got := config.InteractiveHarnesses(); !slices.Equal(got, []string{"agy", "claude-code", "fx", "pi", "stub"}) {
 		t.Errorf("interactive harnesses = %v", got)
 	}
 
@@ -915,7 +915,7 @@ func TestInteractiveCapability(t *testing.T) {
 	}
 	loadErr(t, `roles.builder: can't be a subagent, since its model "" is empty`, coordinator, "roles.builder.model=")
 	loadErr(t, `"gemini-3-pro" isn't a Claude model`, "roles.builder.model=gemini-3-pro")
-	loadErr(t, "only applies to interactive harnesses (agy, claude-code, fx, stub)", `harnesses.fake.launch_args=["x"]`)
+	loadErr(t, "only applies to interactive harnesses (agy, claude-code, fx, pi, stub)", `harnesses.fake.launch_args=["x"]`)
 	loadErr(t, `"stub" isn't headless`, `harnesses.stub.launch_args=["--x"]`, "roles.reviewer.harness=stub")
 
 	remove()
@@ -928,6 +928,7 @@ func TestUnreported(t *testing.T) {
 	for name, want := range map[string][]string{
 		"claude-code": nil,
 		"agy":         {"permission prompts", "interrupts", "session ends"},
+		"pi":          nil,
 		"fx":          {"sessions", "permission prompts", "interrupts"},
 		"gone":        nil,
 	} {
@@ -946,7 +947,7 @@ func TestUnreported(t *testing.T) {
 }
 
 func TestNeedsProgress(t *testing.T) {
-	for name, want := range map[string]bool{"claude-code": false, "agy": false, "fx": true, "gone": false} {
+	for name, want := range map[string]bool{"claude-code": false, "agy": false, "pi": false, "fx": true, "gone": false} {
 		if got := config.NeedsProgress(name); got != want {
 			t.Errorf("NeedsProgress(%q) = %v, want %v", name, got, want)
 		}
@@ -969,7 +970,7 @@ func TestKnownModel(t *testing.T) {
 }
 
 func TestReportsSessions(t *testing.T) {
-	for name, want := range map[string]bool{"claude-code": true, "agy": true, "nope": false, "": false} {
+	for name, want := range map[string]bool{"claude-code": true, "agy": true, "pi": true, "fx": false, "nope": false, "": false} {
 		if got := config.ReportsSessions(name); got != want {
 			t.Errorf("ReportsSessions(%q) = %v, want %v", name, got, want)
 		}
@@ -978,7 +979,7 @@ func TestReportsSessions(t *testing.T) {
 
 func TestHidesSessions(t *testing.T) {
 	t.Cleanup(config.RegisterInteractive("silent", config.InteractiveHarness{}))
-	for name, want := range map[string]bool{"silent": true, "claude-code": false, "agy": false, "nope": false, "": false} {
+	for name, want := range map[string]bool{"silent": true, "claude-code": false, "agy": false, "pi": false, "fx": true, "nope": false, "": false} {
 		if got := config.HidesSessions(name); got != want {
 			t.Errorf("HidesSessions(%q) = %v, want %v", name, got, want)
 		}
@@ -1182,7 +1183,7 @@ harness = "nope"
 		{"runner.kind", e.ConfigFile, "runner.kind (from " + e.ConfigFile + `): "screen" must be one of tmux, terminal`},
 		{`repos."my.app".path`, e.ConfigFile, `repos."my.app".path (from ` + e.ConfigFile + `): "relative" must be an absolute path or start with ~ or {code_dir}`},
 		{"profiles.p.roles.builder.timeout", e.ConfigFile, "profiles.p.roles.builder.timeout (from " + e.ConfigFile + "): can't be overridden; for the builder, only harness, model, effort, run_as, permissions can"},
-		{"profiles.q.roles.coordinator.harness", e.ConfigFile, "profiles.q.roles.coordinator.harness (from " + e.ConfigFile + `): "nope" can't run the coordinator; interactive harnesses: agy, claude-code, fx`},
+		{"profiles.q.roles.coordinator.harness", e.ConfigFile, "profiles.q.roles.coordinator.harness (from " + e.ConfigFile + `): "nope" can't run the coordinator; interactive harnesses: agy, claude-code, fx, pi`},
 	}
 	errs := joined.Unwrap()
 	if len(errs) != len(want) {

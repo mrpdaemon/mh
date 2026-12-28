@@ -12,6 +12,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
+	"github.com/mrpdaemon/mh/internal/harness/pi"
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
@@ -27,21 +28,29 @@ func (c *checker) checkHooks(ctx context.Context) {
 	if c.l == nil {
 		return
 	}
-	configured := !c.rolesUnknown() && c.l.Harness("coordinator", nil) == config.HarnessClaudeCode
-	var dirs []string // of the tasks with a Claude Code coordinator
-	for _, e := range c.tasks {
-		if e.File != nil && c.l.Harness("coordinator", e.File.Roles) == config.HarnessClaudeCode {
-			dirs = append(dirs, e.Dir)
-		}
-	}
+	configured, dirs := c.coordinators(config.HarnessClaudeCode)
 	if configured || len(dirs) > 0 {
 		c.checkPlugin()
+	}
+	if configured, dirs := c.coordinators(config.HarnessPi); configured || len(dirs) > 0 {
+		c.checkExtension()
 	}
 	c.checkGlobalPlugin()
 	if configured || len(dirs) > 0 {
 		c.checkSettings(configured, dirs)
 	}
 	c.checkSessions(ctx)
+}
+
+// coordinators reports whether the config has a coordinator in harness, and
+// returns the folders of the active tasks that have one.
+func (c *checker) coordinators(harness string) (configured bool, dirs []string) {
+	for _, e := range c.tasks {
+		if e.File != nil && c.l.Harness("coordinator", e.File.Roles) == harness {
+			dirs = append(dirs, e.Dir)
+		}
+	}
+	return !c.rolesUnknown() && c.l.Harness("coordinator", nil) == harness, dirs
 }
 
 // checkPath looks at the mh that agents and hooks run.
@@ -74,6 +83,27 @@ func (c *checker) checkPlugin() {
 		c.warn(name, fix, "%s isn't what this mh generates", dir)
 	default:
 		c.ok(name, "%s is up to date", dir)
+	}
+}
+
+// checkExtension looks at mh's extension for pi, which only a launch writes.
+func (c *checker) checkExtension() {
+	const name, fix = "pi extension", "start a coordinator in pi, with mh task new or mh task run; that writes it"
+	path, err := pi.ExtensionPath()
+	if err != nil {
+		c.warn(name, "set HOME", "%v", err)
+		return
+	}
+	exists, current, err := pi.ExtensionCurrent(path)
+	switch path := xdg.ShortenHome(path); {
+	case err != nil:
+		c.warn(name, "make it readable, or remove it", "mh can't read it: %v", err)
+	case !exists:
+		c.warn(name, fix, "not written yet: there's no %s", path)
+	case !current:
+		c.warn(name, fix, "%s isn't what this mh writes", path)
+	default:
+		c.ok(name, "%s is up to date", path)
 	}
 }
 

@@ -88,6 +88,11 @@ run in each at a time. It can't push to the task's repos.`,
 			// signals reach only mh, which passes them on.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer stop()
+			// A run outlives the harness that started it, whose closed pipes would end mh at its next
+			// line. Not signal.Ignore, which the run's harness and its commands would inherit.
+			pipe := make(chan os.Signal, 1)
+			signal.Notify(pipe, syscall.SIGPIPE)
+			defer signal.Stop(pipe)
 			o, err := agentrun.Run(ctx, l, agentrun.Request{
 				Role: role, Brief: brief, Out: out, Worktree: worktree, Step: step, Resume: resume, Cwd: cwd, Version: version,
 				Progress:  func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), "mh: "+line) },

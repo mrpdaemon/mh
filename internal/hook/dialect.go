@@ -8,17 +8,24 @@ import (
 
 // dialect is how one harness talks to its hooks.
 type dialect struct {
-	harness string // for the record and session.started
-	idField string // names the payload's session ID in errors
-	read    func(io.Reader) payload
+	harness      string // for the record and session.started
+	idField      string // names the payload's session ID in errors
+	commandField string // names the gate's command in errors
+	read         func(io.Reader) payload
 	// pipeline picks what an event runs, or returns false for an unknown one.
 	pipeline func(event string, p *payload) (pipeline, bool)
 	// encode returns the JSON to print. Either text can be "", but not both.
 	encode func(p *payload, reason, added string) any
+	// gate returns the gate's answer: to ask the user for the reason, or no opinion
+	// if it's "". nil prints nothing. Without the func, the harness has no gate.
+	gate func(reason string) any
+	// asksUnchecked has the gate also ask when mh can't check a command, such as a
+	// push if the config can't be loaded.
+	asksUnchecked bool
 }
 
 // dialects has the harnesses that `mh hook` takes as its second argument.
-var dialects = map[string]dialect{config.HarnessClaudeCode: claudeCode, config.HarnessAgy: agy}
+var dialects = map[string]dialect{config.HarnessClaudeCode: claudeCode, config.HarnessAgy: agy, config.HarnessPi: pi}
 
 var claudeCode = dialect{
 	harness: config.HarnessClaudeCode,

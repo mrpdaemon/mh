@@ -19,6 +19,7 @@ func TestRender(t *testing.T) {
 		{Time: day.Add(8 * time.Hour), Kind: KindAgentRun, Status: "exit 0", Text: "mh agent run reviewer"},
 		{Time: day.Add(9 * time.Hour), Kind: KindMarker, Text: "context compacted"},
 		{Time: day.Add(10 * time.Hour), Kind: KindAssistant, Text: "a\nb"},
+		{Time: day.Add(11 * time.Hour), Kind: KindMessage, From: "mh", Text: "go on"},
 	}
 	want := `[18:00:00] user
 /mh:new-task ABC-12
@@ -37,6 +38,9 @@ mh agent run reviewer
 [04:00:00] assistant
 a
 b
+
+[05:00:00] message from mh
+go on
 `
 	if got := Render(entries, day); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)

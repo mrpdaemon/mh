@@ -203,6 +203,7 @@ func TestBuildRunMode(t *testing.T) {
 	const (
 		claude          = "[roles.coordinator]\nharness = \"claude-code\"\n"
 		agy             = "[roles.coordinator]\nharness = \"agy\"\n"
+		pi              = "[roles.coordinator]\nharness = \"pi\"\n"
 		fx              = "[roles.coordinator]\nharness = \"fx\"\n"
 		builderProcess  = "[roles.builder]\nrun_as = \"process\"\n"
 		explorerProcess = "[roles.explorer]\nrun_as = \"process\"\n"
@@ -221,6 +222,8 @@ func TestBuildRunMode(t *testing.T) {
 		{"agy subagents", agy, nil},
 		{"agy reviewer", agy + reviewerProcess, []string{RoleReviewer}},
 		{"agy processes", agy + builderProcess + explorerProcess + reviewerProcess, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
+		{"pi", pi, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
+		{"pi reviewer", pi + follows, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
 		{"fx subagents", fx + follows, nil},
 		{"fx, another harness's reviewer", fx, []string{RoleReviewer}},
 		{"fx processes", fx + builderProcess + explorerProcess + follows + "run_as = \"process\"\n", []string{RoleBuilder, RoleExplorer, RoleReviewer}},
@@ -276,5 +279,46 @@ func TestBuildRunMode(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// With a coordinator in pi or fx and the other roles in the other one, each role gets the
+// notes for its own harness, if there are any, and the coordinator those on how to start it.
+func TestBuildAcrossPiAndFx(t *testing.T) {
+	e := testutil.Env(t)
+	ctx := context.Background()
+	for _, tt := range []struct{ coordinator, others, start, not string }{
+		{"pi", "fx", "Start each `mh agent run` with the `mh_agent_run` tool", "mh-runner"},
+		{"fx", "pi", "with the profile `mh-runner` for each run", "mh_agent_run"},
+	} {
+		sets := []string{"roles.coordinator.harness=" + tt.coordinator, "roles.coordinator.model="}
+		for _, role := range []string{RoleBuilder, RoleExplorer, RoleReviewer} {
+			sets = append(sets, "roles."+role+".harness="+tt.others, "roles."+role+".model=")
+		}
+		l, err := config.Load(ctx, config.Options{AllowMissing: true, Sets: sets})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []string{RoleCoordinator, RoleBuilder, RoleExplorer, RoleReviewer} {
+			d, _, err := Build(ctx, l, Request{Role: role, Cwd: e.Root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, harness := render(t, d), tt.others
+			if role == RoleCoordinator {
+				harness = tt.coordinator
+				if !strings.Contains(text, tt.start) || strings.Contains(text, tt.not) {
+					t.Errorf("the notes of a coordinator in %s don't say how to start a role in %s", harness, tt.others)
+				}
+			} else if !d.Process {
+				t.Errorf("the %s in %s isn't a process", role, harness)
+			}
+			for _, name := range []string{"pi", "fx"} {
+				want := name == harness && (name == "fx" || role == RoleCoordinator)
+				if got := strings.Contains(text, "\n## "+name+" notes\n"); got != want {
+					t.Errorf("the %s in %s: notes for %s: %v, want %v", role, harness, name, got, want)
+				}
+			}
+		}
 	}
 }

@@ -210,6 +210,44 @@ func TestAgentRunService(t *testing.T) {
 	}
 }
 
+// TestAgentRunClosedPipes checks that a run goes on when nothing reads its output any
+// more, as after its coordinator was killed, and that its harness still starts with
+// SIGPIPE's default. The harness is a shell, since a Go program resets it for its commands.
+func TestAgentRunClosedPipes(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	app := testutil.Clone(t, testutil.Origin(t))
+	up := filepath.Join(e.Root, "up")
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
+		"[runner]\nkind = \"terminal\"\n"+
+		"[services.stub]\ncheck = \"test -e "+up+"\"\nstart = \"touch "+up+"; exec sleep 30\"\n"+
+		"[harnesses.shell]\nneeds = [\"stub\"]\n[harnesses.shell.headless]\nprompt_via = \"stdin\"\noutput.format = \"text\"\n"+
+		`argv = ["sh", "-c", "cat > /dev/null; sh -c 'kill -s PIPE $$; true' && echo ignored || echo default"]`+"\n"+
+		"[roles.explorer]\nharness = \"shell\"\n")
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
+	taskDir := filepath.Join(tasks, "t1")
+	writeFile(t, filepath.Join(taskDir, "notes", "b.md"), "Look.\n")
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(mhBin, "agent", "run", "explorer", "--brief", "notes/b.md", "--out", "notes/r.md")
+	cmd.Dir, cmd.Stdout, cmd.Stderr = taskDir, w, w
+	err = errors.Join(r.Close(), cmd.Start(), w.Close())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mh(t, taskDir, nil, "service", "stop", "stub") })
+	_ = cmd.Wait() // its last output can't be written either
+	if got := eventTypes(readEvents(t, taskDir)); !slices.Equal(got, []string{"task.created", "worktree.added", "run.waiting", "run.started", "run.finished"}) {
+		t.Errorf("%v, events %v", cmd.ProcessState, got)
+	}
+	if b, err := os.ReadFile(filepath.Join(taskDir, "notes", "r.md")); err != nil || strings.TrimSpace(string(b)) != "default" {
+		t.Errorf("SIGPIPE in the harness: %q, %v", b, err)
+	}
+}
+
 // TestTaskProfile creates a task with a profile and reviews it with the profile's reviewer.
 func TestTaskProfile(t *testing.T) {
 	e := testutil.Env(t)

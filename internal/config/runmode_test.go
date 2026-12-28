@@ -192,6 +192,9 @@ func TestRunModeErrors(t *testing.T) {
 			`roles.builder.harness = "agy" from FILE; roles.builder.run_as = "subagent" from FILE; roles.coordinator.harness = "claude-code" from MORE`},
 		{"a coordinator without subagents", "[roles]\ncoordinator.harness = \"solo\"\nexplorer.harness = \"fake\"\n", "", []string{"roles.builder.run_as=subagent"},
 			`roles.builder: can't be a subagent, since "solo" has none`, `roles.builder.run_as = "subagent" from --set; roles.coordinator.harness = "solo" from FILE`},
+		{"a reviewer under pi", "[roles.reviewer]\nharness = \"\"\nrun_as = \"subagent\"\n", "[profiles.p.roles.coordinator]\nharness = \"pi\"\n", nil,
+			`profiles.p: the reviewer can't be a subagent, since "pi" has none`,
+			`roles.reviewer.harness = "" from FILE; roles.reviewer.run_as = "subagent" from FILE; roles.coordinator.harness = "pi" from profile p`},
 		{"a role that follows a coordinator without subagents", "[roles]\ncoordinator.harness = \"solo\"\nexplorer.harness = \"fake\"\n", "[roles.builder]\nharness = \"\"\n", nil,
 			`roles.builder: can't be a separate process, since "solo" isn't headless`, `roles.builder.harness = "" from MORE; roles.coordinator.harness = "solo" from FILE`},
 		{"a reviewer's model", "[roles.reviewer]\nharness = \"\"\nmodel = \"opus[1m]\"\n", "", nil,
@@ -313,6 +316,40 @@ func TestFxSubagents(t *testing.T) {
 		want = fmt.Sprintf("roles.builder: can't be a subagent, since its model %q %s (roles.builder.model = %q from --set; roles.coordinator.harness = \"fx\" from --set)", model, want, model)
 		if err == nil || err.Error() != want {
 			t.Errorf("error = %v\nwant    %s", err, want)
+		}
+	}
+}
+
+// Neither pi nor fx runs a role of the other one's coordinator as a subagent, and pi none at all.
+func TestRolesAcrossPiAndFx(t *testing.T) {
+	setup(t, nil)
+	const (
+		piHasNone = "as a separate process (pi has no subagents)"
+		noAuto    = withFull + ", since pi doesn't offer auto"
+	)
+	for coordinator, want := range map[string]map[string]string{
+		"pi": {
+			"builder":  "fx, its default model, " + other + withFull,
+			"explorer": "pi, its default model, " + piHasNone + noAuto,
+			"reviewer": "fx, its default model, effort high, " + other + withAuto,
+		},
+		"fx": {
+			"builder":  "pi, its default model, " + other + withFull,
+			"explorer": "fx, the coordinator's model, " + subagent,
+			"reviewer": "pi, its default model, effort high, " + other + noAuto,
+		},
+	} {
+		role := map[string]string{"pi": "fx", "fx": "pi"}[coordinator]
+		sets := []string{"roles.coordinator.harness=" + coordinator, "roles.coordinator.model=", "roles.explorer.model=",
+			"roles.builder.harness=" + role, "roles.builder.model=", "roles.reviewer.harness=" + role, "roles.reviewer.model="}
+		l := mustLoad(t, sets...)
+		for name, want := range want {
+			if got := l.DescribeRole(name); got != want {
+				t.Errorf("%s with a coordinator in %s: %s\nwant %s", name, coordinator, got, want)
+			}
+		}
+		if _, err := config.Load(ctx, config.Options{Sets: append(sets, "roles.builder.run_as=subagent")}); err == nil || !strings.Contains(err.Error(), "roles.builder: can't be a subagent, since ") {
+			t.Errorf("a subagent in %s with a coordinator in %s: %v", role, coordinator, err)
 		}
 	}
 }

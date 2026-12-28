@@ -704,7 +704,8 @@ func notRunning(r *run) bool { return r.record == nil || !running(r.record) }
 func running(rec *session.Record) bool { return !rec.Started.IsZero() && rec.Ended.IsZero() }
 
 // abortTurn is for turns that the user interrupted, or that ended in an error.
-// Claude Code sends no Stop for them. agy does, according to its docs.
+// Claude Code sends no Stop for them. agy does, according to its docs, and pi
+// does for an error.
 func abortTurn(r *run) error {
 	r.change(func(rec *session.Record) error {
 		if running(rec) {

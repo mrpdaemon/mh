@@ -122,6 +122,54 @@ func TestPiTool(t *testing.T) {
 	}
 }
 
+// A coordinator needs a later pi than the other roles.
+func TestPiToolForACoordinator(t *testing.T) {
+	const (
+		coordinator = "roles.coordinator.harness = \"pi\"\nroles.coordinator.model = \"\"\n"
+		builder     = "roles.builder.harness = \"agy\"\nroles.builder.model = \"\"\n"
+		explorer    = "roles.explorer.harness = \"agy\"\nroles.explorer.model = \"\"\n"
+		only        = coordinator + builder + explorer
+		reviewer    = "roles.reviewer.harness = \"pi\"\n"
+		profile     = "profiles.p.roles.coordinator.harness = \"pi\"\n"
+		byDefault   = "roles.profile = \"p\"\n" + profile + "profiles.p.roles.reviewer.harness = \"agy\"\n"
+		tested      = "; the adapter was tested with 1.12.0)"
+		upgrade     = " [upgrade to pi 1.8.0 or later"
+	)
+	inTask := config.RoleOverrides{"coordinator": {"harness": "pi"}}
+	for _, tc := range []struct {
+		name, cfg string
+		task      config.RoleOverrides
+		version   string // "" removes pi
+		want      string
+	}{
+		{"minimum", only, nil, "1.8.0", "ok pi: 1.8.0 (needs 1.8.0" + tested},
+		{"older", only, nil, "1.7.9", "fail pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by the coordinator" + upgrade + ", or change roles.coordinator.harness]"},
+		{"missing", only, nil, "", "fail pi: not found on PATH; needed by the coordinator [install pi 1.8.0 or later, or change roles.coordinator.harness]"},
+		{"no version", only, nil, "master", `warn pi: can't find a version in what pi --version prints: "master" [check that it's pi 1.8.0 or later]`},
+		// Between the two, only the coordinator has a problem.
+		{"with a reviewer", only + reviewer, nil, "1.1.0", "fail pi: 1.1.0 is older than the 1.8.0 that mh needs; needed by the coordinator" + upgrade + ", or change roles.coordinator.harness]"},
+		{"with a reviewer, too old for both", only + reviewer, nil, "1.0.0", "fail pi: 1.0.0 is older than the 1.8.0 that mh needs; needed by the coordinator and the reviewer" + upgrade + ", or change roles.coordinator.harness and roles.reviewer.harness]"},
+		{"in a task", reviewer, inTask, "1.7.9", "fail pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by task fix's coordinator" + upgrade + "]"},
+		{"in a profile", profile, nil, "1.7.9", "warn pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by profile p's coordinator" + upgrade + ", or change profiles.p.roles.coordinator.harness]"},
+		{"in the default profile", byDefault, nil, "1.7.9", "fail pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by the coordinator" + upgrade + ", or change profiles.p.roles.coordinator.harness]"},
+		{"in a profile, with a reviewer", reviewer + profile, nil, "1.7.9", "warn pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by profile p's coordinator" + upgrade + ", or change profiles.p.roles.coordinator.harness]"},
+		{"in a profile, with a reviewer, too old for both", reviewer + profile, nil, "1.0.0", "fail pi: 1.0.0 is older than the 1.1.0 that mh needs; needed by the reviewer [upgrade to pi 1.1.0 or later, or change roles.reviewer.harness]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, bin := setup(t, tc.cfg)
+			if tc.version != "" {
+				prints(t, bin, "pi", tc.version)
+			}
+			if tc.task != nil {
+				newTask(t, e, "fix", task.File{Roles: tc.task})
+			}
+			if got := toolLine(t, "pi"); got != tc.want {
+				t.Errorf("got  %s\nwant %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // toolLine returns the only tools finding about name.
 func toolLine(t *testing.T, name string, sets ...string) string {
 	t.Helper()
