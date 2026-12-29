@@ -1,0 +1,1 @@
+- **Broken tools or machine:** if a tool, a container or the machine is broken, stop and report it to the coordinator. Don't repair it, install anything, or search outside the task folder and the repos' main checkouts. Say what broke, the command and error, and what you were doing.

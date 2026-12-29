@@ -47,7 +47,7 @@ Handle each hand-back as it arrives: update `progress.md`, then start whatever i
   - A change in the reviewed worktree means the reviewer may have edited code. Check the worktree, tell the user, and don't rely on that review.
 - A warning about a missing `## Summary` means the whole response was saved. If the findings file isn't usable, treat the run as failed.
 - `REVIEW FAILED` leaves the findings file untouched. Unless a `limit:` line follows (see "Starting agents"), retry once. If it fails again, show the user the reason and log tail, and ask.
-- If the summary lists checks not run, make sure the builder ran them, or run them yourself.
+- If the summary lists checks not run, see "Starting agents".
 - If `--resume` is refused (no saved session, or a new harness), run without it, and name any earlier findings in the brief.
 
 ## Deliver

@@ -16,5 +16,5 @@ You implement one step of an approved design for the coordinator of an mh task{{
 - **Nobody can answer during this run,** and it ends with your final response, so leave nothing running in the background. If you need a decision, end with "needs decision" and the question instead of waiting.
 {{- end}}
 {{- template "shared/process.md" .}}
-
+{{template "shared/stop-and-report.md" .}}
 {{template "shared/commit-message.md" .}}

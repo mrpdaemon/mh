@@ -28,17 +28,21 @@ The facts say for each role whether it's a subagent of this session or a separat
    Give each new agent an `--out` of its own, since a run replaces the file and its session.{{if .Builder.IsProcess}} For work that isn't a design step, leave out `--step` and name the files after the work, e.g. `notes/final-review-fixes-report.md`. mh refuses a second builder in a worktree while one runs there.{{end}}
 3. **Read the output** when the run ends. It has any warnings{{if .Builder.IsProcess}}, a builder's commits{{end}} and the report. Open the report file only if the output was cut.
 4. **Send more work,** such as {{if .Builder.IsProcess}}review findings to fix or the answer to a "needs decision"{{else}}a follow-up question{{end}}, as a new brief{{if .Builder.IsProcess}}, e.g. `notes/step-N-fixes-brief.md`{{end}}. Repeat the command with that brief, the same `--out`{{if .Builder.IsProcess}} and, for a builder, the same `--worktree`{{end}}, and add `--resume`. The agent remembers its earlier work, and the new report replaces the old one.
+{{- else if .Reviewer.IsProcess}}
+
+**Reviews** are separate processes: see "Running reviews", in the `implementing` and `delivering` phases.
+{{- end}}
 
 When something goes wrong:
+- **A report that a tool, a container or the machine is broken:** treat it as a blocked step. Record it in `progress.md`, tell the user what was reported, set `waiting` for their decision, and wait. Don't retry or work around it, repair or install anything, or search outside the task folder and the repos' main checkouts, and don't have another agent do so.
+- **Checks not run in a review summary:** make sure the builder ran them, or run them yourself, unless the reviewer reports a broken tool, container or machine: then treat it as blocked as above and tell the user.
+{{- if or .Builder.IsProcess .Explorer.IsProcess}}
 - **A warning about other worktrees** is expected where a builder is working. Otherwise, check the worktree and tell the user.
 {{- if .Builder.IsProcess}}
 - **A warning about the builder's own worktree** (uncommitted changes, rewritten history): look at the worktree, and settle it before the review.
 {{- end}}
 - **`RUN FAILED`** leaves the report file as it was{{if .Builder.IsProcess}}, but a builder may have left commits or changes. Look at its worktree first, and have the brief say to continue from there{{end}}. Retry once. If it fails again, show the user the reason and the log tail, and ask.
 - **If `--resume` is refused,** because there's no saved session or the role's harness has changed, run without it, and name the earlier report in the brief.
-{{- else if .Reviewer.IsProcess}}
-
-**Reviews** are separate processes: see "Running reviews", in the `implementing` and `delivering` phases.
 {{- end}}
 {{- if or .Builder.IsProcess .Explorer.IsProcess .Reviewer.IsProcess}}
 

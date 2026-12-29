@@ -200,6 +200,7 @@ func TestGolden(t *testing.T) {
 		claude := sampleData(role, true, "none")
 		claude.Harness = "claude-code"
 		golden[role+"-process-claude-code"] = inProcess(claude)
+		golden[role+"-process-pi"] = inProcess(piSampleData(role))
 	}
 	for suffix, base := range map[string]func(role string) *Data{"-agy": agySampleData, "-fx": fxSampleData} {
 		for _, role := range []string{RoleCoordinator, RoleBuilder, RoleExplorer} {
@@ -542,7 +543,7 @@ func TestFileSet(t *testing.T) {
 		"roles/find-task-repos/10-role.md",
 		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
 		"roles/task-summary/10-role.md",
-		"shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/phase.md", "shared/principles.md", "shared/process.md",
+		"shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/phase.md", "shared/principles.md", "shared/process.md", "shared/stop-and-report.md",
 	}
 	_, got, err := templates()
 	if err != nil {

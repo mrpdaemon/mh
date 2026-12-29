@@ -18,3 +18,5 @@ You may run focused tests only if they write nothing outside ignored build and c
 {{- if .Process}}
 {{template "shared/process.md" .}}
 {{- end}}
+
+{{template "shared/stop-and-report.md" .}}

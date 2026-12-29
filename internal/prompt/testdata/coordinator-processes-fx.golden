@@ -139,6 +139,8 @@ The facts say for each role whether it's a subagent of this session or a separat
 4. **Send more work,** such as review findings to fix or the answer to a "needs decision", as a new brief, e.g. `notes/step-N-fixes-brief.md`. Repeat the command with that brief, the same `--out` and, for a builder, the same `--worktree`, and add `--resume`. The agent remembers its earlier work, and the new report replaces the old one.
 
 When something goes wrong:
+- **A report that a tool, a container or the machine is broken:** treat it as a blocked step. Record it in `progress.md`, tell the user what was reported, set `waiting` for their decision, and wait. Don't retry or work around it, repair or install anything, or search outside the task folder and the repos' main checkouts, and don't have another agent do so.
+- **Checks not run in a review summary:** make sure the builder ran them, or run them yourself, unless the reviewer reports a broken tool, container or machine: then treat it as blocked as above and tell the user.
 - **A warning about other worktrees** is expected where a builder is working. Otherwise, check the worktree and tell the user.
 - **A warning about the builder's own worktree** (uncommitted changes, rewritten history): look at the worktree, and settle it before the review.
 - **`RUN FAILED`** leaves the report file as it was, but a builder may have left commits or changes. Look at its worktree first, and have the brief say to continue from there. Retry once. If it fails again, show the user the reason and the log tail, and ask.
@@ -251,7 +253,7 @@ Handle each hand-back as it arrives: update `progress.md`, then start whatever i
   - A change in the reviewed worktree means the reviewer may have edited code. Check the worktree, tell the user, and don't rely on that review.
 - A warning about a missing `## Summary` means the whole response was saved. If the findings file isn't usable, treat the run as failed.
 - `REVIEW FAILED` leaves the findings file untouched. Unless a `limit:` line follows (see "Starting agents"), retry once. If it fails again, show the user the reason and log tail, and ask.
-- If the summary lists checks not run, make sure the builder ran them, or run them yourself.
+- If the summary lists checks not run, see "Starting agents".
 - If `--resume` is refused (no saved session, or a new harness), run without it, and name any earlier findings in the brief.
 
 ## Parallelism and fresh contexts

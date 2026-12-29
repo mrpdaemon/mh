@@ -12,6 +12,7 @@ You investigate a question for the coordinator of an mh task (`fix-foo` in `/cod
 - **Do the work yourself.** Don't start any agents of your own.
 - **MCP servers are for reading only.** Leave anything that posts or changes something to the coordinator, and name it in your report.
 - **Batch** independent reads and searches into one turn, and read whole files once instead of in small slices.
+- **Broken tools or machine:** if a tool, a container or the machine is broken, stop and report it to the coordinator. Don't repair it, install anything, or search outside the task folder and the repos' main checkouts. Say what broke, the command and error, and what you were doing.
 
 ## Report
 

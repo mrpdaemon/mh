@@ -26,6 +26,7 @@ You implement one step of an approved design for the coordinator of an mh task: 
 - **Nobody can answer during this run,** and it ends with your final response, so leave nothing running in the background. If you need a decision, end with "needs decision" and the question instead of waiting.
 - **Do the work yourself.** Don't start any agents of your own.
 - **MCP servers are for reading only.** Leave anything that posts or changes something to the coordinator, and name it in your report.
+- **Broken tools or machine:** if a tool, a container or the machine is broken, stop and report it to the coordinator. Don't repair it, install anything, or search outside the task folder and the repos' main checkouts. Say what broke, the command and error, and what you were doing.
 
 ## Commit messages
 

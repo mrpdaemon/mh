@@ -133,6 +133,10 @@ The facts say for each role whether it's a subagent of this session or a separat
 
 **Reviews** are separate processes: see "Running reviews", in the `implementing` and `delivering` phases.
 
+When something goes wrong:
+- **A report that a tool, a container or the machine is broken:** treat it as a blocked step. Record it in `progress.md`, tell the user what was reported, set `waiting` for their decision, and wait. Don't retry or work around it, repair or install anything, or search outside the task folder and the repos' main checkouts, and don't have another agent do so.
+- **Checks not run in a review summary:** make sure the builder ran them, or run them yourself, unless the reviewer reports a broken tool, container or machine: then treat it as blocked as above and tell the user.
+
 **A `limit:` line** after `RUN FAILED` or `REVIEW FAILED`, or a `limit` on a failed run in `mh task status --json`, means that the harness is out of usage for the run's model, unless a run in the same harness and model has succeeded since. A newer `limit` there replaces an older one. The failure doesn't count as the retry, and changing roles isn't a way around it.
 - Until the reset, start no process with the failed run's harness and model. `runs` in that JSON has both, and the facts have each role's; no model means the harness's default. Everything else carries on: your own subagents, and processes with another harness or model. One that shares the used-up allowance just fails with a `limit:` line of its own.
 - Once nothing else is left and the reset time is known, tell the user when it is, put the rerun and its time in `next`, and end your turn without setting `waiting`.
@@ -250,7 +254,7 @@ Handle each hand-back as it arrives: update `progress.md`, then start whatever i
   - A change in the reviewed worktree means the reviewer may have edited code. Check the worktree, tell the user, and don't rely on that review.
 - A warning about a missing `## Summary` means the whole response was saved. If the findings file isn't usable, treat the run as failed.
 - `REVIEW FAILED` leaves the findings file untouched. Unless a `limit:` line follows (see "Starting agents"), retry once. If it fails again, show the user the reason and log tail, and ask.
-- If the summary lists checks not run, make sure the builder ran them, or run them yourself.
+- If the summary lists checks not run, see "Starting agents".
 - If `--resume` is refused (no saved session, or a new harness), run without it, and name any earlier findings in the brief.
 
 ## Parallelism and fresh contexts

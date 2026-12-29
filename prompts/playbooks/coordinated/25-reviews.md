@@ -37,7 +37,7 @@
 - **A review counts only if it's `finished`** under `runs` in `mh task status --json`, with an `at` (UTC) later than the brief's modification time. Check that after each reply. If it isn't, tell the same reviewer to finish, then retry once with a new one. If that fails too, show the user its reply, and ask. But if a reply says that the review no longer counts, ignore it and wait for the reviewer that replaced it.
 - If the harness refused the reviewer's command or its prompt expired, ask the user, then have the same reviewer run it again.
 {{- end}}
-- If the summary lists checks not run, make sure the builder ran them, or run them yourself.
+- If the summary lists checks not run, see "Starting agents".
 {{- if .Reviewer.IsProcess}}
 - If `--resume` is refused (no saved session, or a new harness), run without it, and name any earlier findings in the brief.
 {{- end}}

@@ -40,6 +40,8 @@ You may run focused tests only if they write nothing outside ignored build and c
 - **Do the work yourself.** Don't start any agents of your own.
 - **MCP servers are for reading only.** Leave anything that posts or changes something to the coordinator, and name it in your report.
 
+- **Broken tools or machine:** if a tool, a container or the machine is broken, stop and report it to the coordinator. Don't repair it, install anything, or search outside the task folder and the repos' main checkouts. Say what broke, the command and error, and what you were doing.
+
 ## Output format
 
 Reply with exactly the structure below. It's shown in a code fence here; don't fence your reply, and add nothing before or after it.

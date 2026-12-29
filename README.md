@@ -794,11 +794,14 @@ or `--step`. It doesn't make the session the task's coordinator.
 - **A replaced section also loses the shared texts inside it.** Replacing `locate`
   drops the principles and the rules for the task's files, replacing `deliver`
   drops the commit-message rules, and replacing the builder's `role` drops the
-  principles and the commit-message rules. For a process, replacing `role` for a
-  builder or explorer also drops the rules against starting agents and writing
-  through MCP servers; for a reviewer, those live in the protected `read-only`
-  section. For a reviewer that's a subagent, so do the instructions to run
-  `mh agent begin`, and those for `mh agent finish` are in the protected `format`.
+  principles and the commit-message rules. For a builder or explorer, replacing
+  `role` also drops the rule to stop and report a broken tool, container or
+  machine; for a reviewer, that rule lives in the protected `read-only` section.
+  For a process, replacing `role` for a builder or explorer also drops the rules
+  against starting agents and writing through MCP servers; for a reviewer, those
+  live in the protected `read-only` section. For a reviewer that's a subagent, so
+  do the instructions to run `mh agent begin`, and those for `mh agent finish` are
+  in the protected `format`.
 - **A full replacement** (`roles/<role>.md`) keeps only the protected sections, the
   harness notes, the facts and your additions. A full `coordinator.md` loses the
   whole workflow, playbook included, and has no phases: `--phase <phase>` only says
@@ -1298,6 +1301,11 @@ writes, and compare its text. They don't catch:
 
 They can also ask about something harmless, such as `mh task land --help`, or in
 Claude Code `git -C myapp stash push`.
+
+**The rules and mh's blocks don't stop machine-repair actions** such as
+`podman system migrate`, package installs or a broad search of the filesystem
+such as `find /`; the role prompts tell builders, explorers and reviewers to
+stop and report a broken tool, container or machine instead.
 
 **Your own rules for a Claude Code task** belong in
 `<task>/.claude/settings.local.json`, which mh never touches. mh keeps `settings.json` up to date at the same times as the
@@ -1922,6 +1930,14 @@ also tell all three roles not to start agents of their own and to use MCP
 servers for reading only, leaving anything that posts or changes state to the
 coordinator.
 
+**For a broken tool, container or machine, a role stops and reports it.** Every
+builder, explorer and reviewer prompt, for a subagent and for a separate process
+and in every harness, tells the role to stop and report to the coordinator
+instead of repairing or installing anything or searching outside the task folder
+and the repos' main checkouts. The coordinator treats such a report as a blocked
+step and tells you. This is a prompt rule, not a block. It matters most where
+permissions check nothing (`full`, and pi) or hold back little (fx's `auto`).
+
 **Models.** A process takes any model name. A subagent needs one that the
 coordinator's harness takes for subagents, and any other is a config error. With
 `claude-code` that's a Claude model: `opus`, `sonnet`, `haiku`, `fable`, or an
@@ -1988,7 +2004,10 @@ deleting or pushing. The rules don't cover `mh task roles`, `mh task run` with `
 - a container or wrapper that drops `GIT_CONFIG_*` from the environment, such as
   `toolbox run`, isn't covered;
 - a process that sets out to can unset `MH_ROLE` or `GIT_CONFIG_*` and bypass
-  these blocks.
+  these blocks;
+- `podman system migrate`, package installations and broad searches such as
+  `find /` aren't blocked: only the prompt asks a builder, explorer or reviewer
+  to stop and report a broken tool, container or machine instead.
 
 ### Profiles and per-task roles
 
@@ -2472,7 +2491,9 @@ without it, after agy asked for permission. That was one harmless command, not
 - **They don't limit what a process runs.** A process started with
   `mh agent run` uses its own [permissions](#how-roles-run) and
   [mh's blocks](#what-mh-blocks), and follows the brief that the coordinator
-  writes.
+  writes. For a broken tool, container or machine, the role prompt tells it to
+  stop and report rather than repair it or search outside the task folder and
+  the repos' main checkouts.
 
 ### Coordinators in pi
 
@@ -2498,7 +2519,10 @@ mh task new fix-login --repos myapp --profile pi --from ABC-12
   those: there, mh only [blocks](#what-mh-blocks) a few commands. In a real run, podman
   was broken, so a builder's tests failed. The builder searched the whole disk for a Go
   toolchain, and then ran `podman system migrate`, which stopped two of the user's
-  containers with everything that ran in them.
+  containers with everything that ran in them. The role prompts tell builders,
+  explorers and reviewers to stop and report a broken tool, container or machine
+  instead of repairing or searching for it, and the coordinator treats such a
+  report as blocked and tells you.
 - **Every role is a process,** since pi has no subagents. A builder and an explorer
   without a harness of their own run in pi too, always with
   [`full` permissions](#how-roles-run). The reviewer keeps its own harness, `agy` by
@@ -2851,7 +2875,9 @@ With a [default profile](#the-default-profile), set them in that profile instead
   tests and linter ran, and so did file edits, commits, pushes (a forced one too),
   and writing and deleting files outside the repo. fx only held back commands that
   a file in the repo had told it to run. The agent is then told why, and the run
-  goes on. [mh's push block](#what-mh-blocks) also holds in fx.
+  goes on. [mh's push block](#what-mh-blocks) also holds in fx. For a broken
+  tool, container or machine, the role prompt tells it to stop and report rather
+  than repair it or search outside the task folder and the repos' main checkouts.
 - **Read-only isn't enforced.** fx has no flag that denies file edits for one run,
   so for reviewers and explorers it rests on their prompt, and on mh's check of the
   worktrees after the run, which only warns. An fx setting denies the

@@ -11,3 +11,4 @@ You investigate a question for the coordinator of an mh task{{with .Task}} (`{{.
 {{- end}}
 {{- template "shared/process.md" .}}
 - **Batch** independent reads and searches into one turn, and read whole files once instead of in small slices.
+{{template "shared/stop-and-report.md" .}}
