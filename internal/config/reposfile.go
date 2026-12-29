@@ -5,12 +5,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
-
-	"github.com/mrpdaemon/mh/internal/fsx"
 )
 
 // RepoEntry is a new [repos.<name>] block. Empty fields are left out so their
@@ -85,40 +84,40 @@ func (l *Loaded) RemoveRepo(name string) error {
 	if err != nil {
 		return err
 	}
-	lines := strings.SplitAfter(text, "\n")
-	start, end := -1, len(lines)
-	for i, line := range lines {
-		segs, ok := tableHeader(line)
-		if !ok {
-			continue
-		}
-		inside := len(segs) >= 2 && segs[0] == "repos" && segs[1] == name
-		if start < 0 && inside && len(segs) == 2 {
-			start = i
-		} else if start >= 0 && !inside {
-			end = i
-			break
-		}
+	stmts, err := scanTOML(text)
+	if err != nil {
+		return fmt.Errorf("%s: %w; edit it by hand (nothing was changed)", l.ReposFile, err)
 	}
-	if start < 0 {
+	target := []string{"repos", name}
+	header := slices.IndexFunc(stmts, func(s statement) bool {
+		return s.kind == stmtTable && slices.Equal(s.path, target)
+	})
+	if header < 0 {
 		return fmt.Errorf("no [%s] header in %s; edit it by hand (nothing was changed)", KeyPath("repos", name), l.ReposFile)
 	}
 	// Comment lines directly above a header belong to that header's block,
 	// except a run that starts the file, which likely describes the whole file.
-	if s := commentsAbove(lines, start); s > 0 {
-		start = s
+	above := 0
+	if header > 0 {
+		above = stmts[header-1].end
 	}
-	if end < len(lines) {
-		end = commentsAbove(lines, end)
+	start := commentStart(text, above, stmts[header].start)
+	end := len(text)
+	for next := header + 1; next < len(stmts); next++ {
+		s := stmts[next]
+		if (s.kind == stmtTable || s.kind == stmtArray) && !hasPrefix(s.path, target) {
+			end = commentStart(text, stmts[next-1].end, s.start)
+			break
+		}
 	}
-	out := strings.Join(append(lines[:start:start], lines[end:]...), "")
-	if end == len(lines) {
+	out := text[:start] + text[end:]
+	if end == len(text) {
 		out = strings.TrimRight(out, "\n") + "\n"
 		if strings.TrimSpace(out) == "" {
 			out = ""
 		}
 	}
-	return writeChecked(l.ReposFile, out, name, false)
+	return writeRemoved(l.ReposFile, text, out, name)
 }
 
 // commentsAbove returns the first line of the comment run directly above line i.
@@ -182,10 +181,26 @@ func writeChecked(path, text, name string, wantRepo bool) error {
 	if _, ok := parsed.Repos[name]; ok != wantRepo {
 		return fmt.Errorf("editing %s didn't work as expected; edit it by hand (nothing was changed)", path)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
+	return writeConfigFile(path, text)
+}
+
+// writeRemoved writes after to path only if it decodes to before without
+// repos.<name>.
+func writeRemoved(path, before, after, name string) error {
+	var old map[string]any
+	if _, err := toml.Decode(before, &old); err != nil {
+		return fmt.Errorf("%s: %w; edit it by hand (nothing was changed)", path, err)
 	}
-	return fsx.WriteFileAtomic(path, []byte(text), 0o644)
+	var got map[string]any
+	if _, err := toml.Decode(after, &got); err != nil {
+		return fmt.Errorf("editing %s would leave invalid TOML; edit it by hand (nothing was changed): %w", path, err)
+	}
+	target := []string{"repos", name}
+	deleteKey(old, target)
+	if deleteKey(got, target) || !reflect.DeepEqual(got, old) {
+		return fmt.Errorf("editing %s didn't work as expected; edit it by hand (nothing was changed)", path)
+	}
+	return writeConfigFile(path, after)
 }
 
 func readOptional(path string) (string, error) {

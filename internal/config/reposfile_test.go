@@ -153,6 +153,92 @@ func TestRemoveRepoSubtables(t *testing.T) {
 	}
 }
 
+func TestRemoveRepoMultilineStrings(t *testing.T) {
+	const commentEnd = "[repos.a]\npath = \"/nonexistent/a\"\nnote = \"\"\"\nhello\n# end\"\"\"\n[repos.b]\npath = \"/nonexistent/b\"\n"
+	for _, tt := range []struct{ name, text, repo, want string }{
+		{
+			"header below a string whose last line starts with #",
+			commentEnd, "b",
+			"[repos.a]\npath = \"/nonexistent/a\"\nnote = \"\"\"\nhello\n# end\"\"\"\n",
+		},
+		{
+			"block ending in a string whose last line starts with #",
+			commentEnd, "a",
+			"[repos.b]\npath = \"/nonexistent/b\"\n",
+		},
+		{
+			"fake header inside the removed block's string",
+			"[repos.a]\npath = \"/nonexistent/a\"\nnote = \"\"\"\n[done]\nmore\n\"\"\"\n[repos.b]\npath = \"/nonexistent/b\"\n", "a",
+			"[repos.b]\npath = \"/nonexistent/b\"\n",
+		},
+		{
+			"fake target header inside a preceding string",
+			"[repos.a]\npath = \"/nonexistent/a\"\nnote = \"\"\"\n[repos.b]\n\"\"\"\n[repos.b]\npath = \"/nonexistent/b\"\n", "b",
+			"[repos.a]\npath = \"/nonexistent/a\"\nnote = \"\"\"\n[repos.b]\n\"\"\"\n",
+		},
+		{
+			"fake header inside a following string",
+			"[repos.a]\npath = \"/nonexistent/a\"\n[repos.b]\npath = \"/nonexistent/b\"\nnote = \"\"\"\n[done]\n\"\"\"\n", "a",
+			"[repos.b]\npath = \"/nonexistent/b\"\nnote = \"\"\"\n[done]\n\"\"\"\n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setup(t, map[string]string{"config.d/repos.toml": tt.text})
+			l := mustLoad(t)
+			if err := l.RemoveRepo(tt.repo); err != nil {
+				t.Fatal(err)
+			}
+			if got := reposFile(t, l); got != tt.want {
+				t.Errorf("repos.toml =\n%s\nwant\n%s", got, tt.want)
+			}
+			if mustLoad(t).Config.Repos[tt.repo] != nil {
+				t.Error("repo still configured")
+			}
+		})
+	}
+}
+
+func TestRemoveRepoSoleRepoUnderReposHeader(t *testing.T) {
+	const text = "[repos]\n\n[repos.a]\npath = \"/nonexistent/a\"\n"
+	setup(t, map[string]string{"config.d/repos.toml": text})
+	l := mustLoad(t)
+	if err := l.RemoveRepo("a"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := reposFile(t, l), "[repos]\n"; got != want {
+		t.Errorf("repos.toml = %q, want %q", got, want)
+	}
+	if mustLoad(t).Config.Repos["a"] != nil {
+		t.Error("repo still configured")
+	}
+}
+
+func TestRemoveRepoSpliceBehavior(t *testing.T) {
+	for _, tt := range []struct{ name, text, repo, want string }{
+		{
+			"comment after the last key, not above the next header",
+			"[repos.a]\npath = \"/nonexistent/a\"\n# about a\n\n[repos.b]\npath = \"/nonexistent/b\"\n", "a",
+			"[repos.b]\npath = \"/nonexistent/b\"\n",
+		},
+		{
+			"blank lines before a middle block stay",
+			"[repos.a]\npath = \"/nonexistent/a\"\n\n\n# b\n[repos.b]\npath = \"/nonexistent/b\"\n\n[repos.c]\npath = \"/nonexistent/c\"\n", "b",
+			"[repos.a]\npath = \"/nonexistent/a\"\n\n\n[repos.c]\npath = \"/nonexistent/c\"\n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setup(t, map[string]string{"config.d/repos.toml": tt.text})
+			l := mustLoad(t)
+			if err := l.RemoveRepo(tt.repo); err != nil {
+				t.Fatal(err)
+			}
+			if got := reposFile(t, l); got != tt.want {
+				t.Errorf("repos.toml = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestRemoveRepoRefuses(t *testing.T) {
 	e := setup(t, map[string]string{
 		"config.toml":         "[repos.both]\nlabel = \"Both\"\n[repos.main]\npath = \"/nonexistent/m\"\n",
