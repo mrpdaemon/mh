@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/task"
@@ -50,18 +51,37 @@ var profileTasksFixture = map[string]string{
 func TestProfileList(t *testing.T) {
 	dropIn := profileSetup(t, mainIsDefault+moreProfiles, profileTasksFixture)
 	code, out, errOut := run(t, "profile", "list")
-	want := `PROFILE  DEFAULT  TASKS  COORDINATOR         BUILDER           EXPLORER          REVIEWER
-main     yes      4      claude-code sonnet  claude-code opus  claude-code opus  agy
-quick             2      claude-code haiku   claude-code opus  claude-code opus  agy
+	want := `main (default), 4 tasks
+  coordinator  claude-code sonnet
+  builder      claude-code opus
+  explorer     claude-code opus
+  reviewer     agy
+
+quick, 2 tasks
+  coordinator  claude-code haiku
+  builder      claude-code strongest
+  explorer     claude-code opus
+  reviewer     agy
+
 2 tasks have no copy of a default profile, and follow main
 `
 	if code != ExitOK || out != want || errOut != "" {
 		t.Errorf("exit %d, stderr %q, stdout\n%s\nwant\n%s", code, errOut, out, want)
 	}
 
-	t.Setenv("COLUMNS", "85")
-	if _, out, _ := run(t, "profile", "list"); !strings.Contains(out, "EXPLORER          REV…\n") {
-		t.Errorf("in 85 columns:\n%s", out)
+	t.Setenv("COLUMNS", "200")
+	if _, out, _ := run(t, "profile", "list"); out != want {
+		t.Errorf("in 200 columns:\n%s\nwant\n%s", out, want)
+	}
+	t.Setenv("COLUMNS", "20")
+	_, narrow, _ := run(t, "profile", "list")
+	if !strings.HasPrefix(narrow, "main (default), 4 t…\n  coordinator  clau…\n") || strings.Count(narrow, "\n") != strings.Count(want, "\n") {
+		t.Errorf("in 20 columns:\n%s", narrow)
+	}
+	for line := range strings.Lines(narrow) {
+		if n := utf8.RuneCountInString(strings.TrimSuffix(line, "\n")); n > 20 {
+			t.Errorf("in 20 columns: %q has %d", line, n)
+		}
 	}
 
 	code, out, errOut = run(t, "profile", "list", "--json")
@@ -95,16 +115,41 @@ quick             2      claude-code haiku   claude-code opus  claude-code opus 
 	}
 }
 
+func TestProfileListLongModel(t *testing.T) {
+	const model = "provider=http://models.example.com:8080/v1/a-model-with-quite-a-long-name"
+	profileSetup(t, mainIsDefault+defaultProfiles+"builder = { harness = \"pi\", model = \"local\" }\n[models]\nlocal = \""+model+"\"\n", nil)
+	t.Setenv("COLUMNS", "80")
+	code, out, errOut := run(t, "profile", "list")
+	if code != ExitOK || errOut != "" || !strings.Contains(out, "\n  builder      pi local\n") || strings.Contains(out, "…") {
+		t.Errorf("exit %d, stderr %q, stdout\n%s", code, errOut, out)
+	}
+	if _, out, _ := run(t, "profile", "list", "--json"); !strings.Contains(out, "\"model\": \""+model+"\"") {
+		t.Errorf("--json:\n%s", out)
+	}
+}
+
 func TestProfileListWithoutDefault(t *testing.T) {
 	dropIn := profileSetup(t, defaultProfiles, map[string]string{"t1": coordinatorRole})
 	code, out, errOut := run(t, "profile", "list")
-	if code != ExitOK || errOut != "" || strings.Contains(out, "yes") || strings.Contains(out, "follow") || !strings.Contains(out, "\nquick             0      claude-code haiku ") {
-		t.Errorf("exit %d, stderr %q, stdout\n%s", code, errOut, out)
+	want := `main, 0 tasks
+  coordinator  claude-code sonnet
+  builder      claude-code strongest
+  explorer     claude-code strongest
+  reviewer     agy
+
+quick, 0 tasks
+  coordinator  claude-code haiku
+  builder      claude-code strongest
+  explorer     claude-code strongest
+  reviewer     agy
+`
+	if code != ExitOK || errOut != "" || out != want {
+		t.Errorf("exit %d, stderr %q, stdout\n%s\nwant\n%s", code, errOut, out, want)
 	}
 	if _, out, _ := run(t, "profile", "list", "--json"); !strings.HasPrefix(out, "{\n  \"default\": \"\",\n  \"tasks_following_default\": 0,") {
 		t.Errorf("--json:\n%s", out)
 	}
-	if _, out, _ := run(t, "profile", "list", "--set", "roles.profile=main"); !strings.HasSuffix(out, "\n1 task has no copy of a default profile, and follows main\n") {
+	if _, out, _ := run(t, "profile", "list", "--set", "roles.profile=main"); !strings.HasSuffix(out, "\n\n1 task has no copy of a default profile, and follows main\n") {
 		t.Errorf("with a default profile from --set:\n%s", out)
 	}
 
@@ -124,7 +169,7 @@ func TestProfileUnreadableTask(t *testing.T) {
 		if code != ExitOK || !strings.HasPrefix(errOut, "mh: warning: task bad isn't counted: reading ") || strings.Count(errOut, "\n") != 1 {
 			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
 		}
-		if !strings.Contains(out, "main     yes      1 ") && !strings.Contains(out, "\n1 active task records it\n") {
+		if !strings.Contains(out, "main (default), 1 task\n") && !strings.Contains(out, "\n1 active task records it\n") {
 			t.Errorf("%q:\n%s", args, out)
 		}
 	}
@@ -256,13 +301,28 @@ func TestProfileInvalid(t *testing.T) {
 			if err := json.Unmarshal([]byte(asJSON), &list); err != nil {
 				t.Fatal(err)
 			}
+			blocks := strings.Split(strings.TrimSuffix(out, "\n"), "\n\n")
+			if len(blocks) != 2 {
+				t.Fatalf("list: want 2 blocks in\n%s", out)
+			}
 			for i, name := range []string{"main", "quick"} {
 				invalid := strings.Contains(tc.invalid, " "+name+" ")
-				line := strings.Split(out, "\n")[i+1]
-				if !strings.HasPrefix(line, name) || strings.Contains(line, " invalid ") != invalid {
-					t.Errorf("list: invalid should be %t in %q", invalid, line)
-				}
 				p := list.Profiles[i]
+				header, roles := name, 4
+				switch isDefault := p["default"] == true; {
+				case isDefault && invalid:
+					header += " (default, invalid)"
+				case isDefault:
+					header += " (default)"
+				case invalid:
+					header += " (invalid)"
+				}
+				if invalid {
+					roles = 0
+				}
+				if lines := strings.Split(blocks[i], "\n"); lines[0] != header+", 0 tasks" || len(lines) != 1+roles {
+					t.Errorf("list: want %q and %d roles in\n%s", header, roles, blocks[i])
+				}
 				if (p["error"] != nil) != invalid || (p["roles"] == nil) != invalid {
 					t.Errorf("list --json: invalid should be %t in %v", invalid, p)
 				}

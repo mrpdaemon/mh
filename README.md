@@ -2008,21 +2008,32 @@ its config, it checks every profile, and an invalid one is an error.
 [default one](#the-default-profile) included:
 
 ```
-PROFILE  DEFAULT  TASKS  COORDINATOR         BUILDER           EXPLORER          REVIEWER
-main     yes      3      claude-code opus    claude-code opus  claude-code opus  agy
-quick             1      claude-code sonnet  claude-code opus  claude-code opus  myagent
+main (default), 3 tasks
+  coordinator  claude-code opus
+  builder      claude-code opus
+  explorer     claude-code opus
+  reviewer     agy
+
+quick, 1 task
+  coordinator  claude-code sonnet
+  builder      claude-code opus
+  explorer     claude-code opus
+  reviewer     myagent
+
 2 tasks have no copy of a default profile, and follow main
 ```
 
-- A role has its harness and its model, with an alias resolved. Without a model, it runs
-  on the harness's default one, or as a [subagent](#how-roles-run) on the coordinator's.
-  `MH_SET` and `--set` count.
-- TASKS is the number of active tasks that [record the
+- A role has its harness and its model, as the config names it: an alias stays an alias,
+  and `mh profile show <name>` and `--json` have the model it stands for. Without a model,
+  or with an alias for none, only the harness is shown: the role runs on its default
+  model, or as a [subagent](#how-roles-run) on the coordinator's. `MH_SET` and `--set`
+  count.
+- The number of tasks is that of the active tasks that [record the
   profile](#what-a-task-records), as their own or as their copy of the default one. If
   the config names a default profile, the last line has the number of tasks without a
   copy, which follow the config. A task whose `task.toml` can't be read isn't counted,
   and a warning names it.
-- In a terminal, the last column is shortened to fit, as in `mh task list`.
+- When the width is known, as in `mh task list`, a line that's longer is cut with `…`.
 - `--json` prints `default` (empty without a default profile),
   `tasks_following_default` (the tasks in that last line) and `profiles`. Each of these
   has its `name`, `default` (true for the default one), the config `files` that define
@@ -2050,9 +2061,9 @@ default profile's name, added.
 stderr and exits 0.
 
 If the config is invalid, these three commands print what they can, then the errors, and
-exit 1. An invalid profile has `invalid` in place of its roles in `list`, and with
-`--json` an `error` instead of `roles`. The same goes for a profile that's only invalid
-with `MH_SET` or `--set`.
+exit 1. An invalid profile is marked `invalid` in `list` and has no roles there, and
+with `--json` it has an `error` instead of `roles`. The same goes for a profile that's
+only invalid with `MH_SET` or `--set`.
 
 Four commands change profiles in the config files:
 

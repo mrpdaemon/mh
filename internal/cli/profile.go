@@ -487,41 +487,55 @@ func writeProfiles(w io.Writer, l *config.Loaded, tasks *profileUse, profiles []
 		_, err := fmt.Fprintln(w, "no profiles are configured")
 		return err
 	}
-	header := []string{"PROFILE", "DEFAULT", "TASKS"}
+	roleWidth := 0
 	for _, role := range config.RoleNames {
-		header = append(header, strings.ToUpper(role))
+		roleWidth = max(roleWidth, len(role))
 	}
-	var rows [][]string
-	for _, p := range profiles {
-		isDefault := ""
+	var b strings.Builder
+	width := terminalWidth(w)
+	line := func(s string) { b.WriteString(truncateToWidth(printable(s), width) + "\n") }
+	for i, p := range profiles {
+		if i > 0 {
+			line("")
+		}
+		var marks []string
 		if p.Default {
-			isDefault = "yes"
+			marks = append(marks, "default")
 		}
-		row := []string{printable(p.Name), isDefault, fmt.Sprint(p.Tasks)}
-		for i, role := range config.RoleNames {
-			cell := "-"
-			if p.err == nil {
-				r := p.Roles[role]
-				cell = strings.TrimSpace(r.Harness + " " + r.Model)
-			} else if i == 0 {
-				cell = "invalid"
+		if p.err != nil {
+			marks = append(marks, "invalid")
+		}
+		header := p.Name
+		if len(marks) > 0 {
+			header += " (" + strings.Join(marks, ", ") + ")"
+		}
+		if p.Tasks == 1 {
+			line(header + ", 1 task")
+		} else {
+			line(fmt.Sprintf("%s, %d tasks", header, p.Tasks))
+		}
+		if p.err != nil {
+			continue
+		}
+		for _, role := range config.RoleNames {
+			runsOn := p.Roles[role].Harness
+			if p.Roles[role].Model != "" { // empty too for an alias of no model, such as the built-in "reviewer"
+				// As configured: a resolved alias can be a long URL.
+				runsOn += " " + p.merged.Config.Role(role).Model
 			}
-			row = append(row, printable(cell))
+			line(fmt.Sprintf("  %-*s  %s", roleWidth, role, runsOn))
 		}
-		rows = append(rows, row)
 	}
-	if err := printFitted(w, header, rows, terminalWidth(w)); err != nil {
-		return err
+	if name, _ := l.DefaultProfile(); name != "" && len(tasks.noCopy) > 0 {
+		line("")
+		if n := len(tasks.noCopy); n == 1 {
+			line("1 task has no copy of a default profile, and follows " + name)
+		} else {
+			line(fmt.Sprintf("%d tasks have no copy of a default profile, and follow %s", n, name))
+		}
 	}
-	name, _ := l.DefaultProfile()
-	switch n := len(tasks.noCopy); {
-	case name == "" || n == 0:
-	case n == 1:
-		fmt.Fprintf(w, "1 task has no copy of a default profile, and follows %s\n", name)
-	default:
-		fmt.Fprintf(w, "%d tasks have no copy of a default profile, and follow %s\n", n, name)
-	}
-	return nil
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 func writeProfilesJSON(w io.Writer, l *config.Loaded, tasks *profileUse, profiles []*profileInfo) error {
