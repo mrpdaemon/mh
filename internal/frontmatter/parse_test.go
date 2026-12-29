@@ -390,6 +390,7 @@ func TestWarnings(t *testing.T) {
 	}{
 		{"no worktree", step("implementing", "    status: done"), []Problem{{5, "step 1 is done but has no worktree"}}},
 		{"other worktree", step("implementing", "    status: fixing\n    worktree: api"), []Problem{{7, `step 1's worktree "api" isn't one of the task's worktrees`}}},
+		{"done in a worktree that left", step("implementing", "    status: done\n    worktree: api"), nil},
 		{"todo without a worktree", step("implementing", "    status: todo"), nil},
 		{"todo in another worktree", step("implementing", "    status: todo\n    worktree: api"), nil},
 		{"known worktree", step("implementing", "    status: done\n    worktree: mh-step-2"), nil},

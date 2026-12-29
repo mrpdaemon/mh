@@ -260,6 +260,9 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 		row(label, "%s", b)
 		label = ""
 	}
+	if s.RemovableWorktree != "" {
+		row("", "%s", task.RmWorktreeHint(s.Name, s.RemovableWorktree))
+	}
 	switch {
 	case fm.Approved != "":
 		row("phase:", "%s (approved %s)%s", fm.Phase, fm.Approved, stale)

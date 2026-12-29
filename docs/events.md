@@ -65,6 +65,7 @@ release; they're listed so readers can rely on their names and fields.
 |---|---|---|
 | `task.created` | `source`, `issues`, `playbook` | `mh task new`, when it creates the task |
 | `worktree.added` | `dir`, `repo`, `branch`, `base` (optional), `base_sha` (optional), `outcome` | `mh task new`, `add-repo`, `add-worktree` |
+| `worktree.removed` | `dir`, `repo`, `branch`, `branches`, `detached_head` (optional), `autostash` (optional), `forced` | `mh task rm-worktree`, once the worktree is gone and no longer recorded |
 | `issues.added` | `ids` | `mh task add-issue`, and `mh task new` when re-run with new issues |
 | `roles.changed` | `from`, `to` | `mh task roles`, or `mh task run` with `--profile` or `--role`, when it changes the task's roles |
 | `run.waiting` | `role`, `out`, `service`, `reason`, `pid` | `mh agent run`, when it starts to wait for a service that the run needs |
@@ -95,6 +96,14 @@ release; they're listed so readers can rely on their names and fields.
   was or would have been cut from. `outcome`
   is `ready` (a new worktree), `reused` (an existing branch checked out) or
   `adopted` (an existing worktree recorded as is, which has no base).
+- **`worktree.removed`:** `dir` and `repo` are as in `worktree.added`, and `branch`
+  is the branch that the task recorded for the worktree. `branches` are the ones
+  that were deleted (an array, possibly empty), each with its `name` and `sha`, the
+  commit it was at. `detached_head` is the commit of a worktree that had no branch
+  checked out. `autostash` is the commit with the changes that an unfinished rebase
+  had set aside, for a worktree whose folder was already gone. `forced` is `true` if
+  `--force` was needed, since mh didn't find all the commits anywhere else.
+  `mh task archive` and `delete` don't log this event.
 - **`issues.added`:** `ids` are the newly added issue IDs, in order.
 - **`roles.changed`:** `from` and `to` are what `task.toml` recorded before and
   after. Each has `profile`, a name or `""`, and `roles`, an object with the

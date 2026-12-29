@@ -270,7 +270,7 @@ func TestReadyToArchiveUnmanaged(t *testing.T) {
 func TestDescribeLive(t *testing.T) {
 	f := newFixture(t)
 	dir := f.new("t1")
-	progress(t, dir, "phase: implementing\napproved: 2026-12-18\nsteps:\n  - {id: 1, worktree: app, status: in-review}\n  - {id: 2, worktree: gone, status: done}")
+	progress(t, dir, "phase: implementing\napproved: 2026-12-18\nsteps:\n  - {id: 1, worktree: gone, status: in-review}\n  - {id: 2, worktree: app, status: done}")
 	pid := sessiontest.Start(t, sessiontest.Sleep)
 	put(t, dir, "s-1", session.RoleCoordinator, pid, session.Idle)
 	out := filepath.Join(dir, "notes", "r.md")

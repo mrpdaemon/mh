@@ -187,7 +187,7 @@ func (r *Result) Warnings(worktrees []string) []Problem {
 		if s.Status != StatusTodo {
 			if s.Worktree == "" {
 				ps.add(at.worktree, "step %d is %s but has no worktree", s.ID, s.Status)
-			} else if !slices.Contains(worktrees, s.Worktree) {
+			} else if s.Active() && !slices.Contains(worktrees, s.Worktree) { // a done step's may have left the task
 				ps.add(at.worktree, "step %d's worktree %q isn't one of the task's worktrees", s.ID, s.Worktree)
 			}
 		}

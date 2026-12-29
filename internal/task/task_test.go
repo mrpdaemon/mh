@@ -88,3 +88,11 @@ func TestContaining(t *testing.T) {
 		t.Errorf("missing tasks_dir: %v, %v", ok, err)
 	}
 }
+
+func TestWorktreeExtra(t *testing.T) {
+	for dir, want := range map[string]bool{"app": false, "app-step": true, "../app-step": false, "": false} {
+		if got := (Worktree{Dir: dir, Repo: "app"}).Extra(); got != want {
+			t.Errorf("Extra() of %q = %v, want %v", dir, got, want)
+		}
+	}
+}

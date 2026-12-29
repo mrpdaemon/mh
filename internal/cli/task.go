@@ -35,7 +35,7 @@ func newTaskCmd(version string) *cobra.Command {
 		Short: "Create, inspect and tear down tasks",
 	}
 	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskStatusCmd(), newTaskResolveCmd(),
-		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd(),
+		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskRmWorktreeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd(),
 		newTaskTranscriptCmd(), newTaskStopCmd(), newTaskDiffCmd(), newTaskPreviewCmd(), newTaskLandCmd(), newTaskRolesCmd(version))
 	return cmd
 }
@@ -646,6 +646,152 @@ func newTaskAddWorktreeCmd() *cobra.Command {
 	f.StringVar(&o.Branch, "branch", "", "branch name (default: <task branch>-<name>)")
 	f.BoolVar(&asJSON, "json", false, "print JSON")
 	return cmd
+}
+
+func newTaskRmWorktreeCmd() *cobra.Command {
+	var force, asJSON bool
+	cmd := &cobra.Command{
+		Use:   "rm-worktree [<task>] <dir>",
+		Short: "Remove a parallel worktree and its branch from a task",
+		Long: "Remove a worktree that add-worktree made: its folder, its branch and the task's record\n" +
+			"of it. Refused if it has uncommitted changes, or commits that aren't in another branch\n" +
+			"of the task, landed or pushed; only the commits can be overridden, with --force. <task>\n" +
+			"defaults to the task containing the current directory, else $MH_TASK.",
+		Args: cobra.RangeArgs(1, 2),
+		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
+			var names []string
+			switch len(args) {
+			case 0:
+				names = append(taskNames(cmd), extraWorktrees(cmd, "")...)
+			case 1:
+				names = extraWorktrees(cmd, args[0])
+			}
+			return names, cobra.ShellCompDirectiveNoFileComp
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := gates.Refused(cmd.CommandPath()); err != nil {
+				return err
+			}
+			if slices.Contains(args, "") {
+				return Usagef("arguments must not be empty")
+			}
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			hint := ""
+			if len(args) == 2 {
+				hint = args[0]
+			}
+			e, err := findTask(cmd, l.Config, hint)
+			if err != nil {
+				return err
+			}
+			dir := strings.TrimSuffix(args[len(args)-1], "/")
+			cwd, _ := os.Getwd()
+			res, err := task.RemoveWorktree(cmd.Context(), l.Config, e, dir, task.RemoveWorktreeOptions{Force: force, Cwd: cwd})
+			out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			if err != nil {
+				if res != nil {
+					for _, line := range removedWorktree(res) {
+						fmt.Fprintf(errOut, "mh: %s\n", line)
+					}
+				}
+				return err
+			}
+			for _, w := range res.Warnings {
+				fmt.Fprintf(errOut, "mh: warning: %s\n", w)
+			}
+			notes := out
+			if asJSON {
+				notes = errOut
+			}
+			for _, n := range res.Notes {
+				fmt.Fprintln(notes, n)
+			}
+			if asJSON {
+				return writeJSON(out, res)
+			}
+			for _, line := range removedWorktree(res) {
+				fmt.Fprintln(out, line)
+			}
+			if len(res.Ignored) > 0 {
+				fmt.Fprintf(out, "ignored files that went with it: %s\n", printable(strings.Join(topLevel(res.Ignored), ", ")))
+			}
+			return nil
+		},
+	}
+	printableErrors(cmd)
+	f := cmd.Flags()
+	f.BoolVar(&force, "force", false, "go ahead even if commits would be lost")
+	f.BoolVar(&asJSON, "json", false, "print JSON")
+	return cmd
+}
+
+// extraWorktrees lists the task's worktrees that rm-worktree can remove.
+func extraWorktrees(cmd *cobra.Command, hint string) []string {
+	l, _ := loadConfig(cmd)
+	if l == nil {
+		return nil
+	}
+	e, err := findTask(cmd, l.Config, hint)
+	if err != nil || e.File == nil {
+		return nil
+	}
+	var dirs []string
+	for _, w := range e.File.Worktrees {
+		if w.Extra() {
+			dirs = append(dirs, w.Dir)
+		}
+	}
+	return dirs
+}
+
+// removedWorktree says what went, in lines, with the commits that can bring it back.
+func removedWorktree(r *task.RemovedWorktree) []string {
+	s := "removed worktree " + r.Dir
+	if r.Partial {
+		s = "removed part of worktree " + r.Dir
+	}
+	if r.DetachedHead != "" {
+		s += " (detached HEAD was " + shortSHA(r.DetachedHead) + ")"
+	}
+	if r.FolderGone {
+		s += ", whose folder was already gone"
+	}
+	var branches []string
+	for _, b := range r.Branches {
+		branches = append(branches, fmt.Sprintf("%s (was %s)", b.Name, shortSHA(b.SHA)))
+	}
+	if len(branches) > 0 {
+		if r.FolderGone {
+			s += ","
+		}
+		noun := "branch"
+		if len(branches) > 1 {
+			noun = "branches"
+		}
+		s += " and " + noun + " " + strings.Join(branches, ", ")
+	}
+	lines := []string{s}
+	if r.Autostash != "" {
+		lines = append(lines, "an unfinished rebase had set changes aside; to get them back: git stash apply "+r.Autostash)
+	}
+	return lines
+}
+
+// topLevel returns the distinct first parts of paths, with a / after a folder's.
+func topLevel(paths []string) []string {
+	var names []string
+	for _, p := range paths {
+		if name, _, ok := strings.Cut(p, "/"); ok {
+			p = name + "/"
+		}
+		if !slices.Contains(names, p) {
+			names = append(names, p)
+		}
+	}
+	return names
 }
 
 func newTaskEventsCmd() *cobra.Command {

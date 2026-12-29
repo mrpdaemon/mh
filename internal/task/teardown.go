@@ -219,8 +219,8 @@ func discover(ctx context.Context, c *config.Config, taskDir string, f *File, re
 	var wts []*tearWorktree
 	if f != nil {
 		for _, w := range f.Worktrees {
-			if !filepath.IsLocal(w.Dir) || filepath.Base(w.Dir) != w.Dir || w.Dir == "." || w.Dir == MetaDir {
-				res.Problems = append(res.Problems, fmt.Sprintf("%s records worktree %q, which isn't a folder in the task; ignoring it", FileName, w.Dir))
+			if !isFolderName(w.Dir) {
+				res.Problems = append(res.Problems, notAFolder(w.Dir)+"; ignoring it")
 				continue
 			}
 			if !slices.ContainsFunc(wts, func(t *tearWorktree) bool { return t.dir == w.Dir }) {
@@ -271,6 +271,16 @@ func discover(ctx context.Context, c *config.Config, taskDir string, f *File, re
 		}
 	}
 	return wts
+}
+
+// isFolderName reports whether dir names a folder directly in the task.
+func isFolderName(dir string) bool {
+	return filepath.IsLocal(dir) && filepath.Base(dir) == dir && dir != "." && dir != MetaDir
+}
+
+// notAFolder is the problem with a recorded dir that isFolderName rejects.
+func notAFolder(dir string) string {
+	return fmt.Sprintf("%s records worktree %q, which isn't a folder in the task", FileName, dir)
 }
 
 // preflight checks each worktree for uncommitted changes and lists the

@@ -236,6 +236,7 @@ mh task new <name> [--repos a,b] [--issue ID]... [--base <ref>] [--from <source>
 mh task run [--continue] [--here] [--profile <name>] [--role <role>.<key>=<value>]... [<task>]
 mh task add-repo <task> <repo>
 mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
+mh task rm-worktree [<task>] <dir> [--force] [--json]
 mh task add-issue [<task>] <ID>... [--json]
 mh task list [--verbose] [--json]
 mh task status [<task>] [--json]             # also: mh task show
@@ -329,6 +330,38 @@ and `-`, starting with a letter or digit.
   `origin/<default>`), with the same checks and init. It's refused for
   `slow_init` repos, and fails if the folder exists as anything but that same
   worktree.
+- `task rm-worktree` takes such a worktree out of the task again: it removes the
+  folder `<dir>`, deletes its branch and drops it from the task's records. The
+  coordinator runs it once the worktree's commits are in the task's branch, without
+  asking you, but asks before it uses `--force`. If you run it yourself, do so before
+  you squash or rebase that branch, which hides where the commits went.
+  - Every commit that would go has to be in another recorded branch of the task in
+    the same repo, or safe by the rules of `task archive` below. Otherwise it changes
+    nothing and exits 1. If git's reflog shows that the commits were in another of
+    the task's branches before that one was rewritten, it says so. git drops such
+    entries, by default after 30 days, so without that line they may still have been
+    there.
+  - `--force` goes ahead anyway. The output has the commit that each deleted
+    branch was at, so `git branch <name> <sha>` brings it back until git's garbage
+    collection drops the commits.
+  - It's refused, also with `--force`, for the task's main worktree `<task>/<repo>`,
+    for a worktree that work landed from, while a builder that mh started runs in it,
+    from inside it, and with uncommitted changes, untracked files, or changes that an
+    unfinished rebase set aside. Files that git ignores go with the worktree, and are
+    listed afterwards.
+  - The default branch, a branch checked out in another worktree, and one that the
+    task records for another worktree are kept.
+  - If the folder is already gone, the branch and the record still go, with the
+    same check. git may still have a record of that worktree with a detached `HEAD`,
+    which is checked too, or with changes that an unfinished rebase set aside. Those
+    changes need `--force`, and the output then has the `git stash apply` command
+    that brings them back.
+  - If something can't be removed, the task's record stays, so you can run the
+    command again. If part of the folder is left, delete that first.
+  - `--json` prints `dir`, `repo`, `branches` (each with `name` and `sha`),
+    `ignored`, and `forced`, which is true only if `--force` was needed. If there is
+    one, it also has `detached_head`, the commit of a worktree without a branch, and
+    `autostash`, the commit with the changes that a rebase set aside.
 - `task add-issue` records issue IDs. If the first argument is an issue ID, all
   arguments are IDs; otherwise the first one names the task. Its `--json`
   output has `task`, `added`, `already_recorded` and `warnings`.
@@ -364,7 +397,9 @@ and `-`, starting with a letter or digit.
   first of these that applies:
   - `ready to archive`: the phase is `done`, and everything is clean and has
     landed, by the same rules as for `task archive`, except that a pushed branch
-    isn't enough. Without a phase, the task must have had commits;
+    isn't enough. A recorded worktree whose folder is gone only counts by its
+    branch, if that still exists and `task archive` would delete it. Without a
+    phase, the task must have had commits;
   - `unstructured`: as above, or an unmanaged folder;
   - `needs you`: the coordinator is at a permission prompt; or `progress.md` says
     that the task waits for your approval, decision or answer, and the
@@ -394,7 +429,11 @@ and `-`, starting with a letter or digit.
   attention:    stopped, 2h: not ready to archive: app: uncommitted changes (and 1 more)
   not ready:    app: uncommitted changes
                 app-step-2: branch fix-foo-step-2 has commits that haven't landed on origin/main
+                mh task rm-worktree fix-foo app-step-2 takes a step worktree out of the task
   ```
+
+  The last line is there if a reason is about an extra worktree that no work was
+  landed from, and names the first such worktree. It isn't in `--json`.
 
   While such a task is `idle` or `stopped`, `task list` shows the first reason too.
 
@@ -1608,7 +1647,9 @@ will go, with up to five of the ignored paths in each worktree. On a terminal it
 then asks, and anywhere else it goes ahead. It refuses, also with `--force`:
 
 - a default branch, or a main checkout;
-- a branch or worktree that an active task owns. If the task is ready, archive it;
+- a branch or worktree that an active task owns. If the task is ready, archive it.
+  For the branch of an extra worktree in a task that isn't, it names
+  `mh task rm-worktree`, unless work was landed from that worktree;
 - any branch, as long as an active task's `task.toml` can't be read, since that
   task may own it;
 - any branch of a repo where git's record of a worktree can't be read or doesn't say
@@ -2009,8 +2050,8 @@ Every process started by `mh agent run` — builder, explorer and reviewer alike
 in any harness — has two blocks set by mh itself:
 
 - **Commands:** `mh task land`, `mh task archive`, `mh task delete`,
-  `mh task roles` and `mh cleanup delete` refuse with exit 1 when `MH_ROLE` is
-  `builder`, `explorer` or `reviewer`, printing
+  `mh task rm-worktree`, `mh task roles` and `mh cleanup delete` refuse with exit 1
+  when `MH_ROLE` is `builder`, `explorer` or `reviewer`, printing
   `<command> is refused for the <role> (MH_ROLE=<role>); only the coordinator does this`.
   `mh task roles` does so even if it would only show the roles. `mh task run` is
   refused in the same way with `--profile` or `--role`, but not without them.

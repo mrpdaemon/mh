@@ -112,6 +112,8 @@ These actions need the user's explicit yes, given for that action, before you ta
 - **Posting:** opening PRs, PR reviews and comments, issue comments, chat messages, status updates: anything others will read.
 - **Creating issues,** or editing existing ones.
 - **Deleting branches,** removing worktrees, discarding uncommitted changes, or force-pushing anything. For branches and worktrees that no active task owns, use `mh cleanup delete`, which refuses to lose commits or uncommitted changes. Ignored files such as `.env` still go with a worktree, so show the user which ones first. Its `--force` needs a yes of its own.
+  - **The exception** is `mh task rm-worktree`, which takes an integrated step worktree out of the task and deletes its branch. It needs no yes, since it refuses to lose commits or uncommitted changes. If it refuses, show the user its message and don't work around it. Its `--force` needs a yes each time.
+  - Never remove one of the task's worktrees with git directly.
 - **Changing the task's roles** with `mh task roles`: only when the user asks for it. Never do it on your own initiative, whether to save money or to get past a failure. You can suggest a change, and run the command without flags to see what each role runs on.
 
 Show exactly what you're about to do (the commits, the text, the list), so the user can approve, edit or decline it. Archiving or deleting the task is never yours to do: the user runs `mh task archive` or `mh task delete`.
@@ -205,9 +207,9 @@ Record the approval in `progress.md`: the date in `approved`, and in the prose t
 
 ## Coordinate
 
-From approval on, you plan, sequence, decide and keep the task files current. Builders implement and verify, with a fresh one for each step. The reviewer reviews, and explorers investigate. For how to start them, see "Starting agents".
+From approval on, each step gets a fresh builder (see "Starting agents").
 
-**Briefs** are self-contained, but they point to things instead of copying them: the task folder and worktree paths, "`design.md` § step N", the diff range, the relevant notes files. A brief is a few short paragraphs:
+**Briefs** are self-contained, but point to things instead of copying them: the task folder and worktree paths, "`design.md` § step N", the diff range, the relevant notes files. A brief is a few short paragraphs:
 - what to do and where: the step, worktree and branch;
 - which other steps are running, and where, so the builder ignores their half-done changes;
 - constraints and decisions that aren't in `design.md` yet;
@@ -215,9 +217,11 @@ From approval on, you plan, sequence, decide and keep the task files current. Bu
 
 A builder ends with a report of at most about 15 lines and keeps longer material in `notes/step-N-impl.md`. Open a notes or findings file only when a report flags something you have to decide.
 
-**Bring step branches together.** When a later step or delivery needs a step done in an extra worktree, you integrate it: rebase the step branch onto the branch that needs it, then fast-forward that branch from its own worktree with `git merge --ff-only`. Never use merge commits. Do it only when no builder is active in either worktree and both are clean (`mh task status --json`), and tell the builders that start next. Before delivery, all of a repo's work sits on the task branch in its main task worktree, unless the `pr` flow ships steps as separate PRs.
+**Bring step branches together.** When a later step or delivery needs a step from an extra worktree, rebase its branch onto the one that needs it, then fast-forward that one from its own worktree with `git merge --ff-only`. Never use merge commits. Do it only when no builder is active in either worktree and both are clean (`mh task status --json`), and tell the builders that start next. Before delivery, all of a repo's work sits on its task branch, unless the `pr` flow ships steps as separate PRs.
 
-Handle each hand-back as it arrives: update `progress.md`, then start whatever it unblocked.
+**Then take the worktree out,** once the step is done and its builder has handed back, unless the step ships as its own PR: `mh task rm-worktree <dir>`. Note it in `progress.md`.
+
+Handle each hand-back as it arrives: update `progress.md`, then start what it unblocked.
 
 ## Implement and review each step
 
@@ -250,7 +254,7 @@ Handle each hand-back as it arrives: update `progress.md`, then start whatever i
 **Warnings and failures:**
 - `WARNING: HEAD or status changed during the run in: <dirs>` means a worktree changed while the reviewer ran.
   - A change in another step's worktree is expected while builders run in parallel.
-  - A change in the reviewed worktree means the reviewer may have edited code. Check the worktree, tell the user, and don't rely on that review.
+  - A change in the reviewed worktree means the reviewer may have edited code. Check it, tell the user, and don't rely on that review.
 - A warning about a missing `## Summary` means the whole response was saved. If the findings file isn't usable, treat the run as failed.
 - `REVIEW FAILED` leaves the findings file untouched. Unless a `limit:` line follows (see "Starting agents"), retry once. If it fails again, show the user the reason and log tail, and ask.
 - If the summary lists checks not run, see "Starting agents".
@@ -277,9 +281,11 @@ Never hold back a ready step just to make room for a reset. If the user declines
 
 ## Deliver
 
-Each repo is delivered from its main task worktree, according to its delivery mode in the facts. Repos go in ship-dependency order. If one fails, stop the sequence and report it, without rolling back the others.
+Deliver each repo from its main task worktree, by its delivery mode in the facts, in ship-dependency order. If one fails, stop and report it, without rolling back the others.
 
 ### `merge` repos: land on the default branch
+
+First integrate and take out the repo's extra worktrees: a rebase or squash hides where their commits went.
 
 1. **Rebase** the task branch onto a freshly fetched `origin/<default>`, resolving conflicts. Note any conflict resolution that changed behavior.
 2. **Check:** run the repo's full checks (build, lint, tests) and record the result.
@@ -289,14 +295,14 @@ Each repo is delivered from its main task worktree, according to its delivery mo
 
    Keep that `--out`: landing finds the review by its name. Findings go to a fresh builder; then re-review with `--resume`.
 4. **Shape the commits** the way the facts say the repo lands, unless the user prefers the other: `squash` is one commit, `rebase` a tidied series. Never use merge commits. Write the messages as in "Commit messages".
-5. **Preview:** run `mh task preview`, and fix every problem it reports before you ask the user. The final review still covers the work after a squash or a clean rebase. After any other change, repeat the checks and the review.
+5. **Preview:** run `mh task preview`, and fix what it reports before you ask the user. The final review still holds after a squash or a clean rebase. After any other change, repeat the checks and the review.
 6. **Landing summary:** per repo, in ship order:
    - from the preview: HEAD's commit ID, the commits with their full messages, the changed files, and the final review with its open findings;
    - the check results, and any conflict resolution you noted.
 
    **Wait for approval.** The user may approve all repos or one at a time. If they edit a message, amend the commit: the new HEAD is then the approved one.
 7. **Land** one repo at a time, with the commit ID from the summary: `mh task land --repo <repo> --approved <commit>`. It pushes, records the landing and syncs the main checkout.
-   - **If the default branch moved,** mh refuses. Rebase, run the checks, and land again with the same `--approved`. **If there was any conflict to resolve,** show the result and ask again, even if mh would accept it.
+   - **If the default branch moved,** mh refuses. Rebase, run the checks, and land again with the same `--approved`. **If there was a conflict,** show the result and ask again, even if mh would accept it.
    - **If mh can't tell whether the push arrived,** run the same command again.
    - **`--unreviewed`** is only for when the user asked to skip the final review.
 
@@ -304,13 +310,13 @@ Each repo is delivered from its main task worktree, according to its delivery mo
 
 ### `pr` repos: pull requests
 
-1. **Rebase and check:** rebase onto `origin/<default>` and run the checks, as above.
+1. **Take out integrated worktrees** whose branch won't be a PR, then **rebase and check,** as above.
 2. **Propose a PR plan:** which branches become PRs, their base branches, titles and descriptions. For stacked PRs in one repo, each PR's base is the branch below it, set by hand. Once the user approves, push the branches, open the PRs as drafts, and record them in `progress.md`.
-3. **Descriptions** are written for humans: what and why, how it was tested, and links to the sources. If the repo is public, keep anything internal out.
+3. **Descriptions** are for humans: what and why, how it was tested, and links to the sources.
 4. **Follow CI and review comments.**
    - Fixes go to fresh builders, one per worktree at a time, and you push them.
-   - When a lower PR in a stack merges, rebase the PRs above it onto the default branch and update their bases.
-   - Marking PRs ready for review, and replying to or posting comments, go through the gates.
+   - When a lower PR in a stack merges, rebase those above it onto the default branch and update their bases.
+   - Marking PRs ready for review and posting comments or replies go through the gates.
 
 ## Commit messages
 
@@ -324,7 +330,7 @@ Each repo is delivered from its main task worktree, according to its delivery mo
 
 When everything has landed or merged and no rollout work is left, set `phase` to `done`. If a PR merged, run `mh repo sync <repo>` to fetch it. Then run `mh task status`:
 - **If it says `ready to archive`,** tell the user so, with `mh task archive fix-foo`.
-- **Otherwise,** report the reasons under `not ready:`. Don't suggest `--force` as the fix.
+- **Otherwise,** report the reasons under `not ready:`. The fix is never `mh task archive --force`. For an extra worktree, run `mh task rm-worktree <dir>`; if it refuses, show the user why.
 
 Never archive or delete it yourself: that would remove the worktrees under your own session.
 

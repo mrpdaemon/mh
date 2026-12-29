@@ -59,7 +59,8 @@ type WorktreeInfo struct {
 	// Landing is the last recorded landing from this folder, or nil.
 	Landing *LandingInfo `json:"landing"`
 
-	main string // main checkout; "" when unknown, as for a missing worktree
+	main  string // main checkout; "" when unknown
+	extra bool   // recorded as an extra worktree
 }
 
 // LandingInfo is what a landing pushed, and when.
@@ -86,7 +87,7 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 		}
 		for _, w := range f.Worktrees {
 			wi := WorktreeInfo{Dir: w.Dir, Repo: w.Repo, Path: filepath.Join(e.Dir, w.Dir), Recorded: true,
-				Branch: w.Branch, Base: w.Base, BaseSHA: w.BaseSHA}
+				Branch: w.Branch, Base: w.Base, BaseSHA: w.BaseSHA, extra: w.Extra()}
 			if !w.Created.IsZero() {
 				wi.Created = &w.Created
 			}
@@ -115,9 +116,13 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 }
 
 func liveState(ctx context.Context, c *config.Config, w *WorktreeInfo) {
-	_, err := os.Stat(w.Path)
+	_, err := os.Lstat(w.Path)
 	if errors.Is(err, fs.ErrNotExist) {
 		w.Error = "missing"
+		// Its recorded branch can still be there.
+		if r := c.Repos[w.Repo]; r != nil {
+			w.main, w.Upstream = r.Path, "origin/"+gitx.DefaultBranch(ctx, r.Path, r.DefaultBranch)
+		}
 		return
 	}
 	w.Exists = true
@@ -157,43 +162,63 @@ func liveState(ctx context.Context, c *config.Config, w *WorktreeInfo) {
 	}
 }
 
+// Blocker is a reason why a task's work hasn't all landed.
+type Blocker struct {
+	Text     string // starts with the worktree's folder, if it's about one
+	Worktree string // that folder, or ""
+	// Removable is set for an extra worktree that no work was landed from, the only
+	// kind that mh task rm-worktree takes.
+	Removable bool
+}
+
+// RmWorktreeHint says how an extra worktree leaves a task.
+func RmWorktreeHint(taskName, dir string) string {
+	return fmt.Sprintf("mh task rm-worktree %s %s takes a step worktree out of the task", taskName, dir)
+}
+
 // Unlanded lists what keeps the task's work from having landed, in worktree
-// order. It's empty if every worktree is there and clean, and its branches are in
-// origin/<default>. A task.toml that can't be read is a reason too, since the
-// recorded worktrees are then unknown. It uses local refs; nothing is fetched.
-// err is the first check that failed, which is also among the reasons.
-func Unlanded(ctx context.Context, in *Info) (reasons []string, err error) {
+// order. It's empty if every worktree that's there is clean, and the branches of
+// all of them are in origin/<default> or gone. A missing worktree's branch that an
+// archive would keep doesn't count. A task.toml that can't be read is a reason too,
+// since the recorded worktrees are then unknown. It uses local refs; nothing is
+// fetched. err is the first check that failed, which is also among the reasons.
+func Unlanded(ctx context.Context, in *Info) (blockers []Blocker, err error) {
 	if in.Error != "" {
-		reasons = append(reasons, in.Error)
+		blockers = append(blockers, Blocker{Text: in.Error})
 	} else if len(in.Worktrees) == 0 {
-		reasons = append(reasons, "the task has no worktrees")
+		blockers = append(blockers, Blocker{Text: "the task has no worktrees"})
 	}
 	for i := range in.Worktrees {
 		w := &in.Worktrees[i]
-		why, failed := w.unlanded(ctx, landing.ForRepo(in.landings, w.Repo))
+		if w.Recorded && !isFolderName(w.Dir) {
+			blockers = append(blockers, Blocker{Text: notAFolder(w.Dir)})
+			continue
+		}
+		why, failed := w.unlanded(ctx, in)
 		for _, r := range why {
-			reasons = append(reasons, w.Dir+": "+r)
+			blockers = append(blockers, Blocker{Text: w.Dir + ": " + r, Worktree: w.Dir, Removable: w.extra && w.Landing == nil})
 		}
 		if failed != nil && err == nil {
 			err = fmt.Errorf("%s: %w", w.Dir, failed)
 		}
 	}
-	return reasons, err
+	return blockers, err
 }
 
-func (w *WorktreeInfo) unlanded(ctx context.Context, landings []landing.Record) (reasons []string, err error) {
-	if !w.Exists {
-		return []string{"the worktree is missing"}, nil
-	}
+func (w *WorktreeInfo) unlanded(ctx context.Context, in *Info) (reasons []string, err error) {
 	if w.Dirty {
 		reasons = append(reasons, "uncommitted changes")
 	}
-	if w.Error != "" {
+	if w.Exists && w.Error != "" {
 		return append(reasons, w.Error), nil
 	}
 	if w.main == "" {
+		if !w.Exists && w.Repo != "" {
+			return []string{fmt.Sprintf("folder is gone and repo %s isn't configured, so branch %s can't be checked", w.Repo, w.Branch)}, nil
+		}
 		return append(reasons, "mh can't find its repo"), nil
 	}
+	landings := landing.ForRepo(in.landings, w.Repo)
 	fail := func(failed error) {
 		reasons = append(reasons, failed.Error())
 		if err == nil {
@@ -211,24 +236,46 @@ func (w *WorktreeInfo) unlanded(ctx context.Context, landings []landing.Record) 
 	}
 	if w.CurrentBranch != "" {
 		check("branch "+w.CurrentBranch, "refs/heads/"+w.CurrentBranch)
-	} else if head, err := gitx.Head(ctx, w.Path); err != nil {
-		fail(err)
-	} else {
-		check("detached HEAD", head)
+	} else if w.Exists {
+		if head, err := gitx.Head(ctx, w.Path); err != nil {
+			fail(err)
+		} else {
+			check("detached HEAD", head)
+		}
 	}
 	if w.Branch != "" && w.Branch != w.CurrentBranch {
 		if local, _, err := gitx.BranchExists(ctx, w.main, w.Branch); err != nil {
 			fail(err)
 		} else if local {
-			check("branch "+w.Branch, "refs/heads/"+w.Branch)
+			if kept, err := w.keptBranch(ctx, in); err != nil {
+				fail(err)
+			} else if !kept {
+				check("branch "+w.Branch, "refs/heads/"+w.Branch)
+			}
 		}
 	}
 	return reasons, err
 }
 
+// keptBranch reports whether w's folder is gone and archiving the task would keep
+// its recorded branch, as listLeaving does: it's the default one, or checked out in
+// a worktree that isn't the task's.
+func (w *WorktreeInfo) keptBranch(ctx context.Context, in *Info) (bool, error) {
+	if w.Exists {
+		return false, nil
+	}
+	if "origin/"+w.Branch == w.Upstream {
+		return true, nil
+	}
+	list, err := gitx.WorktreeList(ctx, w.main)
+	return slices.ContainsFunc(list, func(g gitx.Worktree) bool {
+		return g.Branch == w.Branch && !slices.ContainsFunc(in.Worktrees, func(t WorktreeInfo) bool { return samePath(g.Path, t.Path) })
+	}), err
+}
+
 // PastBase reports whether some recorded branch has commits past the base it
-// was created from. Branches that are gone, and worktrees that are missing or
-// were recorded without a base, don't count.
+// was created from. Branches that are gone, and worktrees that were recorded
+// without a base, don't count.
 func PastBase(ctx context.Context, in *Info) (bool, error) {
 	for _, w := range in.Worktrees {
 		if !w.Recorded || w.Branch == "" || w.BaseSHA == "" || w.main == "" {

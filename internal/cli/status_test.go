@@ -178,7 +178,7 @@ func TestTaskStatusProblems(t *testing.T) {
 		t.Errorf("list with a snapshot:\n%s", out)
 	}
 
-	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\nsteps: [{id: 1, worktree: gone, status: done}]\n---\n")
+	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\nsteps: [{id: 1, status: done}]\n---\n")
 	if _, out, _ = run(t, "task", "status", "t1"); !strings.Contains(out, "phase:        design\n              warning: progress.md front matter, line 3: ") {
 		t.Errorf("front matter warning:\n%s", out)
 	}
@@ -206,6 +206,7 @@ func TestTaskStatusNotReady(t *testing.T) {
 	want := `attention:    idle, 3h: not ready to archive: app: uncommitted changes (and 1 more)
 not ready:    app: uncommitted changes
               app-step-2: branch t1-step-2 has commits that haven't landed on origin/main
+              mh task rm-worktree t1 app-step-2 takes a step worktree out of the task
 phase:        done (approved 2026-12-18)
 `
 	if _, out, _ := run(t, "task", "status", "t1"); !strings.Contains(out, want) {
@@ -213,6 +214,14 @@ phase:        done (approved 2026-12-18)
 	}
 	if _, out, _ := run(t, "task", "list"); !strings.Contains(out, " idle, 3h: not ready to archive: app: uncommitted changes") {
 		t.Errorf("list:\n%s", out)
+	}
+	if _, out, _ := run(t, "task", "status", "t1", "--json"); strings.Contains(out, "rm-worktree") {
+		t.Errorf("a hint in the JSON:\n%s", out)
+	}
+
+	testutil.Git(t, filepath.Join(dir, "app-step-2"), "reset", "--quiet", "--hard", "origin/main")
+	if _, out, _ := run(t, "task", "status", "t1"); !strings.Contains(out, "not ready:    app: uncommitted changes\nphase:  ") {
+		t.Errorf("only the main worktree:\n%s", out)
 	}
 }
 

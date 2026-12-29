@@ -11,13 +11,13 @@ import (
 )
 
 // Every gated mh command refuses to run in a role's process, before it reads
-// anything. So does mh task roles, which the harness doesn't ask about.
+// anything. So do mh task roles and rm-worktree, which the harness doesn't ask about.
 func TestCommandsRefuseRoles(t *testing.T) {
 	e := testutil.Env(t)
 	if err := os.WriteFile(e.ConfigFile, []byte("broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range append(slices.Clone(gates.Always), gates.Command{"mh", "task", "roles"}) {
+	for _, c := range append(slices.Clone(gates.Always), gates.Command{"mh", "task", "roles"}, gates.Command{"mh", "task", "rm-worktree"}) {
 		args := append(c[1:len(c):len(c)], "app")
 		for _, role := range []string{"builder", "explorer", "reviewer"} {
 			t.Setenv("MH_ROLE", role)

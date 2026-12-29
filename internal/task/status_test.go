@@ -1,6 +1,7 @@
 package task
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -62,6 +63,21 @@ func TestDescribe(t *testing.T) {
 	}
 }
 
+func blockerTexts(blockers []Blocker) []string {
+	var texts []string
+	for _, b := range blockers {
+		texts = append(texts, b.Text)
+	}
+	return texts
+}
+
+func removeAll(t *testing.T, path string) {
+	t.Helper()
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestReadiness(t *testing.T) {
 	const t1 = "app: branch t1 has commits that haven't landed on origin/main"
 	for _, tc := range []struct {
@@ -112,10 +128,17 @@ func TestReadiness(t *testing.T) {
 			writeFile(t, filepath.Join(wt, "dirty.txt"), "")
 		}, []string{"app: uncommitted changes"}, false},
 		{"missing worktree", func(t *testing.T, _ *fixture, _, wt string) {
-			if err := os.RemoveAll(wt); err != nil {
-				t.Fatal(err)
-			}
-		}, []string{"app: the worktree is missing"}, false},
+			removeAll(t, wt)
+		}, nil, false},
+		{"missing worktree, landed branch", func(t *testing.T, _ *fixture, _, wt string) {
+			testutil.Commit(t, wt, "a.txt", "a\n", "A")
+			testutil.Git(t, wt, "push", "--quiet", "origin", "HEAD:main")
+			removeAll(t, wt)
+		}, nil, true},
+		{"missing worktree, unlanded branch", func(t *testing.T, _ *fixture, _, wt string) {
+			testutil.Commit(t, wt, "a.txt", "a\n", "A")
+			removeAll(t, wt)
+		}, []string{t1}, true},
 		{"unlanded step branch", func(t *testing.T, f *fixture, dir, _ string) {
 			step := filepath.Join(dir, "app-step-2")
 			testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "t1-step-2", step, "origin/main")
@@ -165,14 +188,128 @@ func TestReadiness(t *testing.T) {
 			ctx := context.Background()
 			in := Describe(ctx, f.c, f.entry("t1"))
 			got, err := Unlanded(ctx, in)
-			if err != nil || !slices.EqualFunc(got, tc.unlanded, strings.Contains) {
-				t.Errorf("Unlanded = %q, %v; want %q", got, err, tc.unlanded)
+			if err != nil || !slices.EqualFunc(blockerTexts(got), tc.unlanded, strings.Contains) {
+				t.Errorf("Unlanded = %+v, %v; want %q", got, err, tc.unlanded)
 			}
 			if got, err := PastBase(ctx, in); err != nil || got != tc.pastBase {
 				t.Errorf("PastBase = %v, %v; want %v", got, err, tc.pastBase)
 			}
 		})
 	}
+}
+
+// newTaskWithStep creates task t1 with worktrees app and app-step-2.
+func newTaskWithStep(t *testing.T) (f *fixture, dir string) {
+	t.Helper()
+	f = newFixture(t, "")
+	dir = f.new(NewOptions{Name: "t1", Repos: []string{"app"}}).Dir
+	r, err := AddWorktree(context.Background(), f.c, f.entry("t1"), WorktreeOptions{Repo: "app", Name: "step-2"}, Stdio{Out: &bytes.Buffer{}})
+	if err != nil || r.Outcome != Ready {
+		t.Fatalf("add-worktree: %+v, %v", r, err)
+	}
+	return f, dir
+}
+
+// TestReadinessMissingFolder checks that a missing step worktree counts for the
+// readiness as it does for an archive.
+func TestReadinessMissingFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f *fixture, step string) // the folder is gone
+		want  string
+	}{
+		{"nothing to lose", func(*testing.T, *fixture, string) {}, ""},
+		{"branch gone", func(t *testing.T, f *fixture, _ string) {
+			testutil.Git(t, f.app, "worktree", "prune")
+			testutil.Git(t, f.app, "branch", "-D", "t1-step-2")
+		}, ""},
+		{"unlanded branch", func(t *testing.T, f *fixture, _ string) {
+			// git still has it checked out in the folder.
+			testutil.Git(t, f.app, "switch", "--quiet", "--detach")
+			testutil.Commit(t, f.app, "a.txt", "a\n", "A")
+			testutil.Git(t, f.app, "update-ref", "refs/heads/t1-step-2", "HEAD")
+		}, "app-step-2: branch t1-step-2 has commits that haven't landed on origin/main"},
+		{"unlanded branch in the main checkout", func(t *testing.T, f *fixture, _ string) {
+			testutil.Git(t, f.app, "worktree", "prune")
+			testutil.Git(t, f.app, "switch", "--quiet", "t1-step-2")
+			testutil.Commit(t, f.app, "a.txt", "a\n", "A")
+		}, ""},
+		{"unlanded default branch", func(t *testing.T, f *fixture, _ string) {
+			testutil.Commit(t, f.app, "a.txt", "a\n", "A")
+			testutil.Git(t, f.app, "switch", "--quiet", "--detach")
+			if err := Update(filepath.Join(f.tasks, "t1"), func(tf *File) error {
+				tf.Worktrees[1].Branch = "main"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+		{"repo not configured", func(_ *testing.T, f *fixture, _ string) {
+			delete(f.c.Repos, "app")
+		}, "app-step-2: folder is gone and repo app isn't configured, so branch t1-step-2 can't be checked"},
+		{"a link to nowhere instead", func(t *testing.T, _ *fixture, step string) {
+			if err := os.Symlink(step+"-gone", step); err != nil {
+				t.Fatal(err)
+			}
+		}, "app-step-2: "},
+		{"recorded outside the task", func(t *testing.T, f *fixture, _ string) {
+			if err := Update(filepath.Join(f.tasks, "t1"), func(tf *File) error {
+				tf.Worktrees[1].Dir = "../app-step-2"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}, `task.toml records worktree "../app-step-2", which isn't a folder in the task`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, dir := newTaskWithStep(t)
+			step := filepath.Join(dir, "app-step-2")
+			removeAll(t, step)
+			tc.setup(t, f, step)
+
+			ctx := context.Background()
+			got, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("t1")))
+			if err != nil || (len(got) > 0) != (tc.want != "") {
+				t.Fatalf("Unlanded = %+v, %v; want %q", got, err, tc.want)
+			}
+			about := "app-step-2"
+			if !strings.HasPrefix(tc.want, about) {
+				about = ""
+			}
+			for _, b := range got {
+				if b.Worktree != about || b.Removable != (about != "") || !strings.HasPrefix(b.Text, tc.want) {
+					t.Errorf("blocker %+v, want %q", b, tc.want)
+				}
+			}
+			if res := f.teardown("t1", false, true); res.Refused != (tc.want != "") || len(res.Errors) > 0 {
+				t.Errorf("archive: refused %v, problems %q, errors %q", res.Refused, res.Problems, res.Errors)
+			}
+		})
+	}
+}
+
+// TestBlockerRemovable has uncommitted changes in every kind of worktree.
+func TestBlockerRemovable(t *testing.T) {
+	f, dir := newTaskWithStep(t)
+	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "unrecorded", filepath.Join(dir, "unrecorded"), "origin/main")
+	var want []Blocker
+	for _, d := range []string{"app", "app-step-2", "unrecorded"} {
+		writeFile(t, filepath.Join(dir, d, "dirty.txt"), "")
+		want = append(want, Blocker{Text: d + ": uncommitted changes", Worktree: d, Removable: d == "app-step-2"})
+	}
+	check := func() {
+		t.Helper()
+		ctx := context.Background()
+		if got, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("t1"))); err != nil || !slices.Equal(got, want) {
+			t.Errorf("Unlanded = %+v, %v; want %+v", got, err, want)
+		}
+	}
+	check()
+	if err := landing.Append(dir, landing.Record{Repo: "app", Worktree: "app-step-2", SHA: strings.Repeat("1", 40), Landed: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	want[1].Removable = false
+	check()
 }
 
 // TestUnlandedCheckFails has a recorded branch whose commit is gone.
@@ -185,7 +322,8 @@ func TestUnlandedCheckFails(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "lib", "dirty.txt"), "")
 
 	ctx := context.Background()
-	got, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("t1")))
+	blockers, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("t1")))
+	got := blockerTexts(blockers)
 	if err == nil || len(got) != 2 || got[0] != err.Error() || !strings.HasPrefix(got[0], "app: ") || got[1] != "lib: uncommitted changes" {
 		t.Errorf("Unlanded = %q, %v", got, err)
 	}
@@ -194,8 +332,8 @@ func TestUnlandedCheckFails(t *testing.T) {
 func TestUnlandedUnknownRepo(t *testing.T) {
 	in := &Info{Worktrees: []WorktreeInfo{{Dir: "app", Exists: true, Dirty: true}}}
 	got, err := Unlanded(context.Background(), in)
-	if want := []string{"app: uncommitted changes", "app: mh can't find its repo"}; err != nil || !slices.Equal(got, want) {
-		t.Errorf("Unlanded = %q, %v; want %q", got, err, want)
+	if want := []string{"app: uncommitted changes", "app: mh can't find its repo"}; err != nil || !slices.Equal(blockerTexts(got), want) {
+		t.Errorf("Unlanded = %+v, %v; want %q", got, err, want)
 	}
 }
 
@@ -224,8 +362,8 @@ func TestReadinessWithoutWorktrees(t *testing.T) {
 	f.new(NewOptions{Name: "t1"})
 	ctx := context.Background()
 	in := Describe(ctx, f.c, f.entry("t1"))
-	if got, err := Unlanded(ctx, in); err != nil || !slices.Equal(got, []string{"the task has no worktrees"}) {
-		t.Errorf("Unlanded = %q, %v", got, err)
+	if got, err := Unlanded(ctx, in); err != nil || !slices.Equal(got, []Blocker{{Text: "the task has no worktrees"}}) {
+		t.Errorf("Unlanded = %+v, %v", got, err)
 	}
 	if got, err := PastBase(ctx, in); err != nil || got {
 		t.Errorf("PastBase = %v, %v; want false", got, err)

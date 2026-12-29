@@ -112,6 +112,8 @@ These actions need the user's explicit yes, given for that action, before you ta
 - **Posting:** opening PRs, PR reviews and comments, issue comments, chat messages, status updates: anything others will read.
 - **Creating issues,** or editing existing ones.
 - **Deleting branches,** removing worktrees, discarding uncommitted changes, or force-pushing anything. For branches and worktrees that no active task owns, use `mh cleanup delete`, which refuses to lose commits or uncommitted changes. Ignored files such as `.env` still go with a worktree, so show the user which ones first. Its `--force` needs a yes of its own.
+  - **The exception** is `mh task rm-worktree`, which takes an integrated step worktree out of the task and deletes its branch. It needs no yes, since it refuses to lose commits or uncommitted changes. If it refuses, show the user its message and don't work around it. Its `--force` needs a yes each time.
+  - Never remove one of the task's worktrees with git directly.
 - **Changing the task's roles** with `mh task roles`: only when the user asks for it. Never do it on your own initiative, whether to save money or to get past a failure. You can suggest a change, and run the command without flags to see what each role runs on.
 
 Show exactly what you're about to do (the commits, the text, the list), so the user can approve, edit or decline it. Archiving or deleting the task is never yours to do: the user runs `mh task archive` or `mh task delete`.
@@ -157,7 +159,7 @@ When something goes wrong:
 
 When everything has landed or merged and no rollout work is left, set `phase` to `done`. If a PR merged, run `mh repo sync <repo>` to fetch it. Then run `mh task status`:
 - **If it says `ready to archive`,** tell the user so, with `mh task archive fix-foo`.
-- **Otherwise,** report the reasons under `not ready:`. Don't suggest `--force` as the fix.
+- **Otherwise,** report the reasons under `not ready:`. The fix is never `mh task archive --force`. For an extra worktree, run `mh task rm-worktree <dir>`; if it refuses, show the user why.
 
 Never archive or delete it yourself: that would remove the worktrees under your own session.
 

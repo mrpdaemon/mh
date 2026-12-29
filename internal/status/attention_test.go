@@ -52,7 +52,7 @@ func TestAttention(t *testing.T) {
 	}
 	reviews := []agentrun.RunStatus{{Out: "notes/r.md", RunAs: "subagent", State: agentrun.StateRunning}, {Out: "notes/s.md", RunAs: "subagent", State: agentrun.StateFinished}}
 	waits := []agentrun.RunStatus{{Out: "notes/e.md", State: agentrun.StateWaiting, Service: "llama"}}
-	blockers := []string{"app: uncommitted changes", "app-2: the worktree is missing", "app-3: the worktree is missing"}
+	blockers := []string{"app: uncommitted changes", "app-2: uncommitted changes", "app-3: uncommitted changes"}
 	const (
 		one   = "not ready to archive: app: uncommitted changes"
 		three = one + " (and 2 more)"

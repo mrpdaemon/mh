@@ -62,6 +62,11 @@ type Worktree struct {
 	Created time.Time `toml:"created"`
 }
 
+// Extra reports whether w is an additional worktree of its repo, such as a step's,
+// rather than the task's main one. A record that doesn't name a folder in the task,
+// as after an edit by hand, isn't one.
+func (w Worktree) Extra() bool { return isFolderName(w.Dir) && w.Dir != w.Repo }
+
 // FilePath returns the path of task.toml in taskDir.
 func FilePath(taskDir string) string { return filepath.Join(taskDir, MetaDir, FileName) }
 

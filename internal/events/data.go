@@ -38,6 +38,30 @@ type WorktreeAddedData struct {
 	Outcome string `json:"outcome"`
 }
 
+// WorktreeRemovedData is worktree.removed's data. Branch is the recorded one, and
+// Branches are those that were deleted.
+type WorktreeRemovedData struct {
+	Dir          string          `json:"dir"`
+	Repo         string          `json:"repo"`
+	Branch       string          `json:"branch"`
+	Branches     []DeletedBranch `json:"branches"`
+	DetachedHead string          `json:"detached_head,omitempty"`
+	Autostash    string          `json:"autostash,omitempty"`
+	Forced       bool            `json:"forced"`
+}
+
+func (d WorktreeRemovedData) MarshalJSON() ([]byte, error) {
+	type plain WorktreeRemovedData
+	d.Branches = nonNil(d.Branches)
+	return marshal(plain(d))
+}
+
+// DeletedBranch is a branch that mh deleted, and the commit it was at.
+type DeletedBranch struct {
+	Name string `json:"name"`
+	SHA  string `json:"sha"`
+}
+
 // IssuesAddedData is issues.added's data.
 type IssuesAddedData struct {
 	IDs []string `json:"ids"`
@@ -237,9 +261,9 @@ type WaitingSetData struct {
 	Summary string `json:"summary"`
 }
 
-func nonNil(s []string) []string {
+func nonNil[T any](s []T) []T {
 	if s == nil {
-		return []string{}
+		return []T{}
 	}
 	return s
 }

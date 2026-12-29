@@ -45,7 +45,8 @@ func TestStatusNotReady(t *testing.T) {
 
 			phase("done")
 			want := "app-step: branch t1-step has commits that haven't landed on origin/" + branch
-			if ready, blockers, text := status(); ready || !slices.Equal(blockers, []string{want}) || !strings.Contains(text, "\nnot ready:    "+want+"\n") {
+			const hint = "              mh task rm-worktree t1 app-step takes a step worktree out of the task\n"
+			if ready, blockers, text := status(); ready || !slices.Equal(blockers, []string{want}) || !strings.Contains(text, "\nnot ready:    "+want+"\n"+hint) {
 				t.Errorf("done: ready %v, blockers %q\n%s", ready, blockers, text)
 			}
 

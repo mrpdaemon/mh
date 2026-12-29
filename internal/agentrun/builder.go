@@ -10,6 +10,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/gitx"
+	"github.com/mrpdaemon/mh/internal/task"
 )
 
 // findWorktree returns the folder name of the task's worktree at path. Its error
@@ -41,7 +42,7 @@ func (r *run) lockWorktree() (unlock func(), err error) {
 	if err := os.MkdirAll(runsDir(r.taskDir), 0o755); err != nil {
 		return nil, err
 	}
-	lock, ok, err := fsx.TryLock(filepath.Join(runsDir(r.taskDir), "worktree-"+r.worktree+".lock"))
+	lock, ok, err := fsx.TryLock(task.BuilderLockPath(r.taskDir, r.worktree))
 	if err != nil {
 		return nil, err
 	}

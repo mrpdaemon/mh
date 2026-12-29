@@ -428,6 +428,8 @@ func (k *checker) checkBranch(ctx context.Context, r *Repo, t Target) {
 		hint := ""
 		if b.ReadyToArchive {
 			hint = archiveHint(b.Owner)
+		} else if b.removable != "" {
+			hint = "; " + task.RmWorktreeHint(b.Owner, b.removable)
 		}
 		k.problem(item, "belongs to active task %s%s", b.Owner, hint)
 		return

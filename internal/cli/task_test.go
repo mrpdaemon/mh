@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -174,6 +176,142 @@ func TestTaskWorktreesAndList(t *testing.T) {
 	code, out, _ = run(t, "__complete", "task", "add-repo", "t1", "")
 	if code != ExitOK || !strings.Contains(out, "app\nlib\n") {
 		t.Errorf("repo completion: %q", out)
+	}
+}
+
+func TestTaskRmWorktree(t *testing.T) {
+	_, tasks := taskSetup(t)
+	for _, args := range [][]string{
+		{"task", "new", "t1", "--repos", "app", "--no-run"},
+		{"task", "add-worktree", "t1", "app", "--name", "s1"},
+		{"task", "add-worktree", "t1", "app", "--name", "s2"},
+		{"task", "add-worktree", "t1", "app", "--name", "s3"},
+	} {
+		if code, _, errOut := run(t, args...); code != ExitOK {
+			t.Fatalf("%v: %s", args, errOut)
+		}
+	}
+	dir := filepath.Join(tasks, "t1")
+	for _, args := range [][]string{{}, {""}, {"", "app-s1"}, {"t1", ""}, {"t1", "app-s1", "x"}} {
+		if code, _, errOut := run(t, append([]string{"task", "rm-worktree"}, args...)...); code != ExitUsage {
+			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
+		}
+	}
+	if code, _, errOut := run(t, "task", "rm-worktree", "app-s1"); code != ExitFailure || !strings.Contains(errOut, "not inside a task folder") {
+		t.Errorf("outside a task: exit %d, %q", code, errOut)
+	}
+	if _, out, _ := run(t, "__complete", "task", "rm-worktree", "t1", ""); !strings.HasPrefix(out, "app-s1\napp-s2\napp-s3\n:") {
+		t.Errorf("<dir> completion: %q", out)
+	}
+	t.Chdir(dir)
+	if _, out, _ := run(t, "__complete", "task", "rm-worktree", ""); !strings.HasPrefix(out, "t1\napp-s1\napp-s2\napp-s3\n:") {
+		t.Errorf("first argument's completion: %q", out)
+	}
+
+	writeTestFile(t, filepath.Join(dir, "app-s1", ".gitignore"), "bin/\n.env\ntmp\n")
+	testutil.Git(t, filepath.Join(dir, "app-s1"), "add", ".gitignore")
+	for _, f := range []string{".env", "bin/x", "src/tmp", "src/bin/x"} {
+		writeTestFile(t, filepath.Join(dir, "app-s1", f), "x\n")
+	}
+	tip := testutil.Commit(t, filepath.Join(dir, "app-s1"), "src/a.go", "x\n", "A")
+	code, out, errOut := run(t, "task", "rm-worktree", "app-s1/")
+	if want := "mh: app-s1: branch t1-s1 has 1 commit that isn't in another branch of the task, landed or pushed\n" +
+		"nothing was changed; --force removes the worktree and deletes the branch anyway\n"; code != ExitFailure || out != "" || errOut != want {
+		t.Errorf("refused: exit %d, stdout %q, stderr:\n%swant:\n%s", code, out, errOut, want)
+	}
+	code, out, errOut = run(t, "task", "rm-worktree", "--force", "app-s1/")
+	if want := "removed worktree app-s1 and branch t1-s1 (was " + tip[:12] + ")\nignored files that went with it: .env, bin/, src/\n"; code != ExitOK || out != want || errOut != "" {
+		t.Errorf("--force: exit %d, stdout:\n%swant:\n%sstderr %q", code, out, want, errOut)
+	}
+
+	writeTestFile(t, filepath.Join(tasks, "elsewhere", "x"), "")
+	t.Chdir(filepath.Join(tasks, "elsewhere"))
+	base := testutil.Git(t, filepath.Join(dir, "app-s2"), "rev-parse", "HEAD")
+	code, out, errOut = run(t, "task", "rm-worktree", "t1", "app-s2", "--json")
+	want := map[string]any{"dir": "app-s2", "repo": "app", "branches": []any{map[string]any{"name": "t1-s2", "sha": base}}, "ignored": []any{}, "forced": false}
+	var got map[string]any
+	if code != ExitOK || json.Unmarshal([]byte(out), &got) != nil || !reflect.DeepEqual(got, want) || errOut != "" {
+		t.Errorf("--json: exit %d, %s, stderr %q", code, out, errOut)
+	}
+
+	if err := os.RemoveAll(filepath.Join(dir, "app-s3")); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ = run(t, "task", "rm-worktree", "t1", "app-s3")
+	if want := "removed worktree app-s3, whose folder was already gone, and branch t1-s3 (was " + base[:12] + ")\n"; code != ExitOK || out != want {
+		t.Errorf("missing folder: exit %d, %q, want %q", code, out, want)
+	}
+}
+
+func TestTaskRmWorktreeOutput(t *testing.T) {
+	_, tasks := taskSetup(t)
+	for _, args := range [][]string{
+		{"task", "new", "t1", "--repos", "app", "--no-run"},
+		{"task", "add-worktree", "t1", "app", "--name", "s1"},
+		{"task", "add-worktree", "t1", "app", "--name", "s2"},
+	} {
+		if code, _, errOut := run(t, args...); code != ExitOK {
+			t.Fatalf("%v: %s", args, errOut)
+		}
+	}
+	dir := filepath.Join(tasks, "t1")
+	s1 := filepath.Join(dir, "app-s1")
+	head := testutil.Git(t, s1, "rev-parse", "HEAD")
+
+	odd := filepath.Join(s1, "a\x1b[31m\nb")
+	writeTestFile(t, odd, "x\n")
+	code, _, errOut := run(t, "task", "rm-worktree", "t1", "app-s1")
+	if want := "mh: app-s1: uncommitted changes or untracked files: \"a\\x1b[31m\\nb\"; commit or remove them first (nothing was changed)\n"; code != ExitFailure || errOut != want {
+		t.Errorf("an odd file name: exit %d, stderr %q, want %q", code, errOut, want)
+	}
+	if err := os.Remove(odd); err != nil {
+		t.Fatal(err)
+	}
+
+	// The folder goes, but the branch can't be deleted.
+	lock := filepath.Join(testutil.Git(t, s1, "rev-parse", "--path-format=absolute", "--git-common-dir"), "refs", "heads", "t1-s1.lock")
+	testutil.Git(t, s1, "switch", "--quiet", "--detach")
+	writeTestFile(t, lock, "")
+	code, out, errOut := run(t, "task", "rm-worktree", "t1", "app-s1", "--json")
+	if code != ExitFailure || out != "" || !strings.HasPrefix(errOut, "mh: removed worktree app-s1 (detached HEAD was "+head[:12]+")\nmh: app-s1: ") ||
+		!strings.HasSuffix(errOut, "\nthe task still records the worktree; fix this and run the command again\n") {
+		t.Errorf("a locked branch: exit %d, stdout %q, stderr:\n%s", code, out, errOut)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := run(t, "task", "rm-worktree", "t1", "app-s1"); code != ExitOK {
+		t.Errorf("rerun: exit %d, %q", code, errOut)
+	}
+
+	testutil.Git(t, filepath.Join(dir, "app"), "switch", "--quiet", "-c", "aside")
+	testutil.Git(t, filepath.Join(dir, "app-s2"), "switch", "--quiet", "t1")
+	code, out, errOut = run(t, "task", "rm-worktree", "t1", "app-s2", "--json")
+	if want := "app-s2: keeping branch t1, which the task records for app\n"; code != ExitOK || !json.Valid([]byte(out)) || errOut != want {
+		t.Errorf("a kept branch: exit %d, stdout %q, stderr %q, want %q", code, out, errOut, want)
+	}
+}
+
+func TestRemovedWorktree(t *testing.T) {
+	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	ab := []events.DeletedBranch{{Name: "a", SHA: a}, {Name: "b", SHA: b}}
+	for _, tc := range []struct {
+		r    task.RemovedWorktree
+		want string
+	}{
+		{task.RemovedWorktree{Dir: "app-x"}, "removed worktree app-x"},
+		{task.RemovedWorktree{Dir: "app-x", FolderGone: true}, "removed worktree app-x, whose folder was already gone"},
+		{task.RemovedWorktree{Dir: "app-x", Branches: ab}, "removed worktree app-x and branches a (was aaaaaaaaaaaa), b (was bbbbbbbbbbbb)"},
+		{task.RemovedWorktree{Dir: "app-x", DetachedHead: c, Branches: ab[:1]},
+			"removed worktree app-x (detached HEAD was cccccccccccc) and branch a (was aaaaaaaaaaaa)"},
+		{task.RemovedWorktree{Dir: "app-x", DetachedHead: c, Partial: true}, "removed part of worktree app-x (detached HEAD was cccccccccccc)"},
+		{task.RemovedWorktree{Dir: "app-x", DetachedHead: c, FolderGone: true, Autostash: b, Branches: ab[:1]},
+			"removed worktree app-x (detached HEAD was cccccccccccc), whose folder was already gone, and branch a (was aaaaaaaaaaaa)\n" +
+				"an unfinished rebase had set changes aside; to get them back: git stash apply " + b},
+	} {
+		if got := strings.Join(removedWorktree(&tc.r), "\n"); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
 	}
 }
 

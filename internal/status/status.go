@@ -27,9 +27,12 @@ type Status struct {
 	Attention      Attention            `json:"attention"`
 	ReadyToArchive bool                 `json:"ready_to_archive"`
 	// ArchiveBlockers say why a task in phase done isn't ready to archive.
-	ArchiveBlockers []string   `json:"archive_blockers"`
-	LastEvent       *LastEvent `json:"last_event"`
-	Warnings        []string   `json:"warnings"` // problems reading any of this
+	ArchiveBlockers []string `json:"archive_blockers"`
+	// RemovableWorktree is the first worktree in ArchiveBlockers that
+	// mh task rm-worktree takes, or "".
+	RemovableWorktree string     `json:"-"`
+	LastEvent         *LastEvent `json:"last_event"`
+	Warnings          []string   `json:"warnings"` // problems reading any of this
 }
 
 // FrontMatter is progress.md's. When it's invalid, the values are the last
@@ -109,8 +112,14 @@ func Describe(ctx context.Context, c *config.Config, e *task.Entry, now time.Tim
 	if err != nil {
 		s.warn("checking whether the task has landed: %v", err)
 	}
-	s.ReadyToArchive, s.ArchiveBlockers = ready, blockers
-	in.ready, in.blockers, in.front, in.coordinator, in.runs = ready, blockers, &s.FrontMatter, s.Coordinator, s.Runs
+	s.ReadyToArchive, s.ArchiveBlockers = ready, []string{}
+	for _, b := range blockers {
+		s.ArchiveBlockers = append(s.ArchiveBlockers, b.Text)
+		if b.Removable && s.RemovableWorktree == "" {
+			s.RemovableWorktree = b.Worktree
+		}
+	}
+	in.ready, in.blockers, in.front, in.coordinator, in.runs = ready, s.ArchiveBlockers, &s.FrontMatter, s.Coordinator, s.Runs
 	s.Attention = attention(in)
 	return s
 }
@@ -216,21 +225,20 @@ func (s *Status) readFrontMatter() {
 // readyToArchive says whether everything has landed and nothing is left to do,
 // and in phase done, what's missing. Without a phase to say so, not even a stale
 // one, the task must have had commits, or a fresh one would be ready.
-func readyToArchive(ctx context.Context, in *task.Info, fm *FrontMatter) (ready bool, blockers []string, err error) {
-	blockers = []string{}
+func readyToArchive(ctx context.Context, in *task.Info, fm *FrontMatter) (ready bool, blockers []task.Blocker, err error) {
 	switch fm.Phase {
 	case frontmatter.PhaseDone:
-		reasons, err := task.Unlanded(ctx, in)
-		return len(reasons) == 0, append(blockers, reasons...), err
+		blockers, err := task.Unlanded(ctx, in)
+		return len(blockers) == 0, blockers, err
 	case "":
 		// Before Unlanded, since it needs no git for unmanaged folders.
 		if past, err := task.PastBase(ctx, in); err != nil || !past {
-			return false, blockers, err
+			return false, nil, err
 		}
-		reasons, err := task.Unlanded(ctx, in)
-		return len(reasons) == 0, blockers, err
+		unlanded, err := task.Unlanded(ctx, in)
+		return len(unlanded) == 0, nil, err
 	}
-	return false, blockers, nil
+	return false, nil, nil
 }
 
 func texts(ps []frontmatter.Problem) []string {

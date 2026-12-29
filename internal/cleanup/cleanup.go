@@ -93,6 +93,10 @@ type Branch struct {
 	Commits        int      `json:"commits"`   // for unique: those in neither origin/<default> nor the pushed branch
 	Worktrees      []string `json:"worktrees"` // where it's in use, which can be the main checkout
 	ReadyToArchive bool     `json:"ready_to_archive"`
+
+	// removable is the worktree that the active owner recorded it for, if
+	// mh task rm-worktree takes that, or "".
+	removable string
 }
 
 // Inspect reports on the named repos, or on all of them. It fetches every branch
@@ -181,12 +185,13 @@ type inventory struct {
 	archived []*task.Entry // the last archived first
 	// landings are those of every task. A record only counts while its commit is
 	// in origin/<default>, so it's evidence whoever wrote it.
-	landings []landing.Record
-	ready    map[*task.Entry]bool
+	landings   []landing.Record
+	landedFrom map[string]bool // the paths of the worktrees that they name
+	ready      map[*task.Entry]bool
 }
 
 func takeInventory(c *config.Config, rep *Report) (*inventory, error) {
-	inv := &inventory{c: c, report: rep, ready: map[*task.Entry]bool{}}
+	inv := &inventory{c: c, report: rep, landedFrom: map[string]bool{}, ready: map[*task.Entry]bool{}}
 	var err error
 	if inv.active, err = task.List(c.Paths.TasksDir); err != nil {
 		return nil, err
@@ -212,6 +217,9 @@ func takeInventory(c *config.Config, rep *Report) (*inventory, error) {
 			warn("task %s: %v; checking without its landings", e.FullName(), err)
 		}
 		inv.landings = append(inv.landings, landings...)
+		for _, l := range landings {
+			inv.landedFrom[filepath.Join(e.Dir, l.Worktree)] = true
+		}
 	}
 	return inv, nil
 }
@@ -354,17 +362,20 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 			continue
 		}
 		b := Branch{Branch: g.Name, SHA: g.SHA, Worktrees: append([]string{}, inUse[g.Name]...)}
-		e := recorder(inv.active, r.Repo, g.Name, folders)
+		e, recorded := recorder(inv.active, r.Repo, g.Name, folders)
 		if e == nil {
 			e = holder[g.Name]
 		}
 		if e != nil {
 			b.Owner, b.OwnerState = e.FullName(), OwnerActive
+			if recorded.Extra() && !inv.landedFrom[filepath.Join(e.Dir, recorded.Dir)] {
+				b.removable = recorded.Dir
+			}
 			if b.ReadyToArchive = inv.readyToArchive(ctx, e); !b.ReadyToArchive {
 				r.Branches = append(r.Branches, b)
 				continue
 			}
-		} else if e := recorder(inv.archived, r.Repo, g.Name, nil); e != nil {
+		} else if e, _ := recorder(inv.archived, r.Repo, g.Name, nil); e != nil {
 			b.Owner, b.OwnerState = e.FullName(), OwnerArchived
 		}
 
@@ -398,20 +409,20 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 }
 
 // recorder returns the first of entries whose task.toml records branch for the
-// repo. folders are the tasks' worktrees that git says are the repo's, which
+// repo, and the worktree it's recorded for. folders are the tasks' worktrees that git says are the repo's, which
 // also finds a task that recorded the repo under an earlier name.
-func recorder(entries []*task.Entry, repoName, branch string, folders map[string]*task.Entry) *task.Entry {
+func recorder(entries []*task.Entry, repoName, branch string, folders map[string]*task.Entry) (*task.Entry, task.Worktree) {
 	for _, e := range entries {
 		if e.File == nil {
 			continue
 		}
 		for _, w := range e.File.Worktrees {
 			if w.Branch == branch && (w.Repo == repoName || folders[filepath.Join(e.Dir, w.Dir)] == e) {
-				return e
+				return e, w
 			}
 		}
 	}
-	return nil
+	return nil, task.Worktree{}
 }
 
 // containing returns the entry whose folder has path, which is resolved.

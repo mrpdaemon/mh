@@ -1,13 +1,16 @@
 package cleanup
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mrpdaemon/mh/internal/landing"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -80,6 +83,38 @@ func TestDeleteChecksAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDeleteExtraWorktreesBranch has a task with a step worktree.
+func TestDeleteExtraWorktreesBranch(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1", "app")
+	e, err := task.Find(ctx, f.l.Config, "t1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := task.AddWorktree(ctx, f.l.Config, e, task.WorktreeOptions{Repo: "app", Name: "step-2"}, task.Stdio{Out: &bytes.Buffer{}})
+	if err != nil || r.Outcome != task.Ready {
+		t.Fatalf("add-worktree: %+v, %v", r, err)
+	}
+	const (
+		owned   = "belongs to active task t1"
+		archive = ", which is ready to archive: mh task archive t1"
+	)
+	check := func(main, extra string) {
+		t.Helper()
+		want := []Problem{{"app:t1", owned + main}, {"app:t1-step-2", owned + extra}}
+		if p := f.check(Request{Branches: app("t1", "t1-step-2"), Force: true}); !slices.Equal(p.Problems, want) {
+			t.Errorf("problems %+v, want %+v", p.Problems, want)
+		}
+	}
+	check("", "; mh task rm-worktree t1 app-step-2 takes a step worktree out of the task")
+	if err := landing.Append(dir, landing.Record{Repo: "app", Worktree: "app-step-2", SHA: strings.Repeat("1", 40), Landed: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	check("", "")
+	f.write(filepath.Join(dir, "progress.md"), "---\nphase: done\napproved: 2026-01-15\n---\n")
+	check(archive, archive)
 }
 
 // TestDeleteWithoutFetching checks again by what the remote had the first time.
