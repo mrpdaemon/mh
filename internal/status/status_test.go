@@ -627,7 +627,7 @@ func wantKeys(t *testing.T, what string, v any, keys string) {
 }
 
 func TestJSON(t *testing.T) {
-	const added = " front_matter coordinator sessions runs attention ready_to_archive archive_blockers last_event warnings"
+	const added = " front_matter coordinator sessions runs attention wind_down ready_to_archive archive_blockers last_event warnings"
 	f := newFixture(t)
 	dir := f.new("t1")
 	err := task.Update(dir, func(tf *task.File) error {
@@ -680,6 +680,18 @@ func TestJSON(t *testing.T) {
 		t.Errorf("coordinator %v", c)
 	}
 
+	since := time.Date(2026, 12, 24, 18, 4, 5, 0, time.UTC)
+	if _, err := task.SetWindDown(dir, "t1", since); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := object(t, f.describe("t1"))["wind_down"], any(map[string]any{"since": "2026-12-24T18:04:05Z"}); m["wind_down"] != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("wind_down is %v without a mark, and %v with one, want %v", m["wind_down"], got, want)
+	}
+	write(t, filepath.Join(dir, ".mh", task.WindDownName), "since = [")
+	if s := f.describe("t1"); s.WindDown != nil || len(s.Warnings) != 1 || !strings.Contains(s.Warnings[0], task.WindDownName) {
+		t.Errorf("with an unreadable mark: %+v, warnings %q", s.WindDown, s.Warnings)
+	}
+
 	put(t, dir, "s-2", session.RoleCoordinator, 0, session.Idle)
 	if err := os.Remove(filepath.Join(dir, ".mh", "sessions", "s-1.toml")); err != nil {
 		t.Fatal(err)
@@ -699,10 +711,48 @@ func TestJSON(t *testing.T) {
 			"phase": "", "approved": "", "steps": []any{}, "waiting": nil, "next": ""},
 		"coordinator": nil, "sessions": []any{}, "runs": []any{}, "last_event": nil, "warnings": []any{},
 		"attention": map[string]any{"state": "unstructured", "summary": "", "since": nil}, "ready_to_archive": false, "archive_blockers": []any{},
+		"wind_down": nil,
 	}
 	for k, v := range want {
 		if !reflect.DeepEqual(m[k], v) {
 			t.Errorf("%s is %v, want %v", k, m[k], v)
+		}
+	}
+}
+
+// Activity says what Describe does about the agents, but nothing about the worktrees.
+func TestActivity(t *testing.T) {
+	f := newFixture(t)
+	dir := f.new("t1")
+	progress(t, dir, "phase: implementing\napproved: 2026-12-18\nsteps:\n  - {id: 1, status: implementing}")
+	pid, _ := testutil.Sleeper(t)
+	put(t, dir, "s-1", session.RoleCoordinator, pid, session.Idle)
+	if _, err := task.SetWindDown(dir, "t1", t0); err != nil {
+		t.Fatal(err)
+	}
+	e, err := task.Find(context.Background(), f.l.Config, "t1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for _, subagents := range []int{-1, 0, 2} {
+		err := session.Update(dir, "s-1", func(r *session.Record, _ bool) (bool, error) {
+			r.Subagents, r.SubagentsKnown = max(subagents, 0), subagents >= 0
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, want := Activity(e, now), Describe(context.Background(), f.l.Config, e, now)
+		if a := got.Agents(); a.Any() != (subagents != 0) || a.Subagents != max(subagents, 0) || a.Unknown != (subagents < 0) {
+			t.Errorf("%d subagents: %+v", subagents, a)
+		}
+		if len(got.Worktrees) != 0 || len(want.Worktrees) != 1 {
+			t.Errorf("worktrees %+v, and in Describe %+v", got.Worktrees, want.Worktrees)
+		}
+		got.Info, want.Info = nil, nil
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%d subagents: got %+v, want %+v", subagents, got, want)
 		}
 	}
 }

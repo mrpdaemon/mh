@@ -94,12 +94,17 @@ func startSession(r *run) error {
 }
 
 // reloadAfterCompact tells the coordinator that its instructions are now only
-// part of a summary.
+// part of a summary, and repeats the notice of a wind-down.
 func reloadAfterCompact(r *run) error {
-	if r.payload.Source == sourceCompact && r.coordinator() {
-		r.addContext(reloadLine)
+	if r.payload.Source != sourceCompact || !r.coordinator() {
+		return nil
 	}
-	return nil
+	r.addContext(reloadLine)
+	notice, err := r.takeWindDown(false, true)
+	if notice != "" {
+		r.addContext(notice)
+	}
+	return err
 }
 
 // start creates or refreshes rec, claims the coordinator role if it can, and
@@ -124,6 +129,7 @@ func (r *run) start(rec *session.Record, source string) error {
 		rec.InTurn = false
 		rec.ForgetPrompt()
 		rec.ForgetSubagents()
+		rec.Commands = 0
 	}
 	ev, err := events.New("", events.SessionStarted, events.SessionStartedData{
 		Harness: rec.Harness, Role: rec.Role, Source: source, Transcript: rec.Transcript, PID: rec.PID, Pane: rec.TmuxPane,
@@ -139,6 +145,11 @@ func (r *run) start(rec *session.Record, source string) error {
 		}
 		// Ahead of what the call's other steps logged, so right after session.started.
 		r.events = slices.Concat([]events.Event{ev}, r.events)
+		// After the commit, so that it's logged after the claim.
+		r.after = append(r.after, func() error {
+			_, err := task.LiftWindDown(r.taskDir, r.taskName(), events.LiftedBySession)
+			return err
+		})
 	}
 	if role == session.RoleExtra && slices.Contains([]string{"session-start", "prompt-submit", "model-call"}, r.in.Event) {
 		r.addContext(session.Notice(r.taskName(), holder))
@@ -252,7 +263,8 @@ func noteCompaction(r *run) error {
 	return nil
 }
 
-// remindReload is reloadAfterCompact for the turn after noteCompaction.
+// remindReload is reloadAfterCompact for the turn after noteCompaction, where
+// remindWindDown repeats the notice.
 func remindReload(r *run) error {
 	if r.record == nil || !r.record.Reload {
 		return nil
@@ -289,6 +301,60 @@ func (r *run) takeRolesChanged() bool {
 	}
 	r.change(func(rec *session.Record) error { rec.RolesChanged = false; return nil })
 	return true
+}
+
+// remindWindDown tells the coordinator at a prompt that the task winds down, or
+// that this was called off.
+func remindWindDown(r *run) error {
+	notice, err := r.takeWindDown(true, r.record != nil && r.record.Reload)
+	if notice != "" {
+		r.addContext(notice)
+	}
+	return err
+}
+
+// blockForWindDown is remindWindDown for the end of a turn, with the same limit
+// as blockForRoles. A turn that ends anyway isn't continued for a call-off.
+func blockForWindDown(r *run) error {
+	if r.payload.StopHookActive {
+		return nil
+	}
+	notice, err := r.takeWindDown(false, false)
+	if notice != "" {
+		r.block(notice)
+	}
+	return err
+}
+
+// takeWindDown returns what the coordinator has to be told about the task's
+// wind-down, or "", and notes in the record that it was. A call-off is left for
+// later unless calledOff is set. repeat gives the notice again if it was told.
+func (r *run) takeWindDown(calledOff, repeat bool) (notice string, err error) {
+	if !r.coordinator() {
+		return "", nil
+	}
+	mark, err := task.ReadWindDown(r.taskDir)
+	if err != nil {
+		return "", err
+	}
+	var since, told time.Time
+	// A session that becomes the coordinator in this call lifts the mark after the commit.
+	if mark != nil && r.record != nil && running(r.record) {
+		since = mark.Since
+	}
+	if r.record != nil {
+		told = r.record.WindDown
+	}
+	switch {
+	case since.IsZero() && (told.IsZero() || !calledOff), since.Equal(told) && !repeat:
+		return "", nil
+	case since.IsZero():
+		notice = session.WindDownLiftedNotice
+	default:
+		notice = session.WindDownNotice
+	}
+	r.change(func(rec *session.Record) error { rec.WindDown = since; return nil })
+	return notice, nil
 }
 
 // surfaceEdits checks whether the user edited task.md or design.md since the
@@ -377,7 +443,8 @@ func checkFrontmatter(r *run) error {
 			}
 		}
 		const fix = "\nFix the front matter in progress.md, then end your turn."
-		const room = maxText - len(fix) - len(session.RolesNotice) - 2 // blockForRoles can add its text
+		// blockForRoles and blockForWindDown can add their texts.
+		const room = maxText - len(fix) - len("\n\n"+session.RolesNotice) - len("\n\n"+session.WindDownNotice)
 		r.block(events.Truncate(strings.Join(all, "\n"), room) + fix)
 		return r.emit(events.FrontmatterInvalid, events.FrontmatterInvalidData{Errors: logged})
 	case frontmatter.OK:
@@ -531,6 +598,10 @@ func remindPhase(r *run) error {
 		remind("") // so that coming back to an earlier phase can remind again
 		return nil
 	}
+	// A coordinator that was told to wind down starts nothing in the phase, until it's told of the call-off.
+	if r.record != nil && !r.record.WindDown.IsZero() {
+		return nil
+	}
 	// If blockForRoles just told it to load everything, that includes the phase.
 	if r.payload.StopHookActive || r.blocked() || r.record != nil && r.record.RemindedPhase == r.phase {
 		return nil
@@ -617,6 +688,7 @@ func endTurn(r *run) error {
 			return nil
 		}
 		rec.Subagents, rec.SubagentsKnown = r.payload.BackgroundTasks.subagents()
+		rec.Commands = r.payload.BackgroundTasks.commands()
 		return r.emit(events.TurnEnded, nil)
 	})
 	return nil

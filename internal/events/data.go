@@ -212,6 +212,23 @@ type Limit struct {
 	Reset time.Time `json:"reset,omitzero" toml:"reset,omitempty"` // in TOML, omitzero is only for numbers
 }
 
+// WindDownStartedData is winddown.started's data. Since is the mark's time.
+type WindDownStartedData struct {
+	Since Time `json:"since"`
+}
+
+// What lifted a wind-down.
+const (
+	LiftedByUp      = "up"
+	LiftedByRun     = "run"
+	LiftedBySession = "session"
+)
+
+// WindDownLiftedData is winddown.lifted's data.
+type WindDownLiftedData struct {
+	By string `json:"by"`
+}
+
 // LandedData is landed's data: the landing's entry in .mh/landings.toml, whose
 // time is the event's TS. Commits is 0 and Before "" if mh recovered the record.
 type LandedData struct {

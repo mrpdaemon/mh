@@ -9,6 +9,19 @@ import (
 // than its own.
 const RolesNotice = "The task's roles have changed. Run `mh role coordinator` to load your instructions again before you go on."
 
+const (
+	// WindDownNotice tells the coordinator that `mh down` marked its task.
+	WindDownNotice = "mh is winding this task down (`mh down`): the user is stopping work. " +
+		"Start nothing new: no agent, no review, no worktree, no next step. mh refuses new runs. " +
+		"Bring `progress.md` up to date: what's still running under \"In flight\", each step's status, " +
+		"and in `next` the first action after the restart. Don't set `waiting` for this. Then end your turn. " +
+		"Agents that still run get time to finish: when one reports, record its result the same way and end your turn again. " +
+		"mh stops this session once nothing runs, or at its time limit."
+
+	// WindDownLiftedNotice is for a session that got WindDownNotice, once the mark is gone.
+	WindDownLiftedNotice = "The wind-down was called off. Carry on from `progress.md`."
+)
+
 // Notice tells the agent of an extra session not to coordinate the task with
 // full name task. holder is the live coordinator, or nil if it has ended since.
 func Notice(task string, holder *Record) string {

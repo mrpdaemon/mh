@@ -368,11 +368,19 @@ func TestRoleClaims(t *testing.T) {
 	role(prompt, "", "coordinator")
 
 	save("me", "", p, time.Time{})
+	windDown := func() {
+		t.Helper()
+		if _, err := task.SetWindDown(dir, "demo-one", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	windDown()
 	role("SECTION ", "", "coordinator", "--sections")
 	role("<!-- mh role builder", "", "builder")
 	role("<!-- mh role task-summary", "", "task-summary")
 	role("<!-- mh role find-task-repos", "", "find-task-repos")
 	role(prompt, "coordinator", "coordinator")
+	windDown()                                 // the claim lifted the first one
 	role(prompt, "coordinator", "coordinator") // again, without a second claim
 
 	self, err := procx.Get(os.Getpid())
@@ -411,7 +419,8 @@ func TestRoleClaims(t *testing.T) {
 	for _, ev := range l.Events {
 		got = append(got, ev.Type+" "+ev.Task+" "+ev.Session)
 	}
-	if want := []string{"session.claimed demo-one me", "session.claimed demo-one me"}; !slices.Equal(got, want) {
+	if want := []string{"winddown.started demo-one ", "session.claimed demo-one me", "winddown.lifted demo-one ", "winddown.started demo-one ",
+		"session.claimed demo-one me", "winddown.lifted demo-one "}; !slices.Equal(got, want) {
 		t.Errorf("events %q, want %q", got, want)
 	}
 }

@@ -8,7 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -66,6 +69,47 @@ func TestHookRemindsOfPhase(t *testing.T) {
 	if out := call("session-start", `"hook_event_name":"SessionStart","source":"compact"`); !strings.Contains(out, "Run `mh role coordinator` to load") {
 		t.Errorf("after compact: %s", out)
 	}
+	if exists(filepath.Join(dir, ".mh", "hooks.log")) {
+		t.Error("hooks.log was written")
+	}
+}
+
+// A coordinator that's told of a wind-down once, and then that it was called off.
+func TestHookWindDown(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	dir := filepath.Join(tasks, "t1")
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
+	writeFile(t, filepath.Join(dir, ".mh", "task.toml"), "schema = 2\nname = \"t1\"\n[roles.coordinator]\nharness = \"claude-code\"\n")
+	env := []string{"MH_ROLE=coordinator", "MH_TASK_DIR=" + dir}
+	call := func(event, fields, want string) {
+		t.Helper()
+		out := hook(t, dir, env, `{"session_id":"s-1","cwd":"`+dir+`",`+fields+"}\n", "hook", event)
+		if want == "" && out != "" || !strings.HasPrefix(out, want) {
+			t.Errorf("%s printed %s\nwant %s", event, out, want)
+		}
+	}
+	const (
+		prompt    = `"hook_event_name":"UserPromptSubmit","prompt":"hi"`
+		stop      = `"hook_event_name":"Stop","stop_hook_active":false`
+		continued = `"hook_event_name":"Stop","stop_hook_active":true`
+	)
+
+	call("session-start", `"hook_event_name":"SessionStart","source":"startup"`, "")
+	call("prompt-submit", prompt, "")
+	if _, err := task.SetWindDown(dir, "t1", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	call("stop", stop, `{"decision":"block","reason":"mh is winding this task down (`+"`mh down`"+`): `)
+	call("stop", continued, "")
+	call("prompt-submit", prompt, "")
+	call("stop", stop, "")
+	if _, err := task.LiftWindDown(dir, "t1", events.LiftedByUp); err != nil {
+		t.Fatal(err)
+	}
+	call("prompt-submit", prompt, `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":`+
+		`"The wind-down was called off. Carry on from `+"`progress.md`"+`."}}`+"\n")
+	call("stop", stop, "")
 	if exists(filepath.Join(dir, ".mh", "hooks.log")) {
 		t.Error("hooks.log was written")
 	}

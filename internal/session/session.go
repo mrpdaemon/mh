@@ -56,6 +56,9 @@ type Record struct {
 
 	Subagents      int  `toml:"subagents"` // running when its last turn ended
 	SubagentsKnown bool `toml:"subagents_known"`
+	// Commands is how many background commands other than an mh agent run were running
+	// at the last end of a turn that told. Only Claude Code tells.
+	Commands int `toml:"background_commands,omitempty"`
 
 	// Who asked for permission last. Whether the prompt is open is up to Activity.
 	PromptAgent     string `toml:"prompt_agent"` // the subagent's ID, "" for the session itself
@@ -64,6 +67,8 @@ type Record struct {
 
 	RemindedPhase string `toml:"reminded_phase"`
 	RolesChanged  bool   `toml:"roles_changed,omitempty"` // the task's roles, and the coordinator isn't told yet
+
+	WindDown time.Time `toml:"wind_down,omitempty"` // since of the task's mark, once the coordinator is told; zero again after it's told of the call-off
 
 	// Only for a harness that doesn't tell a prompt from a wake-up, or announce a compaction.
 	LastInput string `toml:"last_input,omitempty"` // SHA-256 of the last prompt the user typed

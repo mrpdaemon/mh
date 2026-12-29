@@ -533,7 +533,7 @@ func TestTerminalRunner(t *testing.T) {
 		t.Helper()
 		pin := `runner.tmux.pinned=[{name = "pinned", dir = "/"}]`
 		res, err := Run(context.Background(), f.load("", "runner.kind="+kind, pin), f.r, Options{})
-		if want = "mh up opens tmux windows, but runner.kind is \"" + kind + "\". " + want; res != nil || err == nil || err.Error() != want {
+		if want = "mh up opens tmux windows, but runner.kind is \"" + kind + "\". " + want; len(res.Windows) != 0 || err == nil || err.Error() != want {
 			t.Errorf("%s: %+v, %v\nwant %s", kind, res, err, want)
 		}
 	}

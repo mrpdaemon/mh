@@ -12,6 +12,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -141,6 +142,87 @@ func TestUp(t *testing.T) {
 	waitFile(t, log, "ENV coordinator first\n")
 	if got := waitFile(t, log, "ENV coordinator second\n"); strings.Count(got, "[/mh:new-task]\n") != 2 {
 		t.Errorf("claude log = %q", got)
+	}
+}
+
+// TestUpAfterDown restarts the coordinators of tasks that wind down in their open windows.
+func TestUpAfterDown(t *testing.T) {
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubClaude(t)
+	t.Setenv("PATH", filepath.Dir(mhBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	tasks := filepath.Join(e.Root, "tasks")
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[runner.tmux]\nsocket = \""+sock+"\"\n")
+	mustMH(t, e.Root, "repo", "add", testutil.Clone(t, testutil.Origin(t)), "--name", "app")
+	tmux := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("tmux", append([]string{"-L", sock}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	waitPane := func(name string, ok func(command string) bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !ok(tmux("display-message", "-p", "-t", "=home:"+name+".1", "#{pane_current_command}")); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the coordinator's pane of %s never got there", name)
+			}
+		}
+	}
+	for _, name := range []string{"busy", "free", "unmarked"} {
+		mustMH(t, e.Root, "task", "new", name, "--repos", "app")
+		waitFile(t, log, "ENV coordinator "+name+"\n")
+		waitPane(name, procx.IsShell)
+		if name == "unmarked" {
+			continue
+		}
+		if _, err := task.SetWindDown(filepath.Join(tasks, name), name, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tmux("send-keys", "-t", "=home:busy.1", "sleep 1000", "Enter")
+	waitPane("busy", func(command string) bool { return command == "sleep" })
+	list := func() string { return tmux("list-panes", "-a", "-F", "#{window_id} #{pane_id} #{window_name}") }
+	before := list()
+
+	r := mustMH(t, e.Root, "up", "--resume")
+	for _, want := range []string{
+		"\nbusy      home     already open: still winding down: sleep is running in the coordinator's pane\n",
+		"\nfree      home     restarted\n",
+		"\nunmarked  home     already open\n",
+		"\ncreated 0, restarted 1, already open 2, skipped 0, failed 0\n",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("up doesn't print %q:\n%s", want, r.stdout)
+		}
+	}
+	for deadline := time.Now().Add(10 * time.Second); strings.Count(waitFile(t, log, ""), "ENV coordinator free\n") < 2; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the coordinator of free wasn't restarted")
+		}
+	}
+	waitPane("free", procx.IsShell)
+	if after := list(); after != before {
+		t.Errorf("up changed the panes:\n%s\nwere:\n%s", after, before)
+	}
+	for name, want := range map[string]string{"busy": "winddown.started", "free": "winddown.lifted"} {
+		if types := eventTypes(readEvents(t, filepath.Join(tasks, name))); types[len(types)-1] != want {
+			t.Errorf("events of %s: %q", name, types)
+		}
+	}
+	if r := mustMH(t, e.Root, "up", "--resume"); !strings.Contains(r.stdout, "\ncreated 0, already open 3, skipped 0, failed 0\n") || r.stderr != "" {
+		t.Errorf("a second up: %+v", r)
+	}
+	if got := waitFile(t, log, ""); strings.Count(got, "ENV coordinator ") != 4 {
+		t.Errorf("claude log = %q", got)
+	}
+
+	// Once its pane is free, the busy one gets its turn.
+	tmux("send-keys", "-t", "=home:busy.1", "C-c")
+	waitPane("busy", procx.IsShell)
+	if r := mustMH(t, e.Root, "up", "--resume"); !strings.Contains(r.stdout, "\nbusy      home     restarted\n") {
+		t.Errorf("a third up: %+v", r)
 	}
 }
 

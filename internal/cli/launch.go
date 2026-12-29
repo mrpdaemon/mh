@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -111,9 +112,14 @@ func taskRunCommand(name string, flags runFlags) string {
 // else in a new window, and focuses it. With --here or the terminal runner, it
 // starts one in the current terminal instead.
 func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, flags runFlags) error {
+	// The mark goes once nothing is in the way any more, so that a start that fails keeps it.
+	lift := func(byAgent bool) { liftWindDown(cmd, l, in, byAgent) }
 	var warned []string // a launch that waits for services builds twice
 	noted := flags.created
 	build := func() (runner.SessionSpec, error) {
+		if err := refuseAgentStart(l, in); err != nil {
+			return runner.SessionSpec{}, err
+		}
 		spec, warnings, err := launch.Coordinator(cmd.Context(), l, in, true)
 		for _, w := range warnings {
 			if !slices.Contains(warned, w) {
@@ -135,7 +141,7 @@ func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, f
 		if stop, err := blocked(); stop {
 			return err
 		}
-		return execCoordinator(cmd, l.Config, build, blocked)
+		return execCoordinator(cmd, l.Config, build, blocked, lift)
 	}
 	r := newTmuxRunner(cmd, l.Config)
 	focusLive := func() (bool, error) {
@@ -144,7 +150,7 @@ func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, f
 			fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: checking the task's sessions: %v\n", err)
 		}
 		if c := session.Coordinator(recs); c != nil {
-			return true, focusCoordinator(cmd, r, in.Task, c)
+			return true, focusCoordinator(cmd, r, in.Task, c, lift)
 		}
 		return false, nil
 	}
@@ -157,8 +163,8 @@ func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, f
 	}
 	if open {
 		return relaunchCoordinator(cmd, r, h, in.Task, in.TaskDir, build, func() error {
-			return execCoordinator(cmd, l.Config, build, focusLive)
-		})
+			return execCoordinator(cmd, l.Config, build, focusLive, lift)
+		}, lift)
 	}
 	spec, err := build()
 	if err != nil {
@@ -169,6 +175,7 @@ func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, f
 	if err != nil {
 		return fmt.Errorf("%s runner: %w", r.Name(), err)
 	}
+	lift(false)
 	printStarted(cmd, h, in.Task)
 	return focus(cmd, r, h)
 }
@@ -192,6 +199,9 @@ func checkLaunch(cmd *cobra.Command, merged *config.Loaded, in harness.Launch, f
 			return false, err
 		}
 	} else if starts, inTerminal, err = startsInTmux(cmd, newTmuxRunner(cmd, c), in); err != nil || !starts {
+		return false, err
+	}
+	if err := refuseAgentStart(merged, in); err != nil {
 		return false, err
 	}
 	argv, err := launch.Command(merged, in)
@@ -291,23 +301,31 @@ func runningInPane(program string) string {
 
 // agentPaneUse looks at the task's recorded coordinator pane. A program there may
 // be a coordinator that mh has no record of. In that pane itself, mh is what runs
-// there, so only a harness that runs mh counts. A failed lookup is a warning.
+// there, so only a harness that runs mh counts. After a restart, tmux reuses the
+// pane's ID, so it has to be in the task's open window. A failed lookup is a warning.
 func agentPaneUse(cmd *cobra.Command, r *tmux.Runner, name, taskDir string) paneUse {
-	if tmux.InAgentPane(taskDir) {
-		if p, err := procx.Harness(os.Getpid()); isHarness(p, err) {
-			return paneUse{runningInPane(p.Name), table.Printable(p.Name), true}
-		}
-		return paneUse{found: true}
-	}
-	command, launching, ok, err := r.AgentCommand(cmd.Context(), name, taskDir)
+	use, err := lookAtPane(cmd.Context(), r, name, taskDir)
 	warnTmux(cmd, err)
+	return use
+}
+
+// lookAtPane is agentPaneUse with the error of a failed lookup. By that alone, mh
+// can't rule out that it runs in the pane.
+func lookAtPane(ctx context.Context, r *tmux.Runner, name, taskDir string) (paneUse, error) {
+	command, launching, ok, err := r.AgentCommand(ctx, name, taskDir)
+	if (ok || err != nil) && tmux.InAgentPane(taskDir) {
+		if p, herr := procx.Harness(os.Getpid()); isHarness(p, herr) {
+			return paneUse{runningInPane(p.Name), table.Printable(p.Name), true}, err
+		}
+		return paneUse{found: true}, err
+	}
 	switch {
 	case launching:
-		return paneUse{stillStarting, "the coordinator", true}
+		return paneUse{stillStarting, "the coordinator", true}, err
 	case command == "" || procx.IsShell(command):
-		return paneUse{found: ok}
+		return paneUse{found: ok}, err
 	}
-	return paneUse{runningInPane(command), table.Printable(command), true}
+	return paneUse{runningInPane(command), table.Printable(command), true}, err
 }
 
 // warnTmux reports a failed lookup of the task's window, unless tmux isn't
@@ -320,8 +338,8 @@ func warnTmux(cmd *cobra.Command, err error) {
 
 // execCoordinator replaces mh with the coordinator, once the services it needs
 // are up. The caller has made sure that nothing is in the way. blocked checks that
-// again after the wait, and reports it if so.
-func execCoordinator(cmd *cobra.Command, c *config.Config, build func() (runner.SessionSpec, error), blocked func() (bool, error)) error {
+// again after the wait, and reports it if so. lift is as in startCoordinator.
+func execCoordinator(cmd *cobra.Command, c *config.Config, build func() (runner.SessionSpec, error), blocked func() (bool, error), lift func(byAgent bool)) error {
 	spec, err := build()
 	if err != nil {
 		return err
@@ -340,6 +358,9 @@ func execCoordinator(cmd *cobra.Command, c *config.Config, build func() (runner.
 		}
 	}
 	r := newTerminalRunner(cmd)
+	if _, err := terminal.LookUp(spec.AgentCommand); err == nil { // else Open fails
+		lift(false)
+	}
 	if _, err := r.Open(cmd.Context(), spec); err != nil {
 		return fmt.Errorf("%s runner: %w", r.Name(), err)
 	}
@@ -358,11 +379,12 @@ func findCoordinator(cmd *cobra.Command, r runner.Runner, name string, c *sessio
 	return h, nil
 }
 
-func focusCoordinator(cmd *cobra.Command, r runner.Runner, name string, c *session.Record) error {
+func focusCoordinator(cmd *cobra.Command, r runner.Runner, name string, c *session.Record, lift func(byAgent bool)) error {
 	h, err := findCoordinator(cmd, r, name, c)
 	if err != nil {
 		return err
 	}
+	lift(false)
 	fmt.Fprintf(cmd.OutOrStdout(), "coordinator already running in tmux session %s (%s)\n", h.Session, c.Process())
 	return focus(cmd, r, h)
 }
@@ -370,8 +392,9 @@ func focusCoordinator(cmd *cobra.Command, r runner.Runner, name string, c *sessi
 // relaunchCoordinator starts the coordinator in its open window h, or only
 // focuses h when the agent pane isn't free. It calls build, which loads the
 // task's config and writes the harness's files, only to start the coordinator.
-// If mh itself runs in the agent pane, execHere starts it there.
-func relaunchCoordinator(cmd *cobra.Command, r runner.Runner, h runner.Handle, name, dir string, build func() (runner.SessionSpec, error), execHere func() error) error {
+// If mh itself runs in the agent pane, execHere starts it there. lift is as in
+// startCoordinator.
+func relaunchCoordinator(cmd *cobra.Command, r runner.Runner, h runner.Handle, name, dir string, build func() (runner.SessionSpec, error), execHere func() error, lift func(byAgent bool)) error {
 	var buildErr error
 	res, err := r.Relaunch(cmd.Context(), h, dir, func() (s runner.SessionSpec, err error) {
 		s, buildErr = build()
@@ -384,8 +407,10 @@ func relaunchCoordinator(cmd *cobra.Command, r runner.Runner, h runner.Handle, n
 		return fmt.Errorf("%s runner: %w", r.Name(), err)
 	}
 	var why string
+	byAgent := false
 	switch res.Outcome {
 	case runner.PaneReused, runner.PaneReplaced:
+		lift(false)
 		warnPath(cmd)
 		printStarted(cmd, h, name)
 		return focus(cmd, r, h)
@@ -394,7 +419,7 @@ func relaunchCoordinator(cmd *cobra.Command, r runner.Runner, h runner.Handle, n
 		if atTerminal(cmd) {
 			return execHere()
 		}
-		why = "mh itself runs in the coordinator's pane, without a terminal"
+		why, byAgent = "mh itself runs in the coordinator's pane, without a terminal", true
 	case runner.PaneBusy:
 		why = runningInPane(res.Command)
 	case runner.PaneLaunching:
@@ -404,6 +429,7 @@ func relaunchCoordinator(cmd *cobra.Command, r runner.Runner, h runner.Handle, n
 	default:
 		return fmt.Errorf("%s runner: unknown relaunch outcome %q", r.Name(), res.Outcome)
 	}
+	lift(byAgent)
 	fmt.Fprintf(cmd.OutOrStdout(), "coordinator window already open in tmux session %s; nothing was started: %s\n", h.Session, why)
 	return focus(cmd, r, h)
 }

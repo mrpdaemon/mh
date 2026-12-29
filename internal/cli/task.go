@@ -344,7 +344,9 @@ func newTaskRunCmd(version string) *cobra.Command {
 		Short: "Focus the task's coordinator window, or start the coordinator",
 		Long: "Focus the task's coordinator window, or start the coordinator.\n\n" +
 			"With --profile or --role, it first changes what the task records, as mh task roles does. If the\n" +
-			"coordinator then can't be started or reached, as far as mh can tell beforehand, nothing changes.",
+			"coordinator then can't be started or reached, as far as mh can tell beforehand, nothing changes.\n\n" +
+			"If the task is winding down (mh down), that ends once the coordinator starts or gets the focus,\n" +
+			"and agents can start in it again. An agent of the task can't end it, nor start the coordinator then.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {

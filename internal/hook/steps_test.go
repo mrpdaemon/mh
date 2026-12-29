@@ -27,7 +27,7 @@ func TestSessionStart(t *testing.T) {
 	}
 	want := session.Record{
 		ID: recordedID, Harness: "claude-code", Role: "coordinator", MHLaunched: true, Started: t0, Source: "startup",
-		Transcript: transcript, Cwd: f.dir, PID: f.h.pid, PIDStart: p.Start, TmuxPane: "%12", Activity: session.Idle, ActivitySince: t0,
+		Transcript: transcriptPath, Cwd: f.dir, PID: f.h.pid, PIDStart: p.Start, TmuxPane: "%12", Activity: session.Idle, ActivitySince: t0,
 	}
 	if got := f.record(); *got != want {
 		t.Errorf("got  %+v\nwant %+v", *got, want)

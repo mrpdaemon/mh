@@ -48,6 +48,8 @@ const (
 	RunStarted          = "run.started"
 	RunFinished         = "run.finished"
 	RunFailed           = "run.failed"
+	WindDownStarted     = "winddown.started"
+	WindDownLifted      = "winddown.lifted"
 	Landed              = "landed"
 	Archived            = "archived"
 )

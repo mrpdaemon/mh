@@ -641,6 +641,12 @@ func RecordedWindow(taskDir string) string {
 	return st.Window
 }
 
+// RecordedPane returns the ID of the agent pane recorded for the task, or "".
+func RecordedPane(taskDir string) string {
+	st, _ := readState(taskDir)
+	return st.AgentPane
+}
+
 // exactSession makes a target match the session name exactly, not as a prefix.
 func exactSession(name string) string { return "=" + name }
 

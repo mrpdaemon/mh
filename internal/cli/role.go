@@ -11,12 +11,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/task"
 )
 
 func newRoleCmd(version string) *cobra.Command {
@@ -215,5 +217,9 @@ func claimRole(t *prompt.Task) (self, holder *session.Record, err error) {
 	holder, err = session.Claim(t.Dir, t.FullName, rec.ID)
 	// Loaded again, since a claim can fail with the role taken.
 	self, loadErr := session.Load(t.Dir, rec.ID)
-	return self, holder, errors.Join(staleErr, err, loadErr)
+	var liftErr error
+	if self != nil && self.Role == session.RoleCoordinator && rec.Role != session.RoleCoordinator {
+		_, liftErr = task.LiftWindDown(t.Dir, t.FullName, events.LiftedBySession)
+	}
+	return self, holder, errors.Join(staleErr, err, loadErr, liftErr)
 }

@@ -21,10 +21,15 @@ func newUpCmd(version string) *cobra.Command {
 		Long: `Open the tmux windows that are missing, for example after a reboot: the
 windows in runner.tmux.pinned, then one per active task, with the coordinator's
 command typed but not run. Tasks in phase done get no command, and tasks whose
-coordinator is running are skipped. Existing windows are left alone.
+coordinator is running are skipped. Existing windows are left alone, except as
+follows.
+
+It also calls off mh down: agents can start again in every task. Where mh down
+stopped the coordinator, its command is typed into the task's open window, if
+its pane is free. An agent can't call off the wind-down of its own task.
 
 With the terminal runner it opens nothing, and its error lists the tasks that
-can be resumed.`,
+can be resumed. It still calls off mh down.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			l, err := loadConfig(cmd)
@@ -32,7 +37,20 @@ can be resumed.`,
 				return err
 			}
 			r := newTmuxRunner(cmd, l.Config)
+			o.ByAgent = func(name, taskDir string) (bool, error) {
+				// An agent that mh has no session of, as for mh task run. The recorded pane
+				// only counts in an open window: after a restart, tmux reuses its ID.
+				if tmux.InAgentPane(taskDir) && !atTerminal(cmd) {
+					if _, _, open, err := r.AgentCommand(cmd.Context(), name, taskDir); open || err != nil {
+						return open, err
+					}
+				}
+				return agentRunsMH(l, taskDir)
+			}
 			res, err := up.Run(cmd.Context(), l, r, o)
+			if res != nil {
+				printUpNotes(cmd, res, o.DryRun)
+			}
 			if err != nil && (res == nil || len(res.Windows) == 0) {
 				return err
 			}
@@ -47,18 +65,38 @@ can be resumed.`,
 	return cmd
 }
 
+// printUpNotes prints to stderr what isn't in the table.
+func printUpNotes(cmd *cobra.Command, res *up.Result, dryRun bool) {
+	errOut := cmd.ErrOrStderr()
+	for _, w := range res.Warnings {
+		fmt.Fprintf(errOut, "mh: warning: %s\n", w)
+	}
+	for _, name := range res.Lifted {
+		note := noLongerWindingDown(table.Printable(name))
+		if dryRun {
+			note = table.Printable(name) + " would no longer be winding down"
+		}
+		fmt.Fprintf(errOut, "mh: %s\n", note)
+	}
+	for _, name := range res.Kept {
+		fmt.Fprintf(errOut, "mh: %s\n", stillWindingDown(table.Printable(name)))
+	}
+	for _, w := range res.Windows {
+		if w.HiddenIn == "" {
+			continue
+		}
+		missing := "window"
+		if w.Outcome == up.Restarted {
+			missing = "coordinator pane"
+		}
+		name := table.Printable(w.Name)
+		fmt.Fprintf(errOut, "mh: note: %s doesn't report its sessions to mh, and %s had no open %s before, so another coordinator of %s may be running elsewhere\n", w.HiddenIn, name, missing, name)
+	}
+}
+
 // printUp prints the outcomes and returns an error naming the failed windows, or nil.
 func printUp(cmd *cobra.Command, res *up.Result, r *tmux.Runner, dryRun bool, tasksDir string) error {
 	out := cmd.OutOrStdout()
-	for _, w := range res.Warnings {
-		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
-	}
-	for _, w := range res.Windows {
-		if w.HiddenIn != "" {
-			name := table.Printable(w.Name)
-			fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s doesn't report its sessions to mh, and %s had no open window before, so another coordinator of %s may be running elsewhere\n", w.HiddenIn, name, name)
-		}
-	}
 	if len(res.Windows) == 0 {
 		fmt.Fprintf(out, "nothing to open: no pinned windows, and no tasks in %s\n", tasksDir)
 		return nil
@@ -91,11 +129,15 @@ func printUp(cmd *cobra.Command, res *up.Result, r *tmux.Runner, dryRun bool, ta
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	made := up.Created
+	made, restarted := up.Created, up.Restarted
 	if dryRun {
-		made = up.WouldCreate
+		made, restarted = up.WouldCreate, up.WouldRestart
 	}
-	fmt.Fprintf(out, "%s %d, already open %d, skipped %d, failed %d\n", made, count[made], count[up.Open], count[up.Skipped], count[up.Failed])
+	restarts := ""
+	if n := count[restarted]; n > 0 {
+		restarts = fmt.Sprintf(", %s %d", restarted, n)
+	}
+	fmt.Fprintf(out, "%s %d%s, already open %d, skipped %d, failed %d\n", made, count[made], restarts, count[up.Open], count[up.Skipped], count[up.Failed])
 	if !dryRun && !tmux.Inside() && res.Attach != "" {
 		fmt.Fprintf(out, "attach with: %s\n", r.AttachCommand(res.Attach))
 	}

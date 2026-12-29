@@ -261,6 +261,14 @@ func TestTaskRunLiveCoordinator(t *testing.T) {
 		}
 		tmuxOutput(t, sock, "select-window", "-t", "=other:front")
 	}
+	windDown(t, dir)
+	if code, _, errOut := run(t, taskNew...); code != ExitFailure || !strings.HasPrefix(errOut, "mh: t1 is winding down since ") {
+		t.Errorf("task new while winding down: exit %d, stderr %q", code, errOut)
+	}
+	if code, out, errOut := run(t, taskRun...); code != ExitOK || !strings.HasSuffix(out, want) || errOut != liftedNote {
+		t.Errorf("task run while winding down: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	wantWindDown(t, "after task run", dir, false)
 
 	elsewhere := "the coordinator of t1 is already running outside tmux windows mh can see (" + proc + "); mh task stop t1 ends it\n"
 	for _, pane := range []string{"", "%99"} {
@@ -801,6 +809,8 @@ func TestStartingPane(t *testing.T) {
 				check("", "mh: nothing was started: "+why+"; mh task run t1 goes to it\n", here...)
 				check("", "mh: "+why+", so the coordinator's harness can't change; end it, then run this command again, then mh task run t1 (nothing was changed)\n", roles...)
 				check("coordinator window already open in tmux session home; nothing was started: "+why+"\nattach with: ", "", "task", "run", "t1")
+				windDown(t, dir)
+				check("WINDOW  SESSION  STATUS\nt1      home     already open: still winding down: "+why+"\n", "", "up", "--resume")
 			} else {
 				check("", "", here...)
 				check("coordinator started in tmux session home, window t1\n", "", "task", "run", "t1")

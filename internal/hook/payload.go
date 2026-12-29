@@ -5,6 +5,8 @@ import (
 	"io"
 	"regexp"
 	"strings"
+
+	"github.com/mrpdaemon/mh/internal/transcript"
 )
 
 // maxPayload caps how much of the payload is parsed. A tool_response can be
@@ -44,8 +46,9 @@ const (
 
 // taskList is background_tasks, or nil if it's missing or can't be read.
 type taskList []struct {
-	ID   any // a string, but another type doesn't spoil the list
-	Type string
+	ID      any // a string, but another type doesn't spoil the list
+	Type    string
+	Command any // a shell's, likewise
 }
 
 func (l *taskList) UnmarshalJSON(b []byte) error {
@@ -69,6 +72,17 @@ func (l taskList) subagents() (n int, known bool) {
 		}
 	}
 	return n, l != nil
+}
+
+// commands counts the background commands, without those that run mh agent run:
+// mh has a record of these.
+func (l taskList) commands() (n int) {
+	for _, t := range l {
+		if command, _ := t.Command.(string); t.Type == taskShell && transcript.AgentRunLines(command) == "" {
+			n++
+		}
+	}
+	return n
 }
 
 // lacks reports whether the subagent surely isn't running. Agents of other

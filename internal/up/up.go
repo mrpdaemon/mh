@@ -1,5 +1,6 @@
 // Package up opens the tmux windows that are missing: the pinned ones and one
-// per active task (M1 design §14.3).
+// per active task (M1 design §14.3). It also ends the tasks' wind-downs, and
+// restarts the coordinators that mh down stopped.
 package up
 
 import (
@@ -13,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/launch"
@@ -29,20 +31,30 @@ type Options struct {
 	DryRun bool
 	// Version is mh's own, for the generated plugin.
 	Version string
+	// ByAgent reports whether one of the task's agents runs mh, which can't end the
+	// task's wind-down. Only called for a task that has one. nil means that none does.
+	ByAgent func(name, taskDir string) (bool, error)
 }
 
 // doneReason is the reason given for the window of a task in phase done. Whether
 // its work has landed isn't checked.
 const doneReason = "phase done"
 
+// keptReason is the reason for a task whose wind-down doesn't end, so that mh
+// starts no coordinator: its session would end the wind-down.
+const keptReason = "still winding down"
+
 type Outcome string
 
 const (
 	Created     Outcome = "created"
 	WouldCreate Outcome = "would create"
-	Open        Outcome = "open"
-	Skipped     Outcome = "skipped"
-	Failed      Outcome = "failed"
+	// Restarted: the coordinator that mh down stopped has its command in the open window again.
+	Restarted    Outcome = "restarted"
+	WouldRestart Outcome = "would restart"
+	Open         Outcome = "open"
+	Skipped      Outcome = "skipped"
+	Failed       Outcome = "failed"
 )
 
 // Window is the outcome for one target.
@@ -51,7 +63,8 @@ type Window struct {
 	// Session is where the window is or would go; empty when unknown.
 	Session string
 	Outcome Outcome
-	// Reason is set for Skipped and Failed, and for a task in phase done.
+	// Reason is set for Skipped and Failed, for a task in phase done, and for Open if
+	// mh would have restarted the coordinator there.
 	Reason string
 	// HiddenIn is the harness of a coordinator that Run typed or started, if mh
 	// can't tell whether another one was running there already.
@@ -62,8 +75,11 @@ type Result struct {
 	Windows []Window
 	// Warnings are problems that kept no window from opening.
 	Warnings []string
-	// CommandTyped is set when a window with a coordinator command was created.
+	// CommandTyped is set when a coordinator command was typed into a window.
 	CommandTyped bool
+	// Lifted are the tasks whose wind-down ended, or would without DryRun, and Kept
+	// those where one of the task's agents runs mh, so that it didn't.
+	Lifted, Kept []string
 	// Attach is the session to attach to: the one for standalone tasks if a
 	// window is open there, else the first that has one, else empty.
 	Attach string
@@ -73,12 +89,19 @@ type upper struct {
 	l        *config.Loaded
 	r        *tmux.Runner
 	o        Options
-	warnings []string
+	res      *Result
+	windDown map[string]*windDown // by task folder, only for marked tasks
 }
 
-// Run opens every missing window. It never touches an existing one, and one
-// failure doesn't stop the rest. It returns an error when tmux can't be
-// queried, along with the outcomes so far, and with the terminal runner.
+type windDown struct {
+	kept bool  // it doesn't end
+	err  error // why mh can't tell whether it may end; then it's kept
+}
+
+// Run ends the tasks' wind-downs and opens every missing window. It leaves an
+// existing one alone, unless mh down stopped the coordinator there: then it
+// restarts it. One failure doesn't stop the rest. It returns an error when tmux
+// can't be queried, along with the outcomes so far, and with the terminal runner.
 func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Result, error) {
 	rc := l.Config.Runner
 	entries, err := task.List(l.Config.Paths.TasksDir)
@@ -86,18 +109,20 @@ func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Res
 		return nil, err
 	}
 	slices.SortStableFunc(entries, compareTasks)
+	res := &Result{}
+	u := &upper{l: l, r: r, o: o, res: res, windDown: map[string]*windDown{}}
+	u.endWindDowns(entries)
 	if rc.InTerminal() {
-		return nil, noWindows(rc.Kind, entries)
+		return res, noWindows(rc.Kind, entries)
 	}
 
-	u := &upper{l: l, r: r, o: o}
-	res := &Result{}
 	add := func(w Window, err error) error {
 		if err != nil {
 			return err
 		}
 		res.Windows = append(res.Windows, w)
-		if (w.Outcome == Created || w.Outcome == Open) && (res.Attach == "" || w.Session == rc.Tmux.TaskSession("")) {
+		open := w.Outcome == Created || w.Outcome == Restarted || w.Outcome == Open
+		if open && (res.Attach == "" || w.Session == rc.Tmux.TaskSession("")) {
 			res.Attach = w.Session
 		}
 		return nil
@@ -109,13 +134,72 @@ func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Res
 	}
 	for _, e := range entries {
 		w, err := u.task(ctx, e)
-		res.Warnings = u.warnings
 		if err := add(w, err); err != nil {
 			return res, err
 		}
-		res.CommandTyped = res.CommandTyped || e.File != nil && w.Outcome == Created && w.Reason != doneReason
+		// Any other outcome means that mh couldn't get to the coordinator. The task
+		// stays marked then, so that the next run tries to restart it again.
+		if wd := u.windDown[e.Dir]; wd != nil && !wd.kept && (w.Outcome == Created || w.Outcome == WouldCreate ||
+			w.Outcome == Restarted || w.Outcome == WouldRestart || w.Outcome == Open) {
+			u.lift(e)
+		}
+		res.CommandTyped = res.CommandTyped || e.File != nil && (w.Outcome == Created && w.Reason != doneReason || w.Outcome == Restarted)
 	}
 	return res, nil
+}
+
+// endWindDowns finds the marked tasks and whether their wind-down ends. Where
+// Run won't start a coordinator, it lifts the mark at once, so that nothing that
+// fails later keeps a running one winding down.
+func (u *upper) endWindDowns(entries []*task.Entry) {
+	for _, e := range entries {
+		if e.File == nil {
+			continue
+		}
+		if w, err := task.ReadWindDown(e.Dir); w == nil && err == nil {
+			continue
+		}
+		var byAgent bool
+		var err error
+		if u.o.ByAgent != nil {
+			byAgent, err = u.o.ByAgent(e.FullName(), e.Dir)
+		}
+		switch {
+		case byAgent:
+			err = nil // it doesn't matter then
+			u.res.Kept = append(u.res.Kept, e.FullName())
+		case err != nil:
+			u.warn("not ending the wind-down of %s, since mh can't tell whether one of its agents runs this command: %v", e.FullName(), err)
+		}
+		u.windDown[e.Dir] = &windDown{kept: byAgent || err != nil, err: err}
+		if u.windDown[e.Dir].kept {
+			continue
+		}
+		recs, _ := session.Live(e.Dir) // task reports the error
+		if u.l.Config.Runner.InTerminal() || session.Coordinator(recs) != nil {
+			u.lift(e)
+		}
+	}
+}
+
+func (u *upper) lift(e *task.Entry) {
+	if u.o.DryRun {
+		if !slices.Contains(u.res.Lifted, e.FullName()) {
+			u.res.Lifted = append(u.res.Lifted, e.FullName())
+		}
+		return
+	}
+	lifted, err := task.LiftWindDown(e.Dir, e.FullName(), events.LiftedByUp)
+	if lifted {
+		u.res.Lifted = append(u.res.Lifted, e.FullName())
+	}
+	if err != nil {
+		u.warn("ending the wind-down of %s: %v", e.FullName(), err)
+	}
+}
+
+func (u *upper) warn(format string, args ...any) {
+	u.res.Warnings = append(u.res.Warnings, fmt.Sprintf(format, args...))
 }
 
 // noWindows is the error for the terminal runner. It names the tasks without a
@@ -205,6 +289,19 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 	}
 	if found {
 		w.Session = h.Session
+		switch wd := u.windDown[e.Dir]; {
+		case wd == nil:
+		case wd.err != nil:
+			// A live coordinator needs no start, so there nothing failed.
+			if recs, err := u.sessions(e.Dir, w.Name); err != nil || session.Coordinator(recs) == nil {
+				return w.with(Failed, keptReason+": "+cmp.Or(err, wd.err).Error()), nil
+			}
+			return w.with(Open, keptReason), nil
+		case wd.kept:
+			return w.with(Open, keptReason), nil
+		case w.Reason != doneReason:
+			return u.restart(ctx, e, h, w), nil
+		}
 		return w.with(Open, w.Reason), nil
 	}
 
@@ -224,6 +321,11 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 	if c := session.Coordinator(recs); c != nil {
 		return w.with(Skipped, "its coordinator is running ("+c.Process()+")"), nil
 	}
+	if wd := u.windDown[e.Dir]; wd != nil && wd.err != nil {
+		return w.with(Failed, keptReason+": "+wd.err.Error()), nil
+	} else if wd != nil && wd.kept {
+		return w.with(Skipped, keptReason), nil
+	}
 	if u.o.DryRun {
 		// launch.Coordinator would write the harness's files, so only check the config.
 		if _, err := task.Config(ctx, u.l, e.Dir, e.File); err != nil {
@@ -231,28 +333,97 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 		}
 		return w.with(WouldCreate, w.Reason), nil
 	}
-	in := harness.Launch{Task: w.Name, TaskDir: e.Dir, Version: u.o.Version}
 	var spec runner.SessionSpec
 	if w.Reason == doneReason {
-		spec, err = launch.Idle(ctx, u.l, in)
+		spec, err = launch.Idle(ctx, u.l, u.launch(e))
 	} else {
-		var warnings []string
-		spec, warnings, err = launch.Coordinator(ctx, u.l, in, u.o.Resume)
-		for _, w := range warnings {
-			// The same customizations apply to every task.
-			if !slices.Contains(u.warnings, w) {
-				u.warnings = append(u.warnings, w)
-			}
-		}
+		spec, err = u.coordinator(ctx, e)
 	}
 	if err != nil {
 		return w.with(Failed, err.Error()), nil
 	}
 	w = w.created(u.r.Open(ctx, spec))
-	if h := u.l.Harness("coordinator", e.File.Roles); w.Outcome == Created && w.Reason != doneReason && config.HidesSessions(h) {
-		w.HiddenIn = h
+	if w.Outcome == Created && w.Reason != doneReason {
+		w.HiddenIn = u.hiddenIn(e)
 	}
 	return w, nil
+}
+
+// errPaneFree keeps the relaunch of a dry run from starting anything.
+var errPaneFree = errors.New("the coordinator's pane is free")
+
+// restart puts the coordinator that mh down stopped back into its open window h,
+// if none is live and its pane is free. If the pane isn't free, the task stays
+// marked, so that the next run tries again, unless what's there may be the
+// coordinator, in a harness that doesn't report its sessions.
+func (u *upper) restart(ctx context.Context, e *task.Entry, h runner.Handle, w Window) Window {
+	recs, err := u.sessions(e.Dir, w.Name)
+	if err != nil {
+		return w.with(Failed, err.Error())
+	}
+	if session.Coordinator(recs) != nil {
+		return w.with(Open, "")
+	}
+	res, err := u.r.Relaunch(ctx, h, e.Dir, func() (runner.SessionSpec, error) {
+		if !u.o.DryRun {
+			return u.coordinator(ctx, e)
+		}
+		_, err := task.Config(ctx, u.l, e.Dir, e.File)
+		return runner.SessionSpec{}, cmp.Or(err, errPaneFree)
+	})
+	if errors.Is(err, errPaneFree) {
+		return w.with(WouldRestart, "")
+	}
+	if err != nil {
+		return w.with(Failed, err.Error())
+	}
+	notFree := func(reason string) Window {
+		if u.hiddenIn(e) == "" {
+			u.windDown[e.Dir].kept = true
+			reason = keptReason + ": " + reason
+		}
+		return w.with(Open, reason)
+	}
+	switch res.Outcome {
+	case runner.PaneReused:
+		return w.with(Restarted, "")
+	case runner.PaneReplaced:
+		w.HiddenIn = u.hiddenIn(e)
+		return w.with(Restarted, "")
+	case runner.PaneOwn:
+		return w.with(Open, "mh up itself runs in the coordinator's pane; to start it there: "+runner.Quote([]string{"mh", "task", "run", w.Name}))
+	case runner.PaneBusy:
+		return notFree(res.Command + " is running in the coordinator's pane")
+	case runner.PaneLaunching:
+		return notFree("the coordinator is still starting in its pane")
+	case runner.PaneUnknown:
+		return notFree("mh doesn't know which pane is the coordinator's; if none is running there, close the window and run mh up again")
+	}
+	return w.with(Failed, fmt.Sprintf("unknown relaunch outcome %q", res.Outcome))
+}
+
+func (u *upper) launch(e *task.Entry) harness.Launch {
+	return harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: u.o.Version}
+}
+
+// coordinator prepares the task's coordinator session.
+func (u *upper) coordinator(ctx context.Context, e *task.Entry) (runner.SessionSpec, error) {
+	spec, warnings, err := launch.Coordinator(ctx, u.l, u.launch(e), u.o.Resume)
+	for _, w := range warnings {
+		// The same customizations apply to every task.
+		if !slices.Contains(u.res.Warnings, w) {
+			u.res.Warnings = append(u.res.Warnings, w)
+		}
+	}
+	return spec, err
+}
+
+// hiddenIn returns the coordinator's harness if it doesn't report its sessions, else "".
+func (u *upper) hiddenIn(e *task.Entry) string {
+	if h := u.l.Harness("coordinator", e.File.Roles); config.HidesSessions(h) {
+		return h
+	}
+	return ""
 }
 
 // sessions reads a task's sessions. Except in a dry run, it ends the dead ones,
@@ -263,7 +434,7 @@ func (u *upper) sessions(taskDir, name string) ([]*session.Record, error) {
 	}
 	recs, err := session.List(taskDir, name)
 	if err != nil && recs != nil {
-		u.warnings = append(u.warnings, fmt.Sprintf("checking the sessions of %s: %v", name, err))
+		u.warn("checking the sessions of %s: %v", name, err)
 		err = nil
 	}
 	return recs, err

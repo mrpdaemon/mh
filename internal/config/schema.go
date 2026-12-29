@@ -5,6 +5,7 @@ package config
 import (
 	_ "embed"
 	"errors"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -34,6 +35,7 @@ type Config struct {
 	Roles     Roles               `toml:"roles"`
 	Profiles  map[string]*Profile `toml:"profiles"`
 	Tracker   Tracker             `toml:"tracker"`
+	Down      Down                `toml:"down"`
 	Runner    Runner              `toml:"runner"`
 	Harnesses map[string]*Harness `toml:"harnesses"`
 	// Services is left out of what mh prints when there are none.
@@ -155,6 +157,17 @@ type Tracker struct {
 	DefaultTeam string `toml:"default_team"`
 	IDPattern   string `toml:"id_pattern"`
 	URLTemplate string `toml:"url_template"`
+}
+
+// Down is for mh down.
+type Down struct {
+	Wait string `toml:"wait"`
+}
+
+// Limit returns how long mh down waits by default. The config is valid, so it parses.
+func (d Down) Limit() time.Duration {
+	limit, _ := time.ParseDuration(d.Wait)
+	return limit
 }
 
 type Runner struct {

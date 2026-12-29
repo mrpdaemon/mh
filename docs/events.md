@@ -72,6 +72,8 @@ release; they're listed so readers can rely on their names and fields.
 | `run.started` | `role`, `run_as` (optional), `harness`, `model`, `brief`, `out`, `resume`, `worktree` (optional), `step` (optional), `pid` | `mh agent run`, just before the harness starts; or `mh agent begin`, when a subagent begins a review |
 | `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `commits` (optional), `usage` (optional) | `mh agent run`, when the run succeeds; or `mh agent finish`, when a subagent has handed in its findings |
 | `run.failed` | `harness`, `model`, `out`, `reason`, `session`, `limit` (optional) | `mh agent run`, when the run fails |
+| `winddown.started` | `since` | `mh down`, when it marks the task as winding down |
+| `winddown.lifted` | `by` | `mh up`, `mh task run`, or a hook or `mh role coordinator`, when it ends that |
 | `landed` | `repo`, `worktree`, `branch`, `default_branch`, `before`, `sha`, `commits`, `approved`, `reviewed` | `mh task land`, once the work is on the default branch and recorded |
 | `archived` | `original_path`, `dest`, `absorbed_by` (optional) | `mh task archive`, appended in the moved folder |
 | `session.started` | `harness`, `role`, `source`, `transcript`, `pid`, `pane` | a hook, when a session starts, resumes or is compacted |
@@ -132,8 +134,9 @@ release; they're listed so readers can rely on their names and fields.
   coordinator runs in, which outlives the run. For a reviewer that's a subagent in
   fx, `run_as` is `subagent`, `harness` is `fx`, and `pid` is fx itself, not the
   short-lived process that fx runs each command through. A run that fails
-  validation logs nothing. A process's run that logged `run.waiting` or
-  `run.started` ends with `run.finished` or `run.failed`, unless mh itself dies. A subagent's ends with
+  validation logs nothing, and neither does one that's refused because the task is
+  winding down. A process's run that logged `run.waiting` or `run.started` ends with
+  `run.finished` or `run.failed`, unless mh itself dies. A subagent's ends with
   `run.finished`, or logs nothing more if the reviewer never finishes; another
   `run.started` with the same `out` then replaces it.
 - **`run.finished`:** `session` is the harness session, or `""` for a subagent,
@@ -149,11 +152,18 @@ release; they're listed so readers can rely on their names and fields.
   before mh recorded them here have neither. `reason` is why the run failed, cut
   to 1 KB. It's `cancelled` when a signal ended the run, and mh reports such a
   run as `interrupted`. If a service that the run needs can't be used, or the
-  signal came during the wait for one, there's no `run.started` before it, and
-  `session` is `""`. There may be no `run.waiting` either, as when a service has
+  signal came or the task began to wind down during the wait for one, there's no
+  `run.started` before it, and `session` is `""`. A run whose task began to wind down
+  just before its harness would have started has a `run.started`, and `reason` says so. There may be no `run.waiting` either, as when a service has
   no start command. `limit` is there only if the harness is out of usage:
   `{"reset":"2026-01-15T23:09:46Z"}` has the time when its usage resets, in UTC,
   and `{}` means that the harness didn't say.
+- **`winddown.started`:** from here until `winddown.lifted`, mh starts no harness for
+  a run and adds no worktrees in the task. `since` is the time that mh recorded for it, in the
+  format of `ts`. Marking a task that's already winding down logs nothing.
+- **`winddown.lifted`:** `by` is `up` or `run` for `mh up` or `mh task run`, or
+  `session` if a session became the task's coordinator. That session is the one of
+  the `session.claimed` before it.
 - **`landed`:** the landing's entry in `.mh/landings.toml`, which is the source of
   truth; its time is the event's `ts`. `worktree` is relative to the task folder,
   and `branch` is `""` for a detached HEAD. `sha` is the commit that was pushed,

@@ -66,20 +66,15 @@ func attention(in inputs) Attention {
 		return Attention{Working, join(steps), c.Since}
 	case c != nil:
 		running := runsIn(in.runs, agentrun.RunStatus.Active)
-		agents := len(running) > 0
-		if c.Subagents == nil {
-			agents = agents || len(steps) > 0
-		} else if n := *c.Subagents; n > 0 {
-			agents = true
-			// A review by a subagent is among the runs already.
-			switch reviews := len(runsIn(in.runs, activeSubagent)); {
-			case reviews == 0:
-				running = append(running, plural(n, "subagent"))
-			case n > reviews:
-				running = append(running, plural(n-reviews, "other subagent"))
+		agents := agentsOf(c, in.runs, in.front.Steps)
+		if n := agents.Subagents; n > 0 {
+			noun := "subagent"
+			if slices.ContainsFunc(in.runs, activeSubagent) {
+				noun = "other subagent"
 			}
+			running = append(running, Plural(n, noun))
 		}
-		if agents {
+		if agents.Any() {
 			return Attention{WaitingOnAgents, join(steps, running), c.Since}
 		}
 		if limits != "" {
@@ -103,6 +98,45 @@ func attention(in inputs) Attention {
 		never = []string{"never started"}
 	}
 	return Attention{Stopped, join(blocked, steps, never, runsIn(in.runs, interrupted)), in.inactiveSince()}
+}
+
+// Agents are the agents that a coordinator waits for when it's idle.
+type Agents struct {
+	Runs      []agentrun.RunStatus // active, reviews by subagents too
+	Subagents int                  // besides those reviews
+	// Unknown means that mh can't tell how many subagents run, and that a step is in progress.
+	Unknown bool
+}
+
+// Any reports whether there are agents, or may be.
+func (a Agents) Any() bool { return len(a.Runs) > 0 || a.Subagents > 0 || a.Unknown }
+
+// Agents returns the task's agents. During a turn of the coordinator, the
+// subagents are those from the end of its last one.
+func (s *Status) Agents() Agents { return agentsOf(s.Coordinator, s.Runs, s.FrontMatter.Steps) }
+
+// ActiveSteps describes the steps being worked on, as in "step 2 in review".
+func (s *Status) ActiveSteps() []string { return activeSteps(s.FrontMatter.Steps, " ") }
+
+// agentsOf is Agents. c is nil without a live coordinator.
+func agentsOf(c *Coordinator, runs []agentrun.RunStatus, steps []frontmatter.Step) (a Agents) {
+	reviews := 0
+	for _, r := range runs {
+		if r.Active() {
+			a.Runs = append(a.Runs, r)
+		}
+		if activeSubagent(r) {
+			reviews++
+		}
+	}
+	switch {
+	case c == nil:
+	case c.Subagents == nil:
+		a.Unknown = slices.ContainsFunc(steps, frontmatter.Step.Active)
+	default:
+		a.Subagents = max(*c.Subagents-reviews, 0)
+	}
+	return a
 }
 
 // inactiveSince is when the coordinator last went idle or ended, or nil when
@@ -203,7 +237,8 @@ func join(parts ...[]string) string {
 	return strings.Join(all, ", ")
 }
 
-func plural(n int, noun string) string {
+// Plural is a count with its noun, as in "2 subagents".
+func Plural(n int, noun string) string {
 	if n == 1 {
 		return "1 " + noun
 	}

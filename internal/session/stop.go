@@ -85,6 +85,9 @@ func Stop(ctx context.Context, taskDir, task string, o StopOptions) (*StopResult
 		}
 		left = waitGone(ctx, left, killWait)
 	}
+	if ctx.Err() != nil { // the wait broke off, some time after its last check
+		left = dropGone(left)
+	}
 	if len(left) > 0 {
 		errs = append(errs, ctx.Err())
 	}
@@ -121,12 +124,22 @@ func Stop(ctx context.Context, taskDir, task string, o StopOptions) (*StopResult
 	return res, errors.Join(errs...)
 }
 
-// refuseOwn fails when a session's process is an ancestor of caller, since
-// stopping it would end the caller halfway. It checks every ancestor, because
-// something like make can be in between.
+// refuseOwn fails when caller runs inside one of the sessions, since stopping
+// that one would end the caller halfway.
 func refuseOwn(live []*Record, caller int) error {
+	r, err := Inside(live, caller)
+	if err == nil && r != nil {
+		return fmt.Errorf("this command runs inside session %s (process %d), which it would stop; run it from another terminal", r.ID, r.PID)
+	}
+	return err
+}
+
+// Inside returns the live session whose process is caller or an ancestor of it,
+// or nil. A caller of 0 is this process. It checks every ancestor, because
+// something like make can be in between.
+func Inside(live []*Record, caller int) (*Record, error) {
 	if len(live) == 0 {
-		return nil
+		return nil, nil
 	}
 	if caller == 0 {
 		caller = os.Getpid()
@@ -134,17 +147,17 @@ func refuseOwn(live []*Record, caller int) error {
 	p, err := getProc(caller)
 	for err == nil {
 		if r := ByProcess(live, p); r != nil {
-			return fmt.Errorf("this command runs inside session %s (process %d), which it would stop; run it from another terminal", r.ID, r.PID)
+			return r, nil
 		}
 		if p.PPID <= 1 {
-			return nil
+			return nil, nil
 		}
 		p, err = getProc(p.PPID)
 	}
 	if errors.Is(err, procx.ErrGone) {
-		return nil
+		return nil, nil
 	}
-	return fmt.Errorf("checking which session this command runs in: %w", err)
+	return nil, fmt.Errorf("checking which session this command runs in: %w", err)
 }
 
 // verify reports whether r's process still runs. Unlike procx.Running, it
@@ -169,17 +182,23 @@ func kill(pid int, sig syscall.Signal) error {
 	return nil
 }
 
+// dropGone removes the records whose process is gone from recs. A failed check
+// doesn't count as gone.
+func dropGone(recs []*Record) []*Record {
+	return slices.DeleteFunc(recs, func(r *Record) bool {
+		running, err := verify(r)
+		return err == nil && !running
+	})
+}
+
 // waitGone waits up to d for the processes of recs, and returns the records
-// whose process still runs. A failed check doesn't count as gone.
+// whose process still ran at the last check.
 func waitGone(ctx context.Context, recs []*Record, d time.Duration) []*Record {
 	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	left := slices.Clone(recs)
 	for {
-		left = slices.DeleteFunc(left, func(r *Record) bool {
-			running, err := verify(r)
-			return err == nil && !running
-		})
+		left = dropGone(left)
 		if len(left) == 0 {
 			return nil
 		}

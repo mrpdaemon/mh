@@ -25,6 +25,7 @@ type Status struct {
 	Sessions       []Session            `json:"sessions"`    // newest first
 	Runs           []agentrun.RunStatus `json:"runs"`        // newest first
 	Attention      Attention            `json:"attention"`
+	WindDown       *task.WindDown       `json:"wind_down"` // nil unless the task is winding down
 	ReadyToArchive bool                 `json:"ready_to_archive"`
 	// ArchiveBlockers say why a task in phase done isn't ready to archive.
 	ArchiveBlockers []string `json:"archive_blockers"`
@@ -73,6 +74,13 @@ type Session struct {
 	Activity string     `json:"activity"`
 	Since    *time.Time `json:"since"`
 	Ended    *time.Time `json:"ended"`
+
+	// OwnTurn is set while the session's own turn is open, and not while only a subagent of it asks for permission.
+	OwnTurn bool `json:"-"`
+	// Subagents is how many ran at the end of its last turn, 0 also when unknown.
+	Subagents int `json:"-"`
+	// Commands is how many background commands ran then, without agent runs. Only Claude Code tells.
+	Commands int `json:"-"`
 }
 
 type LastEvent struct {
@@ -102,11 +110,7 @@ func Describe(ctx context.Context, c *config.Config, e *task.Entry, now time.Tim
 		s.warn("%v", s.LandingsErr)
 	}
 	in := inputs{unmanaged: !s.Managed, unreported: unreported(e), now: now}
-	if s.Managed {
-		in.last = s.readSessions()
-		s.readLog() // after the sessions, whose sweep logs events
-	}
-	s.readFrontMatter()
+	in.last = s.readActivity()
 
 	ready, blockers, err := readyToArchive(ctx, s.Info, &s.FrontMatter)
 	if err != nil {
@@ -122,6 +126,36 @@ func Describe(ctx context.Context, c *config.Config, e *task.Entry, now time.Tim
 	in.ready, in.blockers, in.front, in.coordinator, in.runs = ready, s.ArchiveBlockers, &s.FrontMatter, s.Coordinator, s.Runs
 	s.Attention = attention(in)
 	return s
+}
+
+// Activity is Describe without the task's record and worktrees, for a caller that
+// looks at the task again and again: it runs no git, and doesn't say whether the
+// task is ready to archive.
+func Activity(e *task.Entry, now time.Time) *Status {
+	s := &Status{Info: &task.Info{Name: e.FullName(), Dir: e.Dir, Managed: e.Managed(), Issues: []string{}, Worktrees: []task.WorktreeInfo{}},
+		Sessions: []Session{}, Runs: []agentrun.RunStatus{}, Warnings: []string{}, ArchiveBlockers: []string{}}
+	if e.Err != nil {
+		s.Error = e.Err.Error()
+	}
+	last := s.readActivity()
+	s.Attention = attention(inputs{unmanaged: !s.Managed, unreported: unreported(e), now: now, last: last,
+		front: &s.FrontMatter, coordinator: s.Coordinator, runs: s.Runs})
+	return s
+}
+
+// readActivity reads what the task's agents do and the front matter. It returns
+// the last active coordinator session, live or not.
+func (s *Status) readActivity() (last *session.Record) {
+	if s.Managed {
+		last = s.readSessions()
+		s.readLog() // after the sessions, whose sweep logs events
+		var err error
+		if s.WindDown, err = task.ReadWindDown(s.Dir); err != nil {
+			s.warn("%v", err)
+		}
+	}
+	s.readFrontMatter()
+	return last
 }
 
 // Ready is Describe's ReadyToArchive on its own. Unlike Describe, it changes nothing.
@@ -170,7 +204,8 @@ func (s *Status) readSessions() (last *session.Record) {
 	}
 	for _, r := range recs {
 		s.Sessions = append(s.Sessions, Session{ID: r.ID, Harness: r.Harness, Role: r.Role, Live: r == live || r.Live(),
-			Activity: r.Activity, Since: known(r.ActivitySince), Ended: known(r.Ended)})
+			Activity: r.Activity, Since: known(r.ActivitySince), Ended: known(r.Ended), Subagents: r.Subagents, Commands: r.Commands,
+			OwnTurn: r.InTurn || r.Activity == session.Working || r.Activity == session.Permission && !r.SubagentPrompt()})
 	}
 	if prev := session.Previous(recs, ""); len(prev) > 0 {
 		last = prev[0]

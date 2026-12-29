@@ -22,6 +22,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/runner"
+	"github.com/mrpdaemon/mh/internal/task"
 )
 
 // Begun is a review by a subagent that `mh agent begin` recorded.
@@ -82,6 +83,9 @@ func Begin(ctx context.Context, l *config.Loaded, req Request) (*Begun, error) {
 	r := &run{req: req}
 	l, err := r.open(ctx, l)
 	if err != nil {
+		return nil, err
+	}
+	if err := task.CheckWindDownForReviewer(r.taskDir, r.taskName); err != nil {
 		return nil, err
 	}
 	if mode := l.RunMode(req.Role); mode.As != config.RunSubagent {

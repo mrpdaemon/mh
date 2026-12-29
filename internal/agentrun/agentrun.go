@@ -5,6 +5,7 @@ package agentrun
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -216,21 +217,29 @@ func Run(ctx context.Context, l *config.Loaded, req Request) (*Outcome, error) {
 
 	rec := &Record{Role: req.Role, Harness: r.harnessName, Model: r.model, Effort: r.effort, Permissions: r.access,
 		Worktree: r.worktree, Step: req.Step, Resume: req.Resume, Brief: r.brief, Out: r.out, Started: time.Now().UTC()}
-	if waitErr != nil {
-		rec.Finished, rec.Duration, rec.ExitCode = rec.Started, "0s", -1
-		o.Failure = failureReason(ctx.Err(), nil, waitErr)
+	notStarted := func(err error) (*Outcome, error) {
+		rec.Finished, rec.ExitCode = time.Now().UTC(), -1
+		rec.Duration = rec.Finished.Sub(rec.Started).Round(time.Second).String()
+		o.Failure = failureReason(ctx.Err(), nil, err)
 		o.Log = "" // an earlier run's
 		var se *service.Error
-		if errors.As(waitErr, &se) {
+		if errors.As(err, &se) {
 			o.Service, o.LogTail = se.Service, se.Output
 		}
 		r.finish(o, rec)
 		return o, nil
 	}
+	if waitErr != nil {
+		return notStarted(waitErr)
+	}
 	before, outBefore := snapshot(ctx, r.taskDir, r.worktree), fileState(r.out)
-	rec.Worktrees = before.heads()
 	r.logEvent(o, events.RunStarted, events.RunStartedData{Role: req.Role, RunAs: config.RunProcess, Harness: r.harnessName, Model: r.model,
 		Brief: r.brief, Out: r.out, Resume: req.Resume, Worktree: r.worktree, Step: req.Step, PID: os.Getpid()})
+	// mh down sets the mark before it reads the log, so it sees this run or this sees the mark.
+	if err := task.CheckWindDown(r.taskDir, r.taskName); err != nil {
+		return notStarted(err)
+	}
+	rec.Worktrees = before.heads()
 	res, runErr := r.invoke(ctx)
 	// A cancelled run still gets its second snapshot.
 	after := snapshot(context.WithoutCancel(ctx), r.taskDir, r.worktree)
@@ -317,7 +326,8 @@ func (r *run) progress(line string) {
 }
 
 // waitForServices takes a place in each service that the run needs and brings
-// them up. The places are the run's until release, which is never nil.
+// them up. The places are the run's until release, which is never nil. If the
+// task begins to wind down, the wait ends with an error.
 func (r *run) waitForServices(ctx context.Context, o *Outcome) (release func(), err error) {
 	release = func() {}
 	if len(r.needs) == 0 {
@@ -331,16 +341,45 @@ func (r *run) waitForServices(ctx context.Context, o *Outcome) (release func(), 
 	waiting := func(name, reason string) {
 		r.logEvent(o, events.RunWaiting, events.RunWaitingData{Role: r.req.Role, Out: r.out, Service: name, Reason: reason, PID: os.Getpid()})
 	}
+	parent := ctx
+	ctx, cancel := context.WithCancelCause(parent)
+	go r.watchWindDown(ctx, cancel)
+	defer func() {
+		if cause := context.Cause(ctx); cause != nil && parent.Err() == nil {
+			err = cause
+		}
+		cancel(nil)
+	}()
 	places, err := m.Acquire(ctx, r.needs, func(name string) { waiting(name, events.WaitPlace) })
 	if err != nil {
 		return release, err
 	}
 	for _, name := range r.needs {
+		if err := task.CheckWindDown(r.taskDir, r.taskName); err != nil {
+			return places, err
+		}
 		if err := m.Up(ctx, name, func() { waiting(name, events.WaitStart) }); err != nil {
 			return places, err
 		}
 	}
 	return places, nil
+}
+
+// watchWindDown cancels ctx once the task is winding down, with the refusal as the cause.
+func (r *run) watchWindDown(ctx context.Context, cancel context.CancelCauseFunc) {
+	tick := time.NewTicker(cmp.Or(r.req.ServiceInterval, time.Second))
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if err := task.CheckWindDown(r.taskDir, r.taskName); err != nil {
+				cancel(err)
+				return
+			}
+		}
+	}
 }
 
 // finish logs how the run ended and saves its record.
@@ -460,6 +499,9 @@ func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) 
 	r := &run{req: req}
 	l, err := r.open(ctx, l)
 	if err != nil {
+		return nil, err
+	}
+	if err := task.CheckWindDown(r.taskDir, r.taskName); err != nil {
 		return nil, err
 	}
 	c := l.Config

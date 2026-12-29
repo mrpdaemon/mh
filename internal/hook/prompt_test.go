@@ -566,6 +566,43 @@ func TestStopSubagents(t *testing.T) {
 	f.wantSubagents(-1)
 }
 
+func TestStopCommands(t *testing.T) {
+	f := setup(t)
+	stop := func(tasks string) {
+		t.Helper()
+		f.quiet("stop", strings.Replace(f.payload("Stop"), `"background_tasks":[]`, `"background_tasks":`+tasks, 1))
+	}
+	for tasks, want := range map[string]int{
+		`[]`:                             0,
+		`null`:                           0,
+		`["shell"]`:                      0,
+		`[{"type":"shell"}]`:             1,
+		`[{"type":"shell","command":7}]`: 1,
+		`[{"type":"subagent","command":"make test"},{"type":"future"}]`:                                              0,
+		`[{"type":"shell","command":"make check"},{"type":"shell","command":"gh pr checks --watch"}]`:                2,
+		`[{"type":"shell","command":"mh agent run reviewer --brief notes/b.md --out notes/r.md"}]`:                   0,
+		`[{"type":"shell","command":"cd /tasks/t1 && nice /opt/bin/mh agent run builder --brief b"}]`:                0,
+		`[{"type":"shell","command":"grep -r 'mh agent run' ."},{"type":"shell","command":"mh agent run explorer"}]`: 1,
+	} {
+		f.set(func(r *session.Record) { r.Commands = 5 })
+		stop(tasks)
+		if r := f.record(); r.Commands != want {
+			t.Errorf("%s: %d commands, want %d", tasks, r.Commands, want)
+		}
+	}
+
+	// Esc ends a turn, but not the commands. A new process has none.
+	stop(`[{"type":"shell","command":"make serve"}]`)
+	f.quiet("turn-aborted", f.payload("Interrupt-stop"))
+	if r := f.record(); r.Commands != 1 {
+		t.Errorf("after Esc: %d commands", r.Commands)
+	}
+	f.quiet("session-start", f.payload("SessionStart-resume"))
+	if r := f.record(); r.Commands != 0 {
+		t.Errorf("after a restart: %d commands", r.Commands)
+	}
+}
+
 func TestSubagentsForgotten(t *testing.T) {
 	for _, tt := range []struct {
 		event, payload string

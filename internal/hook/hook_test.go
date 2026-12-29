@@ -41,8 +41,8 @@ const (
 )
 
 var (
-	t0         = time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
-	transcript = "/home/user/.claude/projects/-home-user-tasks-fix-foo/" + recordedID + ".jsonl"
+	t0             = time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+	transcriptPath = "/home/user/.claude/projects/-home-user-tasks-fix-foo/" + recordedID + ".jsonl"
 )
 
 // TestMain lets the test binary stand in for the harness: it starts a child,
@@ -256,7 +256,7 @@ func (f *fixture) wantEvents(want ...string) {
 
 func (f *fixture) started(role, source string) string {
 	return fmt.Sprintf(`session.started {"harness":"claude-code","role":%q,"source":%q,"transcript":%q,"pid":%d,"pane":"%%12"}`,
-		role, source, transcript, f.h.pid)
+		role, source, transcriptPath, f.h.pid)
 }
 
 func (f *fixture) wantActivity(activity string, since time.Time) {

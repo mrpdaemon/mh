@@ -266,6 +266,18 @@ func TestUpWithoutSessions(t *testing.T) {
 	up("dry run", "would create 2", false, "--dry-run")
 	up("missing", "created 2", true)
 	up("open", "already open 2", false)
+
+	// Restarted in a new pane, there was none to look at. In its old one, there was.
+	const paneNote = "mh: note: unseen doesn't report its sessions to mh, and t1 had no open coordinator pane before, so another coordinator of t1 may be running elsewhere\n"
+	windDown(t, dir)
+	waitShell(t, sock, "=home:t1.1")
+	up("restarted", "restarted 1", false)
+	windDown(t, dir)
+	tmuxOutput(t, sock, "kill-pane", "-t", "=home:t1.1")
+	if code, out, errOut := run(t, "up", "--set=runner.tmux.socket="+sock); code != ExitOK || !strings.Contains(out, "restarted 1") || !strings.Contains(errOut, paneNote) {
+		t.Errorf("a new pane: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+
 	tmuxOutput(t, sock, "kill-window", "-t", "=home:t1")
 	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: done\napproved: 2026-01-01\n---\n")
 	up("done", "created: phase done", false)

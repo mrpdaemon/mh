@@ -318,6 +318,16 @@ func TestStopFromInside(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	live, err := Live(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Inside(live, inner); err != nil || r == nil || r.ID != "own" {
+		t.Errorf("inside %+v, %v", r, err)
+	}
+	if r, err := Inside(live, 0); err != nil || r != nil {
+		t.Errorf("the test runs inside %+v, %v", r, err)
+	}
 	for _, force := range []bool{false, true} {
 		if res, err := Stop(t.Context(), dir, "fix-foo", StopOptions{Caller: inner, Force: force}); err == nil || res != nil {
 			t.Errorf("force %v: got %+v, %v", force, res, err)

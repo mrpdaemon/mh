@@ -213,6 +213,9 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 	row("task:", "%s", s.Name)
 	row("folder:", "%s", s.Dir)
 	row("attention:", "%s", attentionText(s.Attention, now))
+	if w := s.WindDown; w != nil {
+		row("winding down:", "since %s (mh down); mh task run %s or mh up lifts it", w.SinceText(now), s.Name)
+	}
 	label := "not ready:"
 	for _, b := range s.ArchiveBlockers {
 		row(label, "%s", b)

@@ -63,6 +63,8 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 		if roles, merged, err = newRoles(ctx, l, o); err != nil {
 			return nil, err
 		}
+	} else if err := CheckWindDown(dir, o.Name); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -119,7 +121,7 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 
 // AddRepo is task new's per-repo step for one more repo of a managed task.
 func AddRepo(ctx context.Context, c *config.Config, e *Entry, repoName string, stdio Stdio) (*RepoResult, error) {
-	if err := requireManaged(e); err != nil {
+	if err := requireStartable(e); err != nil {
 		return nil, err
 	}
 	if c.Repos[repoName] == nil {
@@ -138,7 +140,7 @@ type WorktreeOptions struct {
 // branch defaults to <task branch>-<name>, the base to the task's branch for
 // the repo, else origin/<default>.
 func AddWorktree(ctx context.Context, c *config.Config, e *Entry, o WorktreeOptions, stdio Stdio) (*RepoResult, error) {
-	if err := requireManaged(e); err != nil {
+	if err := requireStartable(e); err != nil {
 		return nil, err
 	}
 	r := c.Repos[o.Repo]
@@ -188,6 +190,14 @@ func requireManaged(e *Entry) error {
 		return fmt.Errorf("%s isn't managed by mh (no %s/); re-run mh task new %s to adopt it", e.Dir, MetaDir, e.Name)
 	}
 	return nil
+}
+
+// requireStartable is requireManaged for commands that a task winding down refuses.
+func requireStartable(e *Entry) error {
+	if err := requireManaged(e); err != nil {
+		return err
+	}
+	return CheckWindDown(e.Dir, e.FullName())
 }
 
 // Find returns the task a command argument names (a name, full name or issue

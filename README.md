@@ -433,7 +433,13 @@ and `-`, starting with a letter or digit.
     leaves the roles as they were and exits 1. A running coordinator is told about
     changes to the other roles. Its own model and effort apply the next time it
     starts, and another harness for it is refused.
-- `task add-repo` does the same for one more repo of an existing task.
+  - If the task is [winding down](#winding-tasks-down), that ends, also when the
+    coordinator still runs and it only goes to its window. If it can't start or reach
+    one, the task stays marked. An agent can't end the wind-down of its own task:
+    if one runs `mh task run`, no coordinator is started.
+- `task add-repo` does the same for one more repo of an existing task. While the task
+  is [winding down](#winding-tasks-down), this, `task new` for an existing task and
+  `task add-worktree` are refused.
 - `task add-worktree` adds the parallel worktree `<repo>-<x>` on branch
   `<task branch>-<x>`, starting from the task's branch for that repo (else
   `origin/<default>`), with the same checks and init. It's refused for
@@ -546,6 +552,8 @@ and `-`, starting with a letter or digit.
 
   While such a task is `idle` or `stopped`, `task list` shows the first reason too.
 
+  In a task that's [winding down](#winding-tasks-down), `winding down:` says since when.
+
   A run that waits for a [service](#services) shows as `waiting for llama`, with
   when it began to wait, until its harness starts.
 
@@ -556,8 +564,9 @@ and `-`, starting with a letter or digit.
 
   `--json` has the same and more: `front_matter`, `coordinator`, `sessions`,
   `runs`, `attention` (`state`, such as `needs-you` or `out-of-usage`, with
-  `summary` and `since`, which can be `null`), `ready_to_archive`,
-  `archive_blockers`, `last_event` and `warnings`.
+  `summary` and `since`, which can be `null`), `wind_down` (`since` when the task is
+  winding down, or `null`), `ready_to_archive`, `archive_blockers`, `last_event` and
+  `warnings`.
   `archive_blockers` has the reasons why a `done` task isn't ready, and is empty in
   any other phase. The `state` of a run is `waiting`, `running`, `finished`,
   `failed` or `interrupted`, and a waiting one has the name of the `service`. A run
@@ -754,6 +763,9 @@ and `-`, starting with a letter or digit.
     ended, without a signal.
   - It's refused from inside one of the task's sessions, which it would stop
     before it's done.
+  - It stops them at once, whatever they do, and leaves `mh agent run` processes
+    alone. To let agents finish first, or to stop all tasks, use
+    [`mh down`](#winding-tasks-down).
 - `task archive` and `task delete` tear a task down: they remove its worktrees
   (recorded ones and any other linked worktree in the folder) and their
   branches, then archive moves the folder to `{tasks_dir}/.archived-tasks/<name>`
@@ -1050,6 +1062,10 @@ same `--out`, sending the brief as a follow-up round.
   if the adapter never passes `{session}`. A fresh run in another harness or
   worktree drops the saved session before starting, so a failure before the
   harness starts can't leave an old session paired with a record for the new one.
+- **While the task is [winding down](#winding-tasks-down),** mh refuses to start a run
+  (exit 1), and only you can end that, with `mh task run` or `mh up`. A run that waits for
+  a service then fails, before its harness starts. Runs that have started go on, until
+  `mh down` reaches its time limit; one that it stops shows as `interrupted`.
 - If the role's model or harness [needs services](#services), mh first takes a
   place in each and starts those that aren't up. The run waits while all
   `max_parallel` places of a service are taken, and keeps its own until it has
@@ -1139,7 +1155,8 @@ MHEND
   `MHEND`, which would end them early. `--out` follows the same rules as for
   `mh agent run`. It's refused (exit 1) for a reviewer that isn't a subagent, in
   a process that `mh agent run` started, and where mh can't see the harness that
-  runs it, as in agy's sandbox. Beginning again for the same `--out` replaces the
+  runs it, as in agy's sandbox, and while the task is [winding
+  down](#winding-tasks-down). `finish` still works then. Beginning again for the same `--out` replaces the
   review that was begun before, and so does `mh agent run`: the older review can't
   be finished any more.
 - **`finish`** saves the findings on stdin to `--out`, from their last
@@ -1279,8 +1296,9 @@ If the coordinator needs [services](#services), mh starts them first.
 mh up [--resume] [--dry-run]
 ```
 
-Opens the tmux windows that are missing, for example after a reboot, and never
-touches existing ones, so it's safe to run again:
+Opens the tmux windows that are missing, for example after a reboot. It leaves
+existing ones alone, except to restart the coordinators that `mh down` stopped, so it's
+safe to run again:
 
 1. the windows in `[[runner.tmux.pinned]]` (see [Configuration](#configuration)),
    in config order, each running its `panes` commands. One counts as open if its
@@ -1299,12 +1317,34 @@ touches existing ones, so it's safe to run again:
 3. one with two plain shells per `unmanaged` task folder, split like the others
    (`runner.tmux.split`).
 
-It prints what it created, found open, skipped or couldn't open, then, outside
+It prints what it created, restarted, found open, skipped or couldn't open, then, outside
 tmux, the `tmux attach` command. It exits 1 if anything failed. `--dry-run` only
 prints what it would do.
 
 It needs the tmux runner. With the terminal runner it exits 1, and lists the
 `mh task run` command of each task that you can resume.
+
+**After [`mh down`](#winding-tasks-down),** the tasks that it stopped are marked as winding down, and mh starts
+no agents in a marked task. `mh up` lifts the marks, also with the terminal runner and
+while a coordinator still runs, and names those tasks on stderr. `--dry-run` lifts none,
+and names the tasks where a real run would.
+
+- **If the coordinator was stopped and the task's window is still open,** `mh up` types
+  the coordinator's command into its pane there, or into a new pane if that one was
+  closed, and lists the task as `restarted`. As for a new window, `--resume` also runs it.
+- **If the pane isn't free,** for example since another program runs in it, the task is
+  listed as `already open` with the reason, nothing is typed, and the task stays marked.
+  Once the pane is free, the next `mh up` starts the coordinator there. In
+  [fx](#what-mh-cant-see-in-fx), what runs in the pane may be the coordinator itself, so
+  there the mark is lifted anyway, and `mh task run` starts a coordinator later.
+- **A task in phase `done`** gets no command here either.
+- **If the coordinator can't be started,** the task is listed as `FAILED` and stays marked,
+  so the next `mh up` tries again. So does a task that's skipped since a pinned window has
+  its name.
+- **An agent can't lift the mark of its own task.** If one runs `mh up`, the task is listed
+  with `still winding down`, and no coordinator is started in it. Run `mh up` in another
+  terminal instead. If mh can't tell whether an agent runs it, the mark stays too, and
+  the task is `FAILED` unless its coordinator is running.
 
 ```sh
 mh install claude-code [--global]
@@ -1316,6 +1356,81 @@ launches load the plugin with `--plugin-dir`, so they need nothing else. With
 marketplace named `mh`, so `/mh:new-task`, `/mh:task-summary`,
 `/mh:find-task-repos` and the hooks below work in Claude Code sessions you start
 yourself. Run it again after upgrading mh to update that copy.
+
+#### Winding tasks down
+
+```sh
+mh down [--wait <duration> | --now] [<task>...]
+```
+
+Stops your tasks so that you can go on with them later, for example before you shut the
+computer down. Without arguments, that's every task in which something runs. For each:
+
+1. **It marks the task as winding down.** From then on, mh starts no agents and adds no
+   worktrees in it, and the [hooks](#hooks) tell the coordinator to start nothing new,
+   bring `progress.md` up to date and end its turn.
+2. **It waits** while the coordinator is in a turn or at a permission prompt, and while
+   agents run. A line on stderr says what each task waits for.
+3. **It stops the task's sessions** once they're idle and no agent runs, as `mh task stop`
+   does. They get a few seconds first, and 10 after the end of a run, in which the
+   coordinator can still take a result. A coordinator that waits for your answer or
+   approval is idle too: the question is in `progress.md`. Background commands that aren't
+   agent runs, such as a test suite or a dev server, aren't waited for, since some never
+   end.
+
+**At the time limit,** mh stops what's left: first the `mh agent run` processes, then the
+sessions. The limit is `down.wait` in the [config](#configuration), 10 minutes by default,
+or `--wait`, such as `--wait 30m`. `--now` waits for nothing, like `--wait 0`.
+
+**If mh stopped the coordinator in its own turn,** it saves the task's documents to
+[their history](#hooks), as the end of the turn would have. Otherwise it leaves the history
+alone, so the next coordinator is still told what you've changed in `task.md` or
+`design.md` since the last turn.
+
+**Ctrl-C** ends the command and stops nothing more. The tasks keep winding down: run
+`mh down` again to finish, or `mh up` to call it off.
+
+```
+TASK            STATUS       DETAIL
+abc-12-parser   stopped      implementing; next: start step 3
+abc-15-login    interrupted  stopped in a turn at the time limit; step 2 implementing, notes/step-2-review.md (reviewer)
+abc-20-docs     not running
+abc-31-search   NOT STOPPED  fx doesn't report its sessions: quit the coordinator in pane %12
+stopped 1, interrupted 1, not running 1, not stopped 1
+continue them with: mh up --resume
+```
+
+- **`stopped`:** nothing was cut off that mh knows of. The detail is the phase, and what
+  comes next. A coordinator in pi or agy may still have had a background command: only
+  Claude Code reports those to mh.
+- **`interrupted`:** mh stopped a turn, a subagent or a run, or a session that had
+  background commands, and the detail names it. Of background commands, it has only the
+  number, as in `1 background command`. During a turn, mh can't tell which subagents and
+  background commands still run, so for a coordinator in a turn it only names the steps in
+  progress, and the others may have been cut off too. The next coordinator finds out from
+  the task's files. A review that was cut off usually has to start over.
+- **`not running`:** nothing ran, so the task isn't marked either.
+- **`NOT STOPPED`:** something still runs, or may, and the detail says what you can do.
+  - In [fx](#what-mh-cant-see-in-fx), mh can't stop a coordinator, or tell whether one
+    works or has been told. It waits for the runs, then names the pane to quit fx in.
+    Without a pane to look at, it can't tell whether a coordinator runs, also if none does.
+  - In other harnesses, that's a session whose process mh can't identify, a program in the
+    coordinator's pane that mh has no session of, such as an agy that hasn't had its first
+    prompt, or a process that didn't end.
+- **`started again`:** `mh up`, `mh task run` or a new coordinator called the wind-down off
+  meanwhile, so mh left the task alone.
+
+It exits 1 unless every task is `stopped`, `interrupted` or `not running`. The windows stay
+open, and `mh up` starts the coordinators in them again. With the terminal runner, the last
+lines are the `mh task run` commands instead.
+
+**It can wait longer than it has to:** if mh can't tell how many subagents run, such as
+after you interrupted a turn, and `progress.md` has a step in progress, it waits until the
+limit. So it does for an agy coordinator whose turn you interrupted with Esc. The line on
+stderr shows what it waits for; use Ctrl-C, then `--now`.
+
+It's refused from inside a session that it would stop, and for builders, explorers and
+reviewers.
 
 #### The current terminal
 
@@ -1605,6 +1720,13 @@ command. fx has none, so nothing here happens with a
   another role](#profiles-and-per-task-roles): with the next prompt, or by continuing
   its turn once when that ends. A conversation that was closed at the time is told
   when you reopen it, with the first prompt;
+- tell the coordinator that its task is [winding down](#winding-tasks-down), once `mh down` has marked it: to
+  start nothing new, bring `progress.md` up to date and end its turn. As with changed
+  roles, that comes with the next prompt, or by continuing its turn once when that ends.
+  It comes again after a compaction, together with the reminder to load the
+  instructions. Once the wind-down is called off, the next prompt says so. A turn that
+  a hook has already continued can end without the notice, which then waits for the
+  next prompt;
 - snapshot `task.md`, `design.md`, `progress.md` and `notes/` into
   `<task>/.mh/history/` when the coordinator ends its turn (creating the private
   history repository on the first snapshot, without adding `.git` to the task
@@ -1973,6 +2095,9 @@ kind         = "none"                # none | linear
 default_team = ""
 id_pattern   = "[A-Z][A-Z0-9]+-[0-9]+"
 url_template = ""                    # e.g. "https://linear.app/<ws>/issue/{id}"
+
+[down]
+wait = "10m"                         # default; how long mh down waits for running agents; "0": not at all
 
 [runner]
 kind = "tmux"                        # tmux | terminal
@@ -2880,7 +3005,8 @@ happens, and mh has no record of fx's sessions:
   front matter of `progress.md` is only checked when an `mh` command reads it.
 - `mh task run --continue` and `mh task transcript` don't work. `fx sessions` in the
   task folder lists the conversations.
-- `mh task stop` ends nothing, and says so. End fx yourself.
+- `mh task stop` ends nothing, and says so. End fx yourself. [`mh down`](#winding-tasks-down)
+  can't stop it either, and the coordinator isn't told that its task is winding down.
 - After you run `mh task roles`, tell the coordinator to load its instructions again.
 
 **Whether a coordinator is running** mh can only see from the tmux pane that it opened
@@ -3282,7 +3408,7 @@ while the file has one. If agy asks you to log in then, try one of the last two.
 | Generated fx files, subagent definitions included | `<task>/.fx/agents/` and `<task>/.agents/skills/`, for tasks with an fx coordinator |
 | State of [services](#services) | `~/.local/state/mh/services/<name>/`: the process that mh started, locks, and the `log` of a service without a tmux window |
 | Tasks | `{tasks_dir}/<name>/`, archived under `{tasks_dir}/.archived-tasks/` |
-| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `history/`, `hooks.log`, init logs, `landings.toml`, `archive.toml` |
+| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `history/`, `hooks.log`, init logs, `landings.toml`, `archive.toml`, `winddown.toml` |
 
 `$XDG_CONFIG_HOME` moves mh's config, `$XDG_DATA_HOME` the plugin and the extension,
 and `$XDG_STATE_HOME` the state of services, on macOS as well.

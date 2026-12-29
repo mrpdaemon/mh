@@ -185,6 +185,10 @@ func (l *Loaded) validate(ctx context.Context, missing bool) []error {
 		v.errorf("tracker.url_template", "must contain {id}")
 	}
 
+	if d, err := time.ParseDuration(c.Down.Wait); err != nil || d < 0 {
+		v.errorf("down.wait", "%q is not a duration such as 10m, or 0", c.Down.Wait)
+	}
+
 	v.runner()
 	v.harnesses()
 	v.services()
