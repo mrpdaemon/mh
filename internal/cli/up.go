@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"strings"
 	"text/tabwriter"
-	"unicode"
 
 	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
+	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/up"
 )
 
@@ -55,7 +55,7 @@ func printUp(cmd *cobra.Command, res *up.Result, r *tmux.Runner, dryRun bool, ta
 	}
 	for _, w := range res.Windows {
 		if w.HiddenIn != "" {
-			name := printable(w.Name)
+			name := table.Printable(w.Name)
 			fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s doesn't report its sessions to mh, and %s had no open window before, so another coordinator of %s may be running elsewhere\n", w.HiddenIn, name, name)
 		}
 	}
@@ -77,7 +77,7 @@ func printUp(cmd *cobra.Command, res *up.Result, r *tmux.Runner, dryRun bool, ta
 	for _, w := range res.Windows {
 		count[w.Outcome]++
 		if w.Outcome == up.Failed {
-			failed = append(failed, printable(w.Name))
+			failed = append(failed, table.Printable(w.Name))
 		}
 		status := string(w.Outcome)
 		if l := labels[w.Outcome]; l != "" {
@@ -86,7 +86,7 @@ func printUp(cmd *cobra.Command, res *up.Result, r *tmux.Runner, dryRun bool, ta
 		if w.Reason != "" {
 			status += ": " + oneLine.Replace(w.Reason)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", printable(w.Name), printable(orDash(w.Session)), printable(status))
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", table.Printable(w.Name), table.Printable(table.OrDash(w.Session)), table.Printable(status))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -103,14 +103,4 @@ func printUp(cmd *cobra.Command, res *up.Result, r *tmux.Runner, dryRun bool, ta
 		return fmt.Errorf("failed: %s", strings.Join(failed, ", "))
 	}
 	return nil
-}
-
-// printable replaces control characters, which would break the table, with spaces.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, s)
 }

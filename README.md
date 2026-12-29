@@ -55,23 +55,105 @@ fails if the one it runs is missing there.
 
 ```sh
 make install                          # mh into ~/.local/bin; make sure it's on PATH
-mh init                               # asks for the main settings, the roles' harnesses and models, and your repos
+mh init                               # asks a few questions, then writes mh's config
 mh install claude-code                # if Claude Code runs the coordinator
 mh task new fix-login --repos myapp --from ABC-12
 ```
 
-`mh init` asks which harness, model and effort each role runs on, among those that are
-installed on your machine, and writes the answers as your [default
-profile](#the-default-profile). Enter takes a default for each question, and
-`mh init --yes` takes them all. mh has no roles of its own, so without a default profile
-most commands fail, and name `mh init`. It also registers the repos you pick from your
-code folder, then checks the setup, as [`mh doctor`](#checking-the-setup) does at any
-time. Later, `mh profile set default --role <role>.<key>=<value>` changes a role, and
-`mh repo add <path|url>` registers more repos.
+`mh init` asks for your folders and repos, what each role runs on, your issue tracker and
+a prefix for branch names. Enter takes what it proposes. With Claude Code and agy
+installed, a run can look like this:
+
+```
+This sets up mh. Enter takes what's proposed; nothing is written until you confirm at the end.
+reading agy's models…
+
+1/4  Folders and repos
+Code folder [~/Code]:
+Tasks folder [~/Code/tasks]:
+
+Repos in /home/<you>/Code:
+  1) myapp (github, delivery pr)
+  2) tools (git, delivery merge)
+Numbers or names to register, or all [none]: 1
+
+2/4  What each role runs on
+
+  ROLE         HARNESS      MODEL          EFFORT
+  coordinator  claude-code  default        default        leads and talks to you
+  builder      claude-code  coordinator's  coordinator's  writes the code
+  explorer     claude-code  coordinator's  coordinator's  reads code for others
+  reviewer     agy          default        default        independent check
+
+Enter to accept, or a role to change: reviewer
+
+Reviewer's harness:
+  1) agy
+  2) claude-code
+Number or name, or Enter for agy:
+
+Reviewer's model in agy:
+  1) agy's default
+  2) gemini-4-neon    Gemini Neon
+  3) gemini-4-carbon  Gemini Carbon
+  …
+Number or name, or Enter for agy's default: 2
+
+Reviewer's effort with gemini-4-neon:
+  1) low
+  2) medium
+  3) high
+  4) xhigh
+Number or name: 3
+
+  ROLE         HARNESS      MODEL          EFFORT
+  …
+  reviewer     agy          gemini-4-neon  high           independent check
+
+Enter to accept, or a role to change:
+
+3/4  Issue tracker
+Paste the URL of any issue, or Enter for no tracker: https://linear.app/acme/issue/ABC-12/fix-login
+  → Linear, team ABC, issue links like https://linear.app/acme/issue/ABC-12
+
+4/4  Branch names
+A task's branch is named after the task, such as fix-login. With a prefix it's <prefix>/fix-login.
+Prefix, or Enter for none: <you>
+  → branches like <you>/fix-login
+
+Summary
+
+  Folders   code ~/Code, tasks ~/Code/tasks
+  Repos     myapp
+  Roles     in the new default profile "default"
+
+  ROLE         HARNESS      MODEL          EFFORT
+  …
+
+  Tracker   Linear, team ABC, issue links like https://linear.app/acme/issue/ABC-12
+            issue IDs match ABC-[0-9]+
+            for more teams, run mh config set tracker.id_pattern <pattern>
+  Branches  <you>/<task>, such as <you>/fix-login
+
+  Files     ~/.config/mh/config.toml (new)
+            ~/.config/mh/config.d/repos.toml (new)
+
+Write these files? [Y/n]:
+```
+
+If you answer no, you can go back to one of the sections or stop without writing
+anything. `mh init --yes` takes all the defaults and registers no repos.
+[Usage](#usage) has the details of each question.
+
+The roles become your [default profile](#the-default-profile). mh has no roles of its
+own, so without one most commands fail, and name `mh init`. At the end, `mh init` checks
+the setup, as [`mh doctor`](#checking-the-setup) does at any time. Later, `mh profile set
+default --role <role>.<key>=<value>` changes a role, and `mh repo add <path|url>`
+registers more repos.
 
 `task new` creates `{tasks_dir}/fix-login` with a worktree of `myapp` on branch
-`fix-login`, then opens a tmux window with a shell and a Claude Code
-coordinator. The coordinator reads the source, writes `task.md` and `design.md`,
+`fix-login`, or `<you>/fix-login` with the prefix above. It then opens a tmux window
+with a shell and a Claude Code coordinator. The coordinator reads the source, writes `task.md` and `design.md`,
 and waits for you to approve the design. It then has builders implement it step
 by step and has the reviewer check each step, all as [subagents or separate
 processes](#how-roles-run). For `merge` repos it lands the work on the default
@@ -106,13 +188,27 @@ mh profile default [<name>]                  # the default profile's name, or ma
 mh doctor [--json]                           # check the setup, and say how to fix what's wrong
 ```
 
-- `init` asks for the code and tasks folders, the repos to register, the harness,
-  model and effort of each role, the issue tracker and the branch template. Then it
-  shows the files it would write or change, and asks before it does. The roles go into a
-  [default profile](#the-default-profile) named `default`, or another name if you have a
+- `init` asks for the code and tasks folders, the repos to register, what each role runs
+  on, the issue tracker and a prefix for branch names, in up to four numbered sections.
+  Then it shows a [summary](#getting-started) and asks before it writes. The roles go into
+  a [default profile](#the-default-profile) named `default`, or another name if you have a
   profile of that name.
   - It offers the main checkouts directly in the code folder. It doesn't ask for what a
-    file in `config.d/` already sets, nor for any role if one names a default profile.
+    file in `config.d/` already sets, nor for any role if one names a default profile. A
+    section without a question is left out, and the summary names the file that sets its
+    values.
+  - **Summary:** what the config will be, and the files. A new file is listed by its path,
+    and for one that exists you see the lines that are removed and added. If you answer
+    no, `init` asks for the number of a section to change. That section then proposes your
+    earlier answers, and `none` removes a tracker, a prefix or the repos. After it, you
+    see the summary again. Enter instead of a number stops, and nothing is written.
+  - **Roles:** it proposes a harness, model and effort for all four, in a table that also
+    says what each role does, and whether the reviewer is independent, which means in
+    another harness than the coordinator. Enter accepts the table. To change a role,
+    answer with its name, the start of it, or its number, from 1 for the coordinator.
+    `init` then asks for its harness, model and effort, where Enter keeps what the role
+    has, and shows the table again. If your config files don't allow a change, it says why
+    and leaves the roles as they were.
   - **Harnesses:** it offers those whose command is on your `PATH` and whose [list of
     models](#lists-of-models) it can read, which can take a few seconds and use the
     network. It says why it leaves one out. If none is left that can run the
@@ -120,48 +216,61 @@ mh doctor [--json]                           # check the setup, and say how to f
   - The coordinator defaults to the first of `claude-code`, `agy`, `pi` and `fx` that's
     there. A note says so if that's [pi](#coordinators-in-pi), which never asks before it
     acts, or [fx](#coordinators-in-fx), which is experimental.
-  - Builders and explorers default to the coordinator's harness. `init` asks for
-    theirs when another headless harness can run them (for a builder,
-    one whose [adapter](#headless-harnesses) offers
-    [permissions](#how-roles-run)). Choosing the coordinator's leaves the key
-    unset so the role keeps following it.
+  - Builders and explorers default to the coordinator's harness. They can also run in
+    another headless harness (for a builder, one whose [adapter](#headless-harnesses)
+    offers [permissions](#how-roles-run)). Choosing the coordinator's leaves the key
+    unset so the role keeps following it. If you change the coordinator's harness, they
+    move along, and `init` drops a model or effort that doesn't work there, and says so.
   - The reviewer defaults to the first of `agy`, `claude-code`, `fx` and your own
     headless harnesses, other than the coordinator's, that offers `auto`
     [permissions](#how-roles-run), which [pi](#pi) doesn't. If there's none, it defaults
     to the coordinator's own, where it's a [subagent](#how-roles-run), except in pi. If
     the reviewer is a process and mh has no read-only arguments for its harness, as for
-    [fx](#roles-in-fx), a note says so.
-  - **Models:** the default is none, which means the harness's own default, or for a
-    subagent the coordinator's model. You can answer with a number, an ID, an
-    [alias](#configuration) from your config, or words to search the list for. A list of
-    more than 30 is only shown if you answer `all`. In Claude Code, `init` also takes full
-    IDs such as `claude-opus-5-5`. For your own harness without a list, it takes any text.
-  - **Efforts:** the default is none here too. It only asks if the harness lists efforts,
-    or the chosen model has its own, as in fx.
-  - For Linear, it asks for the issue URL template, since
-    `task new --from <issue URL>` only records the issue's ID with one.
+    [fx](#roles-in-fx), a note says so. If you change the coordinator's harness, `init`
+    proposes the reviewer's again by the same rule, and says so if it moves. It then loses
+    its model and effort. A reviewer that you've already changed stays, and so does one
+    whose harness your config files set.
+  - **Models:** it proposes none, which means the harness's own default, or for a
+    subagent the coordinator's model. You can answer with a number, a name or ID, an
+    [alias](#configuration) from your config, or part of a name to see the models that
+    match. Of a list of more than 30, it shows the first 10, and the rest if you answer
+    `all`. In Claude Code, `init` also takes full IDs such as `claude-opus-5-5`. For your
+    own harness without a list, it takes any text. `none` stands for no model, and so does
+    `default`, unless that's a model in the list or an alias.
+  - **Efforts:** it proposes none here too. It only asks if the harness lists efforts, or
+    the chosen model has its own, as in agy and fx. A model that agy only lists with an
+    effort needs one.
+  - **Issue tracker:** it asks for the URL of any issue in Linear, such as
+    `https://linear.app/<workspace>/issue/ABC-12`, and sets `tracker.kind`,
+    `default_team`, `id_pattern` and `url_template` from it. Only that team's issue IDs
+    match then; for more teams, change `tracker.id_pattern`. Enter leaves the tracker
+    out. If a file in `config.d/` sets a Linear team but no `id_pattern`, Enter sets the
+    pattern to that team's issue IDs.
+  - **Branch names:** a task's branch is named after the task. With a prefix such as
+    `<you>`, `init` sets `branch.standalone_template` to `<you>/{task}`.
   - If tmux isn't installed, it first recommends installing it, and only goes on
     if you confirm that you want mh without it. Then it sets `runner.kind` to
     `terminal`. `--yes` doesn't confirm that: it writes nothing and exits 1,
     unless you add `--without-tmux`. If you install tmux later, run
     `mh config set runner.kind tmux`.
-  - If `config.toml` exists, it only offers to register repos, and first asks for the
-    roles if there's no default profile. Use `mh config set`, `mh profile set` or
-    `mh config edit` for the rest.
+  - If `config.toml` exists, it only offers to register repos, and shows what that adds to
+    `config.d/repos.toml`. If there's no default profile, it first asks for the roles, and
+    shows the summary at the end. Use `mh config set`, `mh profile set` or `mh config edit`
+    for the rest.
   - A `harness`, `model`, `effort`, `run_as` or `permissions` that your config files set in
-    `[roles.<role>]` moves into the new profile, and `init` doesn't ask for it. If one of
+    `[roles.<role>]` moves into the new profile, so the table starts with it. If one of
     the first three doesn't work, such as a harness that isn't installed or a model that
-    its harness doesn't list, `init` says why and asks. An `effort` doesn't move if the
-    role ends up in another harness than the one it was set for.
+    its harness doesn't list, `init` says why and proposes a default instead. An `effort`
+    doesn't move if the table starts with another harness than the one it was set for.
   - The aliases `models.strongest` and `models.reviewer` used to set models without a role
     that names them. If your config files have one, a note says that it no longer does,
     so that you can choose its model for a role. For one that [needs
     services](#configuration), it also names those.
-  - `--yes` takes the defaults without asking and registers no repos. If
-    `config.toml` exists, it only adds a default profile, if there's none. It writes
+  - `--yes` takes the defaults without asking, registers no repos and prints the summary.
+    If `config.toml` exists, it only adds a default profile, if there's none. It writes
     nothing and exits 1 if a value to move doesn't work, or if you have a profile named
     `default` that isn't the default one.
-  - If the input ends early or you answer no at the end, it writes nothing and
+  - If the input ends early or you stop at the summary, it writes nothing and
     exits 1. It ignores `MH_SET` and `--set`.
 - `config show --task` prints the config as that task sees it, with the roles its
   `task.toml` records (see [Configuration](#configuration)).
@@ -2985,7 +3094,8 @@ efforts      = ["low", "high"]       # optional; for each model that has none of
 - **Without any efforts,** there's none to choose.
 - **`effort_suffixes`** is for a harness whose IDs can end in `-` and an effort, like
   agy's. With it, a listed `small-high` is also the model `small` with the effort
-  `high`. `mh doctor` goes by that, and `mh init` still offers the full IDs.
+  `high`. `mh doctor` goes by that. `mh init` offers `small` once, without the effort, and
+  then asks for one of the efforts that it's listed with. It also takes a full ID.
 
 | Harness | Models | Efforts |
 |---|---|---|

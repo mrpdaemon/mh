@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -111,15 +112,23 @@ type user struct {
 	reads   int
 }
 
+// roleQuestion matches the questions about the roles, so that one without an answer
+// doesn't get another one's.
+var roleQuestion = regexp.MustCompile(`(Coordinator|Builder|Explorer|Reviewer)'s (harness|model|effort)|` + regexp.QuoteMeta(changeQ))
+
 func (u *user) Read(p []byte) (int, error) {
 	if u.reads++; u.reads > 60 {
 		return 0, errors.New("the wizard asks too much")
 	}
 	text := u.out.String()[u.seen:]
 	u.seen = u.out.Len()
+	last := -1
+	if loc := roleQuestion.FindAllStringIndex(text, -1); loc != nil {
+		last, u.current = loc[len(loc)-1][0], ""
+	}
 	for question := range u.answers {
-		if strings.Contains(text, question) {
-			u.current = question
+		if i := strings.LastIndex(text, question); i >= last && i >= 0 {
+			last, u.current = i, question
 		}
 	}
 	answer := ""
@@ -203,17 +212,23 @@ func load(t *testing.T) *config.Config {
 	return l.Config
 }
 
-const defaultConfig = header + `
-[paths]
-code_dir = "~/Code"
-tasks_dir = "{code_dir}/tasks"
-
+// defaultConfig is what --yes writes.
+const defaultConfig = header + defaultPaths + `
 [tracker]
 kind = "none"
 
 [branch]
 standalone_template = "{task}"
 ` + defaultProfile
+
+// enterConfig is what Enter for every question writes.
+const enterConfig = header + defaultPaths + defaultProfile
+
+const defaultPaths = `
+[paths]
+code_dir = "~/Code"
+tasks_dir = "{code_dir}/tasks"
+`
 
 const defaultProfile = `
 [roles]
@@ -228,15 +243,14 @@ reviewer = { harness = "agy" }
 func enter(n int) []string { return make([]string, n) }
 
 // questions is how many there are with newFixture's harnesses, the confirmation
-// included: 2 folders, the harness, model and effort of 3 roles, the harness and
-// model of the reviewer, the tracker, the branch template and the confirmation.
-const questions = 16
+// included: 2 folders, the roles, the tracker, the branch prefix and the confirmation.
+const questions = 6
 
 func TestDefaults(t *testing.T) {
 	f := newFixture(t)
 	f.repo(t, "app")
 	out := f.mustAnswer(t, nil)
-	check(t, f.ConfigFile, defaultConfig)
+	check(t, f.ConfigFile, enterConfig)
 	check(t, f.reposFile, "")
 	contains(t, out, "1) app (git, delivery merge)", f.code+"/tasks doesn't exist yet",
 		"mh install claude-code", "mh repo add", "mh task new")
@@ -250,11 +264,33 @@ func TestYes(t *testing.T) {
 	out := f.mustRun(t, true)
 	check(t, f.ConfigFile, defaultConfig)
 	check(t, f.reposFile, "")
-	contains(t, out, indent(defaultConfig), "wrote "+f.ConfigFile)
+	contains(t, out, "\n  Files     ~/.config/mh/config.toml (new)\n\nwrote "+f.ConfigFile)
+	lacks(t, out, "1/4", "Folders and repos", header, writeQuestion)
+	if n := strings.Count(out, "ROLE "); n != 1 {
+		t.Errorf("%d tables:\n%s", n, out)
+	}
 
 	out = f.mustRun(t, true)
 	check(t, f.ConfigFile, defaultConfig)
 	contains(t, out, "nothing was changed")
+}
+
+// --yes writes what follows from the tracker in config.d.
+func TestYesTrackerInDropIn(t *testing.T) {
+	for dropIn, want := range map[string]string{
+		"kind = \"none\"\n":                             "",
+		"kind = \"linear\"\n":                           "\n[tracker]\ndefault_team = \"\"\nid_pattern = \"[A-Z][A-Z0-9]+-[0-9]+\"\n",
+		"kind = \"linear\"\ndefault_team = \"XY\"\n":    "\n[tracker]\nid_pattern = \"XY-[0-9]+\"\n",
+		"default_team = \"XY\"\n":                       "\n[tracker]\nkind = \"none\"\n",
+		"kind = \"linear\"\nid_pattern = \"X-[0-9]\"\n": "\n[tracker]\ndefault_team = \"\"\n",
+	} {
+		t.Run(dropIn, func(t *testing.T) {
+			f := newFixture(t)
+			f.dropIn(t, "[tracker]\n"+dropIn)
+			f.mustRun(t, true)
+			check(t, f.ConfigFile, strings.Replace(defaultConfig, "\n[tracker]\nkind = \"none\"\n", want, 1))
+		})
+	}
 }
 
 func TestRepos(t *testing.T) {
@@ -294,29 +330,6 @@ func TestPaths(t *testing.T) {
 	if c := load(t); c.Paths.CodeDir != src || c.Paths.TasksDir != filepath.Join(f.Home, "tasks") || c.Repos["app"].Path != filepath.Join(src, "app") {
 		t.Errorf("paths %+v, repo %+v", c.Paths, c.Repos["app"])
 	}
-}
-
-func TestLinear(t *testing.T) {
-	f := newFixture(t)
-	const url = "https://linear.app/acme/issue/{id}"
-	out := f.mustAnswer(t, answers{
-		"Issue tracker": {"2"}, "Default team": {"a b", "1a", "abc"}, "Issue ID pattern": {"["}, "Issue URL": {"https://linear.app/acme", url},
-	})
-	contains(t, out, `"a b" isn't a team key`, `"1a" isn't a team key: a letter, then letters and digits`, "[ABC-[0-9]+]", `invalid regular expression "["`, "must contain {id}")
-	want := config.Tracker{Kind: "linear", DefaultTeam: "ABC", IDPattern: "ABC-[0-9]+", URLTemplate: url}
-	if c := load(t); c.Tracker != want {
-		t.Errorf("tracker %+v", c.Tracker)
-	}
-}
-
-func TestLinearDefaults(t *testing.T) {
-	f := newFixture(t)
-	f.mustAnswer(t, answers{"Issue tracker": {"linear"}})
-	check(t, f.ConfigFile, strings.Replace(defaultConfig, `kind = "none"
-`, `kind = "linear"
-default_team = ""
-id_pattern = "[A-Z][A-Z0-9]+-[0-9]+"
-`, 1))
 }
 
 func TestNothingWritten(t *testing.T) {
@@ -384,7 +397,7 @@ func TestMissingMHConfig(t *testing.T) {
 	custom := filepath.Join(f.Root, "custom", "mh.toml")
 	t.Setenv("MH_CONFIG", custom)
 	f.mustAnswer(t, answers{"Repos in ": {"app"}})
-	check(t, custom, defaultConfig)
+	check(t, custom, enterConfig)
 	check(t, filepath.Join(f.Root, "custom", "config.d", "repos.toml"), "[repos.app]\nkind = \"git\"\n")
 	check(t, f.ConfigFile, "")
 }
@@ -473,7 +486,11 @@ func TestWithoutTmux(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			check(t, f.ConfigFile, terminalConfig+strings.TrimPrefix(defaultConfig, header))
+			want := enterConfig
+			if tc.yes {
+				want = defaultConfig
+			}
+			check(t, f.ConfigFile, terminalConfig+strings.TrimPrefix(want, header))
 			load(t)
 		})
 	}

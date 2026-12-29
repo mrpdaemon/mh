@@ -2,11 +2,11 @@
 # With any of these set, agy ignores a login in the system keyring.
 unset_env = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
 
-# Nearly every ID ends in an effort, so there are no efforts to choose.
 [harnesses.agy.models]
 argv = ["agy", "models"]
 format = "lines"
-# An ID can end in "-" and one of these: the effort of a role that has the rest as its model.
+# Nearly every ID ends in "-" and one of these: the effort of a role that has the rest as
+# its model. mh init offers the models without it, and asks for the effort separately.
 effort_suffixes = ["minimal", "low", "medium", "high", "xhigh", "max"]
 
 [harnesses.agy.headless]

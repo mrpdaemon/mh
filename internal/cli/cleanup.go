@@ -11,6 +11,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/cleanup"
 	"github.com/mrpdaemon/mh/internal/landing"
+	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/xdg"
 )
 
@@ -92,7 +93,7 @@ func printCleanup(out io.Writer, rep *cleanup.Report) {
 }
 
 func printLeftovers(out io.Writer, r *cleanup.Repo) {
-	fmt.Fprintf(out, "%s (%s): %s\n", r.Repo, printable(r.DefaultBranch), count(r.ActiveWorktrees, "active worktree"))
+	fmt.Fprintf(out, "%s (%s): %s\n", r.Repo, table.Printable(r.DefaultBranch), count(r.ActiveWorktrees, "active worktree"))
 	var totals []string
 	if len(r.Branches) > 0 {
 		var verdicts []string
@@ -122,7 +123,7 @@ func leftoverWorktrees(out io.Writer, worktrees []cleanup.Worktree) {
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "  WORKTREE\tCLASS\tBRANCH\tSTATE")
 	for _, w := range worktrees {
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", shownPath(w.Path), w.Class, printable(orDash(w.Branch)), printable(leftoverState(w)))
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", shownPath(w.Path), w.Class, table.Printable(table.OrDash(w.Branch)), table.Printable(leftoverState(w)))
 	}
 	_ = tw.Flush()
 }
@@ -137,7 +138,7 @@ func ignoredFiles(out io.Writer, worktrees []cleanup.Worktree) {
 		}
 		fmt.Fprintf(out, "  ignored files that go with %s:\n", shownPath(w.Path))
 		for _, p := range w.IgnoredPaths[:min(shownIgnored, len(w.IgnoredPaths))] {
-			fmt.Fprintf(out, "    %s\n", printable(p))
+			fmt.Fprintf(out, "    %s\n", table.Printable(p))
 		}
 		if more := len(w.IgnoredPaths) - shownIgnored; more > 0 {
 			fmt.Fprintf(out, "    and %d more\n", more)
@@ -161,11 +162,11 @@ func leftoverBranches(out io.Writer, branches []cleanup.Branch) {
 		for _, p := range b.Worktrees {
 			paths = append(paths, shownPath(p))
 		}
-		use := orDash(strings.Join(paths, ", "))
+		use := table.OrDash(strings.Join(paths, ", "))
 		if b.ReadyToArchive {
 			use = "run mh task archive " + b.Owner
 		}
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", printable(b.Branch), printable(owner), verdict, printable(use))
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", table.Printable(b.Branch), table.Printable(owner), verdict, table.Printable(use))
 	}
 	_ = tw.Flush()
 }
@@ -220,16 +221,16 @@ type printableError struct{ error }
 func (e printableError) Error() string { return printableLines(e.error.Error()) }
 func (e printableError) Unwrap() error { return e.error }
 
-// printableLines is printable that keeps line breaks.
+// printableLines is table.Printable that keeps line breaks.
 func printableLines(s string) string {
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
-		lines[i] = printable(line)
+		lines[i] = table.Printable(line)
 	}
 	return strings.Join(lines, "\n")
 }
 
-func shownPath(p string) string { return printable(xdg.ShortenHome(p)) }
+func shownPath(p string) string { return table.Printable(xdg.ShortenHome(p)) }
 
 // count is n with its noun, in the plural unless n is 1.
 func count(n int, noun string) string {

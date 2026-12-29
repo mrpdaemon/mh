@@ -56,7 +56,7 @@ func closest(suffixes []string, models []Model, model string) []string {
 	for _, m := range models {
 		id := m.ID
 		if !hasEffort {
-			id = withoutEffort(suffixes, id)
+			id, _ = cutEffort(suffixes, id)
 		}
 		if slices.ContainsFunc(found, func(c candidate) bool { return c.id == id }) {
 			continue
@@ -77,15 +77,16 @@ func closest(suffixes []string, models []Model, model string) []string {
 	return ids
 }
 
-// withoutEffort cuts the longest of the suffixes that id ends in, with its "-".
-func withoutEffort(suffixes []string, id string) string {
-	short := id
+// cutEffort cuts the longest of the suffixes that id ends in, with its "-". The
+// effort is empty if id ends in none.
+func cutEffort(suffixes []string, id string) (short, effort string) {
+	short = id
 	for _, s := range suffixes {
 		if rest, ok := strings.CutSuffix(id, "-"+s); ok && rest != "" && len(rest) < len(short) {
-			short = rest
+			short, effort = rest, s
 		}
 	}
-	return short
+	return short, effort
 }
 
 // distance is the Levenshtein distance between a and b, ignoring case.

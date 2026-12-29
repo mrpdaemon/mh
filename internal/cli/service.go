@@ -17,6 +17,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/service"
+	"github.com/mrpdaemon/mh/internal/table"
 )
 
 func newServiceCmd() *cobra.Command {
@@ -221,7 +222,7 @@ func withOutput(err error) error {
 	}
 	var b strings.Builder
 	for _, line := range e.Output {
-		b.WriteString("\n  " + printable(line))
+		b.WriteString("\n  " + table.Printable(line))
 	}
 	return fmt.Errorf("%w. It ends with:%s", err, b.String())
 }

@@ -3,19 +3,21 @@ package setup
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/repo"
+	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/xdg"
 )
 
 // Options are the inputs to Run.
@@ -24,24 +26,24 @@ type Options struct {
 	WithoutTmux bool // go on if tmux isn't installed, which Yes alone doesn't
 	In          io.Reader
 	Out         io.Writer
+	Width       int // of the terminal, to fit the table of the roles to; 0 if unknown
 	LookPath    func(string) (string, error)
 }
 
 const (
-	none   = "none" // the answer that skips an optional question
-	linear = "linear"
+	none = "none" // the answer that skips an optional question
 
 	header = "# Written by mh init. mh config edit opens this file, and mh config show prints every key.\n"
 )
-
-var errInputEnded = errors.New("the input ended before the last answer")
 
 // setting is one key of the new config.toml.
 type setting struct{ table, key, value string }
 
 type wizard struct {
-	Options
-	in       *bufio.Reader
+	Prompter
+	withoutTmux bool
+	lookPath    func(string) (string, error)
+
 	base     *config.Loaded    // the config files as they are
 	files    map[string]string // their texts, by path
 	firstRun bool              // there's no config.toml yet
@@ -49,18 +51,22 @@ type wizard struct {
 
 	// The answers so far, and the config they make without the profile.
 	settings []setting
-	repos    string // the new text of repos.toml
+	repos    string   // the new text of repos.toml
+	picked   []string // the repos that it registers
+	issue    string   // the ID of the issue whose URL gave the tracker
 	cur      *config.Loaded
 
-	harnesses map[string]*harness
-	profile   string               // the default profile to write; empty if there is one
-	roles     config.RoleOverrides // what goes into it
+	sections []section // the ones with questions
+
+	roles   *Roles
+	profile string               // the default profile to write; empty if there is one
+	chosen  config.RoleOverrides // what goes into it
 }
 
 // Run asks for the main settings, the roles of the default profile and the repos
-// to register, shows the files it would write, and writes them. With an existing
-// config.toml it only asks for the repos, and for the roles if there's no default
-// profile. MH_SET doesn't affect it.
+// to register, shows a summary with the files it would write, and writes them. With an
+// existing config.toml it only asks for the repos, and for the roles if there's no
+// default profile. MH_SET doesn't affect it.
 func Run(ctx context.Context, o Options) error {
 	base, err := loadFiles(ctx, nil)
 	if base != nil {
@@ -81,9 +87,12 @@ func Run(ctx context.Context, o Options) error {
 	}
 	repos := files[base.ReposFile]
 	w := &wizard{
-		Options: o, in: bufio.NewReader(o.In), base: base, files: files, firstRun: !exists,
-		oldRepos: repos, repos: repos, cur: base, roles: config.RoleOverrides{},
+		Prompter:    Prompter{In: bufio.NewReader(o.In), Out: o.Out, Yes: o.Yes},
+		withoutTmux: o.WithoutTmux, lookPath: o.LookPath,
+		base: base, files: files, firstRun: !exists,
+		oldRepos: repos, repos: repos, cur: base,
 	}
+	w.roles = &Roles{Prompter: w.Prompter, LookPath: o.LookPath, Loaded: base, Width: o.Width, Check: w.check, Existing: w.existing}
 	if exists {
 		return w.addMissing(ctx)
 	}
@@ -92,20 +101,28 @@ func Run(ctx context.Context, o Options) error {
 
 func (w *wizard) setUp(ctx context.Context) error {
 	if !w.Yes {
-		w.printf("This sets up mh. Enter takes the default in brackets; nothing is written until the end.\n\n")
+		w.printf("This sets up mh. Enter takes what's proposed; nothing is written until you confirm at the end.\n")
 	}
-	for _, step := range []func(context.Context) error{
-		w.checkTmux, w.findHarnesses, w.askPaths, w.askRepos, w.askRoles, w.askTracker, w.askBranch,
-	} {
-		if err := step(ctx); err != nil {
-			return fmt.Errorf("%w; nothing was written", err)
-		}
+	err := w.checkTmux(ctx)
+	if err == nil {
+		err = w.findHarnesses(ctx)
 	}
-	if err := w.write(ctx); err != nil {
+	if err == nil {
+		err = w.askSections(ctx,
+			section{"Folders and repos", w.asksFolders, w.askFolders},
+			section{"What each role runs on", w.asksRoles, w.askRoles},
+			section{"Issue tracker", w.asksTracker, w.askTracker},
+			section{"Branch names", w.asksBranch, w.askBranch},
+		)
+	}
+	if err != nil {
+		return fmt.Errorf("%w; nothing was written", err)
+	}
+	if err := w.finish(ctx); err != nil {
 		return err
 	}
 	w.printf("\nNext:\n")
-	coordinator := w.coordinator()
+	coordinator := coordinatorOf(w.chosen)
 	if w.profile == "" {
 		coordinator = w.cur.Config.Roles.Coordinator.Harness
 	}
@@ -121,53 +138,73 @@ func (w *wizard) setUp(ctx context.Context) error {
 
 // addMissing is all that's left to do when there's a config.toml.
 func (w *wizard) addMissing(ctx context.Context) error {
+	repos := section{"Repos", w.asksRepos, w.askRepos}
 	name, _ := w.base.DefaultProfile()
-	switch {
-	case name == "":
-		w.printf("%s already exists, but the config names no default profile, which says what each role runs on.\n", w.base.ConfigFile)
-		if !w.Yes {
-			w.printf("This adds one, then registers repos. For the rest, run mh config edit.\n")
-		}
+	if name != "" {
+		return w.addRepos(ctx, repos)
+	}
+	w.printf("%s already exists, but the config names no default profile, which says what each role runs on.\n", w.base.ConfigFile)
+	if w.Yes {
 		w.printf("\n")
-	case w.Yes:
+	} else {
+		w.printf("This adds one, then registers repos. For the rest, run mh config edit.\n")
+	}
+	err := w.findHarnesses(ctx)
+	if err == nil {
+		err = w.askSections(ctx, section{"What each role runs on", w.asksRoles, w.askRoles}, repos)
+	}
+	if err != nil {
+		return fmt.Errorf("%w; nothing was written", err)
+	}
+	return w.finish(ctx)
+}
+
+// addRepos is addMissing for a config that has a default profile. It needs no summary.
+func (w *wizard) addRepos(ctx context.Context, repos section) error {
+	if w.Yes {
 		w.printf("%s already exists, so nothing was changed; to change it, run mh config edit\n", w.base.ConfigFile)
 		return nil
-	default:
-		w.printf("%s already exists, so this only registers repos. For the rest, run mh config edit.\n\n", w.base.ConfigFile)
 	}
-	steps := []func(context.Context) error{w.askRepos}
-	if name == "" {
-		steps = []func(context.Context) error{w.findHarnesses, w.askRoles, w.askRepos}
+	w.printf("%s already exists, so this only registers repos. For the rest, run mh config edit.\n", w.base.ConfigFile)
+	if err := w.askSections(ctx, repos); err != nil {
+		return fmt.Errorf("%w; nothing was written", err)
 	}
-	for _, step := range steps {
-		if err := step(ctx); err != nil {
-			return fmt.Errorf("%w; nothing was written", err)
-		}
-	}
-	if w.profile == "" && w.repos == w.oldRepos {
+	if w.repos == w.oldRepos {
 		w.printf("Nothing to write.\n")
 		return nil
 	}
-	return w.write(ctx)
+	w.showChange(w.base.ReposFile, w.repos)
+	w.printf("\n")
+	ok, err := w.confirm(writeQuestion, true)
+	if err != nil {
+		return fmt.Errorf("%w; nothing was written", err)
+	}
+	if !ok {
+		return errNotWritten
+	}
+	return w.save([]string{w.base.ReposFile}, map[string]string{w.base.ReposFile: w.repos})
 }
 
-// checkTmux asks before it sets up mh without tmux. Only a yes or WithoutTmux will do.
+// checkTmux asks before it sets up mh without tmux. Only a yes or --without-tmux will do.
 func (w *wizard) checkTmux(ctx context.Context) error {
 	if w.onPath("tmux") {
-		if w.WithoutTmux {
+		if w.withoutTmux {
 			w.notef("tmux is installed, so --without-tmux changes nothing")
 		}
 		return nil
 	}
-	if w.setElsewhere("runner", "kind") {
+	if w.noteElsewhere("runner", "kind", w.base.Config.Runner.Kind) {
 		return nil
+	}
+	if !w.Yes {
+		w.printf("\n")
 	}
 	w.printf(`Warning: tmux isn't installed. Without it, mh is a degraded experience: tasks
 have no windows of their own to return to, and mh up can't bring them back after
 a reboot. Please install tmux first, then run mh init again.
 
 `)
-	ok := w.WithoutTmux
+	ok := w.withoutTmux
 	if !ok && w.Yes {
 		return errors.New("tmux isn't installed, and --yes doesn't confirm going without it: install tmux and run mh init again, or add --without-tmux")
 	}
@@ -183,6 +220,20 @@ a reboot. Please install tmux first, then run mh init again.
 	return w.set(ctx, setting{"runner", "kind", config.RunnerTerminal})
 }
 
+func (w *wizard) asksFolders(ctx context.Context) (bool, error) {
+	if !w.elsewhere("paths", "code_dir") || !w.elsewhere("paths", "tasks_dir") {
+		return true, nil
+	}
+	return w.asksRepos(ctx)
+}
+
+func (w *wizard) askFolders(ctx context.Context) error {
+	if err := w.askPaths(ctx); err != nil {
+		return err
+	}
+	return w.askRepos(ctx)
+}
+
 func (w *wizard) askPaths(ctx context.Context) error {
 	for _, p := range []struct {
 		question, key string
@@ -191,9 +242,14 @@ func (w *wizard) askPaths(ctx context.Context) error {
 		{"Code folder", "code_dir", func() string { return w.cur.Config.Paths.CodeDir }},
 		{"Tasks folder", "tasks_dir", func() string { return w.cur.Config.Paths.TasksDir }},
 	} {
-		if !w.setElsewhere("paths", p.key) {
-			err := w.ask(p.question, config.Default("paths", p.key), func(answer string) error {
-				if err := w.set(ctx, setting{"paths", p.key, answer}); err != nil {
+		if !w.noteElsewhere("paths", p.key, xdg.ShortenHome(p.dir())) {
+			current := config.Default("paths", p.key)
+			if i := slices.IndexFunc(w.settings, func(s setting) bool { return s.table == "paths" && s.key == p.key }); i >= 0 {
+				current = w.settings[i].value
+			}
+			// It's shown as the folder that it stands for, and written with its variables.
+			err := w.ask(fmt.Sprintf("%s [%s]", p.question, xdg.ShortenHome(p.dir())), "", func(answer string) error {
+				if err := w.set(ctx, setting{"paths", p.key, cmp.Or(answer, current)}); err != nil {
 					return err
 				}
 				if fi, err := os.Stat(p.dir()); err == nil && !fi.IsDir() {
@@ -212,41 +268,84 @@ func (w *wizard) askPaths(ctx context.Context) error {
 	return nil
 }
 
+func (w *wizard) asksRepos(ctx context.Context) (bool, error) {
+	found, err := w.findRepos(ctx, false)
+	return len(found) > 0, err
+}
+
+// findRepos returns the repos in the code folder that can be registered. It says so if
+// there are none, and why it leaves some out, unless askRepos is still to say that.
+func (w *wizard) findRepos(ctx context.Context, asking bool) ([]repo.Found, error) {
+	l, err := w.load(ctx, w.settings, w.oldRepos) // without the ones picked before
+	if err != nil {
+		return nil, err
+	}
+	paths := l.Config.Paths
+	all, err := repo.Discover(ctx, l.Config, paths.CodeDir, paths.TasksDir)
+	if err != nil {
+		return nil, err
+	}
+	var found []repo.Found
+	var notes []string
+	for _, f := range all {
+		if err := l.CheckNewRepoName(f.Name); err != nil {
+			notes = append(notes, fmt.Sprintf("left out %s: %v. mh repo add --name registers it under another name", f.Path, err))
+			continue
+		}
+		found = append(found, f)
+	}
+	if asking || len(found) == 0 {
+		for _, note := range notes {
+			w.notef("%s", note)
+		}
+	}
+	if len(found) == 0 {
+		w.printf("No unregistered repos in %s.\n", paths.CodeDir)
+	}
+	return found, nil
+}
+
 func (w *wizard) askRepos(ctx context.Context) error {
 	if w.Yes {
 		return nil
 	}
-	paths := w.cur.Config.Paths
-	all, err := repo.Discover(ctx, w.cur.Config, paths.CodeDir, paths.TasksDir)
+	found, err := w.findRepos(ctx, true)
 	if err != nil {
 		return err
 	}
-	var found []repo.Found
 	var names, lines []string
-	for _, f := range all {
-		if err := w.cur.CheckNewRepoName(f.Name); err != nil {
-			w.notef("left out %s: %v. mh repo add --name registers it under another name", f.Path, err)
-			continue
-		}
-		found = append(found, f)
+	for _, f := range found {
 		names = append(names, f.Name)
 		lines = append(lines, fmt.Sprintf("%s (%s, delivery %s)", f.Name, f.Kind, f.Delivery))
 	}
-	if len(found) == 0 {
-		w.printf("No unregistered repos in %s.\n", paths.CodeDir)
+	question, def := "Numbers or names to register, or all", none
+	// The code folder may be another one than before.
+	if again := slices.DeleteFunc(slices.Clone(w.picked), func(name string) bool { return !slices.Contains(names, name) }); len(again) > 0 {
+		question, def = "Numbers or names to register, all, or none", strings.Join(again, ", ")
+	}
+	register := func(chosen []repo.Found) error {
+		text := w.oldRepos
+		var picked []string
+		for _, f := range chosen {
+			text = config.AppendRepo(text, config.RepoEntry{Name: f.Name, Kind: f.Kind})
+			picked = append(picked, f.Name)
+		}
+		if err := w.apply(ctx, w.settings, text); err != nil {
+			return err
+		}
+		w.picked = picked
 		return nil
 	}
-	w.menu("Repos in "+paths.CodeDir, lines)
-	return w.ask("Numbers or names to register, or all", none, func(answer string) error {
+	if len(found) == 0 {
+		return register(nil)
+	}
+	w.menu("Repos in "+w.cur.Config.Paths.CodeDir, lines)
+	return w.ask(question, def, func(answer string) error {
 		chosen, err := pickRepos(found, names, answer)
 		if err != nil {
 			return err
 		}
-		text := w.oldRepos
-		for _, f := range chosen {
-			text = config.AppendRepo(text, config.RepoEntry{Name: f.Name, Kind: f.Kind})
-		}
-		return w.apply(ctx, w.settings, text)
+		return register(chosen)
 	})
 }
 
@@ -270,61 +369,67 @@ func pickRepos(found []repo.Found, names []string, answer string) ([]repo.Found,
 	return chosen, nil
 }
 
-var teamKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)
-
-func (w *wizard) askTracker(ctx context.Context) error {
-	const table = "tracker"
-	if !w.setElsewhere(table, "kind") {
-		err := w.choose("Issue tracker", []string{none, linear}, config.Default(table, "kind"), func(kind string) error {
-			return w.set(ctx, setting{table, "kind", kind})
-		})
-		if err != nil {
-			return err
-		}
-	}
-	if w.cur.Config.Tracker.Kind != linear {
-		return nil
-	}
-	if !w.setElsewhere(table, "default_team") {
-		err := w.ask("Default team key, such as ABC", none, func(answer string) error {
-			team := ""
-			if answer != none {
-				if team = strings.ToUpper(answer); !teamKey.MatchString(team) {
-					return fmt.Errorf("%q isn't a team key: a letter, then letters and digits", answer)
-				}
-			}
-			return w.set(ctx, setting{table, "default_team", team})
-		})
-		if err != nil {
-			return err
-		}
-	}
-	pattern := config.Default(table, "id_pattern")
-	if team := w.cur.Config.Tracker.DefaultTeam; team != "" {
-		pattern = regexp.QuoteMeta(team) + "-[0-9]+"
-	}
-	if err := w.askText(ctx, "Issue ID pattern", table, "id_pattern", pattern); err != nil {
-		return err
-	}
-	if w.setElsewhere(table, "url_template") {
-		return nil
-	}
-	return w.ask("Issue URL template, such as https://linear.app/<workspace>/issue/{id}", none, func(answer string) error {
-		if answer == none {
-			return nil
-		}
-		return w.set(ctx, setting{table, "url_template", answer})
-	})
+func (w *wizard) asksBranch(context.Context) (bool, error) {
+	return !w.elsewhere("branch", "standalone_template"), nil
 }
 
 func (w *wizard) askBranch(ctx context.Context) error {
-	return w.askText(ctx, "Branch template", "branch", "standalone_template", config.Default("branch", "standalone_template"))
+	const table, key = "branch", "standalone_template"
+	if w.Yes {
+		if w.noteElsewhere(table, key, "") {
+			return nil
+		}
+		return w.set(ctx, setting{table, key, config.Default(table, key)})
+	}
+	w.printf("A task's branch is named after the task, such as %s. With a prefix it's <prefix>/%s.\n", exampleTask, exampleTask)
+	question, answered := "Prefix, or Enter for none", w.answered(table)
+	if answered {
+		question = "Prefix, none for no prefix, or Enter for " + strings.TrimSuffix(w.cur.Config.Branch.StandaloneTemplate, "/{task}")
+	}
+	return w.ask(question, "", func(answer string) error {
+		switch {
+		case answer == "" || answer == none && !answered:
+			return nil
+		case answer == none:
+			w.notef("→ branches like %s", exampleTask)
+			return w.drop(ctx, table)
+		}
+		template := strings.TrimSuffix(answer, "/") + "/{task}"
+		example := exampleBranch(&config.Config{Branch: config.Branch{StandaloneTemplate: template}})
+		if err := gitx.CheckRefFormatBranch(ctx, os.TempDir(), example); err != nil { // it doesn't need a repo
+			return fmt.Errorf("git doesn't allow a branch named %q; try a prefix of letters, digits and dashes", example)
+		}
+		if err := w.set(ctx, setting{table, key, template}); err != nil {
+			return err
+		}
+		w.notef("→ branches like %s", example)
+		return nil
+	})
 }
 
-// set adds a setting to the answers if the resulting config is valid.
-func (w *wizard) set(ctx context.Context, s setting) error {
-	settings := slices.DeleteFunc(slices.Clone(w.settings), func(o setting) bool { return o.table == s.table && o.key == s.key })
-	return w.apply(ctx, append(settings, s), w.repos)
+const exampleTask = "fix-login"
+
+// exampleBranch returns the branch that c gives a task.
+func exampleBranch(c *config.Config) string {
+	return task.BranchName(c, "", &task.File{Name: exampleTask, FullName: exampleTask})
+}
+
+// set adds settings to the answers, all or none, if the resulting config is valid.
+func (w *wizard) set(ctx context.Context, added ...setting) error {
+	settings := slices.DeleteFunc(slices.Clone(w.settings), func(old setting) bool {
+		return slices.ContainsFunc(added, func(s setting) bool { return s.table == old.table && s.key == old.key })
+	})
+	return w.apply(ctx, append(settings, added...), w.repos)
+}
+
+// answered reports whether the answers so far set any key of a table.
+func (w *wizard) answered(table string) bool {
+	return slices.ContainsFunc(w.settings, func(s setting) bool { return s.table == table })
+}
+
+// drop removes a table's settings from the answers.
+func (w *wizard) drop(ctx context.Context, table string) error {
+	return w.apply(ctx, slices.DeleteFunc(slices.Clone(w.settings), func(s setting) bool { return s.table == table }), w.repos)
 }
 
 // apply makes settings and repos the answers so far if the config they make is valid.
@@ -389,145 +494,38 @@ func (w *wizard) source(table, key string) string {
 	return config.SourceDefault
 }
 
-// setElsewhere reports, and tells the user, that a file in config.d sets the
-// key. That file would override config.toml, so there's no point in asking.
-func (w *wizard) setElsewhere(table, key string) bool {
-	source := w.source(table, key)
-	if source == config.SourceDefault {
+// elsewhere reports whether a file in config.d sets the key. That file would override
+// config.toml, so there's no point in asking.
+func (w *wizard) elsewhere(table, key string) bool {
+	return w.source(table, key) != config.SourceDefault
+}
+
+// noteElsewhere is elsewhere, and tells the user in place of the question.
+func (w *wizard) noteElsewhere(table, key, value string) bool {
+	if !w.elsewhere(table, key) {
 		return false
 	}
-	w.notef("%s.%s is already set in %s", table, key, source)
+	note := fmt.Sprintf("%s.%s is already set in %s", table, key, w.source(table, key))
+	if !w.Yes {
+		note += ": " + value
+	}
+	w.notef("%s", note)
 	return true
 }
 
 func (w *wizard) onPath(command string) bool {
-	_, err := w.LookPath(command)
+	_, err := w.lookPath(command)
 	return err == nil
 }
 
-// askText asks for a key's value.
-func (w *wizard) askText(ctx context.Context, question, table, key, def string) error {
-	if w.setElsewhere(table, key) {
-		return nil
-	}
-	return w.ask(question, def, func(answer string) error {
-		return w.set(ctx, setting{table, key, answer})
-	})
-}
-
-// choose asks for one of names, by number or name.
-func (w *wizard) choose(title string, names []string, def string, use func(string) error) error {
-	return w.chooseFrom(title, names, names, def, use)
-}
-
-// chooseFrom is choose with a menu that has a line of its own for each name.
-func (w *wizard) chooseFrom(title string, lines, names []string, def string, use func(string) error) error {
-	if !w.Yes {
-		w.menu(title, lines)
-	}
-	return w.ask("Number or name", def, func(answer string) error {
-		i, err := pick(names, answer)
-		if err != nil {
-			return err
-		}
-		return use(names[i])
-	})
-}
-
-// errAskAgain makes ask repeat its question without a message.
-var errAskAgain = errors.New("ask again")
-
-// ask passes the answer, or def for an empty one, to use, and asks again as
-// long as that returns an error. With w.Yes, it takes def.
-func (w *wizard) ask(question, def string, use func(string) error) error {
-	if w.Yes {
-		return use(def)
-	}
-	for {
-		answer, err := w.prompt(question, def)
-		if err != nil {
-			return err
-		}
-		if answer == "" {
-			answer = def
-		}
-		if err := use(answer); err == nil {
-			return nil
-		} else if !errors.Is(err, errAskAgain) {
-			w.notef("%v", err)
-		}
-	}
-}
-
-// confirm asks a yes-or-no question. def is the answer that Enter gives.
-func (w *wizard) confirm(question string, def bool) (bool, error) {
-	hint := "y/N"
-	if def {
-		hint = "Y/n"
-	}
-	for {
-		answer, err := w.prompt(question, hint)
-		if err != nil {
-			return false, err
-		}
-		switch strings.ToLower(answer) {
-		case "":
-			return def, nil
-		case "y", "yes":
-			return true, nil
-		case "n", "no":
-			return false, nil
-		}
-		w.notef("answer y or n")
-	}
-}
-
-func (w *wizard) prompt(question, hint string) (string, error) {
-	w.printf("%s [%s]: ", question, hint)
-	line, err := w.in.ReadString('\n')
-	line = strings.TrimSpace(line)
-	// The last line may lack its newline.
-	if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
-		w.printf("\n")
-		if errors.Is(err, io.EOF) {
-			return "", errInputEnded
-		}
-		return "", err
-	}
-	return line, nil
-}
-
-func (w *wizard) menu(title string, lines []string) {
-	w.printf("\n%s:\n", title)
-	width := len(strconv.Itoa(len(lines)))
-	for i, line := range lines {
-		w.printf("  %*d) %s\n", width, i+1, line)
-	}
-}
-
-func (w *wizard) notef(format string, a ...any) {
-	w.printf("%s", indent(fmt.Sprintf(format, a...)+"\n"))
-}
-
-func (w *wizard) printf(format string, a ...any) { fmt.Fprintf(w.Out, format, a...) }
-
-// pick finds answer in names, or else as a number counted from 1.
-func pick(names []string, answer string) (int, error) {
-	if i := slices.Index(names, answer); i >= 0 {
-		return i, nil
-	}
-	i, err := strconv.Atoi(answer)
-	if err != nil {
-		return 0, fmt.Errorf("%q isn't in the list", answer)
-	}
-	if i < 1 || i > len(names) {
-		return 0, fmt.Errorf("there's no number %d in the list", i)
-	}
-	return i - 1, nil
-}
-
-// render writes settings as TOML. Those of one table must be next to each other.
+// render writes settings as TOML, in the order of the questions, also if one of them
+// was answered again.
 func render(settings []setting) string {
+	tables := []string{"runner", "paths", tracker, "branch"}
+	settings = slices.Clone(settings)
+	slices.SortStableFunc(settings, func(a, b setting) int {
+		return cmp.Compare(slices.Index(tables, a.table), slices.Index(tables, b.table))
+	})
 	var b strings.Builder
 	b.WriteString(header)
 	table := ""
@@ -539,16 +537,6 @@ func render(settings []setting) string {
 		fmt.Fprintf(&b, "%s = %s\n", s.key, config.Value{Value: s.value}.TOML())
 	}
 	return b.String()
-}
-
-func indent(text string) string {
-	lines := strings.SplitAfter(text, "\n")
-	for i, line := range lines {
-		if strings.TrimSpace(line) != "" {
-			lines[i] = "  " + line
-		}
-	}
-	return strings.Join(lines, "")
 }
 
 func configExists(path string) (bool, error) {

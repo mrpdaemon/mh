@@ -1,6 +1,7 @@
 // Package modellist reads which models a harness has, and which efforts each one
-// takes, as the harness's models table says, and looks up a role's model in them. The
-// harness may use the network for its list.
+// takes, as the harness's models table says, looks up a role's model in them, and
+// groups those that differ only in the effort. The harness may use the network for its
+// list.
 package modellist
 
 import (
@@ -34,6 +35,7 @@ type Model struct {
 	ID      string
 	Name    string   // for display; may be empty
 	Efforts []string // empty if there's no effort to choose, or none is known
+	Listed  []string // set by Split: the IDs as the harness printed them
 }
 
 // Options are for Read. The zero value looks on PATH, with a timeout of 30 seconds.

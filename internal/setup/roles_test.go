@@ -1,12 +1,16 @@
 package setup
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +20,7 @@ import (
 )
 
 const (
+	changeQ      = "Enter to accept, or a role to change: "
 	coordinatorQ = "Coordinator's harness:"
 	builderQ     = "Builder's harness:"
 	explorerQ    = "Explorer's harness:"
@@ -72,7 +77,7 @@ func profileOf(coordinator, builder, explorer, reviewer string) string {
 }
 
 func TestDefaultHarnesses(t *testing.T) {
-	const alone = "reviews won't be independent"
+	const alone = "check, not independent\n"
 	for _, tc := range []struct {
 		path                  []string
 		coordinator, reviewer string
@@ -82,7 +87,7 @@ func TestDefaultHarnesses(t *testing.T) {
 		{[]string{"agy"}, "agy", "agy", alone},
 		{[]string{"fx"}, "fx", "fx", "so it defaults to fx. fx is experimental as a coordinator"},
 		{[]string{"pi"}, "pi", "pi", "so it defaults to pi. pi never asks before it acts"},
-		{[]string{"claude", "agy"}, "claude-code", "agy", ""},
+		{[]string{"claude", "agy"}, "claude-code", "agy", "  independent check\n"},
 		{[]string{"claude", "fx"}, "claude-code", "fx", "mh has no read-only arguments for fx"},
 		{[]string{"agy", "fx"}, "agy", "fx", ""},
 		{[]string{"fx", "pi"}, "pi", "fx", "so it defaults to pi"},
@@ -100,6 +105,10 @@ func TestDefaultHarnesses(t *testing.T) {
 					lacks(t, out, "1) ")
 				} else {
 					out = f.mustAnswer(t, nil)
+					lacks(t, out, "'s harness:", "'s model in")
+					if n := strings.Count(out, changeQ); n != 1 {
+						t.Errorf("asked %d times:\n%s", n, out)
+					}
 				}
 				contains(t, out, tc.note)
 				if tc.coordinator == "claude-code" || tc.coordinator == "agy" {
@@ -167,7 +176,7 @@ func TestNoHarness(t *testing.T) {
 					if err == nil || !strings.HasSuffix(err.Error(), "; nothing was written") {
 						t.Fatalf("err = %v\n%s", err, out)
 					}
-					contains(t, err.Error(), append(tc.wants, "no harness that can run the coordinator is usable")...)
+					contains(t, err.Error(), append(tc.wants, "no harness that can run the coordinator is usable", "correct what's wrong, then run mh init again; nothing")...)
 					lacks(t, out, "Code folder")
 					check(t, f.ConfigFile, config)
 				})
@@ -182,13 +191,13 @@ func TestUnreadableList(t *testing.T) {
 	f.path = append(f.path, "pi")
 	f.broken["agy"] = "echo 'Error: timed out' >&2; exit 1"
 	f.broken["pi"] = "echo 'Warning: old settings' >&2; echo 'No models available. Use /login'"
-	out := f.mustAnswer(t, nil)
+	out := f.mustAnswer(t, answers{changeQ: {"reviewer", "coordinator"}})
 	contains(t, out, "reading agy's models…\n  left out agy: agy models failed: exit status 1: Error: timed out\n",
 		// pi's own message is hidden by the warning, so the hint has to help.
 		"left out pi: pi --list-models --no-approve printed no table with the columns provider, model: Warning: old settings\n"+
 			"  pi may need a login; to see all that it says, run: pi --list-models --no-approve\n",
-		menuOf(coordinatorQ[:len(coordinatorQ)-1], "claude-code"), "reviews won't be independent")
-	lacks(t, out, builderQ, ") agy", "reading claude-code's", "reading fx's")
+		"  only claude-code can run the reviewer here\n", "  only claude-code can run the coordinator here\n", "check, not independent")
+	lacks(t, out, reviewerQ, coordinatorQ, ") agy", "reading claude-code's", "reading fx's")
 	f.wrote(t, profileOf("claude-code", "", "", "claude-code"))
 }
 
@@ -203,29 +212,31 @@ func TestChooseHarnesses(t *testing.T) {
 		lacks        string
 	}{
 		{
-			name: "others", answers: answers{builderQ: {"nope", "agy"}, explorerQ: {"4"}, reviewerQ: {"pi"}},
+			name: "others", answers: answers{changeQ: {"BUILD", "3", "r", "coordinator"}, builderQ: {"nope", "agy"}, explorerQ: {"4"}, reviewerQ: {"pi"}},
 			want: profileOf("claude-code", "agy", "myagent", "pi"),
 			menus: []string{menuOf("Coordinator's harness", "agy", "claude-code", "fx (experimental)", "pi"), menuOf("Builder's harness", all...),
 				menuOf("Explorer's harness", all...), menuOf("Reviewer's harness", all...), `"nope" isn't in the list`},
 		},
 		{
-			name: "the coordinator's by name", answers: answers{coordinatorQ: {"agy"}, builderQ: {"claude-code"}, explorerQ: {"agy"}},
+			name: "the coordinator's by name", answers: answers{changeQ: {"c", "b", "e", "r"}, coordinatorQ: {"agy"}, builderQ: {"claude-code"}, explorerQ: {"agy"}, reviewerQ: {"claude-code"}},
 			want: profileOf("agy", "claude-code", "", "claude-code"), lacks: "mh install",
 		},
 		{
-			name: "fx coordinator", answers: answers{coordinatorQ: {"3"}}, want: profileOf("fx", "", "", "agy"), lacks: "defaults to fx",
+			name: "fx coordinator", answers: answers{changeQ: {"1"}, coordinatorQ: {"3"}}, want: profileOf("fx", "", "", "agy"), lacks: "defaults to fx",
 		},
 		{
-			name: "only as a subagent", dropIn: "[roles.builder]\nrun_as = \"subagent\"\n",
+			name: "only as a subagent", dropIn: "[roles.builder]\nrun_as = \"subagent\"\n", answers: answers{changeQ: {"coordinator", "builder"}},
 			want: profileOf("claude-code", "", "", "agy"), lacks: builderQ,
 			menus: []string{menuOf("Coordinator's harness", "agy", "claude-code", "fx (experimental)"),
-				"left out pi for the coordinator: profiles.default: the builder can't be a subagent, since \"pi\" has none"},
+				"left out pi for the coordinator: profiles.default: the builder can't be a subagent, since \"pi\" has none",
+				"only claude-code can run the builder here"},
 		},
 		{
-			name:   "a harness that doesn't say what a builder may do",
-			dropIn: "[harnesses.zagent.headless]\nargv = [\"zagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n",
-			want:   profileOf("claude-code", "", "", "agy"),
-			menus:  []string{menuOf("Builder's harness", all...), menuOf("Explorer's harness", append(slices.Clone(all), "zagent")...)},
+			name:    "a harness that doesn't say what a builder may do",
+			dropIn:  "[harnesses.zagent.headless]\nargv = [\"zagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n",
+			answers: answers{changeQ: {"builder", "explorer"}},
+			want:    profileOf("claude-code", "", "", "agy"),
+			menus:   []string{menuOf("Builder's harness", all...), menuOf("Explorer's harness", append(slices.Clone(all), "zagent")...)},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,28 +259,28 @@ func TestChooseHarnesses(t *testing.T) {
 
 // The models that a role is offered depend on its harness and on how it runs.
 func TestModels(t *testing.T) {
-	const (
-		harness = "the harness's default"
-		follows = "the coordinator's model"
-	)
+	const follows = "the coordinator's model"
 	for _, tc := range []struct {
 		name    string
 		answers answers
 		wants   []string
-		profile string // after the roles' harnesses; "" to skip
+		profile string
 		lacks   []string
 	}{
 		{
 			name: "Claude Code",
 			answers: answers{
+				changeQ:               {"coordinator", "builder", "explorer", "reviewer"},
 				"Coordinator's model": {"9", "opsu", "claude-opus-5-5"}, "Coordinator's effort": {"max"},
 				"Builder's model": {"3"}, "Builder's effort": {"3"}, "Explorer's model": {"haiku"}, "Reviewer's model": {"1"},
 			},
 			wants: []string{
-				menuOf("Coordinator's model in claude-code", harness, "opus", "sonnet", "haiku", "fable"),
+				menuOf("Coordinator's model in claude-code", "claude-code's default", "opus", "sonnet", "haiku", "fable") +
+					"Number or name, or Enter for claude-code's default: ",
+				menuOf("Coordinator's effort with claude-opus-5-5", "claude-code's default", "low", "medium", "high", "xhigh", "max"),
 				menuOf("Builder's model in claude-code", follows, "opus", "sonnet", "haiku", "fable"),
-				menuOf("Builder's effort", "the coordinator's effort", "low", "medium", "high", "xhigh", "max"),
-				menuOf("Reviewer's model in agy", harness, "gemini-4-neon-high  Gemini Neon (High)", "gemini-4-neon-low   Gemini Neon (Low)"),
+				menuOf("Builder's effort with sonnet", "the coordinator's effort", "low", "medium", "high", "xhigh", "max"),
+				menuOf("Reviewer's model in agy", "agy's default", "gemini-4-neon  Gemini Neon"),
 				"there's no number 9 in the list", `claude-code doesn't list a model "opsu"`,
 			},
 			profile: "[profiles.default.roles]\ncoordinator = { harness = \"claude-code\", model = \"claude-opus-5-5\", effort = \"max\" }\n" +
@@ -278,12 +289,36 @@ func TestModels(t *testing.T) {
 			lacks: []string{"Reviewer's effort"},
 		},
 		{
-			name:    "agy",
-			answers: answers{coordinatorQ: {"agy"}, "Coordinator's model": {"low"}, "Models that match \"low\"": {"1"}, "Builder's model": {"gemini-4-neon-low", "pro"}},
+			name:    "agy, whose IDs have the effort in them",
+			answers: answers{changeQ: {"reviewer"}, reviewerQ: {"agy"}, "Reviewer's model": {"gemini-4-neon"}, "Reviewer's effort": {"", "max", "high"}},
+			wants: []string{
+				menuOf("Reviewer's effort with gemini-4-neon", "low", "high") + "Number or name: ",
+				"this has no default", `"max" isn't in the list`,
+				"\n  reviewer     agy          gemini-4-neon  high           independent check\n",
+			},
+			profile: "[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\n" +
+				"reviewer = { harness = \"agy\", model = \"gemini-4-neon\", effort = \"high\" }\n",
+			lacks: []string{"gemini-4-neon-high", "Coordinator's", "Builder's", "Explorer's"},
+		},
+		{
+			name: "agy, changed again",
+			answers: answers{changeQ: {"reviewer", "reviewer", "reviewer"}, "Reviewer's model": {"gemini neon", "", "1"},
+				"Reviewer's effort": {"high", "1"}},
+			wants: []string{
+				"Number or name, or Enter for gemini-4-neon: ", menuOf("Reviewer's effort with gemini-4-neon", "low", "high") + "Number or name, or Enter for high: ",
+				`  the reviewer's effort "low" is dropped: it isn't known to work in agy` + "\n",
+			},
+			profile: "[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\nreviewer = { harness = \"agy\" }\n",
+		},
+		{
+			name: "agy coordinator, with an ID as agy prints it",
+			answers: answers{changeQ: {"coordinator", "builder"}, coordinatorQ: {"agy"}, "Coordinator's model": {"neon"}, `Models that match "neon"`: {"gemini-4-neon-low"},
+				"Builder's model": {"gemini-4-neon-low", "pro"}},
 			wants: []string{
 				menuOf("Builder's model in agy", follows, "flash_lite", "flash", "pro"),
-				menuOf(`Models that match "low"`, "gemini-4-neon-low  Gemini Neon (Low)"),
+				menuOf(`Models that match "neon"`, "gemini-4-neon  Gemini Neon"),
 				`"gemini-4-neon-low" isn't a model agy subagents take`,
+				"\n  coordinator  agy          gemini-4-neon-low  -        leads and talks to you\n  builder      agy          coordinator's      -        writes the code\n",
 			},
 			profile: "[profiles.default.roles]\ncoordinator = { harness = \"agy\", model = \"gemini-4-neon-low\" }\n" +
 				"builder = { model = \"pro\" }\n" +
@@ -292,11 +327,13 @@ func TestModels(t *testing.T) {
 		},
 		{
 			name: "fx, whose efforts are each model's",
-			answers: answers{coordinatorQ: {"fx"}, "Coordinator's model": {"Claude sonnet", "1"}, "Coordinator's effort": {"max", "high"},
+			answers: answers{changeQ: {"coordinator", "builder", "explorer"}, coordinatorQ: {"fx"},
+				"Coordinator's model": {"Claude sonnet"}, `Models that match "Claude sonnet"`: {"1"}, "Coordinator's effort": {"max", "high"},
 				"Builder's model": {"example/some"}, "Builder's effort": {"none"}, "Explorer's model": {"example/plain"}},
 			wants: []string{
-				menuOf("Coordinator's effort", harness, "low", "high"), `"max" isn't in the list`,
-				menuOf("Builder's effort", "the coordinator's effort", "none", "high"),
+				menuOf("Coordinator's effort with anthropic/claude-sonnet-5.6", "fx's default", "low", "high"), `"max" isn't in the list`,
+				menuOf("Builder's effort with example/some", "the coordinator's effort", "none", "high"),
+				"\n  explorer     fx       example/plain                -        reads code for others\n",
 			},
 			profile: "[profiles.default.roles]\ncoordinator = { harness = \"fx\", model = \"anthropic/claude-sonnet-5.6\", effort = \"high\" }\n" +
 				"builder = { model = \"example/some\", effort = \"none\" }\nexplorer = { model = \"example/plain\" }\n" +
@@ -304,10 +341,32 @@ func TestModels(t *testing.T) {
 			lacks: []string{"Explorer's effort"},
 		},
 		{
+			name: "fx, from a model with efforts to one without",
+			answers: answers{changeQ: {"reviewer", "reviewer"}, reviewerQ: {"fx"}, "Reviewer's model": {"example/some", "example/plain"},
+				"Reviewer's effort": {"high"}},
+			wants:   []string{`  the reviewer's effort "high" is dropped: it isn't known to work with example/plain` + "\n"},
+			profile: "[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\nreviewer = { harness = \"fx\", model = \"example/plain\" }\n",
+		},
+		{
+			name: "fx, from a model with efforts to one with others",
+			answers: answers{changeQ: {"reviewer", "reviewer"}, reviewerQ: {"fx"}, "Reviewer's model": {"example/some", "anthropic/claude-sonnet-5.6"},
+				"Reviewer's effort": {"none", "high"}},
+			profile: "[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\nreviewer = { harness = \"fx\", model = \"anthropic/claude-sonnet-5.6\", effort = \"high\" }\n",
+			lacks:   []string{"is dropped"},
+		},
+		{
+			name: "no model, by the words for it",
+			answers: answers{changeQ: {"coordinator", "builder", "reviewer", "coordinator"}, "Coordinator's model": {"default", "none"},
+				"Builder's model": {"default"}, "Reviewer's model": {"default"}},
+			profile: strings.TrimPrefix(profileOf("claude-code", "", "", "agy"), "\n"),
+			lacks:   []string{"doesn't list", "isn't a"},
+		},
+		{
 			name:    "pi, where every role is a process",
-			answers: answers{coordinatorQ: {"pi"}, "Builder's model": {"llama.cpp/default"}},
-			wants: []string{menuOf("Builder's model in pi", harness, "anthropic/claude-fable-5-2", "llama.cpp/default"),
-				menuOf("Builder's effort", harness, "off", "minimal", "low", "medium", "high", "xhigh", "max")},
+			answers: answers{changeQ: {"coordinator", "builder"}, coordinatorQ: {"pi"}, "Builder's model": {"llama.cpp/default"}},
+			wants: []string{menuOf("Builder's model in pi", "pi's default", "anthropic/claude-fable-5-2", "llama.cpp/default"),
+				menuOf("Builder's effort with llama.cpp/default", "pi's default", "off", "minimal", "low", "medium", "high", "xhigh", "max"),
+				"\n  explorer     pi       default  default  reads code for others\n"},
 			profile: "[profiles.default.roles]\ncoordinator = { harness = \"pi\" }\nbuilder = { model = \"llama.cpp/default\" }\nreviewer = { harness = \"agy\" }\n",
 		},
 	} {
@@ -322,6 +381,236 @@ func TestModels(t *testing.T) {
 	}
 }
 
+// The builder and explorer follow the coordinator to another harness, and a role
+// keeps only the model and effort that work where it then runs.
+func TestCoordinatorMoves(t *testing.T) {
+	for _, tc := range []struct {
+		name, dropIn string
+		answers      answers
+		wants        []string
+		profile      string
+		lacks        []string
+	}{
+		{
+			name: "to agy",
+			answers: answers{
+				changeQ: {"builder", "explorer", "reviewer", "coordinator"}, coordinatorQ: {"agy"},
+				"Builder's model": {"opus"}, "Builder's effort": {"high"}, "Explorer's model": {"haiku"},
+				"Reviewer's model": {"gemini-4-neon"}, "Reviewer's effort": {"high"},
+			},
+			wants: []string{
+				`  the builder's model "opus" is dropped: it doesn't work for a subagent in agy` + "\n",
+				`  the builder's effort "high" is dropped: it isn't known to work for a subagent in agy` + "\n",
+				`  the reviewer's model "gemini-4-neon" is dropped: it doesn't work for a subagent in agy` + "\n",
+				`  the reviewer's effort "high" is dropped`,
+				`  the explorer's model "haiku" is dropped`,
+				"\n  builder      agy      coordinator's  -        writes the code\n", "check, not independent",
+			},
+			profile: profileOf("agy", "", "", "agy"),
+		},
+		{
+			name:    "to agy, with an explorer elsewhere",
+			answers: answers{changeQ: {"explorer", "coordinator"}, coordinatorQ: {"agy"}, explorerQ: {"pi"}, "Explorer's model": {"llama.cpp/default"}, "Explorer's effort": {"off"}},
+			profile: "\n[profiles.default.roles]\ncoordinator = { harness = \"agy\" }\nexplorer = { harness = \"pi\", model = \"llama.cpp/default\", effort = \"off\" }\nreviewer = { harness = \"claude-code\" }\n",
+			lacks:   []string{"is dropped"},
+		},
+		{
+			name: "to a harness that can't run the builder", dropIn: "[harnesses.pi.headless]\nargv = [\"pi-wrapper\", \"@access\", \"{session}\"]\n",
+			answers: answers{changeQ: {"coordinator"}},
+			wants:   []string{"left out pi for the coordinator: the builder can't run there too: pi-wrapper isn't on PATH", menuOf("Coordinator's harness", "agy", "claude-code")},
+			profile: profileOf("claude-code", "", "", "agy"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.path = append(f.path, "pi")
+			if tc.dropIn != "" {
+				f.dropIn(t, tc.dropIn)
+			}
+			out := f.mustAnswer(t, tc.answers)
+			contains(t, out, tc.wants...)
+			lacks(t, out, tc.lacks...)
+			f.wrote(t, tc.profile)
+		})
+	}
+}
+
+// The reviewer's harness is proposed again next to the coordinator's new one, unless
+// the user or the config files chose it.
+func TestReviewerProposedAgain(t *testing.T) {
+	const independent = "  the reviewer moves to claude-code\n\n  ROLE         HARNESS      MODEL          EFFORT\n" +
+		"  coordinator  agy          default        default  leads and talks to you\n" +
+		"  builder      agy          coordinator's  -        writes the code\n" +
+		"  explorer     agy          coordinator's  -        reads code for others\n" +
+		"  reviewer     claude-code  default        default  independent check\n"
+	for _, tc := range []struct {
+		name, dropIn string
+		answers      answers
+		wants        []string
+		profile      string
+		stays        bool
+	}{
+		{
+			name:    "to agy",
+			answers: answers{changeQ: {"coordinator"}, coordinatorQ: {"agy"}},
+			wants:   []string{independent}, profile: profileOf("agy", "", "", "claude-code"),
+		},
+		{
+			name:    "to agy and back",
+			answers: answers{changeQ: {"coordinator", "coordinator"}, coordinatorQ: {"agy", "claude-code"}},
+			wants:   []string{independent, "  the reviewer moves to agy\n"}, profile: profileOf("claude-code", "", "", "agy"),
+		},
+		{
+			name:    "after a look at the reviewer",
+			answers: answers{changeQ: {"reviewer", "coordinator"}, coordinatorQ: {"agy"}},
+			wants:   []string{independent}, profile: profileOf("agy", "", "", "claude-code"),
+		},
+		{
+			name: "with a model from the config files", dropIn: "[roles.reviewer]\nmodel = \"gemini-4-neon-low\"\n",
+			answers: answers{changeQ: {"coordinator"}, coordinatorQ: {"agy"}},
+			wants:   []string{"  the reviewer moves to claude-code, without its model and effort\n"}, profile: profileOf("agy", "", "", "claude-code"),
+		},
+		{
+			name: "a harness from the config files that can't be used", dropIn: "[roles.reviewer]\nharness = \"pi\"\n",
+			answers: answers{changeQ: {"coordinator"}, coordinatorQ: {"agy"}},
+			wants:   []string{"can't move into the default profile: pi isn't on PATH", independent}, profile: profileOf("agy", "", "", "claude-code"),
+		},
+		{
+			name:    "changed by the user",
+			answers: answers{changeQ: {"reviewer", "coordinator"}, "Reviewer's model": {"gemini-4-neon"}, "Reviewer's effort": {"high"}, coordinatorQ: {"agy"}},
+			wants:   []string{"check, not independent"}, profile: profileOf("agy", "", "", "agy"), stays: true,
+		},
+		{
+			name: "set in the config files", dropIn: "[roles.reviewer]\nharness = \"agy\"\n",
+			answers: answers{changeQ: {"coordinator"}, coordinatorQ: {"agy"}},
+			wants:   []string{"check, not independent"}, profile: profileOf("agy", "", "", "agy"), stays: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			if tc.dropIn != "" {
+				f.dropIn(t, tc.dropIn)
+			}
+			out := f.mustAnswer(t, tc.answers)
+			contains(t, out, tc.wants...)
+			if tc.stays {
+				lacks(t, out, "the reviewer moves")
+			}
+			f.wrote(t, tc.profile)
+		})
+	}
+
+	t.Run("refused with the coordinator", func(t *testing.T) {
+		f := newFixture(t)
+		r := f.alone(t, "coordinator\nagy\ngemini-4-neon\nhigh\n\n", new(bytes.Buffer))
+		if err := r.Find(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		r.Check = func(_ context.Context, _ string, roles config.RoleOverrides) error {
+			if roles["coordinator"]["model"] != "" {
+				return errors.New("not with a model")
+			}
+			return nil
+		}
+		roles, err := r.Propose(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.Ask(t.Context(), roles)
+		if err != nil || !reflect.DeepEqual(got, roles) {
+			t.Errorf("%v, %v, want %v", got, err, roles)
+		}
+	})
+}
+
+// A change that the whole config doesn't allow leaves the roles as they were.
+func TestRefusedChange(t *testing.T) {
+	f := newFixture(t)
+	f.dropIn(t, "[roles.builder]\nrun_as = \"process\"\n[profiles.quick.roles]\nbuilder.run_as = \"subagent\"\n")
+	out := f.mustAnswer(t, answers{
+		changeQ: {"reviewer", "builder", "x", "5"}, "Reviewer's model": {"gemini-4-neon"}, "Reviewer's effort": {"low"}, "Builder's model": {"opus[1m]"},
+	})
+	contains(t, out, `  the builder stays as it was: profiles.quick: the builder can't be a subagent, since its model "opus[1m]"`,
+		`"x" isn't a role; answer with one of coordinator, builder, explorer, reviewer`, `"5" isn't a role`)
+	lacks(t, out, "is dropped")
+	f.wrote(t, "\n[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\nbuilder = { run_as = \"process\" }\nreviewer = { harness = \"agy\", model = \"gemini-4-neon\", effort = \"low\" }\n")
+}
+
+// A harness that another profile rules out for the coordinator, whatever its model, isn't offered.
+func TestCoordinatorNextToAProfile(t *testing.T) {
+	f := newFixture(t)
+	f.dropIn(t, "[profiles.quick.roles]\nbuilder.model = \"haiku\"\n")
+	out := f.mustAnswer(t, answers{changeQ: {"coordinator"}})
+	contains(t, out, `  left out agy for the coordinator: profiles.quick: the builder can't be a subagent, since its model "haiku"`,
+		"  only claude-code can run the coordinator here\n")
+	lacks(t, out, coordinatorQ, "stays as it was")
+	f.wrote(t, profileOf("claude-code", "", "", "agy"))
+}
+
+// alone returns the questions about the roles without the rest of the wizard.
+func (f *fixture) alone(t *testing.T, in string, out io.Writer) *Roles {
+	t.Helper()
+	l, err := config.Load(t.Context(), config.Options{AllowNoProfile: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Roles{
+		Prompter: Prompter{In: bufio.NewReader(strings.NewReader(in)), Out: out},
+		LookPath: f.lookPath, Loaded: l, Width: 80,
+		Check: func(context.Context, string, config.RoleOverrides) error { return nil },
+	}
+}
+
+// Roles works without the rest of the wizard, and again with what it returned.
+func TestRolesAlone(t *testing.T) {
+	f := newFixture(t)
+	var out bytes.Buffer
+	r := f.alone(t, "reviewer\n\n2\nhigh\n\n"+"builder\n\nopus\n\n\n"+"reviewer\nclaude-code\n\n\n\n", &out)
+	f.path = nil
+	if err := r.Find(t.Context()); err == nil || !strings.HasSuffix(err.Error(), "or correct what's wrong") || strings.Contains(err.Error(), "mh init") {
+		t.Errorf("without a harness: %v", err)
+	}
+	f.path = []string{"claude", "agy"}
+	if err := r.Find(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	roles, err := r.Propose(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	neon := map[string]string{"harness": "agy", "model": "gemini-4-neon", "effort": "high"}
+	claude := map[string]string{"harness": "claude-code"}
+	for i, want := range []config.RoleOverrides{
+		{"coordinator": claude, "reviewer": neon},
+		{"coordinator": claude, "builder": {"model": "opus"}, "reviewer": neon},
+		{"coordinator": claude, "builder": {"model": "opus"}, "reviewer": claude},
+	} {
+		if roles, err = r.Ask(t.Context(), roles); err != nil || !reflect.DeepEqual(roles, want) {
+			t.Fatalf("run %d: %v, %v, want %v\n%s", i, roles, err, want, out.String())
+		}
+	}
+	if _, err := r.Ask(t.Context(), roles); !errors.Is(err, errInputEnded) {
+		t.Errorf("without input: %v", err)
+	}
+
+	// The words for the roles fit in 80 columns next to the longest usual cells.
+	for _, reviewer := range []string{"agy", "claude-code"} {
+		out.Reset()
+		r.Show(config.RoleOverrides{"coordinator": claude, "reviewer": {"harness": reviewer}})
+		contains(t, out.String(), "\n  builder      claude-code  coordinator's  coordinator's  writes the code\n", "leads and talks to you\n", "reads code for others\n")
+		lacks(t, out.String(), "…")
+		for line := range strings.Lines(out.String()) {
+			if n := len(strings.TrimSpace(line)) + 2; n > 80 {
+				t.Errorf("%d columns: %s", n, line)
+			}
+		}
+	}
+	out.Reset()
+	r.Width = 70
+	r.Show(roles)
+	contains(t, out.String(), "leads and t…\n")
+}
+
 // An alias from the config files is taken like the model it stands for. A
 // harness without a models table takes any model, and has no efforts to offer.
 func TestAliasesAndFreeText(t *testing.T) {
@@ -329,11 +618,64 @@ func TestAliasesAndFreeText(t *testing.T) {
 	f.path = append(f.path, "pi", "myagent")
 	f.dropIn(t, "[models]\nlocal = { id = \"llama.cpp/default\", needs = [\"llama\"] }\ngone = \"llama.cpp/gone\"\n[services.llama]\ncheck = \"true\"\n"+
 		"[harnesses.myagent.headless]\nargv = [\"myagent\", \"@access\", \"{prompt}\"]\naccess.full = []\nprompt_via = \"arg\"\noutput.format = \"text\"\n")
-	out := f.mustAnswer(t, answers{builderQ: {"pi"}, "Builder's model": {"gone", "local"}, explorerQ: {"myagent"}, "Explorer's model": {"any thing"}})
-	contains(t, out, `pi doesn't list a model "llama.cpp/gone"`, "Explorer's model in myagent [the harness's default]: ")
+	out := f.mustAnswer(t, answers{changeQ: {"b", "e", "e", "e"}, builderQ: {"pi"}, "Builder's model": {"gone", "local"},
+		explorerQ: {"myagent"}, "Explorer's model": {"a thing", "none", "any thing"}})
+	contains(t, out, `pi doesn't list a model "llama.cpp/gone"`, "Explorer's model in myagent, or Enter for myagent's default: ",
+		"Explorer's model in myagent, none for myagent's default, or Enter for a thing: ")
 	lacks(t, out, "Explorer's effort", "myagent's models")
 	f.wrote(t, "\n[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\nbuilder = { harness = \"pi\", model = \"local\" }\n"+
 		"explorer = { harness = \"myagent\", model = \"any thing\" }\nreviewer = { harness = \"agy\" }\n")
+}
+
+// In a harness without a models table, any effort might do, and there's no question
+// to set it again, so a new model keeps it.
+func TestFreeTextKeepsEffort(t *testing.T) {
+	const cfg = "[roles.reviewer]\nharness = \"myagent\"\nmodel = \"a\"\neffort = \"high\"\n" +
+		"[harnesses.myagent.headless]\nargv = [\"myagent\", \"@access\", \"{prompt}\"]\naccess.auto = []\nprompt_via = \"arg\"\noutput.format = \"text\"\n"
+	for model, want := range map[string]string{
+		"b":    `model = "b", effort = "high" }`,
+		"none": "",
+	} {
+		f := newFixture(t)
+		f.path = append(f.path, "myagent")
+		f.dropIn(t, cfg)
+		out := f.mustAnswer(t, answers{changeQ: {"reviewer"}, "Reviewer's model": {model}})
+		if want == "" {
+			contains(t, out, `the reviewer's effort "high" is dropped`)
+			f.wrote(t, profileOf("claude-code", "", "", "myagent"))
+			continue
+		}
+		lacks(t, out, "is dropped")
+		f.wrote(t, "\n[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\nreviewer = { harness = \"myagent\", "+want+"\n")
+	}
+}
+
+// none and default stand for no model, but default can also be a model or an alias.
+func TestNoModelWords(t *testing.T) {
+	const (
+		myagent = "[harnesses.myagent.headless]\nargv = [\"myagent\", \"@access\", \"{prompt}\"]\naccess.auto = []\nprompt_via = \"arg\"\noutput.format = \"text\"\n"
+		listed  = "[harnesses.myagent.models]\nlist = [\"default\", \"other\"]\n"
+		alias   = "[models]\ndefault = \"other\"\n"
+	)
+	for _, tc := range []struct{ name, dropIn, answer, model string }{
+		{"none", myagent, "none", ""},
+		{"default", myagent, "default", ""},
+		{"default, listed", myagent + listed, "default", "default"},
+		{"none, with a list", myagent + listed, "none", ""},
+		{"default, an alias", myagent + alias, "default", "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.path = append(f.path, "myagent")
+			f.dropIn(t, tc.dropIn)
+			f.mustAnswer(t, answers{changeQ: {"reviewer"}, reviewerQ: {"myagent"}, "Reviewer's model": {tc.answer}})
+			want := profileOf("claude-code", "", "", "myagent")
+			if tc.model != "" {
+				want = strings.Replace(want, "\"myagent\"", "\"myagent\", model = \""+tc.model+"\"", 1)
+			}
+			f.wrote(t, want)
+		})
+	}
 }
 
 // Without mh's own roles, these aliases only count where a role names them.
@@ -356,7 +698,7 @@ func TestUnusedAliases(t *testing.T) {
 		for _, yes := range []bool{true, false} {
 			f := newFixture(t)
 			write(t, f.ConfigFile, tc.cfg)
-			how := "choose it below"
+			how := "change that role below"
 			if yes {
 				how = "use mh profile set default --role <role>.model=<model>"
 			}
@@ -407,7 +749,7 @@ func TestUnusedAliases(t *testing.T) {
 		if tc.role == "strongest" {
 			question, role = "Coordinator's model", "coordinator"
 		}
-		contains(t, f.mustAnswer(t, answers{question: {tc.role}}), "  "+tc.note+f.ConfigFile+tc.how+"answer "+tc.role+" below\n")
+		contains(t, f.mustAnswer(t, answers{changeQ: {role}, question: {tc.role}}), "  "+tc.note+f.ConfigFile+tc.how+"change that role below and answer "+tc.role+" for its model\n")
 		if got := load(t).Role(role).Model; got != tc.role {
 			t.Errorf("the %s's model is %q, want %q", role, got, tc.role)
 		}
@@ -419,26 +761,61 @@ func TestUnusedAliases(t *testing.T) {
 }
 
 func TestLongList(t *testing.T) {
-	f := newFixture(t)
-	var b strings.Builder
-	for i := range 40 {
-		fmt.Fprintf(&b, "example-%d-low\tExample %d (Low)\nexample-%d-high\tExample %d (High)\n", i, i, i, i)
+	const top = `
+Reviewer's model in agy:
+   1) agy's default
+   2) example-0  Example 0
+   3) example-1  Example 1
+   4) example-2  Example 2
+   5) example-3  Example 3
+   6) example-4  Example 4
+   7) example-5  Example 5
+   8) example-6  Example 6
+   9) example-7  Example 7
+  10) example-8  Example 8
+  11) example-9  Example 9
+  and 30 more. Type part of a name to see the models that match, or all for every one.
+Number or name, or Enter for agy's default: `
+	models := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "example-%d-low\tExample %d (Low)\nexample-%d-high\tExample %d (High)\n", i, i, i, i)
+		}
+		return "cat <<'EOF'\n" + b.String() + "EOF"
 	}
-	f.broken["agy"] = "cat <<'EOF'\n" + b.String() + "EOF"
-	out := f.mustAnswer(t, answers{"Reviewer's model": {"none such", "LOW", "(HIGH) 0", "12", "2"}})
-	contains(t, out, "Reviewer's model in agy: 80 to choose from.\nNumber, ID, words to search for, or all [the harness's default]: ",
-		`agy doesn't list a model "none such"`, `40 models match "LOW"; add another word`,
-		menuOf(`Models that match "(HIGH) 0"`, "example-0-high   Example 0 (High)", "example-10-high  Example 10 (High)", "example-20-high  Example 20 (High)", "example-30-high  Example 30 (High)"),
-		"there's no number 12 in the list")
-	lacks(t, out, "example-1-low")
-	f.wrote(t, "\n[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\nreviewer = { harness = \"agy\", model = \"example-10-high\" }\n")
+	for _, tc := range []struct {
+		name    string
+		answers []string
+		wants   []string
+		model   string
+	}{
+		{"from the top", []string{"12", "3"}, []string{"there's no number 12 in the list"}, "example-1"},
+		{"searched", []string{"none such", "EXAMPLE", "le 3", "14", "2"}, []string{
+			`agy doesn't list a model "none such"`, `40 models match "EXAMPLE"; add another word`,
+			"Models that match \"le 3\":\n   1) example-3   Example 3\n   2) example-13  Example 13\n", "there's no number 14 in the list",
+		}, "example-13"},
+		{"by its name", []string{"example 3"}, nil, "example-3"},
+		{"with an effort", []string{"example 13 max", "13 high", "Example 13 (High)", "1"}, []string{
+			`agy doesn't list a model "example 13 max"`, "Models that match \"13 high\":\n  1) example-13  Example 13\n",
+			"Models that match \"Example 13 (High)\":\n  1) example-13  Example 13\n",
+		}, "example-13"},
+		{"by its ID", []string{"example-31"}, nil, "example-31"},
+		{"all", []string{"all", "41"}, []string{"   2) example-0   Example 0\n", "  41) example-39  Example 39\n"}, "example-39"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.broken["agy"] = models(40)
+			out := f.mustAnswer(t, answers{changeQ: {"reviewer"}, "Reviewer's model": tc.answers, "Reviewer's effort": {"low"}})
+			contains(t, out, append(tc.wants, top)...)
+			f.wrote(t, "\n[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\nreviewer = { harness = \"agy\", model = \""+tc.model+"\", effort = \"low\" }\n")
+		})
+	}
 
-	if err := os.Remove(f.ConfigFile); err != nil {
-		t.Fatal(err)
-	}
-	out = f.mustAnswer(t, answers{"Reviewer's model": {"all", "81"}})
-	contains(t, out, "   1) the harness's default\n   2) example-0-low    Example 0 (Low)\n", "  81) example-39-high  Example 39 (High)\n")
-	f.wrote(t, "\n[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\nreviewer = { harness = \"agy\", model = \"example-39-high\" }\n")
+	t.Run("short enough", func(t *testing.T) {
+		f := newFixture(t)
+		f.broken["agy"] = models(maxModels)
+		contains(t, f.mustAnswer(t, answers{changeQ: {"reviewer"}}), "  31) example-29  Example 29\nNumber")
+	})
 }
 
 // What config files set for a role moves into the profile, and isn't asked.
@@ -472,7 +849,7 @@ model = "claude-opus-5-5"
 				check(t, f.reposFile, "")
 			} else {
 				effort = `, effort = "low"`
-				out = f.mustAnswer(t, answers{"Coordinator's effort": {"low"}, "Repos in ": {"app"}})
+				out = f.mustAnswer(t, answers{changeQ: {"coordinator"}, "Coordinator's effort": {"low"}, "Repos in ": {"app"}})
 				check(t, f.reposFile, "[repos.app]\nkind = \"git\"\n")
 			}
 			contains(t, out, f.ConfigFile+" already exists, but the config names no default profile",
@@ -485,7 +862,7 @@ model = "claude-opus-5-5"
 					"  + coordinator = { harness = \"claude-code\", model = \"claude-opus-5-5\""+effort+" }\n"+
 					"  + builder = { harness = \"pi\", effort = \"max\", permissions = \"full\" }\n  + explorer = { run_as = \"process\" }\n"+
 					"  + reviewer = { harness = \"agy\", model = \"gemini-4-neon-low\" }\n", mine+" (- removed, + added):\n\n  - [roles.builder]\n")
-			lacks(t, out, builderQ, explorerQ, reviewerQ, "Coordinator's model", "Reviewer's model", "Builder's effort", "Code folder", "Next:", "- timeout")
+			lacks(t, out, builderQ, explorerQ, reviewerQ, "Reviewer's model", "Builder's effort", "Code folder", "Next:", "- timeout")
 			check(t, f.ConfigFile, `# My settings.
 [paths]
 code_dir = "~/Code"
@@ -539,7 +916,7 @@ func TestRefusedExisting(t *testing.T) {
 	}{
 		{
 			"a harness that isn't on PATH", "[roles.builder]\nharness = \"fx\"\nmodel = \"example/plain\"\n", `roles.builder.harness = "fx"`, "fx isn't on PATH",
-			answers{builderQ: {"agy"}, "Builder's model": {"gemini-4-neon-low"}},
+			answers{changeQ: {"builder"}, builderQ: {"agy"}, "Builder's model": {"gemini-4-neon-low"}},
 			"\n[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\nbuilder = { harness = \"agy\", model = \"gemini-4-neon-low\" }\nreviewer = { harness = \"agy\" }\n",
 		},
 		{
@@ -556,7 +933,11 @@ func TestRefusedExisting(t *testing.T) {
 		},
 		{
 			"a model that subagents don't take", "[roles.builder]\nmodel = \"gpt\"\n[profiles.quick.roles]\nexplorer.model = \"haiku\"\n",
-			`roles.builder.model = "gpt"`, `"gpt" isn't a Claude model`, answers{"Builder's model": {"sonnet"}}, "",
+			`roles.builder.model = "gpt"`, `"gpt" isn't a Claude model`, answers{changeQ: {"builder"}, "Builder's model": {"sonnet"}}, "",
+		},
+		{
+			"a model that needs an effort", "[roles.reviewer]\nmodel = \"gemini-4-neon\"\n", `roles.reviewer.model = "gemini-4-neon"`, "in agy it needs an effort, one of low, high",
+			nil, profileOf("claude-code", "", "", "agy"),
 		},
 		{
 			"an unknown harness", "[roles.coordinator]\nharness = \"\"\n[roles.builder]\nharness = \"gone\"\n", `roles.builder.harness = "gone"`, `there's no harness named "gone"`,
@@ -592,6 +973,26 @@ func TestRefusedExisting(t *testing.T) {
 	}
 }
 
+// agy's models move with the effort in the ID or next to it.
+func TestMoveAgyModel(t *testing.T) {
+	for cfg, want := range map[string]string{
+		"model = \"gemini-4-neon-low\"\n":                    `model = "gemini-4-neon-low"`,
+		"model = \"gemini-4-neon-low\"\neffort = \"high\"\n": `model = "gemini-4-neon-low", effort = "high"`,
+		"model = \"gemini-4-neon\"\neffort = \"high\"\n":     `model = "gemini-4-neon", effort = "high"`,
+		"effort = \"high\"\n":                                `effort = "high"`,
+		// It's listed without an effort, so mh can't tell.
+		"model = \"gemini-orchestrator\"\neffort = \"high\"\n": `model = "gemini-orchestrator", effort = "high"`,
+	} {
+		for _, yes := range []bool{true, false} {
+			f := newFixture(t)
+			f.broken["agy"] = "cat <<'EOF'\n" + lists["agy"] + "gemini-orchestrator\tOrchestrator\nEOF"
+			write(t, f.ConfigFile, "[roles.reviewer]\n"+cfg)
+			f.mustRun(t, yes, enter(questions)...)
+			f.wrote(t, "\n[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\nreviewer = { harness = \"agy\", "+want+" }\n")
+		}
+	}
+}
+
 // An effort isn't moved to another harness than the one it was set for.
 func TestEffortOfReplacedHarness(t *testing.T) {
 	const moves = "moves into the profile"
@@ -602,15 +1003,15 @@ func TestEffortOfReplacedHarness(t *testing.T) {
 		want      string
 	}{
 		{
-			"a role's own", "[roles.builder]\nharness = \"pi\"\neffort = \"minimal\"\n", answers{builderQ: {"fx"}},
-			"doesn't move into the profile: it was set for pi, and the builder runs in fx now", profileOf("claude-code", "fx", "", "agy"),
+			"a role's own", "[roles.builder]\nharness = \"pi\"\neffort = \"minimal\"\n", answers{changeQ: {"builder"}, builderQ: {"fx"}},
+			"doesn't move into the profile: it was set for pi, and the builder runs in claude-code now", profileOf("claude-code", "fx", "", "agy"),
 		},
 		{
-			"the coordinator's", "[roles.coordinator]\nharness = \"pi\"\n[roles.builder]\neffort = \"minimal\"\n", answers{coordinatorQ: {"agy"}},
-			"doesn't move into the profile: it was set for pi, and the builder runs in agy now", profileOf("agy", "", "", "claude-code"),
+			"the coordinator's", "[roles.coordinator]\nharness = \"pi\"\n[roles.builder]\neffort = \"minimal\"\n", answers{changeQ: {"coordinator", "reviewer"}, coordinatorQ: {"agy"}, reviewerQ: {"claude-code"}},
+			"doesn't move into the profile: it was set for pi, and the builder runs in claude-code now", profileOf("agy", "", "", "claude-code"),
 		},
 		{
-			"one with efforts to choose", "[roles.builder]\nharness = \"pi\"\neffort = \"high\"\n", answers{"Builder's effort": {"low"}},
+			"one with efforts to choose", "[roles.builder]\nharness = \"pi\"\neffort = \"high\"\n", answers{changeQ: {"builder"}, "Builder's effort": {"low"}},
 			"doesn't move into the profile: it was set for pi, and the builder runs in claude-code now",
 			strings.Replace(profileOf("claude-code", "", "", "agy"), "\nreviewer", "\nbuilder = { effort = \"low\" }\nreviewer", 1),
 		},
@@ -656,8 +1057,8 @@ func TestInvalidUnasked(t *testing.T) {
 func TestOtherProfiles(t *testing.T) {
 	f := newFixture(t)
 	f.dropIn(t, "[profiles.quick.roles]\nreviewer.model = \"gemini-4-neon-low\"\nbuilder.model = \"haiku\"\n")
-	out := f.mustAnswer(t, answers{reviewerQ: {"claude-code", "agy"}})
-	contains(t, out, menuOf("Reviewer's harness", "agy"), `"claude-code" isn't in the list`,
+	out := f.mustAnswer(t, answers{changeQ: {"reviewer"}})
+	contains(t, out, "only agy can run the reviewer here",
 		`left out claude-code for the reviewer: profiles.quick: the reviewer can't be a subagent, since its model "gemini-4-neon-low"`)
 	f.wrote(t, profileOf("claude-code", "", "", "agy"))
 
@@ -697,9 +1098,9 @@ func TestReviewerWithoutReadOnly(t *testing.T) {
 			f.dropIn(t, "[harnesses.myagent.headless]\nargv = [\"myagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n"+
 				// It doesn't matter for a subagent.
 				"[harnesses.claude-code.headless]\nargv = [\"claude\", \"-p\", \"@access\"]\n")
-			out := f.mustAnswer(t, answers{reviewerQ: {reviewer}})
+			out := f.mustAnswer(t, answers{changeQ: {"reviewer"}, reviewerQ: {reviewer}})
 			if noted {
-				contains(t, out, note+reviewer+",")
+				contains(t, out, "independent check\n\n  "+note+reviewer+",")
 			} else {
 				lacks(t, out, note)
 			}
@@ -746,16 +1147,13 @@ func TestExistingDropIns(t *testing.T) {
 	mine := f.dropIn(t, "[paths]\ntasks_dir = \"~/tasks\"\n[tracker]\nkind = \"linear\"\ndefault_team = \"XY\"\n[roles.builder]\nmodel = \"opus\"\n")
 
 	out := f.mustAnswer(t, answers{"Repos in ": {"all"}})
-	contains(t, out, "paths.tasks_dir is already set in "+mine, "1) new", "[XY-[0-9]+]")
+	contains(t, out, "  paths.tasks_dir is already set in "+mine+": ~/tasks\n", "1) new")
 	check(t, f.ConfigFile, header+`
 [paths]
 code_dir = "~/Code"
 
 [tracker]
 id_pattern = "XY-[0-9]+"
-
-[branch]
-standalone_template = "{task}"
 `+strings.Replace(defaultProfile, "\nreviewer", "\nbuilder = { model = \"opus\" }\nreviewer", 1))
 	check(t, mine, "[paths]\ntasks_dir = \"~/tasks\"\n[tracker]\nkind = \"linear\"\ndefault_team = \"XY\"\n")
 	check(t, f.reposFile, "[repos.old]\n\n[repos.new]\nkind = \"git\"\n")
@@ -773,12 +1171,20 @@ func TestDefaultProfileInDropIn(t *testing.T) {
 				mine := f.dropIn(t, "[roles]\nprofile = \"main\"\n[profiles.main.roles]\ncoordinator.harness = \""+coordinator+"\"\n")
 				// The folders, the tracker, the branch, and whether to write.
 				out := f.mustRun(t, yes, enter(5)...)
-				contains(t, out, `the default profile "main" decides the roles' harnesses (roles.profile in `+mine+")", next)
+				contains(t, out, "\n  Roles     in the default profile \"main\"\n            set in ~/.config/mh/config.d/mine.toml: roles.profile\n\n  ROLE ",
+					"\n  reviewer     "+coordinator+" ", next)
+				if note := `the default profile "main" decides the roles' harnesses (roles.profile in ` + mine + ")"; strings.Contains(out, note) != yes {
+					t.Errorf("want the note: %v\n%s", yes, out)
+				}
 				lacks(t, out, "'s harness:", "'s models")
 				if coordinator != "claude-code" {
 					lacks(t, out, "mh install")
 				}
-				check(t, f.ConfigFile, strings.TrimSuffix(defaultConfig, defaultProfile))
+				want := enterConfig
+				if yes {
+					want = defaultConfig
+				}
+				check(t, f.ConfigFile, strings.TrimSuffix(want, defaultProfile))
 				if name := load(t).Roles.Profile; name != "main" {
 					t.Errorf("default profile = %q", name)
 				}

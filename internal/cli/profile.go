@@ -13,6 +13,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/runner"
+	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -514,7 +515,7 @@ func writeProfiles(w io.Writer, l *config.Loaded, tasks *profileUse, profiles []
 	}
 	var b strings.Builder
 	width := terminalWidth(w)
-	line := func(s string) { b.WriteString(truncateToWidth(printable(s), width) + "\n") }
+	line := func(s string) { b.WriteString(table.Truncate(table.Printable(s), width) + "\n") }
 	for i, p := range profiles {
 		if i > 0 {
 			line("")
@@ -540,7 +541,7 @@ func writeProfiles(w io.Writer, l *config.Loaded, tasks *profileUse, profiles []
 		}
 		for _, role := range config.RoleNames {
 			runsOn := p.Roles[role].Harness
-			if model := configuredModel(p.merged.Config, role); model != "" {
+			if model := table.ConfiguredModel(p.merged.Config, role); model != "" {
 				runsOn += " " + model
 			}
 			line(fmt.Sprintf("  %-*s  %s", roleWidth, role, runsOn))
@@ -575,12 +576,12 @@ func writeProfile(w io.Writer, l *config.Loaded, p *profileInfo) error {
 	writeProfileHeader(&b, l, p)
 	if p.merged != nil {
 		b.WriteString("\n")
-		table := rolesTable{
-			l:              p.merged,
-			own:            func(source string) bool { return source == "profile "+p.Name },
-			defaultProfile: "the default profile",
+		roles := table.Roles{
+			Loaded:         p.merged,
+			Own:            func(source string) bool { return source == "profile "+p.Name },
+			DefaultProfile: "the default profile",
 		}
-		table.write(&b, terminalWidth(w))
+		roles.Write(&b, terminalWidth(w))
 	}
 	_, err := io.WriteString(w, b.String())
 	return err

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/cleanup"
 	"github.com/mrpdaemon/mh/internal/gates"
+	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -128,7 +129,7 @@ func refuseCleanup(cmd *cobra.Command, problems []cleanup.Problem) error {
 	w := cmd.ErrOrStderr()
 	fmt.Fprintln(w, "mh: problems:")
 	for _, p := range problems {
-		fmt.Fprintf(w, "  - %s: %s\n", shownPath(p.Item), printable(p.Message))
+		fmt.Fprintf(w, "  - %s: %s\n", shownPath(p.Item), table.Printable(p.Message))
 	}
 	fmt.Fprintln(w, nothingDeleted)
 	return &ExitError{Code: ExitFailure}
@@ -178,7 +179,7 @@ func printDeleted(out io.Writer, res *cleanup.Result) {
 		fmt.Fprintln(out, "deleted branches:")
 		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		for _, b := range res.Branches {
-			fmt.Fprintf(tw, "  %s\t%s\t%s\n", b.Repo.Repo, printable(b.Branch.Branch), b.SHA)
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", b.Repo.Repo, table.Printable(b.Branch.Branch), b.SHA)
 		}
 		_ = tw.Flush()
 	}

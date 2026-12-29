@@ -505,10 +505,10 @@ func TestRequiredTaskArgument(t *testing.T) {
 }
 
 // A control character in a cell — a multi-line git error from worktreeState, a
-// tab — would split a row across lines or open a column fitLastColumn never
-// counted, so the table would run past the width it was fitted to. printable
+// tab — would split a row across lines or open a column the fit never counted, so
+// the table would run past the width it was fitted to. table.Printable
 // around every cell keeps one row to one line. The test asserts the sanitized
-// text stays contiguous in the row, which a dropped printable breaks either way.
+// text stays contiguous in the row, which a dropped Printable breaks either way.
 func TestPrintListSanitizesControlCharacters(t *testing.T) {
 	now := time.Now()
 	verbose := &status.Status{}

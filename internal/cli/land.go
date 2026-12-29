@@ -15,6 +15,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/agentrun"
 	"github.com/mrpdaemon/mh/internal/deliver"
 	"github.com/mrpdaemon/mh/internal/gates"
+	"github.com/mrpdaemon/mh/internal/table"
 )
 
 func newTaskPreviewCmd() *cobra.Command {
@@ -132,7 +133,7 @@ func newTaskLandCmd() *cobra.Command {
 				w := cmd.ErrOrStderr()
 				fmt.Fprintf(w, "mh: can't land %s:\n", refused.Repo)
 				for _, p := range refused.Problems {
-					fmt.Fprintf(w, "  - %s: %s\n", p.Check, printable(p.Message))
+					fmt.Fprintf(w, "  - %s: %s\n", p.Check, table.Printable(p.Message))
 				}
 				fmt.Fprintln(w, deliver.NothingPushed)
 				return &ExitError{Code: ExitFailure}
@@ -231,7 +232,7 @@ func printPreview(out io.Writer, r *deliver.Repo, now time.Time) {
 	fmt.Fprintf(out, "%s:\n", r.Repo)
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	row := func(label, format string, args ...any) {
-		fmt.Fprintf(tw, "  %s\t%s\n", label, printable(fmt.Sprintf(format, args...)))
+		fmt.Fprintf(tw, "  %s\t%s\n", label, table.Printable(fmt.Sprintf(format, args...)))
 	}
 	if r.Worktree != "" {
 		row("worktree:", "%s", r.Worktree)
@@ -259,12 +260,12 @@ func printPreview(out io.Writer, r *deliver.Repo, now time.Time) {
 	}
 	for _, c := range r.Commits {
 		subject, body, _ := strings.Cut(c.Message, "\n")
-		fmt.Fprintf(out, "    %s %s\n", shortSHA(c.SHA), printable(subject))
+		fmt.Fprintf(out, "    %s %s\n", shortSHA(c.SHA), table.Printable(subject))
 		if body == "" {
 			continue
 		}
 		for line := range strings.SplitSeq(body, "\n") {
-			fmt.Fprintln(out, strings.TrimRight("      "+printable(line), " "))
+			fmt.Fprintln(out, strings.TrimRight("      "+table.Printable(line), " "))
 		}
 	}
 	if len(r.Files) > 0 {
@@ -275,7 +276,7 @@ func printPreview(out io.Writer, r *deliver.Repo, now time.Time) {
 			if f.Added != nil && f.Deleted != nil {
 				lines = fmt.Sprintf("+%d -%d", *f.Added, *f.Deleted)
 			}
-			fmt.Fprintf(tw, "    %s\t%s\n", lines, printable(f.Path))
+			fmt.Fprintf(tw, "    %s\t%s\n", lines, table.Printable(f.Path))
 		}
 		_ = tw.Flush()
 	}
@@ -284,7 +285,7 @@ func printPreview(out io.Writer, r *deliver.Repo, now time.Time) {
 	case len(r.Problems) > 0:
 		fmt.Fprintln(out, "  problems:")
 		for _, p := range r.Problems {
-			fmt.Fprintf(out, "    - %s: %s\n", p.Check, printable(p.Message))
+			fmt.Fprintf(out, "    - %s: %s\n", p.Check, table.Printable(p.Message))
 		}
 	case r.Recorded() != nil:
 		fmt.Fprintln(out, "  already landed")

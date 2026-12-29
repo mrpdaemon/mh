@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os/exec"
 	"slices"
@@ -13,16 +14,12 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/modellist"
+	"github.com/mrpdaemon/mh/internal/table"
 )
 
 const (
-	defaultName = "default" // of the profile
 	coordinator = "coordinator"
 	reviewer    = "reviewer"
-
-	maxModels = 30 // how many models are listed without being asked for
-
-	harnessDefault = "the harness's default" // no model or effort, for a coordinator or a process
 )
 
 // What the coordinator and the reviewer default to, best first.
@@ -37,44 +34,55 @@ var caveats = map[string]string{
 	config.HarnessFx: "fx is experimental as a coordinator",
 }
 
-// harness is what the wizard found out about a harness.
+// Roles asks what each role of a profile runs on: it proposes a whole profile, and
+// then changes one role at a time. Find comes first. It doesn't know which profile
+// it's for, nor what else its caller asks.
+type Roles struct {
+	Prompter
+	LookPath func(string) (string, error)
+	Loaded   *config.Loaded // the config that the profile is for
+	Width    int            // of the terminal; 0 if unknown
+	// Check returns what would be wrong with the config files if the profile had
+	// roles. The roles after role may still change.
+	Check func(ctx context.Context, role string, roles config.RoleOverrides) error
+	// Existing returns what the config files set for a role outside of profiles, and
+	// which file does, for Propose to move into the profile. It may be nil.
+	Existing func(role, key string) (value, file string, ok bool)
+
+	harnesses   map[string]*harness
+	reviewerSet bool // the config files or the user chose the reviewer, so it isn't proposed again
+}
+
+// harness is what Find found out about a harness.
 type harness struct {
 	interactive, headless bool // the command that runs a coordinator, or a process, is on PATH
 	models                []modellist.Model
 	err                   error // why the models can't be read
 }
 
-func (w *wizard) coordinator() string { return w.roles[coordinator]["harness"] }
-
-// config returns a harness's table, or nil.
-func (w *wizard) config(name string) *config.Harness { return w.base.Config.Harnesses[name] }
-
-// findHarnesses reads the models of the harnesses on PATH, unless there's a
-// default profile already. It fails if none of them can run the coordinator.
-func (w *wizard) findHarnesses(ctx context.Context) error {
-	if name, _ := w.base.DefaultProfile(); name != "" {
-		return nil
-	}
-	w.harnesses = map[string]*harness{}
-	names := append(slices.Collect(maps.Keys(w.base.Config.Harnesses)), config.InteractiveHarnesses()...)
+// Find reads the models of the harnesses on PATH. It fails if none of them can run
+// the coordinator.
+func (r *Roles) Find(ctx context.Context) error {
+	r.harnesses = map[string]*harness{}
+	names := append(slices.Collect(maps.Keys(r.Loaded.Config.Harnesses)), config.InteractiveHarnesses()...)
 	slices.Sort(names)
 	for _, name := range slices.Compact(names) {
-		c, h := w.config(name), &harness{}
-		w.harnesses[name] = h
+		c, h := r.config(name), &harness{}
+		r.harnesses[name] = h
 		if command := config.InteractiveCommand(name); command != "" {
-			h.interactive = w.onPath(command)
+			h.interactive = r.onPath(command)
 		}
 		// A command that starts with a placeholder, as the fake harness's, isn't an agent CLI.
 		if c.IsHeadless() && !strings.HasPrefix(c.Headless.Argv[0], "{") {
-			h.headless = w.onPath(c.Headless.Argv[0])
+			h.headless = r.onPath(c.Headless.Argv[0])
 		}
 		if !h.interactive && !h.headless || c == nil || c.Models == nil {
 			continue
 		}
 		if len(c.Models.Argv) > 0 {
-			w.printf("reading %s's models…\n", name)
+			r.printf("reading %s's models…\n", name)
 		}
-		h.models, h.err = modellist.Read(ctx, c, modellist.Options{LookPath: w.LookPath})
+		h.models, h.err = modellist.Read(ctx, c, modellist.Options{LookPath: r.LookPath})
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -83,33 +91,43 @@ func (w *wizard) findHarnesses(ctx context.Context) error {
 			if len(c.Models.Argv) > 0 && !errors.Is(h.err, exec.ErrNotFound) {
 				hint = fmt.Sprintf("\n%s may need a login; to see all that it says, run: %s", name, strings.Join(c.Models.Argv, " "))
 			}
-			w.notef("left out %s: %v%s", name, h.err, hint)
+			r.notef("left out %s: %v%s", name, h.err, hint)
+			continue
 		}
+		h.models = modellist.Split(c.Models, h.models)
 	}
 
 	var faults []string
 	for _, name := range config.InteractiveHarnesses() {
-		err := w.usable(name, false)
+		err := r.usable(name, false)
 		if err == nil {
 			return nil
 		}
 		faults = append(faults, err.Error())
 	}
-	return fmt.Errorf("no harness that can run the coordinator is usable: %s. Install one of them or correct what's wrong, then run mh init again", strings.Join(faults, "; "))
+	return fmt.Errorf("no harness that can run the coordinator is usable: %s. Install one of them or correct what's wrong", strings.Join(faults, "; "))
 }
 
+func (r *Roles) onPath(command string) bool {
+	_, err := r.LookPath(command)
+	return err == nil
+}
+
+// config returns a harness's table, or nil.
+func (r *Roles) config(name string) *config.Harness { return r.Loaded.Config.Harnesses[name] }
+
 // usable returns why a harness can't run a process, or else a coordinator.
-func (w *wizard) usable(name string, process bool) error {
-	h := w.harnesses[name]
+func (r *Roles) usable(name string, process bool) error {
+	h := r.harnesses[name]
 	if h == nil {
 		return fmt.Errorf("there's no harness named %q", name)
 	}
 	found, command := h.interactive, config.InteractiveCommand(name)
 	if process {
-		if !w.config(name).IsHeadless() {
+		if !r.config(name).IsHeadless() {
 			return fmt.Errorf("%s isn't headless", name)
 		}
-		found, command = h.headless, w.config(name).Headless.Argv[0]
+		found, command = h.headless, r.config(name).Headless.Argv[0]
 	}
 	switch {
 	case command == "":
@@ -120,284 +138,176 @@ func (w *wizard) usable(name string, process bool) error {
 	return h.err
 }
 
-// askRoles asks what goes into the default profile, unless a config file names one.
-func (w *wizard) askRoles(ctx context.Context) error {
-	if name, _ := w.base.DefaultProfile(); name != "" {
-		w.notef("the default profile %q decides the roles' harnesses (roles.profile in %s)", name, w.source("roles", "profile"))
-		return nil
-	}
-	if err := w.askProfileName(); err != nil {
-		return err
-	}
-	w.noteAliases()
-	for _, role := range config.RoleNames { // they limit which harness the coordinator can have
-		w.move(role, "run_as")
-	}
-	for _, role := range config.RoleNames {
-		w.move(role, "permissions")
-		for _, ask := range []func(context.Context, string) error{w.askHarness, w.askModel, w.askEffort} {
-			if err := ask(ctx, role); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+// coordinatorOf returns the coordinator's harness in roles.
+func coordinatorOf(roles config.RoleOverrides) string { return roles[coordinator]["harness"] }
+
+// follows reports whether a role without a harness of its own is one that nobody
+// has to choose. The reviewer's is always written.
+func follows(role string) bool { return role != coordinator && role != reviewer }
+
+// runsIn returns the harness that a role runs in, and whether it's a subagent there.
+func runsIn(roles config.RoleOverrides, role string) (name string, subagent bool) {
+	name = cmp.Or(roles[role]["harness"], coordinatorOf(roles))
+	return name, role != coordinator && config.RunModeOf(roles[role]["run_as"], name, coordinatorOf(roles)).As != config.RunProcess
 }
 
-func (w *wizard) askProfileName() error {
-	files := strings.Join(w.base.ProfileFiles(defaultName), ", ")
-	if files == "" {
-		w.profile = defaultName
-		return nil
-	}
-	const command = "mh profile default " + defaultName
-	if w.Yes {
-		return fmt.Errorf("a profile named %s exists already, in %s, but isn't the default one; to make it that, run %s", defaultName, files, command)
-	}
-	w.notef("a profile named %s exists already, in %s; to make that one the default, stop here and run %s", defaultName, files, command)
-	free := ""
-	for i := 2; free == "" || len(w.base.ProfileFiles(free)) > 0; i++ {
-		free = fmt.Sprintf("%s-%d", defaultName, i)
-	}
-	return w.ask("Name of the new default profile", free, func(name string) error {
-		if err := w.base.CheckNewProfileName(name); err != nil {
-			return err
-		}
-		w.profile = name
-		return nil
-	})
-}
-
-// noteAliases says which of the config files' aliases counted without a role that
-// names them, when mh had roles of its own. An alias of no model only counted if it
-// has needs.
-func (w *wizard) noteAliases() {
-	choose := func(model string) string {
-		if w.Yes {
-			return fmt.Sprintf("use mh profile set %s --role <role>.model=%s", w.profile, model)
-		}
-		if model == "<model>" {
-			return "choose it below"
-		}
-		return fmt.Sprintf("answer %s below", model)
-	}
-	c := w.base.Config
-	for _, alias := range []struct {
-		name  string
-		roles []string // that it was the model of
-	}{{"strongest", []string{coordinator, "builder", "explorer"}}, {reviewer, []string{reviewer}}} {
-		m, key := c.Models[alias.name], c.AliasKey(alias.name)
-		services := strings.Join(m.Needs, ", ")
-		roles := slices.DeleteFunc(alias.roles, func(role string) bool {
-			_, _, named := w.existing(role, "model")
-			return named
-		})
-		switch {
-		case m.ID != "" && services != "": // only the alias has the needs
-			w.notef("%s = %q in %s no longer sets any role's model by itself; to run a role on that model, with the services it needs (%s), %s",
-				key, m.ID, w.base.Sources[key], services, choose(alias.name))
-		case m.ID != "":
-			w.notef("%s = %q in %s no longer sets any role's model by itself; to run a role on that model, %s", key, m.ID, w.base.Sources[key], choose("<model>"))
-		case services != "" && len(roles) > 0:
-			w.notef("%s = %q in %s no longer applies to a role by itself, so mh doesn't start the services it needs (%s) for the %s; to keep them for a role, %s",
-				key, m.ID, w.base.Sources[key], services, strings.Join(roles, ", "), choose(alias.name))
-		}
-	}
-}
-
-// existing returns what the config files set in [roles.<role>], and which file does.
-func (w *wizard) existing(role, key string) (value, file string, ok bool) {
-	file = w.base.Sources[config.KeyPath("roles", role, key)]
-	if file == "" || config.IsDefault(file) {
-		return "", "", false
-	}
-	r := w.base.Config.Role(role)
-	value = map[string]string{
-		"harness": r.Harness, "model": r.Model, "effort": r.Effort, "run_as": r.RunAs, "permissions": r.Permissions,
-	}[key]
-	if role == coordinator && key == "harness" && value == "" {
-		return "", "", false // it says nothing, as the coordinator follows no other role
-	}
-	return value, file, true
-}
-
-// move takes over what the config files set for a key that has no question.
-func (w *wizard) move(role, key string) {
-	if value, file, ok := w.existing(role, key); ok && value != "" {
-		w.noteMove(role, key, value, file)
-		w.roles.Set(role, key, value)
-	}
-}
-
-func (w *wizard) noteMove(role, key, value, file string) {
-	to := "moves into the profile"
-	if value == "" {
-		to = "decides, so that isn't asked"
-	}
-	w.notef("%s = %q in %s %s", config.KeyPath("roles", role, key), value, file, to)
-}
-
-// keep makes what the config files set the answer, if use takes it. Otherwise it
-// says why, or fails with w.Yes. refused means that a question has to be asked.
-func (w *wizard) keep(role, key string, use func(string) error) (kept, refused bool, err error) {
-	value, file, ok := w.existing(role, key)
-	if !ok {
-		return false, false, nil
-	}
-	if err := use(value); err != nil {
-		err = fmt.Errorf("%s = %q in %s can't move into the default profile: %w", config.KeyPath("roles", role, key), value, file, err)
-		if w.Yes {
-			return false, true, fmt.Errorf("%w. Correct or remove it, or run mh init without --yes", err)
-		}
-		w.notef("%v", err)
-		return false, true, nil
-	}
-	w.noteMove(role, key, value, file)
-	return true, false, nil
-}
-
-// edit returns what adding the default profile with roles would change.
-func (w *wizard) edit(ctx context.Context, roles config.RoleOverrides) (config.ProfileResult, error) {
-	return config.EditProfile(ctx, config.ProfileEdit{
-		Name: w.profile, Create: true, Set: roles, Default: true, MoveRoleKeys: true,
-		DryRun: true, Replace: w.replace(w.settings, w.repos),
-	})
-}
-
-// answer sets a role's key in the profile, or leaves it out if value is empty, if
-// the config files would be valid.
-func (w *wizard) answer(ctx context.Context, role, key, value string) error {
-	roles := w.with(role, key, value)
-	if err := w.check(ctx, role, roles); err != nil {
-		return err
-	}
-	w.roles = roles
-	return nil
-}
-
-// with returns the roles with one key changed.
-func (w *wizard) with(role, key, value string) config.RoleOverrides {
-	roles := config.RoleOverrides{}
-	for r, keys := range w.roles {
-		roles[r] = maps.Clone(keys)
+// with returns roles with one key changed, or removed if value is empty.
+func with(roles config.RoleOverrides, role, key, value string) config.RoleOverrides {
+	changed := config.RoleOverrides{}
+	for r, keys := range roles {
+		changed[r] = maps.Clone(keys)
 	}
 	if value != "" {
-		roles.Set(role, key, value)
-	} else if delete(roles[role], key); len(roles[role]) == 0 {
-		delete(roles, role)
+		changed.Set(role, key, value)
+	} else if delete(changed[role], key); len(changed[role]) == 0 {
+		delete(changed, role)
 	}
-	return roles
+	return changed
 }
 
-// check returns what would be wrong with the config files once the profile has
-// roles. Another profile can need an answer that comes after role's, so errors
-// about the later roles in one don't count yet.
-func (w *wizard) check(ctx context.Context, role string, roles config.RoleOverrides) error {
-	_, err := w.edit(ctx, roles)
-	if err == nil {
-		return nil
+// inHarness returns roles with one in the harness. A builder or explorer in the
+// coordinator's gets none of its own, so that it keeps following it.
+func inHarness(roles config.RoleOverrides, role, name string) config.RoleOverrides {
+	if follows(role) && name == coordinatorOf(roles) {
+		name = ""
 	}
-	later := config.RoleNames[slices.Index(config.RoleNames, role)+1:]
-	if inner := errors.Unwrap(err); inner != nil { // without EditProfile's note that nothing was changed
-		err = inner
-	}
-	return dropErrors(err, func(ke *config.KeyError) bool { return slices.Contains(later, ke.ProfileRole) })
+	return with(roles, role, "harness", name)
 }
 
-// fits returns why a role can't run in a harness, which is value in the profile.
-func (w *wizard) fits(ctx context.Context, role, name, value string) error {
-	if role == coordinator || w.isProcess(role, name) {
-		if err := w.usable(name, role != coordinator); err != nil {
-			return err
-		}
-	}
-	return w.check(ctx, role, w.with(role, "harness", value))
-}
-
-// isProcess reports whether a role is a process in the harness, by what's
-// answered so far.
-func (w *wizard) isProcess(role, name string) bool {
-	return config.RunModeOf(w.roles[role]["run_as"], name, w.coordinator()).As == config.RunProcess
-}
-
-func (w *wizard) askHarness(ctx context.Context, role string) error {
-	follows := role != coordinator && role != reviewer
-	kept, refused, err := w.keep(role, "harness", func(value string) error {
-		name := cmp.Or(value, w.coordinator())
-		if !follows {
-			value = name // the reviewer's is always written
-		}
-		if err := w.fits(ctx, role, name, value); err != nil {
-			return err
-		}
-		w.roles = w.with(role, "harness", value)
-		return nil
-	})
-	if err != nil {
+// fits returns why a role can't run in the harness that it has in roles.
+func (r *Roles) fits(ctx context.Context, roles config.RoleOverrides, role string) error {
+	if err := r.runnable(roles, role); err != nil {
 		return err
 	}
-	if !kept {
-		if err := w.chooseHarness(ctx, role, follows, refused); err != nil {
-			return err
-		}
-	}
-	if role == reviewer {
-		w.noteReviewer()
-	}
-	return nil
+	return r.Check(ctx, role, roles)
 }
 
-func (w *wizard) chooseHarness(ctx context.Context, role string, follows, refused bool) error {
-	// Without a harness of its own, the role keeps following the coordinator's.
-	value := func(name string) string {
-		if follows && name == w.coordinator() {
-			return ""
-		}
-		return name
+// runnable returns why mh can't start a role in its harness. A subagent isn't started.
+func (r *Roles) runnable(roles config.RoleOverrides, role string) error {
+	name, subagent := runsIn(roles, role)
+	if subagent {
+		return nil
 	}
-	var names, faults []string
-	for _, name := range slices.Sorted(maps.Keys(w.harnesses)) {
-		if name != w.coordinator() && w.usable(name, role != coordinator) != nil {
+	return r.usable(name, role != coordinator)
+}
+
+// harnessesFor returns the harnesses that a role can run in, where try returns why it
+// can't in one, and what try said about the others.
+func (r *Roles) harnessesFor(roles config.RoleOverrides, role string, try func(name string) error) (names, faults []string) {
+	for _, name := range slices.Sorted(maps.Keys(r.harnesses)) {
+		if name != coordinatorOf(roles) && r.usable(name, role != coordinator) != nil {
 			continue
 		}
-		if err := w.fits(ctx, role, name, value(name)); err != nil {
+		if err := try(name); err != nil {
 			faults = append(faults, name+": "+strings.ReplaceAll(err.Error(), "\n", "; "))
-			if role == coordinator || name == w.coordinator() {
-				w.notef("left out %s for the %s: %v", name, role, err)
+			if role == coordinator || name == coordinatorOf(roles) {
+				r.notef("left out %s for the %s: %v", name, role, err)
 			}
 			continue
 		}
 		names = append(names, name)
 	}
-	if len(names) == 0 {
-		return fmt.Errorf("no usable harness can run the %s with these config files: %s", role, strings.Join(faults, "; "))
-	}
-	use := func(name string) error {
-		w.roles = w.with(role, "harness", value(name))
-		return nil
-	}
+	return names, faults
+}
 
-	lines, def := slices.Clone(names), ""
-	switch role {
-	case coordinator:
+// Propose returns a profile to start from: what Existing says, and defaults for the
+// rest, which leave out the models and efforts. What doesn't work of the former is
+// left out with a note, or is an error with Yes.
+func (r *Roles) Propose(ctx context.Context) (config.RoleOverrides, error) {
+	roles := config.RoleOverrides{}
+	r.reviewerSet = false
+	for _, role := range config.RoleNames { // they limit which harness the coordinator can have
+		roles = r.move(roles, role, "run_as")
+	}
+	for _, role := range config.RoleNames {
+		roles = r.move(roles, role, "permissions")
+		for _, propose := range []func(context.Context, config.RoleOverrides, string) (config.RoleOverrides, error){
+			r.proposeHarness, r.proposeModel, r.proposeEffort,
+		} {
+			next, err := propose(ctx, roles, role)
+			if err != nil {
+				return nil, err
+			}
+			roles = next
+		}
+	}
+	return roles, nil
+}
+
+func (r *Roles) existing(role, key string) (value, file string, ok bool) {
+	if r.Existing == nil {
+		return "", "", false
+	}
+	return r.Existing(role, key)
+}
+
+// move takes over what the config files set for a key that has no question.
+func (r *Roles) move(roles config.RoleOverrides, role, key string) config.RoleOverrides {
+	value, file, ok := r.existing(role, key)
+	if !ok || value == "" {
+		return roles
+	}
+	r.noteMove(role, key, value, file)
+	return with(roles, role, key, value)
+}
+
+func (r *Roles) noteMove(role, key, value, file string) {
+	to := "moves into the profile"
+	if value == "" {
+		to = fmt.Sprintf("decides the %s's %s", role, key)
+	}
+	r.notef("%s = %q in %s %s", config.KeyPath("roles", role, key), value, file, to)
+}
+
+// keep returns the roles that use makes of what the config files set for a key. They're
+// nil if the files don't set it, or if use refuses the value, which is an error with Yes.
+func (r *Roles) keep(role, key string, use func(value string) (config.RoleOverrides, error)) (config.RoleOverrides, error) {
+	value, file, ok := r.existing(role, key)
+	if !ok {
+		return nil, nil
+	}
+	roles, err := use(value)
+	if err != nil {
+		err = fmt.Errorf("%s = %q in %s can't move into the default profile: %w", config.KeyPath("roles", role, key), value, file, err)
+		if r.Yes {
+			return nil, fmt.Errorf("%w. Correct or remove it, or run mh init without --yes", err)
+		}
+		r.notef("%v", err)
+		return nil, nil
+	}
+	r.noteMove(role, key, value, file)
+	return roles, nil
+}
+
+func (r *Roles) proposeHarness(ctx context.Context, roles config.RoleOverrides, role string) (config.RoleOverrides, error) {
+	kept, err := r.keep(role, "harness", func(value string) (config.RoleOverrides, error) {
+		if value == "" && !follows(role) {
+			value = coordinatorOf(roles)
+		}
+		next := with(roles, role, "harness", value)
+		return next, r.fits(ctx, next, role)
+	})
+	if kept != nil || err != nil {
+		r.reviewerSet = role == reviewer && kept != nil
+		return kept, err
+	}
+	names, faults := r.harnessesFor(roles, role, func(name string) error { return r.fits(ctx, inHarness(roles, role, name), role) })
+	if len(names) == 0 {
+		return nil, fmt.Errorf("no usable harness can run the %s with these config files: %s", role, strings.Join(faults, "; "))
+	}
+	def := names[0]
+	switch {
+	case role == coordinator:
 		def = inOrder(names, coordinatorOrder)[0]
 		if caveat := caveats[def]; caveat != "" {
-			w.notef("neither claude-code nor agy can be the coordinator's harness here, so it defaults to %s. %s", def, caveat)
+			r.notef("neither claude-code nor agy can be the coordinator's harness here, so it defaults to %s. %s", def, caveat)
 		}
-		if i := slices.Index(names, config.HarnessFx); i >= 0 {
-			lines[i] += " (experimental)"
-		}
-	case reviewer:
-		def = w.reviewerDefault(names)
-	default:
-		if def = names[0]; slices.Contains(names, w.coordinator()) {
-			def = w.coordinator()
-		}
-		if len(names) == 1 && !refused {
-			return use(def)
-		}
+	case role == reviewer:
+		def = r.reviewerDefault(roles, names)
+	case slices.Contains(names, coordinatorOf(roles)):
+		def = coordinatorOf(roles)
 	}
-	return w.chooseFrom(title(role)+"'s harness", lines, names, def, use)
+	return inHarness(roles, role, def), nil
 }
 
 // inOrder returns names with those in order first.
@@ -410,247 +320,350 @@ func inOrder(names, order []string) []string {
 // reviewerDefault picks another harness than the coordinator's, for independent
 // reviews, but only if it offers the reviewer's usual permissions. Otherwise it's
 // the coordinator's, if it's one of names.
-func (w *wizard) reviewerDefault(names []string) string {
-	usual := cmp.Or(w.roles[reviewer]["permissions"], config.UsualPermissions(reviewer))
+func (r *Roles) reviewerDefault(roles config.RoleOverrides, names []string) string {
+	usual := cmp.Or(roles[reviewer]["permissions"], config.UsualPermissions(reviewer))
 	names = inOrder(names, reviewerOrder)
 	for _, name := range names {
-		if name != w.coordinator() && w.config(name).Headless.Offers(usual) {
+		if name != coordinatorOf(roles) && r.config(name).Headless.Offers(usual) {
 			return name
 		}
 	}
-	if slices.Contains(names, w.coordinator()) {
-		return w.coordinator()
+	if slices.Contains(names, coordinatorOf(roles)) {
+		return coordinatorOf(roles)
 	}
-	w.notef("no usable harness can run the reviewer with %s permissions; it defaults to %s", usual, names[0])
+	r.notef("no usable harness can run the reviewer with %s permissions; it defaults to %s", usual, names[0])
 	return names[0]
 }
 
-func (w *wizard) noteReviewer() {
-	name := w.roles[reviewer]["harness"]
-	if name == w.coordinator() {
-		w.notef("the coordinator runs in %s too, so reviews won't be independent", name)
-	}
-	// A subagent's definition denies the tools.
-	if w.isProcess(reviewer, name) && !slices.Contains(w.config(name).Headless.Argv, "@"+config.ArgReadOnly) {
-		w.notef("mh has no read-only arguments for %s, so reviews being read-only rests on the reviewer's prompt and on mh's check of the worktrees", name)
-	}
-}
-
-// runsIn returns the harness that a role is going to run in, and whether it's a
-// subagent there.
-func (w *wizard) runsIn(role string) (name string, subagent bool) {
-	name = cmp.Or(w.roles[role]["harness"], w.coordinator())
-	return name, role != coordinator && !w.isProcess(role, name)
-}
-
-// offered returns the models to choose from for a role in the harness.
-func (w *wizard) offered(name string, subagent bool) []modellist.Model {
-	models := w.harnesses[name].models
-	if !subagent {
-		return models
-	}
-	if own := config.SubagentChoices(name); own != nil {
-		models = nil
-		for _, id := range own {
-			models = append(models, modellist.Model{ID: id})
+func (r *Roles) proposeModel(ctx context.Context, roles config.RoleOverrides, role string) (config.RoleOverrides, error) {
+	name, subagent := runsIn(roles, role)
+	kept, err := r.keep(role, "model", func(model string) (config.RoleOverrides, error) {
+		if err := r.checkModel(name, subagent, model); err != nil {
+			return nil, err
 		}
-		return models
-	}
-	return slices.DeleteFunc(slices.Clone(models), func(m modellist.Model) bool { return config.CheckSubagentModel(name, m.ID) != nil })
-}
-
-// listed returns the harness's model with that ID.
-func (w *wizard) listed(name, id string) (model modellist.Model, ok bool) {
-	models := w.harnesses[name].models
-	i := slices.IndexFunc(models, func(m modellist.Model) bool { return m.ID == id })
-	if i < 0 {
-		return modellist.Model{}, false
-	}
-	return models[i], true
-}
-
-// checkModel returns why a model or an alias isn't one to run a role on.
-func (w *wizard) checkModel(name string, subagent bool, model string) error {
-	id := w.base.Config.ResolveModel(model)
-	if id == "" {
-		return nil
-	}
-	if subagent {
-		if err := config.CheckSubagentModel(name, id); err != nil {
-			return fmt.Errorf("%q %w", id, err)
-		}
-		if config.SubagentChoices(name) != nil {
-			return nil
-		}
-	}
-	if c := w.config(name); c == nil || c.Models == nil {
-		return nil
-	}
-	if _, ok := w.listed(name, id); ok || name == config.HarnessClaudeCode && config.KnownModel(name, id) {
-		return nil
-	}
-	return fmt.Errorf("%s doesn't list a model %q", name, id)
-}
-
-func (w *wizard) askModel(ctx context.Context, role string) error {
-	name, subagent := w.runsIn(role)
-	use := func(model string) error {
-		if err := w.checkModel(name, subagent, model); err != nil {
-			return err
-		}
-		return w.answer(ctx, role, "model", model)
-	}
-	if kept, _, err := w.keep(role, "model", use); kept || err != nil {
-		return err
-	}
-	def := harnessDefault
-	if subagent {
-		def = "the coordinator's model"
-	}
-	heading := fmt.Sprintf("%s's model in %s", title(role), name)
-	if c := w.config(name); c == nil || c.Models == nil {
-		if !w.Yes {
-			w.printf("\n")
-		}
-		return w.ask(heading, def, func(answer string) error {
-			if answer == def {
-				answer = ""
-			}
-			return use(answer)
-		})
-	}
-
-	models := w.offered(name, subagent)
-	var shown []string // the IDs in the list shown last
-	show := func(heading string, models []modellist.Model) {
-		width := 0
-		for _, m := range models {
-			if m.Name != "" {
-				width = max(width, len(m.ID))
-			}
-		}
-		var lines []string
-		for _, m := range models {
-			lines = append(lines, strings.TrimSpace(fmt.Sprintf("%-*s  %s", width, m.ID, m.Name)))
-			shown = append(shown, m.ID)
-		}
-		w.menu(heading, lines)
-	}
-	showAll := func() {
-		shown = nil
-		show(heading, append([]modellist.Model{{ID: def}}, models...))
-	}
-	switch {
-	case w.Yes:
-	case len(models) > maxModels:
-		w.printf("\n%s: %d to choose from.\n", heading, len(models))
-	default:
-		showAll()
-	}
-	return w.ask("Number, ID, words to search for, or all", def, func(answer string) error {
-		if answer == def {
-			return use("")
-		}
-		err := w.checkModel(name, subagent, answer)
-		if err == nil {
-			return use(answer)
-		}
-		if n, notNumber := strconv.Atoi(answer); notNumber == nil && shown != nil {
-			if n < 1 || n > len(shown) {
-				return fmt.Errorf("there's no number %d in the list", n)
-			}
-			if shown[n-1] == def {
-				return use("")
-			}
-			return use(shown[n-1])
-		}
-		if answer == "all" {
-			showAll()
-			return errAskAgain
-		}
-		matches := search(models, answer)
-		switch {
-		case len(matches) == 0:
-			return err
-		case len(matches) > maxModels:
-			return fmt.Errorf("%d models match %q; add another word", len(matches), answer)
-		}
-		shown = nil
-		show(fmt.Sprintf("Models that match %q", answer), matches)
-		return errAskAgain
-	})
-}
-
-// search returns the models whose ID and name have every word of text.
-func search(models []modellist.Model, text string) []modellist.Model {
-	words := strings.Fields(strings.ToLower(text))
-	return slices.DeleteFunc(slices.Clone(models), func(m modellist.Model) bool {
-		in := strings.ToLower(m.ID + " " + m.Name)
-		return slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(in, word) })
-	})
-}
-
-// efforts returns the efforts that a role can have in the harness with a resolved
-// model. known is false if mh can't tell, and any might do.
-func (w *wizard) efforts(name string, subagent bool, model string) (efforts []string, known bool) {
-	c := w.config(name)
-	if c == nil || c.Models == nil || subagent && !config.SubagentEffort(name) {
-		return nil, false
-	}
-	perModel := len(c.Models.Argv) > 0 && c.Models.ItemEfforts != ""
-	if model == "" && perModel {
-		return nil, false
-	}
-	efforts = c.Models.Efforts
-	if m, ok := w.listed(name, model); ok {
-		efforts = m.Efforts
-	}
-	return efforts, perModel || len(efforts) > 0
-}
-
-// oldHarness returns the harness that the config files put a role in, or "" if
-// they don't say. The reviewer only follows the coordinator's if it's set to.
-func (w *wizard) oldHarness(role string) string {
-	name, _, ok := w.existing(role, "harness")
-	if name == "" && (ok || role != reviewer) {
-		name, _, _ = w.existing(coordinator, "harness")
-	}
-	return name
-}
-
-func (w *wizard) askEffort(ctx context.Context, role string) error {
-	name, subagent := w.runsIn(role)
-	model := w.base.Config.ResolveModel(w.roles[role]["model"])
-	efforts, known := w.efforts(name, subagent, model)
-	use := func(effort string) error {
-		if effort != "" && known && !slices.Contains(efforts, effort) {
-			if len(efforts) == 0 {
-				return fmt.Errorf("%s has no efforts to choose in %s", model, name)
-			}
-			return fmt.Errorf("it isn't one of %s", strings.Join(efforts, ", "))
-		}
-		return w.answer(ctx, role, "effort", effort)
-	}
-	value, file, _ := w.existing(role, "effort")
-	if old := w.oldHarness(role); value != "" && old != "" && old != name {
-		w.notef("%s = %q in %s doesn't move into the profile: it was set for %s, and the %s runs in %s now",
-			config.KeyPath("roles", role, "effort"), value, file, old, role, name)
-	} else if kept, _, err := w.keep(role, "effort", use); kept || err != nil {
-		return err
-	}
-	if len(efforts) == 0 {
-		return nil
-	}
-	def := harnessDefault
-	if subagent {
-		def = "the coordinator's effort"
-	}
-	return w.choose(title(role)+"'s effort", append([]string{def}, efforts...), def, func(effort string) error {
-		if effort == def {
+		effort, _, _ := r.existing(role, "effort")
+		if r.effortOfAnother(role, name) != "" {
 			effort = ""
 		}
-		return use(effort)
+		if err := r.checkNeeded(name, subagent, model, effort); err != nil {
+			return nil, err
+		}
+		next := with(roles, role, "model", model)
+		return next, r.Check(ctx, role, next)
 	})
+	if kept == nil {
+		kept = roles
+	}
+	return kept, err
+}
+
+func (r *Roles) proposeEffort(ctx context.Context, roles config.RoleOverrides, role string) (config.RoleOverrides, error) {
+	name, subagent := runsIn(roles, role)
+	if old := r.effortOfAnother(role, name); old != "" {
+		value, file, _ := r.existing(role, "effort")
+		r.notef("%s = %q in %s doesn't move into the profile: it was set for %s, and the %s runs in %s now",
+			config.KeyPath("roles", role, "effort"), value, file, old, role, name)
+		return roles, nil
+	}
+	kept, err := r.keep(role, "effort", func(effort string) (config.RoleOverrides, error) {
+		model := r.Loaded.Config.ResolveModel(roles[role]["model"])
+		efforts, known := r.efforts(name, subagent, model)
+		switch {
+		case effort == "" || !known || slices.Contains(efforts, effort):
+		case len(efforts) == 0:
+			return nil, fmt.Errorf("%s has no efforts to choose in %s", model, name)
+		default:
+			return nil, fmt.Errorf("it isn't one of %s", strings.Join(efforts, ", "))
+		}
+		next := with(roles, role, "effort", effort)
+		return next, r.Check(ctx, role, next)
+	})
+	if kept == nil {
+		kept = roles
+	}
+	return kept, err
+}
+
+// effortOfAnother returns the harness that the config files' effort for a role was set
+// for, if that isn't the one that it runs in now. The reviewer only follows the
+// coordinator's if it's set to.
+func (r *Roles) effortOfAnother(role, name string) string {
+	if effort, _, _ := r.existing(role, "effort"); effort == "" {
+		return ""
+	}
+	old, _, ok := r.existing(role, "harness")
+	if old == "" && (ok || role != reviewer) {
+		old, _, _ = r.existing(coordinator, "harness")
+	}
+	if old == name {
+		return ""
+	}
+	return old
+}
+
+// Ask shows the roles, and changes one at a time until the user accepts them. With
+// Yes, it returns them as they are. It can be called again with what it returned.
+func (r *Roles) Ask(ctx context.Context, roles config.RoleOverrides) (config.RoleOverrides, error) {
+	if r.Yes {
+		return roles, nil
+	}
+	for {
+		r.Show(roles)
+		role := ""
+		err := r.ask("Enter to accept, or a role to change", "", func(answer string) (err error) {
+			if answer != "" {
+				role, err = pickRole(answer)
+			}
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if role == "" {
+			return roles, nil
+		}
+		if roles, err = r.change(ctx, roles, role); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// pickRole finds the role by its name, the start of it, or its number in the table.
+func pickRole(answer string) (string, error) {
+	var found []string
+	for i, role := range config.RoleNames {
+		if strings.HasPrefix(role, strings.ToLower(answer)) || answer == strconv.Itoa(i+1) {
+			found = append(found, role)
+		}
+	}
+	if len(found) != 1 {
+		return "", fmt.Errorf("%q isn't a role; answer with one of %s", answer, strings.Join(config.RoleNames, ", "))
+	}
+	return found[0], nil
+}
+
+// Show prints what each role runs on.
+func (r *Roles) Show(roles config.RoleOverrides) {
+	width := r.Width
+	if width > 0 {
+		width = max(width-2, 1) // the indent
+	}
+	r.printf("\n%s\n", indent(r.table(roles, width)))
+	// A subagent's definition denies the tools.
+	name, subagent := runsIn(roles, reviewer)
+	if c := r.config(name); !subagent && c.IsHeadless() && !slices.Contains(c.Headless.Argv, "@"+config.ArgReadOnly) {
+		r.notef("mh has no read-only arguments for %s, so reviews being read-only rests on the reviewer's prompt and on mh's check of the worktrees\n", name)
+	}
+}
+
+func (r *Roles) table(roles config.RoleOverrides, width int) string {
+	// Next to "coordinator's" twice, 80 columns leave 22 for these.
+	notes := map[string]string{
+		coordinator: "leads and talks to you",
+		"builder":   "writes the code",
+		"explorer":  "reads code for others",
+		reviewer:    "independent check",
+	}
+	if name, _ := runsIn(roles, reviewer); name == coordinatorOf(roles) {
+		notes[reviewer] = "check, not independent"
+	}
+	var b strings.Builder
+	t := table.Roles{
+		Loaded: r.Loaded.WithDefaultProfile("", roles),
+		Notes:  notes,
+		Empty: func(role, key string) string {
+			name, subagent := runsIn(roles, role)
+			if key == "effort" && r.withoutEffort(name, subagent, roles[role]["model"]) {
+				return ""
+			}
+			if subagent {
+				return "coordinator's"
+			}
+			return "default"
+		},
+	}
+	t.Write(&b, width)
+	return b.String()
+}
+
+// change asks for a role's harness, model and effort. If the config files would be
+// invalid with the answers, it says why and returns roles as they were.
+func (r *Roles) change(ctx context.Context, roles config.RoleOverrides, role string) (config.RoleOverrides, error) {
+	next, dropped, err := r.askHarness(ctx, roles, role)
+	if err != nil {
+		return nil, err
+	}
+	next, more, err := r.askModel(next, role)
+	if err != nil {
+		return nil, err
+	}
+	if next, err = r.askEffort(next, role); err != nil {
+		return nil, err
+	}
+	if err := r.checkAll(ctx, next); err != nil {
+		r.notef("the %s stays as it was: %v", role, err)
+		return roles, nil
+	}
+	if next[role]["effort"] != "" { // a new one took the place of the dropped one
+		more = nil
+	}
+	if role == reviewer && !maps.Equal(next[role], roles[role]) {
+		r.reviewerSet = true
+	}
+	for _, line := range append(dropped, more...) {
+		r.notef("%s", line)
+	}
+	return next, nil
+}
+
+// checkAll is Check for roles that don't change any more.
+func (r *Roles) checkAll(ctx context.Context, roles config.RoleOverrides) error {
+	return r.Check(ctx, config.RoleNames[len(config.RoleNames)-1], roles)
+}
+
+func (r *Roles) askHarness(ctx context.Context, roles config.RoleOverrides, role string) (next config.RoleOverrides, dropped []string, err error) {
+	current, _ := runsIn(roles, role)
+	names, _ := r.harnessesFor(roles, role, func(name string) error {
+		if name == current {
+			return nil
+		}
+		next, _ := r.moveTo(ctx, roles, role, name)
+		return r.fitsAll(ctx, roles, next, role)
+	})
+	if !slices.Contains(names, current) {
+		names = append(names, current)
+		slices.Sort(names)
+	}
+	if len(names) == 1 {
+		r.notef("only %s can run the %s here", current, role)
+		return roles, nil, nil
+	}
+	lines := slices.Clone(names)
+	if i := slices.Index(names, config.HarnessFx); i >= 0 && role == coordinator {
+		lines[i] += " (experimental)"
+	}
+	i, err := r.choose(title(role)+"'s harness", lines, names, current)
+	if err != nil || i < 0 || names[i] == current {
+		return roles, nil, err
+	}
+	next, dropped = r.moveTo(ctx, roles, role, names[i])
+	return next, dropped, nil
+}
+
+// moveTo returns roles with one in another harness, without its model and effort. If
+// that's the coordinator, the reviewer's harness is proposed again, and the roles that
+// then run elsewhere or in another way keep only what works there. changes says what
+// that did to the other roles.
+func (r *Roles) moveTo(ctx context.Context, roles config.RoleOverrides, role, name string) (next config.RoleOverrides, changes []string) {
+	next = inNewHarness(roles, role, name)
+	for _, other := range movedAlong(roles, next, role) {
+		if other != reviewer {
+			next, changes = r.dropUnfit(next, other, changes)
+		}
+	}
+	old := next[reviewer]
+	if role == coordinator && !r.reviewerSet {
+		if name := r.reviewerAgain(ctx, next); name != "" && name != old["harness"] {
+			line := fmt.Sprintf("the reviewer moves to %s", name)
+			if old["model"] != "" || old["effort"] != "" {
+				line += ", without its model and effort"
+			}
+			return inNewHarness(next, reviewer, name), append(changes, line)
+		}
+	}
+	if slices.Contains(movedAlong(roles, next, role), reviewer) {
+		next, changes = r.dropUnfit(next, reviewer, changes)
+	}
+	return next, changes
+}
+
+func inNewHarness(roles config.RoleOverrides, role, name string) config.RoleOverrides {
+	return with(with(inHarness(roles, role, name), role, "model", ""), role, "effort", "")
+}
+
+// reviewerAgain returns the harness that Propose would choose for the reviewer next to
+// the other roles, or "" if it fits in none.
+func (r *Roles) reviewerAgain(ctx context.Context, roles config.RoleOverrides) string {
+	try := func(name string) config.RoleOverrides { return inNewHarness(roles, reviewer, name) }
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(r.harnesses)), func(name string) bool {
+		return r.runnable(try(name), reviewer) != nil
+	})
+	quiet := *r
+	quiet.Out = io.Discard // this runs for each harness in the coordinator's menu
+	for len(names) > 0 {
+		name := quiet.reviewerDefault(roles, names)
+		if r.fits(ctx, try(name), reviewer) == nil {
+			return name
+		}
+		names = slices.DeleteFunc(names, func(n string) bool { return n == name })
+	}
+	return ""
+}
+
+// dropUnfit returns roles without the model and effort of one that don't work where it
+// runs, and lines with one for each that it dropped.
+func (r *Roles) dropUnfit(roles config.RoleOverrides, role string, lines []string) (config.RoleOverrides, []string) {
+	name, subagent := runsIn(roles, role)
+	model, effort := roles[role]["model"], roles[role]["effort"]
+	if r.checkModel(name, subagent, model) != nil || r.checkNeeded(name, subagent, model, effort) != nil {
+		roles = with(roles, role, "model", "")
+		lines = append(lines, fmt.Sprintf("the %s's model %q is dropped: it doesn't work %s", role, model, where(name, subagent)))
+	}
+	roles, line := r.dropEffort(roles, role)
+	if line != "" {
+		lines = append(lines, line)
+	}
+	return roles, lines
+}
+
+// movedAlong returns the roles other than role whose harness, or whether they're a
+// subagent in it, isn't the same in next as in roles.
+func movedAlong(roles, next config.RoleOverrides, role string) (moved []string) {
+	for _, other := range config.RoleNames {
+		name, subagent := runsIn(roles, other)
+		nextName, nextSubagent := runsIn(next, other)
+		if other != role && (name != nextName || subagent != nextSubagent) {
+			moved = append(moved, other)
+		}
+	}
+	return moved
+}
+
+// dropEffort returns roles without a role's effort, and a line that says so, unless
+// it's known to work with what the role runs on.
+func (r *Roles) dropEffort(roles config.RoleOverrides, role string) (next config.RoleOverrides, line string) {
+	effort := roles[role]["effort"]
+	name, subagent := runsIn(roles, role)
+	efforts, _ := r.efforts(name, subagent, r.Loaded.Config.ResolveModel(roles[role]["model"]))
+	if effort == "" || slices.Contains(efforts, effort) {
+		return roles, ""
+	}
+	at := where(name, subagent)
+	if model := roles[role]["model"]; model != "" {
+		at = "with " + model
+	}
+	return with(roles, role, "effort", ""), fmt.Sprintf("the %s's effort %q is dropped: it isn't known to work %s", role, effort, at)
+}
+
+func where(name string, subagent bool) string {
+	if subagent {
+		return "for a subagent in " + name
+	}
+	return "in " + name
+}
+
+// fitsAll is fits for the role that changes from roles to next, and the ones that it
+// moves along. The rest stays as it is, so every error counts.
+func (r *Roles) fitsAll(ctx context.Context, roles, next config.RoleOverrides, role string) error {
+	if err := r.runnable(next, role); err != nil {
+		return err
+	}
+	for _, other := range movedAlong(roles, next, role) {
+		if err := r.runnable(next, other); err != nil {
+			return fmt.Errorf("the %s can't run there too: %w", other, err)
+		}
+	}
+	return r.checkAll(ctx, next)
 }
 
 func title(role string) string { return strings.ToUpper(role[:1]) + role[1:] }

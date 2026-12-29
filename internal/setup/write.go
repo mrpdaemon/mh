@@ -15,43 +15,39 @@ import (
 	"github.com/mrpdaemon/mh/internal/fsx"
 )
 
-// write shows the changed files, asks unless w.Yes, and writes them, all or none.
-func (w *wizard) write(ctx context.Context) error {
-	texts := w.replace(w.settings, w.repos)
+// changes returns the files that the answers change, with their new texts.
+func (w *wizard) changes(ctx context.Context) (paths []string, texts map[string]string, err error) {
+	texts = w.replace(w.settings, w.repos)
 	if w.profile != "" {
-		res, err := w.edit(ctx, w.roles)
+		res, err := w.edit(ctx, w.chosen)
 		if err != nil {
-			return fmt.Errorf("%w; nothing was written", err)
+			return nil, nil, err
 		}
 		maps.Copy(texts, res.Texts)
 	}
-	paths := slices.Sorted(maps.Keys(texts))
+	paths = slices.Sorted(maps.Keys(texts))
 	if i := slices.Index(paths, w.base.ConfigFile); i > 0 {
 		paths = slices.Insert(slices.Delete(paths, i, i+1), 0, w.base.ConfigFile)
 	}
-	for _, path := range paths {
-		old := w.files[path]
-		added, atEnd := strings.CutPrefix(texts[path], old)
-		switch {
-		case strings.TrimSpace(old) == "":
-			w.printf("\n%s:\n\n%s", path, indent(texts[path]))
-		case atEnd:
-			w.printf("\n%s (added at the end):\n\n%s", path, indent(strings.TrimLeft(added, "\r\n")))
-		default:
-			w.printf("\n%s (- removed, + added):\n\n%s", path, indent(changedLines(old, texts[path])))
-		}
-	}
-	w.printf("\n")
-	if !w.Yes {
-		ok, err := w.confirm("Write these files?", true)
-		if err != nil {
-			return fmt.Errorf("%w; nothing was written", err)
-		}
-		if !ok {
-			return errors.New("nothing was written")
-		}
-	}
+	return paths, texts, nil
+}
 
+// showChange shows the new text of a file, or for one that has a text already, how it changes.
+func (w *wizard) showChange(path, text string) {
+	old := w.files[path]
+	added, atEnd := strings.CutPrefix(text, old)
+	switch {
+	case strings.TrimSpace(old) == "":
+		w.printf("\n%s:\n\n%s", path, indent(text))
+	case atEnd:
+		w.printf("\n%s (added at the end):\n\n%s", path, indent(strings.TrimLeft(added, "\r\n")))
+	default:
+		w.printf("\n%s (- removed, + added):\n\n%s", path, indent(changedLines(old, text)))
+	}
+}
+
+// save writes the files, all or none.
+func (w *wizard) save(paths []string, texts map[string]string) error {
 	if err := w.checkUnchanged(); err != nil {
 		return err
 	}

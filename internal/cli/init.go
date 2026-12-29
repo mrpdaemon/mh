@@ -19,7 +19,7 @@ func newInitCmd(version string) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
-			o.In, o.Out, o.LookPath = cmd.InOrStdin(), out, exec.LookPath
+			o.In, o.Out, o.Width, o.LookPath = cmd.InOrStdin(), out, terminalWidth(out), exec.LookPath
 			if err := setup.Run(cmd.Context(), o); err != nil {
 				return err
 			}

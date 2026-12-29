@@ -8,28 +8,6 @@ import (
 	"unsafe"
 )
 
-func TestTruncateToWidth(t *testing.T) {
-	for _, c := range []struct {
-		s    string
-		n    int
-		want string
-	}{
-		{"short", 10, "short"},      // already fits
-		{"short", 5, "short"},       // exactly fits
-		{"shorter", 5, "shor…"},     // cut with the mark
-		{"abcdefgh", 1, "…"},        // one column leaves room for the mark only
-		{"één", 2, "é…"},            // rune-based, not byte-based
-		{"één", 3, "één"},           // exactly fits in runes, not bytes
-		{"anything", 0, "anything"}, // n < 1 changes nothing
-		{"anything", -3, "anything"},
-		{"", 5, ""},
-	} {
-		if got := truncateToWidth(c.s, c.n); got != c.want {
-			t.Errorf("truncateToWidth(%q, %d) = %q, want %q", c.s, c.n, got, c.want)
-		}
-	}
-}
-
 func TestTerminalWidth(t *testing.T) {
 	// Not an *os.File, so only the environment path is exercised; TestTerminalWidthPipe
 	// covers the *os.File path with a pipe and TestTerminalWidthTerminal with a pty.

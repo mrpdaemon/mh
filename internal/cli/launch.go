@@ -17,6 +17,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/runner/terminal"
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/table"
 )
 
 // terminalExec replaces the process for the terminal runner; tests swap it.
@@ -285,7 +286,7 @@ type paneUse struct {
 const stillStarting = "the coordinator is still starting in its pane"
 
 func runningInPane(program string) string {
-	return printable(program) + " is running in the coordinator's pane"
+	return table.Printable(program) + " is running in the coordinator's pane"
 }
 
 // agentPaneUse looks at the task's recorded coordinator pane. A program there may
@@ -294,7 +295,7 @@ func runningInPane(program string) string {
 func agentPaneUse(cmd *cobra.Command, r *tmux.Runner, name, taskDir string) paneUse {
 	if tmux.InAgentPane(taskDir) {
 		if p, err := procx.Harness(os.Getpid()); isHarness(p, err) {
-			return paneUse{runningInPane(p.Name), printable(p.Name), true}
+			return paneUse{runningInPane(p.Name), table.Printable(p.Name), true}
 		}
 		return paneUse{found: true}
 	}
@@ -306,7 +307,7 @@ func agentPaneUse(cmd *cobra.Command, r *tmux.Runner, name, taskDir string) pane
 	case command == "" || procx.IsShell(command):
 		return paneUse{found: ok}
 	}
-	return paneUse{runningInPane(command), printable(command), true}
+	return paneUse{runningInPane(command), table.Printable(command), true}
 }
 
 // warnTmux reports a failed lookup of the task's window, unless tmux isn't

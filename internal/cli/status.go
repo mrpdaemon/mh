@@ -11,7 +11,6 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/status"
+	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -128,52 +128,10 @@ func printList(out io.Writer, tasks []*status.Status, now time.Time, width int) 
 		if t := lastActivity(s); !t.IsZero() {
 			last = age(t, now)
 		}
-		rows = append(rows, []string{printable(name), printable(listPhase(s)), printable(steps), printable(last), printable(listAttention(s, now))})
+		rows = append(rows, []string{table.Printable(name), table.Printable(listPhase(s)), table.Printable(steps), table.Printable(last), table.Printable(listAttention(s, now))})
 	}
 	header := []string{"TASK", "PHASE", "STEPS", "LAST", "ATTENTION"}
-	return printFitted(out, header, rows, width)
-}
-
-// printFitted prints a table, with its last column shortened to fit width.
-func printFitted(out io.Writer, header []string, rows [][]string, width int) error {
-	fitLastColumn(rows, header, width)
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, strings.Join(header, "\t"))
-	for _, row := range rows {
-		fmt.Fprintln(tw, strings.Join(row, "\t"))
-	}
-	return tw.Flush()
-}
-
-// fitLastColumn shortens the last column — the last header cell included — to
-// what is left of width once the fixed columns have taken their share, marking
-// each cut with "…". A fixed column is as wide as its widest cell plus the
-// tabwriter's padding of 2; the last column of a line is not padded. The fixed
-// headers stay whole: shortening one would narrow a column the fit already
-// counted. When the width is unknown or too narrow to leave one column of
-// room, nothing changes and the line wraps as before.
-func fitLastColumn(rows [][]string, header []string, width int) {
-	if width <= 0 {
-		return
-	}
-	fixed := 0
-	for i := range header[:len(header)-1] {
-		w := utf8.RuneCountInString(header[i])
-		for _, row := range rows {
-			if n := utf8.RuneCountInString(row[i]); n > w {
-				w = n
-			}
-		}
-		fixed += w + 2
-	}
-	available := width - fixed
-	if available < 1 {
-		return
-	}
-	header[len(header)-1] = truncateToWidth(header[len(header)-1], available)
-	for _, row := range rows {
-		row[len(row)-1] = truncateToWidth(row[len(row)-1], available)
-	}
+	return table.Print(out, header, rows, width)
 }
 
 func listPhase(s *status.Status) string {
@@ -234,19 +192,19 @@ func printWorktreeList(out io.Writer, tasks []*status.Status, width int) error {
 			name += " (unmanaged)"
 		}
 		if len(s.Worktrees) == 0 {
-			rows = append(rows, []string{printable(name), "-", "-", "-"})
+			rows = append(rows, []string{table.Printable(name), "-", "-", "-"})
 		}
 		for _, w := range s.Worktrees {
-			rows = append(rows, []string{printable(name), printable(w.Dir), printable(orDash(w.Branch)), printable(worktreeState(w))})
+			rows = append(rows, []string{table.Printable(name), table.Printable(w.Dir), table.Printable(table.OrDash(w.Branch)), table.Printable(worktreeState(w))})
 		}
 	}
-	return printFitted(out, header, rows, width)
+	return table.Print(out, header, rows, width)
 }
 
 func printStatus(out io.Writer, s *status.Status, now time.Time) {
 	tw := tabwriter.NewWriter(out, 14, 0, 1, ' ', 0)
 	row := func(label, format string, args ...any) {
-		fmt.Fprintf(tw, "%s\t%s\n", label, printable(fmt.Sprintf(format, args...)))
+		fmt.Fprintf(tw, "%s\t%s\n", label, table.Printable(fmt.Sprintf(format, args...)))
 	}
 	fm, stale := s.FrontMatter, ""
 	if fm.Stale {
@@ -320,7 +278,7 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 		fmt.Fprintf(out, "steps: %d of %d done%s\n", stepsDone(s), len(fm.Steps), stale)
 		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		for _, st := range fm.Steps {
-			fmt.Fprintf(tw, "  %d\t%s\t%s\t%s\n", st.ID, st.Status, printable(orDash(st.Worktree)), printable(stepText(st)))
+			fmt.Fprintf(tw, "  %d\t%s\t%s\t%s\n", st.ID, st.Status, table.Printable(table.OrDash(st.Worktree)), table.Printable(stepText(st)))
 		}
 		_ = tw.Flush()
 	}
@@ -328,7 +286,7 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 		fmt.Fprintln(out, "runs:")
 		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		for _, r := range s.Runs {
-			fmt.Fprintf(tw, "  %s\t%s\n", printable(r.Out), printable(runText(r, now)))
+			fmt.Fprintf(tw, "  %s\t%s\n", table.Printable(r.Out), table.Printable(runText(r, now)))
 		}
 		_ = tw.Flush()
 	}
@@ -342,10 +300,10 @@ func printWorktrees(out io.Writer, worktrees []task.WorktreeInfo, now time.Time)
 	}
 	fmt.Fprintln(out, "worktrees:")
 	for _, w := range worktrees {
-		fmt.Fprintf(out, "  %s (repo %s)\n", w.Dir, orDash(w.Repo))
+		fmt.Fprintf(out, "  %s (repo %s)\n", w.Dir, table.OrDash(w.Repo))
 		tw := tabwriter.NewWriter(out, 0, 0, 1, ' ', 0)
 		fmt.Fprintf(tw, "    path:\t%s\n", w.Path)
-		fmt.Fprintf(tw, "    branch:\t%s\n", orDash(w.Branch))
+		fmt.Fprintf(tw, "    branch:\t%s\n", table.OrDash(w.Branch))
 		if w.Base != "" {
 			fmt.Fprintf(tw, "    base:\t%s (%s)\n", w.Base, shortSHA(w.BaseSHA))
 		}
@@ -374,7 +332,7 @@ func worktreeState(w task.WorktreeInfo) string {
 	}
 	var parts []string
 	if w.Branch != "" && w.CurrentBranch != w.Branch {
-		parts = append(parts, "on "+orDash(w.CurrentBranch))
+		parts = append(parts, "on "+table.OrDash(w.CurrentBranch))
 	}
 	if w.Dirty {
 		parts = append(parts, "uncommitted changes")
@@ -396,7 +354,7 @@ func attentionText(a status.Attention, now time.Time) string {
 		s += ", " + age(*a.Since, now)
 	}
 	if a.Summary != "" {
-		s += ": " + printable(a.Summary)
+		s += ": " + table.Printable(a.Summary)
 	}
 	return s
 }
@@ -438,7 +396,7 @@ func stepText(st frontmatter.Step) string {
 		}
 		s += " (needs " + strings.Join(ids, ", ") + ")"
 	}
-	return orDash(strings.TrimSpace(s))
+	return table.OrDash(strings.TrimSpace(s))
 }
 
 func runText(r agentrun.RunStatus, now time.Time) string {

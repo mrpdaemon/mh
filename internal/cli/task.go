@@ -25,6 +25,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/transcript"
 )
@@ -418,13 +419,6 @@ func changeRolesToRun(cmd *cobra.Command, l *config.Loaded, e *task.Entry, in ha
 	return true, nil
 }
 
-func orDash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
-}
-
 func firstArg(args []string) string {
 	if len(args) == 0 {
 		return ""
@@ -716,7 +710,7 @@ func newTaskRmWorktreeCmd() *cobra.Command {
 				fmt.Fprintln(out, line)
 			}
 			if len(res.Ignored) > 0 {
-				fmt.Fprintf(out, "ignored files that went with it: %s\n", printable(strings.Join(topLevel(res.Ignored), ", ")))
+				fmt.Fprintf(out, "ignored files that went with it: %s\n", table.Printable(strings.Join(topLevel(res.Ignored), ", ")))
 			}
 			return nil
 		},

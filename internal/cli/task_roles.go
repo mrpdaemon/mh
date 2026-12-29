@@ -17,6 +17,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -276,13 +277,13 @@ func roleValues(l *config.Loaded, role string) []config.Value {
 func writeRoles(w io.Writer, l *config.Loaded, name string, f *task.File) error {
 	var b strings.Builder
 	writeRolesHeader(&b, l, name, f)
-	table := rolesTable{
-		l: l,
+	roles := table.Roles{
+		Loaded: l,
 		// Also "task <name>, from profile <profile>", for its copy of the default one.
-		own:            func(source string) bool { return strings.HasPrefix(source, "task ") },
-		defaultProfile: "the config's default profile",
+		Own:            func(source string) bool { return strings.HasPrefix(source, "task ") },
+		DefaultProfile: "the config's default profile",
 	}
-	table.write(&b, terminalWidth(w))
+	roles.Write(&b, terminalWidth(w))
 	_, err := io.WriteString(w, b.String())
 	return err
 }

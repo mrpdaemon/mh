@@ -26,15 +26,3 @@ func terminalWidth(stream any) int {
 	}
 	return 0
 }
-
-// truncateToWidth shortens s to at most n runes, marking the cut with "…".
-// It returns s unchanged when it already fits or n < 1. Rune-based, like
-// tabwriter's cell measurement and listAttention's cap; wide characters such
-// as CJK count as one, the same limitation that cap has.
-func truncateToWidth(s string, n int) string {
-	r := []rune(s)
-	if n < 1 || len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
-}

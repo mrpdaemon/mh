@@ -24,9 +24,9 @@ func TestInit(t *testing.T) {
 	testutil.StubAgent(t, "agy")
 	testutil.Git(t, e.Root, "clone", "--quiet", testutil.Origin(t), app)
 
-	// Folders, repos, the coordinator, builder, explorer and reviewer, tracker, branch template, confirmation.
+	// Folders, repos, the coordinator and reviewer, tracker, branch prefix; then a no, another prefix and a yes.
 	// agy as the coordinator, since for Claude Code the report also reads its system-wide settings.
-	r := mhInput(t, e.Root, nil, "\n\n1\nagy\nstub\n1\n\n\n\n\n\nopus\nhigh\nlinear\nabc\n\n\nwork/{task}\ny\n", "init")
+	r := mhInput(t, e.Root, nil, "\n\n1\ncoordinator\nagy\nstub-model\nreviewer\nclaude-code\nopus\nhigh\n\nhttps://linear.app/acme/issue/ABC-7/add-search\nother\nn\n4\nwork\ny\n", "init")
 	if r.code != 0 || r.stderr != "" {
 		t.Fatalf("mh init: %+v", r)
 	}
@@ -37,8 +37,22 @@ func TestInit(t *testing.T) {
 	}
 	// testutil's fx and pi don't work, so they aren't choices.
 	if !strings.Contains(wizard, "left out fx: fx models --json failed: exit status 1: testutil: the real fx is disabled in tests") ||
-		!strings.Contains(wizard, "Coordinator's harness:\n  1) agy\n  2) claude-code\nNumber") {
+		!strings.Contains(wizard, "Coordinator's harness:\n  1) agy\n  2) claude-code\nNumber or name") {
 		t.Errorf("mh init:\n%s", wizard)
+	}
+	for _, want := range []string{
+		"\n1/4  Folders and repos\n", "\n2/4  What each role runs on\n", "\n3/4  Issue tracker\n",
+		"\nSummary\n\n  Folders   code ~/Code, tasks ~/Code/tasks\n  Repos     app\n",
+		"\n  coordinator  agy          stub-model     ", "\n  Tracker   Linear, team ABC, ",
+		"\n  Branches  work/<task>, such as work/fix-login\n",
+		"\n  Files     ~/.config/mh/config.toml (new)\n            ~/.config/mh/config.d/repos.toml (new)\n",
+	} {
+		if !strings.Contains(wizard, want) {
+			t.Errorf("mh init lacks %q:\n%s", want, wizard)
+		}
+	}
+	if n := strings.Count(wizard, "\nSummary\n"); n != 2 {
+		t.Errorf("%d summaries, want 2:\n%s", n, wizard)
 	}
 	r = mustMH(t, e.Root, "profile", "list")
 	if want := "default (default), 0 tasks\n  coordinator  agy stub-model\n  builder      agy\n  explorer     agy\n  reviewer     claude-code opus\n"; !strings.HasPrefix(r.stdout, want) {
