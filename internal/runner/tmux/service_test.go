@@ -2,7 +2,9 @@ package tmux
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,6 +91,139 @@ func TestRunServiceAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// gatedService returns a Runner whose service shell waits for gate, and a
+// RunService helper that appends "<word>-said" to out.
+func gatedService(t *testing.T) (r *Runner, e *testutil.Environment, run func(word string) runner.Handle, gate, out string) {
+	t.Helper()
+	e = testutil.Env(t)
+	r = &Runner{Socket: testutil.Tmux(t)}
+	gate = filepath.Join(e.Root, "gate")
+	out = filepath.Join(e.Root, "out")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", self)
+	t.Setenv(gateVar, gate)
+	stubStarting(t, func() bool { return true })
+	run = func(word string) runner.Handle {
+		t.Helper()
+		argv := []string{"sh", "-c", `echo "$1-said" | tee -a "$2"`, "sh", word, out}
+		h, err := r.RunService(context.Background(), "home", "llama", e.Home, argv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	return r, e, run, gate, out
+}
+
+// otherWindow adds an unrelated window to the home session and returns its ID
+// and pane.
+func otherWindow(t *testing.T, r *Runner, e *testutil.Environment) (win, pane string) {
+	t.Helper()
+	out := tmuxOut(t, r.Socket, "new-window", "-d", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", "=home:", "-n", "other", "-c", e.Home)
+	win, pane, _ = strings.Cut(out, "\t")
+	if win == "" || pane == "" {
+		t.Fatalf("new-window = %q", out)
+	}
+	return win, pane
+}
+
+func checkWindows(t *testing.T, r *Runner, want ...string) {
+	t.Helper()
+	got := strings.Fields(tmuxOut(t, r.Socket, "list-windows", "-a", "-F", "#{window_name}"))
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("windows = %q, want %q", got, want)
+	}
+}
+
+// TestRunServiceReplacesStartingWindow starts a service twice while its pane's
+// shell is still starting.
+func TestRunServiceReplacesStartingWindow(t *testing.T) {
+	checkOther := func(t *testing.T, r *Runner, win, pane string) {
+		t.Helper()
+		if got := panesOf(t, r.Socket, runner.Handle{Session: "home", Window: win}); !slices.Equal(got, []string{pane}) {
+			t.Errorf("other window panes = %q, want %q", got, pane)
+		}
+	}
+	t.Run("only service window", func(t *testing.T) {
+		r, _, run, gate, out := gatedService(t)
+		run("one")
+		second := run("two")
+		checkWindows(t, r, "llama")
+		if err := os.WriteFile(gate, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pane := panesOf(t, r.Socket, second)[0]
+		ranOnce(t, r.Socket, pane, out, "two-said")
+		waitShell(t, r.Socket, pane)
+		if h, text, err := r.ServiceOutput(context.Background(), "llama"); err != nil || h != second || !strings.Contains(text, "two-said") || strings.Contains(text, "one-said") {
+			t.Errorf("ServiceOutput = %+v, %q, %v", h, text, err)
+		}
+	})
+	t.Run("another window open", func(t *testing.T) {
+		r, e, run, gate, out := gatedService(t)
+		first := run("one")
+		otherWin, otherPane := otherWindow(t, r, e)
+		second := run("two")
+		if second.Window == first.Window {
+			t.Errorf("window %s was reused, want it replaced", second.Window)
+		}
+		checkWindows(t, r, "llama", "other")
+		checkOther(t, r, otherWin, otherPane)
+		if err := os.WriteFile(gate, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pane := panesOf(t, r.Socket, second)[0]
+		ranOnce(t, r.Socket, pane, out, "two-said")
+		waitShell(t, r.Socket, pane)
+		if h, text, err := r.ServiceOutput(context.Background(), "llama"); err != nil || h != second || !strings.Contains(text, "two-said") || strings.Contains(text, "one-said") {
+			t.Errorf("ServiceOutput = %+v, %q, %v", h, text, err)
+		}
+	})
+	t.Run("current command reads as a shell", func(t *testing.T) {
+		r, e, run, gate, out := gatedService(t)
+		first := run("one")
+		otherWin, otherPane := otherWindow(t, r, e)
+		if err := os.WriteFile(gate, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		firstPane := panesOf(t, r.Socket, first)[0]
+		ranOnce(t, r.Socket, firstPane, out, "one-said")
+		waitShell(t, r.Socket, firstPane)
+		for _, path := range []string{out, out + ".done"} {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		second := run("two")
+		if second.Window == first.Window {
+			t.Errorf("window %s was reused, want it replaced", second.Window)
+		}
+		checkWindows(t, r, "llama", "other")
+		checkOther(t, r, otherWin, otherPane)
+		secondPane := panesOf(t, r.Socket, second)[0]
+		ranOnce(t, r.Socket, secondPane, out, "two-said")
+		waitShell(t, r.Socket, secondPane)
+		if h, text, err := r.ServiceOutput(context.Background(), "llama"); err != nil || h != second || !strings.Contains(text, "two-said") || strings.Contains(text, "one-said") {
+			t.Errorf("ServiceOutput = %+v, %q, %v", h, text, err)
+		}
+	})
+}
+
+func TestRunServiceStartingWindowKillFails(t *testing.T) {
+	r, e, run, _, _ := gatedService(t)
+	run("one")
+	testutil.FailTmux(t, "kill-window")
+	if _, err := r.RunService(context.Background(), "home", "llama", e.Home, []string{"true"}); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("RunService = %v", err)
+	}
+	checkWindows(t, r, "llama")
 }
 
 func TestRunServiceCleansUp(t *testing.T) {
