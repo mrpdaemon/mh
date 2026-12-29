@@ -447,9 +447,11 @@ func TestConfigSetAliasTable(t *testing.T) {
 		c.set(t, "config.toml", strings.Replace(text, "one", "two", 1)+services, `models.m.id = "two"`, "models.m.id", "two")
 	}
 	c := newConfigSet(t, map[string]string{"config.toml": "[models]\nm = {id = \"one\", needs = [\"a\"]} # why\n" + services})
-	for _, key := range []string{"models.m", "models.m.id"} {
-		c.refuses(t, ExitFailure, "can't set "+key+" in "+c.path("config.toml")+": models.m is an inline table; use mh config edit (nothing was changed)", key, "two")
-	}
+	c.refuses(t, ExitFailure, "can't set models.m in "+c.path("config.toml")+": models.m is an inline table; use mh config edit (nothing was changed)", "models.m", "two")
+	c.set(t, "config.toml", "[models]\nm = {id = \"two\", needs = [\"a\"]} # why\n"+services, `models.m.id = "two"`, "models.m.id", "two")
+
+	c = newConfigSet(t, map[string]string{"config.toml": "models = {fast = \"haiku\", m = \"one\"} # why\n"})
+	c.set(t, "config.toml", "models = {fast = \"opus\", m = \"one\"} # why\n", `models.fast = "opus"`, "models.fast", "opus")
 }
 
 // A string replaces an alias table from an earlier file, and the other way round.
@@ -526,7 +528,7 @@ func TestConfigSetAliasForms(t *testing.T) {
 
 func TestConfigSetRefuses(t *testing.T) {
 	c := newConfigSet(t, map[string]string{
-		"config.toml":        "models = {fast = \"haiku\"}\n[repos.a]\ninit = [\n  \"make\",\n]\n[[runner.tmux.pinned]]\nname = \"x\"\n",
+		"config.toml":        "models = {fast = {id = \"haiku\"}}\n[repos.a]\ninit = [\n  \"make\",\n]\n[[runner.tmux.pinned]]\nname = \"x\"\n",
 		"config.d/more.toml": "[repos.b]\ninit = [\n]\n",
 	})
 	for _, tt := range []struct{ key, value, want string }{
@@ -540,7 +542,7 @@ func TestConfigSetRefuses(t *testing.T) {
 		{"repos.a.slow_init", "true\nscoping = false", "is not a valid boolean"},
 		{"repos.a.init", "[]", "the value of repos.a.init spans several lines; use mh config edit"},
 		{"repos.b.init", `["x"]`, "the value of repos.b.init spans several lines; edit it by hand"},
-		{"models.fast", "opus", "models is an inline table; use mh config edit"},
+		{"models.fast", "opus", "models.fast is an inline table; use mh config edit"},
 		{"runner.tmux.pinned", "[]", "[[runner.tmux.pinned]] is an array of tables; use mh config edit"},
 		{"tracker.kind", "jira", "the config is invalid:\ntracker.kind (from " + c.path("config.toml") + "): \"jira\""},
 		{"roles.builder.model", "flash", "To change several keys at once, use mh config edit"},

@@ -45,9 +45,7 @@ func setFlags(cmd *cobra.Command) ([]string, error) {
 func loadConfigWith(cmd *cobra.Command, opts config.Options) (*config.Loaded, error) {
 	l, err := config.Load(cmd.Context(), opts)
 	if l != nil {
-		for _, w := range l.Warnings {
-			fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
-		}
+		printWarnings(cmd, l.Warnings)
 	}
 	if err != nil && l != nil {
 		err = invalidConfig(err)
@@ -73,6 +71,12 @@ func withTaskError(l *config.Loaded, err, terr error) error {
 		return terr
 	}
 	return errors.Join(invalidConfig(errors.Join(own...)), terr)
+}
+
+func printWarnings(cmd *cobra.Command, warnings []config.Warning) {
+	for _, w := range warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
+	}
 }
 
 func invalidConfig(err error) error { return fmt.Errorf("invalid config:\n%w", err) }
@@ -214,9 +218,7 @@ func newConfigSetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			for _, w := range res.Warnings {
-				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
-			}
+			printWarnings(cmd, res.Warnings)
 			format := "%s is already %s in %s\n"
 			if res.Changed {
 				format = "set %s = %s in %s\n"

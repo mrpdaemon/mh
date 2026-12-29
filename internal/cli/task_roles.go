@@ -276,14 +276,19 @@ func writeRoles(w io.Writer, l *config.Loaded, name string, f *task.File) error 
 		profile += ", no default profile recorded"
 	}
 	fmt.Fprintf(&b, "task %s, %s\n", name, profile)
-	for _, role := range config.RoleNames {
-		fmt.Fprintf(&b, "%s: %s\n", role, l.DescribeRole(role))
-		for _, v := range roleValues(l, role) {
-			fmt.Fprintf(&b, "  %s = %s  # %s\n", v.Path[2], v.TOML(), v.Source)
-		}
-	}
+	writeRoleLines(&b, l)
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// writeRoleLines writes what each role runs on in l, and where each value is from.
+func writeRoleLines(b *strings.Builder, l *config.Loaded) {
+	for _, role := range config.RoleNames {
+		fmt.Fprintf(b, "%s: %s\n", role, l.DescribeRole(role))
+		for _, v := range roleValues(l, role) {
+			fmt.Fprintf(b, "  %s = %s  # %s\n", v.Path[2], v.TOML(), v.Source)
+		}
+	}
 }
 
 type taskRolesJSON struct {
@@ -304,7 +309,12 @@ type roleJSON struct {
 }
 
 func writeRolesJSON(w io.Writer, l *config.Loaded, name string, f *task.File) error {
-	j := taskRolesJSON{Task: name, Profile: f.Profile, DefaultProfile: f.DefaultProfile, Recorded: f.Roles, Roles: map[string]roleJSON{}}
+	return writeJSON(w, taskRolesJSON{Task: name, Profile: f.Profile, DefaultProfile: f.DefaultProfile, Recorded: f.Roles, Roles: rolesJSON(l)})
+}
+
+// rolesJSON returns what each role runs on in l.
+func rolesJSON(l *config.Loaded) map[string]roleJSON {
+	roles := map[string]roleJSON{}
 	for _, role := range config.RoleNames {
 		c := l.Config.Role(role)
 		r := roleJSON{Harness: l.Config.RoleHarness(role), Model: l.Config.ResolveModel(c.Model), Effort: c.Effort, Sources: map[string]string{}}
@@ -315,7 +325,7 @@ func writeRolesJSON(w io.Writer, l *config.Loaded, name string, f *task.File) er
 		for _, v := range roleValues(l, role) {
 			r.Sources[v.Path[2]] = v.Source
 		}
-		j.Roles[role] = r
+		roles[role] = r
 	}
-	return writeJSON(w, j)
+	return roles
 }

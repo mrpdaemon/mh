@@ -60,10 +60,7 @@ func Set(ctx context.Context, path []string, raw, file string) (SetResult, error
 		return unchanged(fmt.Errorf("%s: %w", target, err))
 	}
 	if old, ok := lookupKey(want, path); !ok || !reflect.DeepEqual(old, value) {
-		byHand := "use mh config edit"
-		if target != l.ConfigFile {
-			byHand = "edit it by hand"
-		}
+		byHand := l.byHand(target)
 		text, err = setKey(text, path, res.Value.TOML())
 		if errors.Is(err, errIsTable) { // only a model alias can be a table or a value
 			return unchanged(fmt.Errorf("%s is a table in %s; set %s instead", key, target, KeyPath(append(slices.Clone(path), "id")...)))
@@ -81,10 +78,7 @@ func Set(ctx context.Context, path []string, raw, file string) (SetResult, error
 			return unchanged(fmt.Errorf("with %s = %s in %s, the config is invalid:\n%w\nTo change several keys at once, %s",
 				key, res.Value.TOML(), target, err, byHand))
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return SetResult{}, err
-		}
-		if err := fsx.WriteFileAtomic(target, []byte(text), 0o644); err != nil {
+		if err := writeConfigFile(target, text); err != nil {
 			return SetResult{}, err
 		}
 		res.Changed, res.Warnings = true, candidate.Warnings
@@ -105,6 +99,21 @@ func Set(ctx context.Context, path []string, raw, file string) (SetResult, error
 		}
 	}
 	return res, nil
+}
+
+// byHand says how to change a config file that mh can't.
+func (l *Loaded) byHand(file string) string {
+	if file == l.ConfigFile {
+		return "use mh config edit"
+	}
+	return "edit it by hand"
+}
+
+func writeConfigFile(path, text string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return fsx.WriteFileAtomic(path, []byte(text), 0o644)
 }
 
 // newValue reads raw as the value of a known key, as the TOML library decodes
@@ -224,4 +233,23 @@ func insertKey(m map[string]any, path []string, value any) bool {
 	}
 	m[path[len(path)-1]] = value
 	return true
+}
+
+// deleteKey removes what's at path, and then each table above it that's empty,
+// also if there was nothing at path. It returns whether there was.
+func deleteKey(m map[string]any, path []string) bool {
+	if len(path) == 1 {
+		_, ok := m[path[0]]
+		delete(m, path[0])
+		return ok
+	}
+	next, ok := m[path[0]].(map[string]any)
+	if !ok {
+		return false
+	}
+	removed := deleteKey(next, path[1:])
+	if len(next) == 0 {
+		delete(m, path[0])
+	}
+	return removed
 }

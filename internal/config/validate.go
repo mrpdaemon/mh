@@ -75,7 +75,10 @@ type validator struct {
 	// configured means that the profile is the default one, so that its roles are
 	// the configured ones.
 	configured bool
-	errs       []error
+	// missing means that the default profile lacks the coordinator's harness, which
+	// the caller reports.
+	missing bool
+	errs    []error
 }
 
 func (v *validator) errorf(key, format string, a ...any) {
@@ -350,12 +353,21 @@ func (v *validator) harnesses() {
 	}
 }
 
-// roleErrorf is errorf for one of a role's keys.
+// roleErrorf is errorf for one of a role's keys. When checking a profile, it names
+// the key that the value is from, which can be another profile's or --set's.
 func (v *validator) roleErrorf(role, key, format string, a ...any) {
 	if v.prefix != "" && !v.configured {
 		role = "" // it's a profile's
 	}
-	v.errs = append(v.errs, &KeyError{Key: v.prefix + key, Source: v.source(key), Message: fmt.Sprintf(format, a...), Role: role})
+	fullKey, source := v.prefix+key, v.source(key)
+	if from := v.l.Sources[key]; v.prefix != "" && from != "" {
+		fullKey, source = key, from
+		if profile, ok := strings.CutPrefix(from, profileSource); ok {
+			fullKey = KeyPath("profiles", profile) + "." + key
+			source = v.l.Sources[fullKey]
+		}
+	}
+	v.errs = append(v.errs, &KeyError{Key: fullKey, Source: source, Message: fmt.Sprintf(format, a...), Role: role})
 }
 
 // services checks [services] and everything that needs one.
@@ -401,7 +413,7 @@ func (v *validator) roles() {
 	c := v.l.Config
 	coordinator := c.Roles.Coordinator.Harness
 	ch, ok := interactive[coordinator]
-	missing := v.configured && coordinator == "" // validateDefaultProfile reports it
+	missing := v.missing && coordinator == ""
 	if !ok && !missing {
 		v.roleErrorf(roleCoordinator, "roles.coordinator.harness", "%q can't run the coordinator; interactive harnesses: %s",
 			coordinator, strings.Join(InteractiveHarnesses(), ", "))

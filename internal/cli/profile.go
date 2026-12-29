@@ -1,0 +1,573 @@
+package cli
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/runner"
+	"github.com/mrpdaemon/mh/internal/task"
+)
+
+func newProfileCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "profile",
+		Short: "Show and change the profiles that tasks run on",
+	}
+	cmd.AddCommand(newProfileListCmd(), newProfileShowCmd(), newProfileNewCmd(), newProfileSetCmd(), newProfileRmCmd(), newProfileDefaultCmd())
+	return cmd
+}
+
+func newProfileListCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List the profiles, with what each role runs on and how many tasks record them",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			l, err := loadConfig(cmd)
+			if l == nil {
+				return err
+			}
+			tasks, terr := profileTasks(l)
+			if terr != nil {
+				return errors.Join(err, terr)
+			}
+			tasks.warn(cmd)
+			profiles := []*profileInfo{}
+			for _, name := range slices.Sorted(maps.Keys(l.Config.Profiles)) {
+				profiles = append(profiles, newProfileInfo(l, err, tasks, name))
+			}
+			write := writeProfiles
+			if asJSON {
+				write = writeProfilesJSON
+			}
+			werr := write(cmd.OutOrStdout(), l, tasks, profiles)
+			return cmp.Or(errors.Join(err, unreportedErrors(profiles...)), werr)
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	return cmd
+}
+
+func newProfileShowCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:               "show <name>",
+		Short:             "Show what each role of a new task with this profile runs on, and where each value comes from",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeArgs(completeProfiles),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			l, err := loadConfig(cmd)
+			if l == nil {
+				return err
+			}
+			name := args[0]
+			if l.Config.Profiles[name] == nil {
+				return errors.Join(err, l.Config.UnknownProfile(name))
+			}
+			tasks, terr := profileTasks(l)
+			if terr != nil {
+				return errors.Join(err, terr)
+			}
+			tasks.warn(cmd)
+			p := newProfileInfo(l, err, tasks, name)
+			write := writeProfile
+			if asJSON {
+				write = writeProfileJSON
+			}
+			werr := write(cmd.OutOrStdout(), l, p)
+			return cmp.Or(errors.Join(err, unreportedErrors(p)), werr)
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	return cmd
+}
+
+func newProfileNewCmd() *cobra.Command {
+	var from string
+	var roleFlags []string
+	cmd := &cobra.Command{
+		Use:   "new <name>",
+		Short: "Create a profile in config.toml, from single values, a copy of another profile, or both",
+		Long: "Create a profile in config.toml, from single values, a copy of another profile, or both.\n\n" +
+			"--from copies what the other profile sets itself. --role goes on top: if it moves a role to\n" +
+			"another harness, the copied model is dropped.",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: cobra.NoFileCompletions,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("from") && from == "" {
+				return Usagef("--from needs a profile name")
+			}
+			roles, err := parseRoles(roleFlags)
+			if err != nil {
+				return err
+			}
+			if from == "" && len(roles) == 0 {
+				return Usagef("a new profile needs --role, --from, or both")
+			}
+			name := args[0]
+			if from != "" {
+				// EditProfile reports what makes the config invalid, if this doesn't repair it.
+				l, err := config.Load(cmd.Context(), config.Options{FilesOnly: true})
+				if l == nil {
+					return unchanged(err)
+				}
+				p := l.Config.Profiles[from]
+				if p == nil {
+					return unchanged(l.Config.UnknownProfile(from))
+				}
+				roles = l.Override(p.Roles, roles)
+			}
+			res, err := editProfile(cmd, config.ProfileEdit{Name: name, Create: true, Set: roles})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "created profile %s in %s\nTo use it: mh task new <name> --profile %[1]s\n", name, res.Files[0])
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&from, "from", "", "start from a copy of this profile")
+	f.StringArrayVar(&roleFlags, "role", nil, "set one value, as <role>.<key>=<value>, on top of --from (repeatable)")
+	_ = cmd.RegisterFlagCompletionFunc("from", completeProfiles)
+	return cmd
+}
+
+func newProfileSetCmd() *cobra.Command {
+	var roleFlags, unsetFlags []string
+	cmd := &cobra.Command{
+		Use:   "set <name>",
+		Short: "Change what a profile sets, in the config files that define it",
+		Long: "Change what a profile sets, in the config files that define it.\n\n" +
+			"Every --unset comes first, then every --role. A role's model stays when its harness changes; to\n" +
+			"drop it, add --unset <role>.model.",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeArgs(completeProfiles),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			roles, err := parseRoles(roleFlags)
+			if err != nil {
+				return err
+			}
+			unset, err := parseUnset(unsetFlags)
+			if err != nil {
+				return err
+			}
+			if len(roles) == 0 && len(unset) == 0 {
+				return Usagef("nothing to change; use --role, --unset, or both")
+			}
+			sets, err := setFlags(cmd)
+			if err != nil {
+				return err
+			}
+			name := args[0]
+			res, err := editProfile(cmd, config.ProfileEdit{Name: name, Unset: unset, Set: roles})
+			if err != nil {
+				return err
+			}
+			for _, key := range res.Skipped {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: profile %s doesn't set %s\n", name, key)
+			}
+			out := cmd.OutOrStdout()
+			if len(res.Files) == 0 {
+				fmt.Fprintf(out, "profile %s already has these values\n", name)
+				return nil
+			}
+			for _, file := range res.Files {
+				fmt.Fprintf(out, "changed profile %s in %s\n", name, file)
+			}
+			noteTasks(out, countTasks(cmd, sets), name, res.Default)
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringArrayVar(&roleFlags, "role", nil, "set one value, as <role>.<key>=<value> (repeatable)")
+	f.StringArrayVar(&unsetFlags, "unset", nil, "remove one value, as <role>.<key>, or all that the profile sets for a <role> (repeatable)")
+	return cmd
+}
+
+func newProfileRmCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:               "rm <name>",
+		Short:             "Remove a profile from every config file that defines it",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeArgs(completeProfiles),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sets, err := setFlags(cmd)
+			if err != nil {
+				return err
+			}
+			name, out := args[0], cmd.OutOrStdout()
+			res, err := editProfile(cmd, config.ProfileEdit{Name: name, Remove: true})
+			if err != nil {
+				return err
+			}
+			for _, file := range res.Files {
+				fmt.Fprintf(out, "removed profile %s from %s\n", name, file)
+			}
+			switch tasks := countTasks(cmd, sets).recorded[name]; len(tasks) {
+			case 0:
+			case 1:
+				fmt.Fprintf(out, "1 active task records it and keeps running on what it recorded: %s\n", tasks[0])
+			default:
+				fmt.Fprintf(out, "%d active tasks record it and keep running on what they recorded: %s\n", len(tasks), someTasks(tasks))
+			}
+			return nil
+		},
+	}
+}
+
+func newProfileDefaultCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:               "default [<name>]",
+		Short:             "Print the name of the default profile, or make another profile the default",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: completeArgs(completeProfiles),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return changeDefaultProfile(cmd, args[0])
+			}
+			l, err := loadConfig(cmd)
+			if l == nil {
+				return err
+			}
+			if name, _ := l.DefaultProfile(); name != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), name)
+			} else if l.Config.Roles.Profile == "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), "mh: no default profile: roles.profile isn't set")
+			}
+			return err
+		},
+	}
+}
+
+func changeDefaultProfile(cmd *cobra.Command, name string) error {
+	// config.Set trims the value, and an empty one would unset roles.profile.
+	if name == "" || name != strings.TrimSpace(name) {
+		return Usagef("invalid profile name %q: it's empty or has spaces around it", name)
+	}
+	sets, err := setFlags(cmd)
+	if err != nil {
+		return err
+	}
+	res, err := config.Set(cmd.Context(), []string{"roles", "profile"}, name, "")
+	if invalid := joinedErrors(err); len(invalid) > 0 {
+		return fmt.Errorf("can't make %s the default profile (nothing was changed):\n%w", name, errors.Join(invalid...))
+	}
+	if err != nil {
+		return err
+	}
+	printWarnings(cmd, res.Warnings)
+	out := cmd.OutOrStdout()
+	if !res.Changed {
+		fmt.Fprintf(out, "%s is already the default profile\n", name)
+		// Set only checks a change, and the file may name a profile that doesn't exist.
+		_, err := loadConfigWith(cmd, config.Options{FilesOnly: true})
+		return err
+	}
+	fmt.Fprintf(out, "the default profile is now %s (roles.profile in %s)\n", name, res.Value.Source)
+	noteTasks(out, countTasks(cmd, sets), name, true)
+	return nil
+}
+
+// editProfile is config.EditProfile, with its warnings printed.
+func editProfile(cmd *cobra.Command, e config.ProfileEdit) (config.ProfileResult, error) {
+	res, err := config.EditProfile(cmd.Context(), e)
+	printWarnings(cmd, res.Warnings)
+	return res, err
+}
+
+// parseUnset reads --unset values. A role with no keys means all of it. The names
+// aren't checked, so that misspelled ones can be removed.
+func parseUnset(flags []string) (config.RoleOverrides, error) {
+	unset := config.RoleOverrides{}
+	for _, s := range flags {
+		path, err := config.SplitKey(s)
+		if err != nil || len(path) > 2 {
+			return nil, Usagef("--unset %q: want <role> or <role>.<key>", s)
+		}
+		keys, seen := unset[path[0]]
+		if len(path) == 1 {
+			unset[path[0]] = nil
+		} else if !seen || len(keys) > 0 {
+			unset.Set(path[0], path[1], "")
+		}
+	}
+	return unset, nil
+}
+
+// countTasks is profileTasks after a change of the config files, with sets on top.
+// The change is written, so what fails here is only a warning.
+func countTasks(cmd *cobra.Command, sets []string) *profileUse {
+	warn := func(err error) { fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err) }
+	l, err := config.Load(cmd.Context(), config.Options{Sets: sets})
+	if l == nil {
+		warn(fmt.Errorf("the active tasks weren't checked: %w", err))
+		return &profileUse{}
+	}
+	if err != nil {
+		warn(invalidConfig(err)) // through MH_SET or --set
+	}
+	tasks, err := profileTasks(l)
+	if err != nil {
+		warn(fmt.Errorf("the active tasks weren't checked: %w", err))
+		return &profileUse{}
+	}
+	tasks.warn(cmd)
+	return tasks
+}
+
+// noteTasks says what a change of a profile, or of which one is the default, means
+// for the tasks that exist.
+func noteTasks(w io.Writer, tasks *profileUse, profile string, reachesDefault bool) {
+	keep := "Existing tasks keep what they were created with."
+	switch n := len(tasks.recorded[profile]); {
+	case n == 1:
+		keep = fmt.Sprintf("1 active task records %s and keeps what it was created with.", profile)
+	case n > 1:
+		keep = fmt.Sprintf("%d active tasks record %s and keep what they were created with.", n, profile)
+	}
+	fmt.Fprintf(w, "%s To move one: mh task roles <task> --profile %s\n", keep, runner.Quote([]string{profile}))
+	if !reachesDefault {
+		return
+	}
+	switch n := len(tasks.noCopy); {
+	case n == 1:
+		fmt.Fprintf(w, "1 task has no copy of a default profile and follows the config, so it changes now: %s\n", tasks.noCopy[0])
+	case n > 1:
+		fmt.Fprintf(w, "%d tasks have no copy of a default profile and follow the config, so they change now: %s\n", n, someTasks(tasks.noCopy))
+	}
+}
+
+// someTasks lists up to five names.
+func someTasks(names []string) string {
+	const most = 5
+	if more := len(names) - most; more > 0 {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:most], ", "), more)
+	}
+	return strings.Join(names, ", ")
+}
+
+// profileUse says which active tasks record which profile. The tasks are in
+// order of their folders' names.
+type profileUse struct {
+	recorded   map[string][]string // by profile, as the task's own or as its copy of the default one
+	noCopy     []string            // tasks without a copy, which follow the config's default profile
+	unreadable []error
+}
+
+func profileTasks(l *config.Loaded) (*profileUse, error) {
+	entries, err := task.List(l.Config.Paths.TasksDir)
+	if err != nil {
+		return nil, err
+	}
+	use := &profileUse{recorded: map[string][]string{}}
+	for _, e := range entries {
+		if e.Err != nil {
+			use.unreadable = append(use.unreadable, fmt.Errorf("task %s isn't counted: %w", e.Name, e.Err))
+		}
+		f := e.File
+		if f == nil {
+			continue
+		}
+		if f.Profile != "" {
+			use.recorded[f.Profile] = append(use.recorded[f.Profile], e.FullName())
+		}
+		if d := f.DefaultProfile; d == nil {
+			use.noCopy = append(use.noCopy, e.FullName())
+		} else if d.Name != f.Profile {
+			use.recorded[d.Name] = append(use.recorded[d.Name], e.FullName())
+		}
+	}
+	return use, nil
+}
+
+func (u *profileUse) warn(cmd *cobra.Command) {
+	for _, err := range u.unreadable {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err)
+	}
+}
+
+// profileInfo is a profile as `mh profile list --json` prints it.
+type profileInfo struct {
+	Name    string               `json:"name"`
+	Default bool                 `json:"default"`
+	Files   []string             `json:"files"`
+	Tasks   int                  `json:"tasks"`
+	Own     config.RoleOverrides `json:"own"`
+	Roles   map[string]roleJSON  `json:"roles,omitempty"`
+	Error   string               `json:"error,omitempty"`
+
+	merged *config.Loaded // what a new task with it gets; nil if the values can't be read
+	err    error
+	// unreported has the part of err that loadConfig's error lacks. Load checks
+	// profiles without MH_SET and --set, and not at all if what's below them is invalid.
+	unreported error
+}
+
+// newProfileInfo describes a profile of l. loadErr is loadConfig's error.
+func newProfileInfo(l *config.Loaded, loadErr error, tasks *profileUse, name string) *profileInfo {
+	own, _ := l.DefaultProfile()
+	p := &profileInfo{
+		Name: name, Default: own != "" && name == own, Files: append([]string{}, l.ProfileFiles(name)...),
+		Tasks: len(tasks.recorded[name]), Own: l.Config.Profiles[name].Roles,
+	}
+	if p.Own == nil {
+		p.Own = config.RoleOverrides{}
+	}
+	merged, err := l.WithProfile(name)
+	// With MH_SET and --set, the values can fit although the profile is invalid.
+	listed := errorsAt(loadErr, config.KeyPath("profiles", name))
+	p.merged, p.err = merged, errors.Join(listed, newErrors(err, listed))
+	p.unreported = newErrors(err, loadErr)
+	if p.err != nil {
+		p.Error = p.err.Error()
+	} else {
+		p.Roles = rolesJSON(p.merged)
+	}
+	return p
+}
+
+// joinedErrors returns the errors that err joins, as loadConfig's and WithProfile's do.
+func joinedErrors(err error) []error {
+	var joined interface{ Unwrap() []error }
+	if !errors.As(err, &joined) {
+		return nil
+	}
+	return joined.Unwrap()
+}
+
+// errorsAt returns those of loadConfig's errors that are about a key or one below it.
+func errorsAt(loadErr error, key string) error {
+	var found []error
+	for _, err := range joinedErrors(loadErr) {
+		if ke, ok := errors.AsType[*config.KeyError](err); ok && (ke.Key == key || strings.HasPrefix(ke.Key, key+".")) {
+			found = append(found, err)
+		}
+	}
+	return errors.Join(found...)
+}
+
+// newErrors returns those of a profile's errors that known doesn't have. An error
+// about the same settings is the same one, though its text names another key.
+func newErrors(err, known error) error {
+	var found []error
+	for _, e := range joinedErrors(err) {
+		ke, ok := errors.AsType[*config.KeyError](e)
+		if !slices.ContainsFunc(joinedErrors(known), func(k error) bool {
+			kk, isKey := errors.AsType[*config.KeyError](k)
+			return k.Error() == e.Error() || ok && isKey && len(ke.Settings) > 0 && slices.Equal(ke.Settings, kk.Settings)
+		}) {
+			found = append(found, e)
+		}
+	}
+	return errors.Join(found...)
+}
+
+// unreportedErrors returns the profiles' errors that loadConfig's doesn't have.
+func unreportedErrors(profiles ...*profileInfo) error {
+	var errs []error
+	for _, p := range profiles {
+		if p.unreported != nil {
+			errs = append(errs, fmt.Errorf("profile %s is invalid:\n%w", p.Name, p.unreported))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func writeProfiles(w io.Writer, l *config.Loaded, tasks *profileUse, profiles []*profileInfo) error {
+	if len(profiles) == 0 {
+		_, err := fmt.Fprintln(w, "no profiles are configured")
+		return err
+	}
+	header := []string{"PROFILE", "DEFAULT", "TASKS"}
+	for _, role := range config.RoleNames {
+		header = append(header, strings.ToUpper(role))
+	}
+	var rows [][]string
+	for _, p := range profiles {
+		isDefault := ""
+		if p.Default {
+			isDefault = "yes"
+		}
+		row := []string{printable(p.Name), isDefault, fmt.Sprint(p.Tasks)}
+		for i, role := range config.RoleNames {
+			cell := "-"
+			if p.err == nil {
+				r := p.Roles[role]
+				cell = strings.TrimSpace(r.Harness + " " + r.Model)
+			} else if i == 0 {
+				cell = "invalid"
+			}
+			row = append(row, printable(cell))
+		}
+		rows = append(rows, row)
+	}
+	if err := printFitted(w, header, rows, terminalWidth(w)); err != nil {
+		return err
+	}
+	name, _ := l.DefaultProfile()
+	switch n := len(tasks.noCopy); {
+	case name == "" || n == 0:
+	case n == 1:
+		fmt.Fprintf(w, "1 task has no copy of a default profile, and follows %s\n", name)
+	default:
+		fmt.Fprintf(w, "%d tasks have no copy of a default profile, and follow %s\n", n, name)
+	}
+	return nil
+}
+
+func writeProfilesJSON(w io.Writer, l *config.Loaded, tasks *profileUse, profiles []*profileInfo) error {
+	j := struct {
+		Default   string         `json:"default"`
+		Following int            `json:"tasks_following_default"`
+		Profiles  []*profileInfo `json:"profiles"`
+	}{Profiles: profiles}
+	if j.Default, _ = l.DefaultProfile(); j.Default != "" {
+		j.Following = len(tasks.noCopy)
+	}
+	return writeJSON(w, j)
+}
+
+func writeProfile(w io.Writer, l *config.Loaded, p *profileInfo) error {
+	var b strings.Builder
+	b.WriteString("profile " + p.Name)
+	switch name, _ := l.DefaultProfile(); {
+	case p.Default:
+		b.WriteString(", the default profile")
+	case name != "":
+		b.WriteString(", on top of the default profile " + name)
+	case l.Config.Roles.Profile == "": // else it names no profile, which is an error
+		b.WriteString(", without a default profile")
+	}
+	files := strings.Join(p.Files, ", ")
+	fmt.Fprintf(&b, "\ndefined in %s\n", cmp.Or(files, "MH_SET or --set"))
+	switch p.Tasks {
+	case 0:
+		b.WriteString("no active tasks record it\n")
+	case 1:
+		b.WriteString("1 active task records it\n")
+	default:
+		fmt.Fprintf(&b, "%d active tasks record it\n", p.Tasks)
+	}
+	if p.merged != nil {
+		writeRoleLines(&b, p.merged)
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func writeProfileJSON(w io.Writer, l *config.Loaded, p *profileInfo) error {
+	name, _ := l.DefaultProfile()
+	return writeJSON(w, struct {
+		*profileInfo
+		DefaultProfile string `json:"default_profile"`
+	}{p, name})
+}

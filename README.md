@@ -92,6 +92,12 @@ mh config get [--source] <key>               # one effective value
 mh config list [<prefix>]                    # key = value  # source, one key per line
 mh config set <key> <value> [--file <f>]     # change one key in a config file
 mh config edit                               # open config.toml in your editor, then check it
+mh profile list [--json]                     # the profiles, and what each role runs on with them
+mh profile show <name> [--json]              # one profile, with where each value comes from
+mh profile new <name> [--from <profile>] [--role <role>.<key>=<value>]...     # create a profile
+mh profile set <name> [--role <role>.<key>=<value>]... [--unset <role>[.<key>]]...   # change one
+mh profile rm <name>                         # remove one
+mh profile default [<name>]                  # the default profile's name, or make this one the default
 mh doctor [--json]                           # check the setup, and say how to fix what's wrong
 ```
 
@@ -147,15 +153,18 @@ mh doctor [--json]                           # check the setup, and say how to f
     another: `config.toml`, or a `.toml` file in `config.d/`, which may be new.
   - It changes nothing and exits 1 if the key is unknown, no config file defines
     its repo (`mh repo add` registers one), a later file would override the new
-    value, or the config files would be invalid. It also can't change a value
-    that spans several lines, an inline table, or keys in inline tables and
-    `[[runner.tmux.pinned]]`. Use `config edit` for those, and to change keys that
-    are only valid together.
+    value, or the config files would be invalid. It changes and adds keys inside
+    inline tables, but it can't replace a whole inline table or a value that spans
+    several lines, or change keys in `[[runner.tmux.pinned]]`. Use `config edit` for
+    those, and to change keys that are only valid together.
   - If `MH_SET` sets the key too, it warns that the new value has no effect yet.
 - `config edit` runs `$VISUAL`, or else `$EDITOR`, which may have arguments, such
   as `code --wait`. Afterwards it checks the config files, without `MH_SET` and
   `--set`, and exits 1 with the errors if they're invalid. It never undoes your
   edit.
+
+The `profile` commands show the profiles that tasks run on, and change them in the
+config files. They're described in [Managing profiles](#managing-profiles).
 
 Keys are written as in TOML, so a repo name with a dot needs quotes:
 `mh config get 'repos."my.app".path'`.
@@ -1794,9 +1803,8 @@ and says when mh runs them.
 - **`needs`** lists services by name. A role needs those of its harness and those of
   its model.
 - **A model alias is a string, or a table** with `id` and `needs`. `mh config set
-  models.<alias>.id` changes the model of a table, but not of an inline one such as
-  `local` above, which needs `mh config edit`. An empty `id` is the harness's own
-  model, as with an empty string.
+  models.<alias>.id` changes the model of a table, also of an inline one such as
+  `local` above. An empty `id` is the harness's own model, as with an empty string.
 - **Only an alias can have needs.** A role that names the model ID itself gets none,
   and an alias that names another one doesn't get that one's needs.
 - **When layers mix the two forms,** a string replaces the whole table, needs included,
@@ -1994,6 +2002,104 @@ coordinator's harness, but not one with its own. A `models.reviewer` from the
 config files isn't kept either, only one from `MH_SET` or `--set`. Whenever mh loads
 its config, it checks every profile, and an invalid one is an error.
 
+#### Managing profiles
+
+`mh profile list` prints what each role of a new task runs on with each profile, the
+[default one](#the-default-profile) included:
+
+```
+PROFILE  DEFAULT  TASKS  COORDINATOR         BUILDER           EXPLORER          REVIEWER
+main     yes      3      claude-code opus    claude-code opus  claude-code opus  agy
+quick             1      claude-code sonnet  claude-code opus  claude-code opus  myagent
+2 tasks have no copy of a default profile, and follow main
+```
+
+- A role has its harness and its model, with an alias resolved. Without a model, it runs
+  on the harness's default one, or as a [subagent](#how-roles-run) on the coordinator's.
+  `MH_SET` and `--set` count.
+- TASKS is the number of active tasks that [record the
+  profile](#what-a-task-records), as their own or as their copy of the default one. If
+  the config names a default profile, the last line has the number of tasks without a
+  copy, which follow the config. A task whose `task.toml` can't be read isn't counted,
+  and a warning names it.
+- In a terminal, the last column is shortened to fit, as in `mh task list`.
+- `--json` prints `default` (empty without a default profile),
+  `tasks_following_default` (the tasks in that last line) and `profiles`. Each of these
+  has its `name`, `default` (true for the default one), the config `files` that define
+  it, the number of `tasks`, its `own` values by role, and `roles`, with the same
+  objects as in `mh task roles --json`.
+
+`mh profile show <name>` prints one profile with all its values and where each comes
+from:
+
+```
+profile quick, on top of the default profile main
+defined in /home/<you>/.config/mh/config.toml
+1 active task records it
+coordinator: claude-code, model sonnet, effort medium
+  harness = "claude-code"  # profile main
+  model = "sonnet"  # profile quick
+  effort = "medium"  # profile quick
+…
+```
+
+Its `--json` prints the profile's object from `list`, with `default_profile`, the
+default profile's name, added.
+
+`mh profile default` prints the default profile's name. If there's none, it says so on
+stderr and exits 0.
+
+If the config is invalid, these three commands print what they can, then the errors, and
+exit 1. An invalid profile has `invalid` in place of its roles in `list`, and with
+`--json` an `error` instead of `roles`. The same goes for a profile that's only invalid
+with `MH_SET` or `--set`.
+
+Four commands change profiles in the config files:
+
+```sh
+mh profile new quick --role coordinator.model=sonnet --role reviewer.harness=agy
+mh profile new careful --from main --role coordinator.effort=max
+mh profile set quick --role coordinator.effort=medium --unset reviewer
+mh profile default careful
+mh profile rm quick
+```
+
+- **`new`** adds the profile at the end of `config.toml`. It needs `--role`, `--from` or
+  both, and a name of letters, digits, `-` and `_` that no config file has yet. `--from`
+  copies what the other profile sets itself, and `--role` goes on top, with the keys of
+  `mh task new --role`. If it changes the harness a role runs in, the copied model is
+  dropped.
+- **`set`** changes single values. `--role` sets one, `--unset <role>.<key>` removes one,
+  and `--unset <role>` removes all that the profile sets for the role. Every `--unset`
+  comes first, so `--unset reviewer --role reviewer.harness=agy` replaces what the
+  reviewer had. A new harness doesn't drop the profile's model here; add
+  `--unset <role>.model` for that. `--unset` also removes a misspelled key or role, and
+  only prints a note about what the profile doesn't set.
+- **`rm`** removes the profile from every config file that defines it. It refuses the
+  default profile; make another one the default first. If active tasks record the profile,
+  it names them.
+- **`default <name>`** sets `roles.profile`, in the file that sets it now or else in
+  `config.toml`. The profile has to [stand alone](#the-default-profile), and the other
+  profiles have to be valid on top of it.
+
+**Which file:** `set` changes a value in the last file that sets it. A new value goes into
+the last file that has the role in this profile, or else into the last that defines the
+profile. What `--unset` names is removed from every file. The rest of each file stays as it
+is, comments included. A value that spans several lines can't be changed, nor can a file
+that mh can't read, such as one with a number where a role needs text. Edit those by hand.
+
+**Nothing is written if the config files would be invalid.** The command then prints what's
+wrong and exits 1. So several values that are only valid together go in one command, and a
+profile that's invalid now can be repaired if one command fixes all of it. `MH_SET` and
+`--set` don't count for that and aren't written. If `MH_SET` also sets keys of the profile,
+or `roles.profile` for `default`, a warning names them.
+
+**Existing tasks keep** [what they recorded](#what-a-task-records), also when their profile
+is removed. `mh task roles <task> --profile <name>` moves one to the profile as it is now.
+A change of the default profile, or of which one that is, only reaches tasks without a copy
+of one. After `set` and `default <name>`, mh says how many tasks record the profile, and
+names those that the change reaches.
+
 #### The default profile
 
 `roles.profile` names it. Without that key, which is how mh starts out, there's no
@@ -2014,10 +2120,9 @@ default profile: roles run on mh's built-in defaults and `[roles.<role>]` in the
   `--set roles.builder.model=sonnet`. They can't repair a default profile that's
   invalid by itself, though; for that, `--set` the profile's own key, which the error
   names.
-- **To start using one,** move the keys from `[roles.<role>]` and set `roles.profile`
-  in one go with `mh config edit`, since `mh config set` refuses a change that leaves
-  the config invalid. Once no file has such keys, `mh config set roles.profile <name>`
-  is enough to choose another default.
+- **To start using one,** or to choose another, run `mh profile default <name>`. It's
+  refused while a config file has such keys in `[roles.<role>]`, and the errors name where
+  to move each one. Move them with `mh config edit` first.
 - **A change of it reaches new tasks only,** since each task [records a
   copy](#what-a-task-records). Only tasks without a copy follow the config.
 

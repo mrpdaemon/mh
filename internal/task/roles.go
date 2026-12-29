@@ -52,11 +52,7 @@ func profileRoles(l *config.Loaded, name string) (string, config.RoleOverrides, 
 	if p := l.Config.Profiles[name]; p != nil {
 		return name, p.Roles, nil
 	}
-	known := "none are configured"
-	if names := slices.Sorted(maps.Keys(l.Config.Profiles)); len(names) > 0 {
-		known = "want one of " + strings.Join(names, ", ")
-	}
-	return "", nil, fmt.Errorf("no profile named %q; %s", name, known)
+	return "", nil, l.Config.UnknownProfile(name)
 }
 
 // recordHarnesses adds the harness to each role in roles that has only a model,

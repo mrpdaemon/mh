@@ -472,3 +472,91 @@ func TestSetDefaultProfile(t *testing.T) {
 		t.Errorf("a role's key: error = %v", err)
 	}
 }
+
+func TestWithProfile(t *testing.T) {
+	e := setup(t, map[string]string{
+		"config.toml":        mainDefault + "[profiles.quick.roles]\ncoordinator = { model = \"haiku\" }\nreviewer = { harness = \"claude-code\" }\n",
+		"config.d/10-a.toml": "[profiles.quick.roles.builder]\neffort = \"low\"\n[profiles.other]\n",
+	})
+	more := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "10-a.toml")
+	l := mustLoad(t, "roles.explorer.model=sonnet", "profiles.new.roles.builder.model=haiku")
+	for name, want := range map[string][]string{"main": {e.ConfigFile}, "quick": {e.ConfigFile, more}, "other": {more}, "new": nil, "nope": nil} {
+		if got := l.ProfileFiles(name); !reflect.DeepEqual(got, want) {
+			t.Errorf("files of %s = %q, want %q", name, got, want)
+		}
+	}
+
+	if p, err := l.WithProfile("main"); p != l || err != nil {
+		t.Errorf("the default profile: %v, and not the config itself", err)
+	}
+	p, err := l.WithProfile("quick")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSources(t, p, map[string]string{
+		"roles.coordinator.harness": "profile main", "roles.coordinator.model": "profile quick", "roles.coordinator.effort": "profile main",
+		"roles.builder.effort": "profile quick", "roles.explorer.model": "--set",
+		"roles.reviewer.harness": "profile quick", "roles.reviewer.model": "default for claude-code", "roles.reviewer.effort": "profile main",
+	})
+	if p, err := l.WithProfile("nope"); p != nil || err == nil || err.Error() != `no profile named "nope"; want one of main, new, other, quick` {
+		t.Errorf("an unknown profile: %v", err)
+	}
+
+	// An invalid one still has what can be read.
+	setup(t, map[string]string{"config.toml": mainDefault + "[profiles.bad.roles]\nbuilder = { effort = \"low\", timeout = \"1h\" }\n"})
+	l, _ = config.Load(ctx, config.Options{})
+	p, err = l.WithProfile("bad")
+	if err == nil || !strings.Contains(err.Error(), "profiles.bad.roles.builder.timeout") || p.Config.Roles.Builder.Effort != "low" || p.Config.Roles.Builder.Timeout != "2h" {
+		t.Errorf("an invalid profile: %v", err)
+	}
+}
+
+// The errors name the key that the value is from.
+func TestWithProfileErrors(t *testing.T) {
+	const quick = "[profiles.quick.roles]\ncoordinator = { model = \"haiku\" }\nreviewer = { harness = \"claude-code\" }\n"
+	e := setup(t, nil)
+	missing := "profiles.main.roles.coordinator.harness (from " + e.ConfigFile + "): must be set, since main is the default profile (roles.profile)"
+	for _, c := range []struct {
+		name, config, env string
+		sets              []string
+		main, quick       string // their errors, or empty
+	}{
+		{name: "none", config: mainDefault + quick},
+		{name: "no harness from --set", config: mainDefault + quick, sets: []string{"roles.coordinator.harness="},
+			main:  `roles.coordinator.harness (from --set): "" can't run the coordinator`,
+			quick: `roles.coordinator.harness (from --set): "" can't run the coordinator`},
+		{name: "a harness from MH_SET", config: mainDefault + quick, env: "roles.reviewer.harness=gone",
+			main: `roles.reviewer.harness (from MH_SET): no harness named "gone"`, quick: `roles.reviewer.harness (from MH_SET): no harness named "gone"`},
+		{name: "the profile's own value", config: mainDefault + strings.Replace(quick, `harness = "claude-code"`, `harness = "gone"`, 1),
+			quick: "profiles.quick.roles.reviewer.harness (from " + e.ConfigFile + `): no harness named "gone"`},
+		{name: "the default profile's value", config: mainDefault + "explorer = { run_as = \"x\" }\n" + quick,
+			main:  "profiles.main.roles.explorer.run_as (from " + e.ConfigFile + `): "x" must be one of`,
+			quick: "profiles.main.roles.explorer.run_as (from " + e.ConfigFile + `): "x" must be one of`},
+		{name: "a default profile without a harness", config: strings.Replace(mainDefault, `harness = "claude-code", `, "", 1) + quick, main: missing, quick: missing},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("MH_SET", c.env)
+			if err := os.WriteFile(e.ConfigFile, []byte(c.config), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			l, _ := config.Load(ctx, config.Options{Sets: c.sets})
+			for name, want := range map[string]string{"main": c.main, "quick": c.quick} {
+				got := ""
+				if _, err := l.WithProfile(name); err != nil {
+					got = err.Error()
+				}
+				if !strings.HasPrefix(got, want) || (want == "") != (got == "") || strings.Contains(got, "\n") {
+					t.Errorf("%s: got  %s\nwant %s", name, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDefaultProfileFromSetWithoutHarness(t *testing.T) {
+	e := setup(t, map[string]string{"config.toml": "[profiles.main.roles]\nreviewer = { harness = \"agy\" }\n"})
+	want := []string{"profiles.main.roles.coordinator.harness (from $CONFIG/config.toml): must be set, since main is the default profile (roles.profile)"}
+	if got, _ := errorLines(t, filepath.Dir(e.ConfigFile), "roles.profile=main"); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}

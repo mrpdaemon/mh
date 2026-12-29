@@ -131,6 +131,11 @@ func printList(out io.Writer, tasks []*status.Status, now time.Time, width int) 
 		rows = append(rows, []string{printable(name), printable(listPhase(s)), printable(steps), printable(last), printable(listAttention(s, now))})
 	}
 	header := []string{"TASK", "PHASE", "STEPS", "LAST", "ATTENTION"}
+	return printFitted(out, header, rows, width)
+}
+
+// printFitted prints a table, with its last column shortened to fit width.
+func printFitted(out io.Writer, header []string, rows [][]string, width int) error {
 	fitLastColumn(rows, header, width)
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, strings.Join(header, "\t"))
@@ -235,13 +240,7 @@ func printWorktreeList(out io.Writer, tasks []*status.Status, width int) error {
 			rows = append(rows, []string{printable(name), printable(w.Dir), printable(orDash(w.Branch)), printable(worktreeState(w))})
 		}
 	}
-	fitLastColumn(rows, header, width)
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, strings.Join(header, "\t"))
-	for _, row := range rows {
-		fmt.Fprintln(tw, strings.Join(row, "\t"))
-	}
-	return tw.Flush()
+	return printFitted(out, header, rows, width)
 }
 
 func printStatus(out io.Writer, s *status.Status, now time.Time) {
