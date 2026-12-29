@@ -3,6 +3,8 @@ package testutil
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -23,6 +25,28 @@ func TestKillTmux(t *testing.T) {
 	KillTmux(socket)
 	if exec.Command("tmux", "-L", socket, "has-session").Run() == nil {
 		t.Error("the server is still running")
+	}
+}
+
+func TestTmuxIsolatedFromSessionBus(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(dir, "bus"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(dir, "runtime"))
+	Env(t)
+	socket := Tmux(t)
+	if out, err := exec.Command("tmux", "-L", socket, "new-session", "-d", "-s", "probe").CombinedOutput(); err != nil {
+		t.Fatalf("tmux new-session: %v: %s", err, out)
+	}
+	out, err := exec.Command("tmux", "-L", socket, "show-environment", "-g").CombinedOutput()
+	if err != nil {
+		t.Fatalf("tmux show-environment -g: %v: %s", err, out)
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		for _, key := range []string{"DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"} {
+			if strings.HasPrefix(line, key+"=") {
+				t.Errorf("tmux server environment has %s", line)
+			}
+		}
 	}
 }
 

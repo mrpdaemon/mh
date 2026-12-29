@@ -31,12 +31,13 @@ type Environment struct {
 // keepVar reports whether an inherited variable may reach tests. Other MH_*,
 // GIT_*, Claude Code, Anthropic API and pi variables would leak the caller's session, overrides or
 // real config into tests, and COLUMNS would leak the caller's terminal width into
-// tests that assert on command output.
+// tests that assert on command output. DBUS_SESSION_BUS_ADDRESS and
+// XDG_RUNTIME_DIR would let tests' tmux servers reach the user's systemd session.
 func keepVar(name string) bool {
 	switch {
 	case strings.HasPrefix(name, "MH_TEST_"), name == "MH_E2E":
 		return true
-	case name == "COLUMNS",
+	case name == "COLUMNS", name == "DBUS_SESSION_BUS_ADDRESS", name == "XDG_RUNTIME_DIR",
 		strings.HasPrefix(name, "MH_"), strings.HasPrefix(name, "GIT_"),
 		strings.HasPrefix(name, "CLAUDE"), strings.HasPrefix(name, "ANTHROPIC_"), strings.HasPrefix(name, "PI_"), strings.HasPrefix(name, "TMUX"):
 		return false

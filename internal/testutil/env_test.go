@@ -17,6 +17,8 @@ func TestEnv(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", "/somewhere/.pi")
 	t.Setenv("MH_TEST_TMUX", "0")
 	t.Setenv("COLUMNS", "80")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus")
+	t.Setenv("XDG_RUNTIME_DIR", "/run/user/1000")
 	e := Env(t)
 
 	for k, want := range map[string]string{
@@ -34,7 +36,7 @@ func TestEnv(t *testing.T) {
 	if got := os.Getenv("MH_TEST_TMUX"); got != "0" {
 		t.Errorf("MH_TEST_TMUX = %q, want it kept", got)
 	}
-	for _, k := range []string{"TMUX", "MH_SET", "MH_WORKTREE", "GIT_DIR", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "COLUMNS"} {
+	for _, k := range []string{"TMUX", "MH_SET", "MH_WORKTREE", "GIT_DIR", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "COLUMNS", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"} {
 		if v, ok := os.LookupEnv(k); ok {
 			t.Errorf("%s still set to %q", k, v)
 		}
