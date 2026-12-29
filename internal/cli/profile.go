@@ -58,10 +58,13 @@ func newProfileListCmd() *cobra.Command {
 }
 
 func newProfileShowCmd() *cobra.Command {
-	var asJSON bool
+	var asJSON, verbose bool
 	cmd := &cobra.Command{
-		Use:               "show <name>",
-		Short:             "Show what each role of a new task with this profile runs on, and where each value comes from",
+		Use:   "show <name>",
+		Short: "Show what each role of a new task with this profile runs on",
+		Long: "Show what each role of a new task with this profile runs on.\n\n" +
+			"A * marks a value that comes from elsewhere than the profile or mh's own defaults. --verbose\n" +
+			"prints each value's source, the time limits and why a role runs as it does.",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeArgs(completeProfiles),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -80,14 +83,18 @@ func newProfileShowCmd() *cobra.Command {
 			tasks.warn(cmd)
 			p := newProfileInfo(l, err, tasks, name)
 			write := writeProfile
-			if asJSON {
+			switch {
+			case asJSON:
 				write = writeProfileJSON
+			case verbose:
+				write = writeProfileVerbose
 			}
 			werr := write(cmd.OutOrStdout(), l, p)
 			return cmp.Or(errors.Join(err, unreportedErrors(p)), werr)
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	cmd.Flags().BoolVar(&verbose, "verbose", false, "show every value's source, the time limits and why each role runs as it does")
 	return cmd
 }
 
@@ -519,9 +526,8 @@ func writeProfiles(w io.Writer, l *config.Loaded, tasks *profileUse, profiles []
 		}
 		for _, role := range config.RoleNames {
 			runsOn := p.Roles[role].Harness
-			if p.Roles[role].Model != "" { // empty too for an alias of no model, such as the built-in "reviewer"
-				// As configured: a resolved alias can be a long URL.
-				runsOn += " " + p.merged.Config.Role(role).Model
+			if model := configuredModel(p.merged.Config, role); model != "" {
+				runsOn += " " + model
 			}
 			line(fmt.Sprintf("  %-*s  %s", roleWidth, role, runsOn))
 		}
@@ -552,6 +558,32 @@ func writeProfilesJSON(w io.Writer, l *config.Loaded, tasks *profileUse, profile
 
 func writeProfile(w io.Writer, l *config.Loaded, p *profileInfo) error {
 	var b strings.Builder
+	writeProfileHeader(&b, l, p)
+	if p.merged != nil {
+		b.WriteString("\n")
+		table := rolesTable{
+			l:              p.merged,
+			own:            func(source string) bool { return source == "profile "+p.Name },
+			defaultProfile: "the default profile",
+		}
+		table.write(&b, terminalWidth(w))
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func writeProfileVerbose(w io.Writer, l *config.Loaded, p *profileInfo) error {
+	var b strings.Builder
+	writeProfileHeader(&b, l, p)
+	if p.merged != nil {
+		b.WriteString("\n")
+		writeRoleLines(&b, p.merged)
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func writeProfileHeader(b *strings.Builder, l *config.Loaded, p *profileInfo) {
 	b.WriteString("profile " + p.Name)
 	switch name, _ := l.DefaultProfile(); {
 	case p.Default:
@@ -561,21 +593,14 @@ func writeProfile(w io.Writer, l *config.Loaded, p *profileInfo) error {
 	case l.Config.Roles.Profile == "": // else it names no profile, which is an error
 		b.WriteString(", without a default profile")
 	}
-	files := strings.Join(p.Files, ", ")
-	fmt.Fprintf(&b, "\ndefined in %s\n", cmp.Or(files, "MH_SET or --set"))
+	tasks := fmt.Sprintf("%d active tasks record it", p.Tasks)
 	switch p.Tasks {
 	case 0:
-		b.WriteString("no active tasks record it\n")
+		tasks = "no active tasks record it"
 	case 1:
-		b.WriteString("1 active task records it\n")
-	default:
-		fmt.Fprintf(&b, "%d active tasks record it\n", p.Tasks)
+		tasks = "1 active task records it"
 	}
-	if p.merged != nil {
-		writeRoleLines(&b, p.merged)
-	}
-	_, err := io.WriteString(w, b.String())
-	return err
+	fmt.Fprintf(b, "\ndefined in %s, %s\n", cmp.Or(strings.Join(p.Files, ", "), "MH_SET or --set"), tasks)
 }
 
 func writeProfileJSON(w io.Writer, l *config.Loaded, p *profileInfo) error {

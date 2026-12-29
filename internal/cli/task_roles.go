@@ -23,15 +23,17 @@ import (
 func newTaskRolesCmd(version string) *cobra.Command {
 	var profile string
 	var roleFlags, reset []string
-	var asJSON bool
+	var asJSON, verbose bool
 	cmd := &cobra.Command{
 		Use:   "roles [<task>]",
 		Short: "Show or change the harness, model and effort of a task's roles",
 		Long: "Show or change the harness, model and effort of a task's roles.\n\n" +
-			"Without --profile, --role and --reset, it prints what each role runs on, with the source of\n" +
-			"each value, and changes nothing. With them, it changes what the task records: first --profile,\n" +
-			"then --reset, then --role. --profile also records the config's current default profile, if it\n" +
-			"names one. The coordinator's harness can change only while no coordinator runs.",
+			"Without --profile, --role and --reset, it prints what each role runs on and changes nothing.\n" +
+			"A * marks a value that the task doesn't record and that isn't mh's own default. --verbose\n" +
+			"prints each value's source, the time limits and why a role runs as it does.\n\n" +
+			"With these flags, it changes what the task records: first --profile, then --reset, then\n" +
+			"--role. --profile also records the config's current default profile, if it names one. The\n" +
+			"coordinator's harness can change only while no coordinator runs.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -51,7 +53,10 @@ func newTaskRolesCmd(version string) *cobra.Command {
 				}
 			}
 			if profile == "" && len(roles) == 0 && len(reset) == 0 {
-				return showRoles(cmd, firstArg(args), asJSON)
+				return showRoles(cmd, firstArg(args), asJSON, verbose)
+			}
+			if verbose {
+				return Usagef("--verbose only shows the roles; use it without --profile, --role and --reset")
 			}
 			o := task.ChangeOptions{Profile: profile, Reset: reset, Roles: roles}
 			return changeRoles(cmd, version, firstArg(args), o, asJSON)
@@ -62,6 +67,7 @@ func newTaskRolesCmd(version string) *cobra.Command {
 	f.StringArrayVar(&roleFlags, "role", nil, "change one value, as <role>.<key>=<value> (repeatable)")
 	f.StringArrayVar(&reset, "reset", nil, "drop what's recorded for this role, so that it follows the task's default profile, or else the config (repeatable)")
 	f.BoolVar(&asJSON, "json", false, "print JSON")
+	f.BoolVar(&verbose, "verbose", false, "show the roles with every value's source, the time limits and why each runs as it does")
 	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
 	_ = cmd.RegisterFlagCompletionFunc("reset", cobra.FixedCompletions(config.RoleNames, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
@@ -80,7 +86,7 @@ func parseRoles(flags []string) (config.RoleOverrides, error) {
 	return roles, nil
 }
 
-func showRoles(cmd *cobra.Command, hint string, asJSON bool) error {
+func showRoles(cmd *cobra.Command, hint string, asJSON, verbose bool) error {
 	l, err := loadConfig(cmd)
 	if l == nil {
 		return err
@@ -94,8 +100,11 @@ func showRoles(cmd *cobra.Command, hint string, asJSON bool) error {
 		return errors.Join(err, terr)
 	}
 	write := writeRoles
-	if asJSON {
+	switch {
+	case asJSON:
 		write = writeRolesJSON
+	case verbose:
+		write = writeRolesVerbose
 	}
 	werr := write(cmd.OutOrStdout(), merged, e.FullName(), e.File)
 	return cmp.Or(withTaskError(l, err, terr), werr)
@@ -266,6 +275,27 @@ func roleValues(l *config.Loaded, role string) []config.Value {
 
 func writeRoles(w io.Writer, l *config.Loaded, name string, f *task.File) error {
 	var b strings.Builder
+	writeRolesHeader(&b, l, name, f)
+	table := rolesTable{
+		l: l,
+		// Also "task <name>, from profile <profile>", for its copy of the default one.
+		own:            func(source string) bool { return strings.HasPrefix(source, "task ") },
+		defaultProfile: "the config's default profile",
+	}
+	table.write(&b, terminalWidth(w))
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func writeRolesVerbose(w io.Writer, l *config.Loaded, name string, f *task.File) error {
+	var b strings.Builder
+	writeRolesHeader(&b, l, name, f)
+	writeRoleLines(&b, l)
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func writeRolesHeader(b *strings.Builder, l *config.Loaded, name string, f *task.File) {
 	profile := "no profile"
 	if f.Profile != "" {
 		profile = "profile " + f.Profile
@@ -275,10 +305,7 @@ func writeRoles(w io.Writer, l *config.Loaded, name string, f *task.File) error 
 	} else if configured, _ := l.DefaultProfile(); configured != "" {
 		profile += ", no default profile recorded"
 	}
-	fmt.Fprintf(&b, "task %s, %s\n", name, profile)
-	writeRoleLines(&b, l)
-	_, err := io.WriteString(w, b.String())
-	return err
+	fmt.Fprintf(b, "task %s, %s\n\n", name, profile)
 }
 
 // writeRoleLines writes what each role runs on in l, and where each value is from.

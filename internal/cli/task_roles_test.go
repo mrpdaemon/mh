@@ -45,7 +45,16 @@ func TestTaskRolesShow(t *testing.T) {
 		t.Fatal(errOut)
 	}
 	before := testutil.Tree(t, dir)
-	want := `task t1, no profile
+	table := `task t1, no profile
+
+ROLE         HARNESS      MODEL      EFFORT  RUNS AS
+coordinator  claude-code  strongest  high    -
+builder      claude-code  sonnet     -       subagent
+explorer     claude-code  strongest  -       subagent
+reviewer     agy          -          high    process, auto
+`
+	verbose := `task t1, no profile
+
 coordinator: claude-code, model opus (alias strongest), effort high
   harness = "claude-code"  # task t1
   model = "strongest"  # default
@@ -64,17 +73,33 @@ reviewer: agy, its default model, effort high, as a separate process (another ha
   timeout = "30m"  # default
 `
 	t.Chdir(filepath.Join(dir, "app"))
-	for _, args := range [][]string{{"task", "roles", "t1"}, {"task", "roles"}} {
-		if code, out, errOut := run(t, args...); code != ExitOK || out != want || errOut != "" {
-			t.Errorf("%q: exit %d, stderr %q\n%s\nwant\n%s", args, code, errOut, out, want)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"task", "roles", "t1"}, table}, {[]string{"task", "roles"}, table},
+		{[]string{"task", "roles", "t1", "--verbose"}, verbose}, {[]string{"task", "roles", "--verbose"}, verbose},
+	} {
+		if code, out, errOut := run(t, tc.args...); code != ExitOK || out != tc.want || errOut != "" {
+			t.Errorf("%q: exit %d, stderr %q\n%s\nwant\n%s", tc.args, code, errOut, out, tc.want)
+		}
+	}
+	for _, change := range [][]string{{"--role", "builder.model=opus"}, {"--reset", "builder"}, {"--profile", "agy"}} {
+		code, out, errOut := run(t, append([]string{"task", "roles", "t1", "--verbose"}, change...)...)
+		if code != ExitUsage || out != "" || !strings.HasPrefix(errOut, "mh: --verbose only shows the roles") {
+			t.Errorf("--verbose with %q: exit %d, stdout %q, stderr %q", change, code, out, errOut)
 		}
 	}
 
+	row := "\nreviewer     claude-code  -          high    subagent*\n\n* from --set\n"
 	reviewer := "\nreviewer: claude-code, the coordinator's model, effort high, as a subagent (set by run_as)\n" +
 		"  harness = \"\"  # --set\n"
 	subagent := []string{"--set", "roles.reviewer.harness=", "--set", "roles.reviewer.run_as=subagent"}
-	if code, out, errOut := run(t, append([]string{"task", "roles"}, subagent...)...); code != ExitOK || !strings.Contains(out, reviewer) || errOut != "" {
+	if code, out, errOut := run(t, append([]string{"task", "roles"}, subagent...)...); code != ExitOK || !strings.HasSuffix(out, row) || errOut != "" {
 		t.Errorf("a reviewer as a subagent: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	if code, out, errOut := run(t, append([]string{"task", "roles", "--verbose"}, subagent...)...); code != ExitOK || !strings.Contains(out, reviewer) || errOut != "" {
+		t.Errorf("a reviewer as a subagent, --verbose: exit %d, stderr %q\n%s", code, errOut, out)
 	}
 
 	code, out, errOut := run(t, append([]string{"task", "roles", "--json", "--set", "roles.explorer.harness=fake"}, subagent...)...)
@@ -100,6 +125,10 @@ reviewer: agy, its default model, effort high, as a separate process (another ha
 	}
 	if len(got.Roles) != 4 {
 		t.Errorf("--json has %d roles", len(got.Roles))
+	}
+	_, asJSON, _ := run(t, "task", "roles", "--json")
+	if code, out, errOut := run(t, "task", "roles", "--json", "--verbose"); code != ExitOK || out != asJSON || errOut != "" {
+		t.Errorf("--json --verbose: exit %d, stderr %q\n%s\nwant\n%s", code, errOut, out, asJSON)
 	}
 
 	if !maps.Equal(before, testutil.Tree(t, dir)) {
@@ -420,7 +449,8 @@ func TestTaskRolesInvalid(t *testing.T) {
 	writeTestFile(t, path, strings.Replace(string(b), `"claude-code"`, `"gone"`, 1))
 	const problem = `"gone" can't run the coordinator`
 	for _, tc := range []struct{ args, out string }{
-		{"", "task t1, no profile\ncoordinator: gone, "},
+		{"", "task t1, no profile\n\nROLE         HARNESS  MODEL "},
+		{"--verbose", "task t1, no profile\n\ncoordinator: gone, "},
 		{"--json", "{\n  \"task\": \"t1\","},
 		{"--reset=builder", "nothing to change\n"},
 		{"--role=builder.effort=low", ""},

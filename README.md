@@ -93,7 +93,7 @@ mh config list [<prefix>]                    # key = value  # source, one key pe
 mh config set <key> <value> [--file <f>]     # change one key in a config file
 mh config edit                               # open config.toml in your editor, then check it
 mh profile list [--json]                     # the profiles, and what each role runs on with them
-mh profile show <name> [--json]              # one profile, with where each value comes from
+mh profile show <name> [--verbose] [--json]  # one profile, with what each role runs on
 mh profile new <name> [--from <profile>] [--role <role>.<key>=<value>]...     # create a profile
 mh profile set <name> [--role <role>.<key>=<value>]... [--unset <role>[.<key>]]...   # change one
 mh profile rm <name>                         # remove one
@@ -216,7 +216,8 @@ mh task add-issue [<task>] <ID>... [--json]
 mh task list [--verbose] [--json]
 mh task status [<task>] [--json]             # also: mh task show
 mh task resolve [hint] [--json]
-mh task roles [<task>] [--profile <name>] [--role <role>.<key>=<value>]... [--reset <role>]... [--json]
+mh task roles [<task>] [--profile <name>] [--role <role>.<key>=<value>]... [--reset <role>]...
+              [--verbose] [--json]
 mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
 mh task diff [<task>] [task|design|progress|notes|<path>]... [--since turn|approval|<rev>] [--stat]
 mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
@@ -402,27 +403,46 @@ and `-`, starting with a letter or digit.
   directory point at different tasks). It exits 0 only for `found`.
 - `task roles` shows or changes what each role of the task runs on (see
   [Profiles and per-task roles](#profiles-and-per-task-roles)). Without `--profile`,
-  `--role` and `--reset`, it changes nothing, and prints a line per role followed by
-  its values, with the same sources as `mh config show --task`:
+  `--role` and `--reset`, it changes nothing, and prints a table with a line per role:
 
   ```
   task fix-login, no profile
-  coordinator: claude-code, model opus (alias strongest), effort high
-    harness = "claude-code"  # task fix-login
-    model = "strongest"  # default
-    effort = "high"  # default
-  builder: claude-code, model sonnet, as a subagent (the coordinator's harness)
-    harness = ""  # task fix-login
-    model = "sonnet"  # task fix-login
-    timeout = "2h"  # default
-  …
+
+  ROLE         HARNESS      MODEL      EFFORT  RUNS AS
+  coordinator  claude-code  strongest  high    -
+  builder      claude-code  sonnet     -       subagent
+  explorer     claude-code  strongest  -       subagent
+  reviewer     agy          -          high    process, auto
   ```
 
+  - The columns are those of [`mh profile show`](#managing-profiles). A `*` marks a value
+    that the task doesn't record and that isn't mh's own default, and a line below the
+    table says where it's from.
+  - `--verbose` prints each value with its source instead, the same sources as in
+    `mh config show --task`, with the time limits, the model that an alias stands for,
+    and why a role runs as it does. It's refused together with `--profile`, `--role` and
+    `--reset`.
+
+    ```
+    task fix-login, no profile
+
+    coordinator: claude-code, model opus (alias strongest), effort high
+      harness = "claude-code"  # task fix-login
+      model = "strongest"  # default
+      effort = "high"  # default
+    builder: claude-code, model sonnet, as a subagent (the coordinator's harness)
+      harness = ""  # task fix-login
+      model = "sonnet"  # task fix-login
+      timeout = "2h"  # default
+    …
+    ```
+
   - If the task has a copy of a [default profile](#the-default-profile), the first
-    line names it too, as in `task fix-login, profile quick, default profile main`,
-    and values from the copy have the source `task fix-login, from profile main`. A
+    line names it too, as in `task fix-login, profile quick, default profile main`. A
     task without a copy has `no default profile recorded` there if the config names a
-    default profile, and that one's values have the source `profile main`.
+    default profile. With `--verbose`, values from the copy have the source
+    `task fix-login, from profile main`, and those from the config's default profile
+    `profile main`.
   - If the recorded roles no longer fit the config, it prints them all the same,
     then the error, and exits 1. If the config names a default profile, the config's
     own errors come first, since they can be the cause.
@@ -2024,10 +2044,10 @@ quick, 1 task
 ```
 
 - A role has its harness and its model, as the config names it: an alias stays an alias,
-  and `mh profile show <name>` and `--json` have the model it stands for. Without a model,
-  or with an alias for none, only the harness is shown: the role runs on its default
-  model, or as a [subagent](#how-roles-run) on the coordinator's. `MH_SET` and `--set`
-  count.
+  and `mh profile show <name> --verbose` and `--json` have the model it stands for.
+  Without a model, or with an alias for none, only the harness is shown: the role runs on
+  its default model, or as a [subagent](#how-roles-run) on the coordinator's. `MH_SET` and
+  `--set` count.
 - The number of tasks is that of the active tasks that [record the
   profile](#what-a-task-records), as their own or as their copy of the default one. If
   the config names a default profile, the last line has the number of tasks without a
@@ -2040,19 +2060,42 @@ quick, 1 task
   it, the number of `tasks`, its `own` values by role, and `roles`, with the same
   objects as in `mh task roles --json`.
 
-`mh profile show <name>` prints one profile with all its values and where each comes
-from:
+`mh profile show <name>` prints one profile, with what each role of a new task runs on:
 
 ```
 profile quick, on top of the default profile main
-defined in /home/<you>/.config/mh/config.toml
-1 active task records it
-coordinator: claude-code, model sonnet, effort medium
-  harness = "claude-code"  # profile main
-  model = "sonnet"  # profile quick
-  effort = "medium"  # profile quick
-…
+defined in /home/<you>/.config/mh/config.toml, 1 active task records it
+
+ROLE         HARNESS       MODEL   EFFORT  RUNS AS
+coordinator  claude-code*  sonnet  medium  -
+builder      claude-code*  opus    -       subagent
+explorer     claude-code*  opus    -       subagent
+reviewer     myagent       -       high*   process, auto
+
+* from the default profile main
 ```
+
+- **`*` marks a value that the profile doesn't set itself,** and the last line says where
+  it's from: the default profile, a config file's `[roles.<role>]`, `MH_SET` or `--set`.
+  If there are several such sources, it names them all. mh's own defaults have no mark.
+- **`-`** means that there's no value. Without a model, a role runs on its harness's
+  default one, or as a subagent on the coordinator's. An alias stays an alias here too.
+- **RUNS AS** is [how the role runs](#how-roles-run): as a `subagent`, or as a `process`
+  with `auto` or `full` permissions. A plain `process` has the permissions that its
+  harness's arguments set.
+- **`--verbose`** prints each value with its source instead of the table, with the time
+  limits, the model that an alias stands for, and why a role runs as it does:
+
+  ```
+  coordinator: claude-code, model sonnet, effort medium
+    harness = "claude-code"  # profile main
+    model = "sonnet"  # profile quick
+    effort = "medium"  # profile quick
+  …
+  ```
+
+- When the width is known, as in `mh task list`, the last column is shortened with `…` to
+  fit.
 
 Its `--json` prints the profile's object from `list`, with `default_profile`, the
 default profile's name, added.
@@ -2181,8 +2224,25 @@ as `roles.coordinator.model`.
 
 Running `task new` again for the task accepts the recorded values, or no flags at
 all, and refuses any others without changing anything. `mh task status` prints what's
-recorded, `mh task roles` what each role runs on as a result and where each value comes
-from, and `mh config show --task` the whole config.
+recorded, `mh task roles` what each role runs on as a result, and `mh config show --task`
+the whole config.
+
+`mh task roles` prints the same table as [`mh profile show`](#managing-profiles), and
+takes `--verbose` too. Here, `*` marks what the task doesn't record itself, other than
+mh's own defaults. The task's copy of the default profile counts as recorded, so it's
+mostly a task without a copy that has marks:
+
+```
+task old-task, no profile, no default profile recorded
+
+ROLE         HARNESS      MODEL  EFFORT  RUNS AS
+coordinator  claude-code  opus*  high*   -
+builder      claude-code  opus   -       subagent
+explorer     claude-code  opus   -       subagent
+reviewer     agy*         -      high*   process, auto
+
+* from the config's default profile main
+```
 
 #### Changing a task's roles
 

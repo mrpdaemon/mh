@@ -169,7 +169,7 @@ func TestProfileUnreadableTask(t *testing.T) {
 		if code != ExitOK || !strings.HasPrefix(errOut, "mh: warning: task bad isn't counted: reading ") || strings.Count(errOut, "\n") != 1 {
 			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
 		}
-		if !strings.Contains(out, "main (default), 1 task\n") && !strings.Contains(out, "\n1 active task records it\n") {
+		if !strings.Contains(out, "main (default), 1 task\n") && !strings.Contains(out, ", 1 active task records it\n") {
 			t.Errorf("%q:\n%s", args, out)
 		}
 	}
@@ -177,9 +177,22 @@ func TestProfileUnreadableTask(t *testing.T) {
 
 func TestProfileShow(t *testing.T) {
 	dropIn := profileSetup(t, mainIsDefault+moreProfiles, profileTasksFixture)
+	header := "profile quick, on top of the default profile main\ndefined in " + dropIn + ", 2 active tasks record it\n\n"
 	code, out, errOut := run(t, "profile", "show", "quick")
-	want := "profile quick, on top of the default profile main\ndefined in " + dropIn + "\n" + `2 active tasks record it
-coordinator: claude-code, model haiku, effort low
+	want := header + `ROLE         HARNESS       MODEL      EFFORT   RUNS AS
+coordinator  claude-code*  haiku      low*     -
+builder      claude-code*  strongest  high     subagent
+explorer     claude-code*  opus       -        subagent
+reviewer     agy*          -          medium*  process, auto
+
+* from the default profile main
+`
+	if code != ExitOK || out != want || errOut != "" {
+		t.Errorf("exit %d, stderr %q, stdout\n%s\nwant\n%s", code, errOut, out, want)
+	}
+
+	code, out, errOut = run(t, "profile", "show", "quick", "--verbose")
+	want = header + `coordinator: claude-code, model haiku, effort low
   harness = "claude-code"  # profile main
   model = "haiku"  # profile quick
   effort = "low"  # profile main
@@ -197,19 +210,39 @@ reviewer: agy, its default model, effort medium, as a separate process (another 
   timeout = "30m"  # default
 `
 	if code != ExitOK || out != want || errOut != "" {
-		t.Errorf("exit %d, stderr %q, stdout\n%s\nwant\n%s", code, errOut, out, want)
+		t.Errorf("--verbose: exit %d, stderr %q, stdout\n%s\nwant\n%s", code, errOut, out, want)
 	}
 
 	_, out, _ = run(t, "profile", "show", "main")
-	if !strings.HasPrefix(out, "profile main, the default profile\ndefined in "+dropIn+"\n4 active tasks record it\ncoordinator: claude-code, model sonnet, effort low\n") {
-		t.Errorf("the default profile:\n%s", out)
+	want = "profile main, the default profile\ndefined in " + dropIn + ", 4 active tasks record it\n\n" +
+		`ROLE         HARNESS      MODEL   EFFORT  RUNS AS
+coordinator  claude-code  sonnet  low     -
+builder      claude-code  opus    -       subagent
+explorer     claude-code  opus    -       subagent
+reviewer     agy          -       medium  process, auto
+`
+	if out != want {
+		t.Errorf("the default profile:\n%s\nwant\n%s", out, want)
 	}
-	_, out, _ = run(t, "profile", "show", "quick", "--set", "roles.profile=", "--set", "roles.reviewer.model=pro")
-	if !strings.HasPrefix(out, "profile quick, without a default profile\n") || !strings.Contains(out, "  model = \"pro\"  # --set\n") {
-		t.Errorf("without a default profile:\n%s", out)
+	withoutDefault := []string{"profile", "show", "quick", "--set", "roles.profile=", "--set", "roles.reviewer.model=pro"}
+	_, out, _ = run(t, withoutDefault...)
+	want = "profile quick, without a default profile\ndefined in " + dropIn + ", 2 active tasks record it\n\n" +
+		`ROLE         HARNESS      MODEL      EFFORT  RUNS AS
+coordinator  claude-code  haiku      high    -
+builder      claude-code  strongest  high    subagent
+explorer     claude-code  strongest  -       subagent
+reviewer     agy          pro*       high    process, auto
+
+* from --set
+`
+	if out != want {
+		t.Errorf("without a default profile:\n%s\nwant\n%s", out, want)
+	}
+	if _, out, _ = run(t, append(withoutDefault, "--verbose")...); !strings.Contains(out, "  model = \"pro\"  # --set\n") {
+		t.Errorf("without a default profile, --verbose:\n%s", out)
 	}
 	code, out, _ = run(t, "profile", "show", "new", "--set", "profiles.new.roles.builder.model=sonnet")
-	if code != ExitOK || !strings.Contains(out, "\ndefined in MH_SET or --set\nno active tasks record it\n") {
+	if code != ExitOK || !strings.Contains(out, "\ndefined in MH_SET or --set, no active tasks record it\n") {
 		t.Errorf("from --set: exit %d\n%s", code, out)
 	}
 
@@ -232,6 +265,125 @@ reviewer: agy, its default model, effort medium, as a separate process (another 
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s --json: got %v\nwant %v", name, got, want)
 		}
+		if _, verbose, _ := run(t, "profile", "show", name, "--json", "--verbose"); verbose != out {
+			t.Errorf("%s --json --verbose:\n%s\nwant\n%s", name, verbose, out)
+		}
+	}
+}
+
+func TestProfileShowMarks(t *testing.T) {
+	const (
+		all = "coordinator = { harness = \"claude-code\", model = \"haiku\", effort = \"high\" }\n" +
+			"builder = { harness = \"claude-code\", model = \"sonnet\", effort = \"low\", run_as = \"process\", permissions = \"auto\" }\n" +
+			"explorer = { harness = \"claude-code\", model = \"haiku\", effort = \"low\" }\n" +
+			"reviewer = { harness = \"agy\", model = \"pro\", effort = \"medium\" }\n"
+		header = "ROLE         HARNESS      MODEL   EFFORT  RUNS AS\n"
+	)
+	dropIn := profileSetup(t, mainIsDefault+"[profiles.main.roles]\n"+all+"[profiles.all.roles]\n"+all+"[profiles.some.roles]\nreviewer = { effort = \"low\" }\n", nil)
+	for _, tc := range []struct {
+		name, profile string
+		args          []string
+		want          string
+	}{
+		{"every value is its own", "all", nil, header +
+			"coordinator  claude-code  haiku   high    -\n" +
+			"builder      claude-code  sonnet  low     process, auto\n" +
+			"explorer     claude-code  haiku   low     subagent\n" +
+			"reviewer     agy          pro     medium  process, auto\n"},
+		{"the run mode and the permissions", "all", []string{"--set", "roles.builder.permissions=full", "--set", "roles.explorer.run_as=subagent"}, header +
+			"coordinator  claude-code  haiku   high    -\n" +
+			"builder      claude-code  sonnet  low     process, full*\n" +
+			"explorer     claude-code  haiku   low     subagent*\n" +
+			"reviewer     agy          pro     medium  process, auto\n" +
+			"\n* from --set\n"},
+		{"two sources", "some", []string{"--set", "roles.explorer.model=sonnet"}, "" +
+			"ROLE         HARNESS       MODEL    EFFORT  RUNS AS\n" +
+			"coordinator  claude-code*  haiku*   high*   -\n" +
+			"builder      claude-code*  sonnet*  low*    process*, auto*\n" +
+			"explorer     claude-code*  sonnet*  low*    subagent\n" +
+			"reviewer     agy*          pro*     low     process, auto\n" +
+			"\n* from the default profile main or --set; --verbose shows which\n"},
+	} {
+		code, out, errOut := run(t, append([]string{"profile", "show", tc.profile}, tc.args...)...)
+		_, table, _ := strings.Cut(out, "\n\n")
+		if code != ExitOK || errOut != "" || table != tc.want {
+			t.Errorf("%s: exit %d, stderr %q, table\n%s\nwant\n%s", tc.name, code, errOut, table, tc.want)
+		}
+	}
+
+	// Only the harness's arguments decide what this process may do.
+	plain := []string{"--set", "harnesses.plain.headless.argv=[\"plain\"]", "--set", "harnesses.plain.headless.prompt_via=stdin", "--set", "harnesses.plain.headless.output.format=text"}
+	if code, out, errOut := run(t, append([]string{"profile", "show", "some", "--set", "roles.explorer.harness=plain"}, plain...)...); code != ExitOK || !strings.Contains(out, "\nexplorer     plain*        haiku*   low*    process\n") {
+		t.Errorf("without permissions: exit %d, stderr %q, stdout\n%s", code, errOut, out)
+	}
+
+	t.Setenv("MH_SET", "roles.coordinator.effort=max")
+	_, out, _ := run(t, "profile", "show", "some", "--set", "roles.explorer.model=sonnet")
+	if want := "\n* from the default profile main, MH_SET or --set; --verbose shows which\n"; !strings.HasSuffix(out, want) {
+		t.Errorf("three sources:\n%s\nwant %q", out, want)
+	}
+	t.Setenv("MH_SET", "")
+
+	// Without a default profile, the files' own [roles.<role>] count.
+	writeTestFile(t, dropIn, "[roles.builder]\nmodel = \"sonnet\"\n[profiles.some.roles]\nreviewer = { effort = \"low\" }\n")
+	if _, out, _ := run(t, "profile", "show", "some"); !strings.Contains(out, "builder      claude-code  sonnet*  ") || !strings.HasSuffix(out, "\n\n* from "+dropIn+"\n") {
+		t.Errorf("a config file as the source:\n%s", out)
+	}
+}
+
+// An alias can stand for a long ID, which only --verbose and --json print.
+func TestRolesTableAlias(t *testing.T) {
+	const model = "provider=http://models.example.com:8080/v1/a-model-with-quite-a-long-name"
+	profileSetup(t, mainIsDefault+defaultProfiles+"builder = { harness = \"pi\", model = \"local\" }\n[models]\nlocal = \""+model+"\"\n",
+		map[string]string{"t1": "profile = \"quick\"\n" + coordinatorRole + "[roles.builder]\nharness = \"pi\"\nmodel = \"local\"\n" + copyOfMain})
+	t.Setenv("COLUMNS", "80")
+	for _, args := range [][]string{{"profile", "show", "quick"}, {"task", "roles", "t1"}} {
+		code, out, errOut := run(t, args...)
+		if code != ExitOK || errOut != "" || !strings.Contains(out, "\nbuilder      pi ") || !strings.Contains(out, " local ") || strings.Contains(out, "example.com") {
+			t.Errorf("%q: exit %d, stderr %q, stdout\n%s", args, code, errOut, out)
+		}
+		if _, out, _ := run(t, append(args, "--verbose")...); !strings.Contains(out, "\nbuilder: pi, model "+model+" (alias local), ") {
+			t.Errorf("%q --verbose:\n%s", args, out)
+		}
+		if _, out, _ := run(t, append(args, "--json")...); !strings.Contains(out, "\"model\": \""+model+"\"") {
+			t.Errorf("%q --json:\n%s", args, out)
+		}
+	}
+}
+
+func TestRolesTableWidth(t *testing.T) {
+	const roles = "coordinator = { harness = \"fx\", model = \"provider/a-model-of-33-characters\", effort = \"high\" }\n" +
+		"reviewer = { harness = \"agy\", model = \"a-model\", effort = \"high\" }\n"
+	profileSetup(t, mainIsDefault+"[profiles.main.roles]\n"+roles+"[profiles.quick.roles]\nbuilder = { effort = \"high\" }\n",
+		map[string]string{"old": "[roles.coordinator]\nharness = \"fx\"\n"})
+	for _, args := range [][]string{{"profile", "show", "main"}, {"profile", "show", "quick"}, {"task", "roles", "old"}} {
+		table := func(columns string) string {
+			t.Helper()
+			t.Setenv("COLUMNS", columns)
+			code, out, errOut := run(t, args...)
+			if code != ExitOK || errOut != "" {
+				t.Fatalf("%q: exit %d, stderr %q", args, code, errOut)
+			}
+			_, out, _ = strings.Cut(out, "\n\n")
+			out, _, _ = strings.Cut(out, "\n\n")
+			return out
+		}
+		widest := func(s string) (n int) {
+			for line := range strings.Lines(s) {
+				n = max(n, utf8.RuneCountInString(strings.TrimSuffix(line, "\n")))
+			}
+			return n
+		}
+		whole := table("")
+		if !strings.Contains(whole, "process, auto") || strings.Contains(whole, "…") {
+			t.Errorf("%q, without a width:\n%s", args, whole)
+		}
+		if at80 := table("80"); at80 != whole || widest(at80) > 80 {
+			t.Errorf("%q, in 80 columns:\n%s", args, at80)
+		}
+		if at70 := table("70"); widest(at70) != 70 || !strings.Contains(at70, "  pro") || !strings.Contains(at70, "…") {
+			t.Errorf("%q, in 70 columns:\n%s", args, at70)
+		}
 	}
 }
 
@@ -243,20 +395,24 @@ func TestProfileShowMatchesNewTask(t *testing.T) {
 		if code, _, errOut := run(t, "task", "new", "on-"+name, "--repos", "app", "--no-run", "--profile", name); code != ExitOK {
 			t.Fatal(errOut)
 		}
-		describe := func(args ...string) (lines []string) {
+		describe := func(after string, args ...string) (lines []string) {
 			_, out, _ := run(t, args...)
 			for line := range strings.Lines(out) {
 				for _, role := range config.RoleNames {
-					if strings.HasPrefix(line, role+": ") {
-						lines = append(lines, line)
+					if strings.HasPrefix(line, role+after) {
+						// A mark says where a value is from, and can widen its column.
+						lines = append(lines, strings.Join(strings.Fields(strings.ReplaceAll(line, "*", "")), " "))
 					}
 				}
 			}
 			return lines
 		}
-		got, want := describe("profile", "show", name), describe("task", "roles", "on-"+name)
-		if len(got) != 4 || !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: show has\n%q\nand the task\n%q", name, got, want)
+		for _, form := range []struct{ after, flag string }{{" ", "--verbose=false"}, {": ", "--verbose"}} {
+			got := describe(form.after, "profile", "show", name, form.flag)
+			want := describe(form.after, "task", "roles", "on-"+name, form.flag)
+			if len(got) != 4 || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, %s: show has\n%q\nand the task\n%q", name, form.flag, got, want)
+			}
 		}
 	}
 }
@@ -328,7 +484,7 @@ func TestProfileInvalid(t *testing.T) {
 				}
 				code, out, errOut := run(t, append([]string{"profile", "show", name}, tc.args...)...)
 				fails := invalid || strings.HasPrefix(tc.want, "invalid config:")
-				if !strings.HasPrefix(out, "profile "+name) || strings.Count(out, "\n") < 8 || (code == ExitFailure) != fails || fails && errOut != "mh: "+tc.want {
+				if !strings.HasPrefix(out, "profile "+name) || !strings.Contains(out, "\n\nROLE ") || !strings.Contains(out, "\nreviewer ") || (code == ExitFailure) != fails || fails && errOut != "mh: "+tc.want {
 					t.Errorf("show %s: exit %d, stderr\n%s\nstdout\n%s", name, code, errOut, out)
 				}
 			}
@@ -404,6 +560,9 @@ func TestProfileInvalidReasons(t *testing.T) {
 			}
 			if _, _, errOut := run(t, append([]string{"profile", "show", "quick"}, tc.args...)...); errOut != "mh: invalid config:\n"+tc.stderr {
 				t.Errorf("show quick: stderr\n%s\nwant\nmh: invalid config:\n%s", errOut, tc.stderr)
+			}
+			if code, _, errOut := run(t, append([]string{"profile", "show", "quick", "--verbose"}, tc.args...)...); code != ExitFailure || errOut != "mh: invalid config:\n"+tc.stderr {
+				t.Errorf("show quick --verbose: exit %d, stderr\n%s\nwant\nmh: invalid config:\n%s", code, errOut, tc.stderr)
 			}
 		})
 	}

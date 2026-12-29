@@ -53,7 +53,18 @@ func TestTaskRolesDefaultProfile(t *testing.T) {
 		subagent = ", as a subagent (the coordinator's harness)\n"
 		process  = ", as a separate process (another harness than the coordinator's), with auto permissions\n"
 	)
-	want := "task t1, no profile, default profile main\n" +
+	table := `task t1, no profile, default profile main
+
+ROLE         HARNESS      MODEL   EFFORT  RUNS AS
+coordinator  claude-code  sonnet  low     -
+builder      claude-code  opus    high    subagent
+explorer     claude-code  opus    -       subagent
+reviewer     agy          -       medium  process, auto
+`
+	if out := ok("task", "roles", "t1"); out != table {
+		t.Errorf("got\n%s\nwant\n%s", out, table)
+	}
+	want := "task t1, no profile, default profile main\n\n" +
 		"coordinator: claude-code, model sonnet, effort low\n" +
 		"  harness = \"claude-code\"  # task t1\n" +
 		"  model = \"sonnet\"  # task t1, from profile main\n" +
@@ -70,12 +81,25 @@ func TestTaskRolesDefaultProfile(t *testing.T) {
 		"  model = \"\"  # default for agy\n" +
 		"  effort = \"medium\"  # task t1, from profile main\n" +
 		"  timeout = \"30m\"  # default\n"
-	if out := ok("task", "roles", "t1"); out != want {
-		t.Errorf("got\n%s\nwant\n%s", out, want)
+	if out := ok("task", "roles", "t1", "--verbose"); out != want {
+		t.Errorf("--verbose: got\n%s\nwant\n%s", out, want)
 	}
 
 	// A task without a copy follows the config's.
-	out := ok("task", "roles", "old")
+	table = `task old, no profile, no default profile recorded
+
+ROLE         HARNESS      MODEL    EFFORT   RUNS AS
+coordinator  claude-code  sonnet*  low*     -
+builder      claude-code  opus     -        subagent
+explorer     claude-code  opus     -        subagent
+reviewer     agy*         -        medium*  process, auto
+
+* from the config's default profile main
+`
+	if out := ok("task", "roles", "old"); out != table {
+		t.Errorf("without a copy: got\n%s\nwant\n%s", out, table)
+	}
+	out := ok("task", "roles", "old", "--verbose")
 	for _, want := range []string{"task old, no profile, no default profile recorded\n", "  model = \"sonnet\"  # profile main\n", "  harness = \"agy\"  # profile main\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("without a copy: no %q in\n%s", want, out)
