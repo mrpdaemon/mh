@@ -21,10 +21,10 @@ import (
 // TestAgentRun runs the reviewer on the fake adapter, with the real binary as {mh}.
 func TestAgentRun(t *testing.T) {
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, "reviewer.harness=fake")
 	tasks := filepath.Join(e.Root, "tasks")
 	app := testutil.Clone(t, testutil.Origin(t))
-	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
-		"[roles.reviewer]\nharness = \"fake\"\n")
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n")
 	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
 	taskDir := filepath.Join(tasks, "t1")
 	writeFile(t, filepath.Join(taskDir, "notes", "b.md"), "Review it.\n")
@@ -46,13 +46,13 @@ func TestAgentRun(t *testing.T) {
 // checks what a builder can't do.
 func TestAgentRunRoles(t *testing.T) {
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, "reviewer.harness=fake", "builder.harness=fake", "explorer.harness=fake")
 	tasks := filepath.Join(e.Root, "tasks")
 	origin := testutil.Origin(t)
 	app := testutil.Clone(t, origin)
 	scratch := filepath.Join(e.Root, "scratch.git")
 	testutil.Git(t, e.Root, "init", "--quiet", "--bare", scratch)
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\nfinal_review = true\n"+
-		"[roles]\nreviewer.harness = \"fake\"\nbuilder.harness = \"fake\"\nexplorer.harness = \"fake\"\n"+
 		"[harnesses.second.headless]\nargv = [\"{mh}\", \"internal\", \"fake-agent\", \"@resume\", \"@access\"]\naccess.full = []\ngroups.resume = [\"--session\", \"{session}\"]\n"+
 		"prompt_via = \"stdin\"\noutput = {format = \"json\", response = [\"response\"], session = \"conversation_id\"}\n")
 	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
@@ -147,12 +147,13 @@ func TestAgentRunRoles(t *testing.T) {
 // the one that becomes the service.
 func TestAgentRunService(t *testing.T) {
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, "reviewer.harness=fake")
 	tasks := filepath.Join(e.Root, "tasks")
 	app := testutil.Clone(t, testutil.Origin(t))
 	pidFile, up := filepath.Join(e.Root, "service.pid"), filepath.Join(e.Root, "up")
 	config := func(ready string) {
 		writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
-			"[runner]\nkind = \"terminal\"\n[roles.reviewer]\nharness = \"fake\"\n[harnesses.fake]\nneeds = [\"stub\"]\n"+
+			"[runner]\nkind = \"terminal\"\n[harnesses.fake]\nneeds = [\"stub\"]\n"+
 			"[services.stub]\ncheck = \"test -e "+up+"\"\nstart = \"echo $$ > "+pidFile+"; "+ready+"exec sleep 100\"\n")
 	}
 	config("")
@@ -215,6 +216,7 @@ func TestAgentRunService(t *testing.T) {
 // SIGPIPE's default. The harness is a shell, since a Go program resets it for its commands.
 func TestAgentRunClosedPipes(t *testing.T) {
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, "explorer.harness=shell")
 	tasks := filepath.Join(e.Root, "tasks")
 	app := testutil.Clone(t, testutil.Origin(t))
 	up := filepath.Join(e.Root, "up")
@@ -222,8 +224,7 @@ func TestAgentRunClosedPipes(t *testing.T) {
 		"[runner]\nkind = \"terminal\"\n"+
 		"[services.stub]\ncheck = \"test -e "+up+"\"\nstart = \"touch "+up+"; exec sleep 30\"\n"+
 		"[harnesses.shell]\nneeds = [\"stub\"]\n[harnesses.shell.headless]\nprompt_via = \"stdin\"\noutput.format = \"text\"\n"+
-		`argv = ["sh", "-c", "cat > /dev/null; sh -c 'kill -s PIPE $$; true' && echo ignored || echo default"]`+"\n"+
-		"[roles.explorer]\nharness = \"shell\"\n")
+		`argv = ["sh", "-c", "cat > /dev/null; sh -c 'kill -s PIPE $$; true' && echo ignored || echo default"]`+"\n")
 	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
 	taskDir := filepath.Join(tasks, "t1")
 	writeFile(t, filepath.Join(taskDir, "notes", "b.md"), "Look.\n")
@@ -284,10 +285,10 @@ func TestTaskProfile(t *testing.T) {
 // TestAgentRunSIGTERM checks that a signal to mh stops the harness's whole process group.
 func TestAgentRunSIGTERM(t *testing.T) {
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, "reviewer.harness=fake")
 	tasks := filepath.Join(e.Root, "tasks")
 	app := testutil.Clone(t, testutil.Origin(t))
-	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
-		"[roles.reviewer]\nharness = \"fake\"\n")
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n")
 	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
 	taskDir := filepath.Join(tasks, "t1")
 	writeFile(t, filepath.Join(taskDir, "notes", "b.md"), "Review it.\n")

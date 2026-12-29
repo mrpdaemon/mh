@@ -26,12 +26,14 @@ type landRepo struct {
 	base                string
 }
 
-func newLandRepo(t *testing.T, branch string) *landRepo {
+// newLandRepo's settings change the default profile further.
+func newLandRepo(t *testing.T, branch string, settings ...string) *landRepo {
 	t.Helper()
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, append([]string{"reviewer.harness=fake"}, settings...)...)
 	l := &landRepo{T: t, root: e.Root, config: e.ConfigFile, branch: branch, origin: testutil.OriginOn(t, branch)}
 	l.app = testutil.Clone(t, l.origin)
-	l.extra = "[roles.reviewer]\nharness = \"fake\"\n" + runnerConfig(t)
+	l.extra = runnerConfig(t)
 	l.configure("")
 	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
 	l.taskDir = filepath.Join(e.Root, "tasks", "t1")

@@ -1,4 +1,7 @@
 # Test adapter backed by `mh internal fake-agent`.
+[harnesses.fake.models]
+list = ["fake-small", "fake-large"]
+
 [harnesses.fake.headless]
 argv = ["{mh}", "internal", "fake-agent", "@resume", "@access", "@read_only"]
 prompt_via = "stdin"

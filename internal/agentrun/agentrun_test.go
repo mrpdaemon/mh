@@ -53,14 +53,16 @@ type fixture struct {
 }
 
 // newFixture makes task t1 with a worktree of repo app and a brief in notes/.
-// extraConfig is appended to the config file.
-func newFixture(t *testing.T, extraConfig string) *fixture {
+// extraConfig is appended to the config file. The reviewer runs in the fake
+// harness, and settings change the default profile further.
+func newFixture(t *testing.T, extraConfig string, settings ...string) *fixture {
 	t.Helper()
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, append([]string{"reviewer.harness=fake"}, settings...)...)
 	f := &fixture{t: t, root: e.Root, app: testutil.Clone(t, testutil.Origin(t))}
 	tasks := filepath.Join(e.Root, "tasks")
 	write(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+f.app+"\"\n"+
-		"[roles.reviewer]\nharness = \"fake\"\ntimeout = \"30s\"\n"+extraConfig)
+		"[roles.reviewer]\ntimeout = \"30s\"\n"+extraConfig)
 	f.load()
 	res, err := task.New(context.Background(), f.l, task.NewOptions{Name: "t1", Repos: []string{"app"}})
 	if err != nil || res.Failed() {

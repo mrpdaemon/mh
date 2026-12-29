@@ -17,6 +17,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
 const reload = "Your context was compacted. Run `mh role coordinator` to load your instructions again before you go on."
@@ -137,11 +138,7 @@ func TestRemindPhaseStaleFiles(t *testing.T) {
 	}
 	remind("delivering", false)
 	// The reviewer becomes a subagent, which has no definition yet.
-	b, err := os.ReadFile(f.e.ConfigFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, f.e.ConfigFile, string(b)+"[roles.reviewer]\nharness = \"claude-code\"\n")
+	testutil.SetProfile(t, f.e, "reviewer.harness=claude-code")
 	remind("delivering", true)
 }
 

@@ -23,16 +23,13 @@ func writeFile(t *testing.T, path, content string) {
 
 func TestNewData(t *testing.T) {
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, "models.reviewer=gemini-x", "builder.model=claude-sonnet-9")
 	tasks := filepath.Join(e.Root, "tasks")
 	main := testutil.Clone(t, testutil.Origin(t))
 	writeFile(t, e.ConfigFile, `[paths]
 tasks_dir = "`+tasks+`"
 [identity]
 display_name = "Pat"
-[models]
-reviewer = "gemini-x"
-[roles.builder]
-model = "claude-sonnet-9"
 [roles.reviewer]
 timeout = "45m"
 [repos.app]

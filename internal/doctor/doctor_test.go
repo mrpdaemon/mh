@@ -22,10 +22,12 @@ import (
 const testVersion = "1.2.3"
 
 // setup writes config.toml, and leaves only git, sleep, this binary as mh and
-// working versions of the other tools on PATH, in the folder it returns.
-func setup(t *testing.T, cfg string) (e *testutil.Environment, bin string) {
+// working versions of the other tools on PATH, in the folder it returns. The
+// settings change the default profile.
+func setup(t *testing.T, cfg string, settings ...string) (e *testutil.Environment, bin string) {
 	t.Helper()
 	e = testutil.Env(t)
+	testutil.SetProfile(t, e, settings...)
 	write(t, e.ConfigFile, cfg)
 	bin = t.TempDir()
 	for _, name := range []string{"git", "sleep"} { // sleep is for testutil.Sleeper
@@ -47,6 +49,14 @@ func setup(t *testing.T, cfg string) (e *testutil.Environment, bin string) {
 	prints(t, bin, "agy", "1.7.0")
 	prints(t, bin, "fx", "0.0.21")
 	t.Setenv("PATH", bin)
+	return e, bin
+}
+
+// setupOwn is setup for a config that names a default profile of its own.
+func setupOwn(t *testing.T, cfg string) (e *testutil.Environment, bin string) {
+	t.Helper()
+	e, bin = setup(t, cfg)
+	testutil.NoProfile(t, e)
 	return e, bin
 }
 
@@ -186,7 +196,7 @@ func TestDefaultsAreFine(t *testing.T) {
 		t.Errorf("findings: %+v", findings)
 	}
 	wantIn(t, findings, "config",
-		"ok files: ~/.config/mh/config.toml is valid",
+		"ok files: ~/.config/mh/config.toml and config.d/ are valid",
 		"ok aliases: none names another alias",
 		"ok task repos: no active tasks")
 	wantIn(t, findings, "repos", "ok repos: none registered; mh repo add <path|url> adds one")

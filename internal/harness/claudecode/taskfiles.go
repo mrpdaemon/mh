@@ -34,7 +34,6 @@ func Definitions(s harness.Subagents) map[string][]byte {
 		if a == nil {
 			return
 		}
-		// Only a reviewer can have no model.
 		fields := []string{"name", name, "description", strconv.Quote(description), "model", strconv.Quote(cmp.Or(a.Model, "inherit"))}
 		if a.Effort != "" {
 			fields = append(fields, "effort", strconv.Quote(a.Effort))

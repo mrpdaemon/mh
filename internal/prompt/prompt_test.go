@@ -196,6 +196,9 @@ func TestGolden(t *testing.T) {
 		golden[v.name()] = sampleData(v.role, v.withTask, v.tracker)
 	}
 	golden["coordinator-task-none-pi"] = piSampleData(RoleCoordinator)
+	noModels := phaseData(frontmatter.PhaseDone, false)
+	noModels.Models, noModels.Builder.Model, noModels.Explorer.Model = Models{}, "", ""
+	golden["coordinator-no-models"] = noModels
 	for _, role := range []string{RoleBuilder, RoleExplorer, RoleReviewer} {
 		claude := sampleData(role, true, "none")
 		claude.Harness = "claude-code"
@@ -313,6 +316,32 @@ func TestSectionOrder(t *testing.T) {
 	d.Role = "nope"
 	if _, err := Sections(d); err == nil {
 		t.Error("unknown role rendered")
+	}
+}
+
+// Claude Code's built-in agent types get the models of the roles that are subagents.
+func TestBuiltInAgentModels(t *testing.T) {
+	const smaller = " for exploration, which may otherwise use a smaller model"
+	for _, tc := range []struct {
+		models  Models
+		process string // a role that is one
+		want    string
+	}{
+		{Models{"b", "e"}, "", "always set `model` explicitly: `e`" + smaller + ", and `b` for anything else."},
+		{Models{"b", ""}, "", "leave `model` out for exploration, and set it explicitly for anything else: `b`."},
+		{Models{"", "e"}, "", "set `model` explicitly" + smaller + ": `e`. Leave it out for anything else."},
+		{Models{"", ""}, "", "leave `model` out too."},
+		{Models{"b", "e"}, RoleBuilder, "always set `model` explicitly: `e`."},
+		{Models{"b", ""}, RoleBuilder, "leave `model` out too."},
+		{Models{"b", "e"}, RoleExplorer, "always set `model` explicitly: `b`."},
+		{Models{"", "e"}, RoleExplorer, "leave `model` out too."},
+	} {
+		d := withProcesses(sampleData(RoleCoordinator, true, "none"), tc.process)
+		d.Models = tc.models
+		_, got, _ := strings.Cut(render(t, d), " For a built-in agent type, ")
+		if got, _, _ = strings.Cut(got, "\n"); got != tc.want {
+			t.Errorf("%+v, process %q: %q\nwant %q", tc.models, tc.process, got, tc.want)
+		}
 	}
 }
 

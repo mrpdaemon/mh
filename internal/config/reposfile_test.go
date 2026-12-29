@@ -62,7 +62,7 @@ func TestAddRepoKeepsHandEdits(t *testing.T) {
 		t.Errorf("repos.toml = %q, want %q", got, want)
 	}
 	entries, _ := os.ReadDir(filepath.Dir(l.ReposFile))
-	if len(entries) != 1 {
+	if len(entries) != 2 { // the other one has the default profile
 		t.Errorf("leftover files: %v", entries)
 	}
 }

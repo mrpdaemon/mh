@@ -215,8 +215,8 @@ func TestTaskNewRoles(t *testing.T) {
 	flags := []string{"--profile", "quick", "--role", "reviewer.model=m1", "--role", "coordinator.harness=stub",
 		"--role", "reviewer.model=m2", "--role", "coordinator.model="}
 	const changed = "(created)\n  role coordinator: stub, its default model, effort high\n" +
-		"  role builder: stub, model stub-model, as a subagent (the coordinator's harness)\n" +
-		"  role explorer: stub, model stub-model, as a subagent (the coordinator's harness)\n" +
+		"  role builder: stub, the coordinator's model, as a subagent (the coordinator's harness)\n" +
+		"  role explorer: stub, the coordinator's model, as a subagent (the coordinator's harness)\n" +
 		"  role reviewer: fake, model m2, effort high, as a separate process (another harness than the coordinator's), with auto permissions\n  app: ready"
 	for _, state := range []string{changed, "(existing task)\n  app: "} {
 		if code, out, errOut := newTask(flags...); code != ExitOK || !strings.Contains(out, state) || errOut != "" {
@@ -227,7 +227,7 @@ func TestTaskNewRoles(t *testing.T) {
 		t.Errorf("another profile: exit %d, stderr %q", code, errOut)
 	}
 
-	want := "profile:      quick\nroles:        coordinator.harness=stub\n              coordinator.model=\n" +
+	want := "profile:      quick, default profile test\nroles:        coordinator.harness=stub\n              coordinator.model=\n" +
 		"              reviewer.harness=fake\n              reviewer.model=m2\n"
 	if code, out, _ := run(t, "task", "show", "t1"); code != ExitOK || !strings.Contains(out, want) {
 		t.Errorf("show: exit %d\n%s", code, out)

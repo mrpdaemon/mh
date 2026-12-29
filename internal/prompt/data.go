@@ -62,8 +62,8 @@ type Identity struct{ DisplayName, GithubOwner, ReviewMarker string }
 
 type Paths struct{ CodeDir, TasksDir string }
 
-// Models are the subagent models as the coordinator's harness names them. They
-// mean nothing for a role that's a process.
+// Models are the subagent models as the coordinator's harness names them. Empty
+// means the coordinator's model. They mean nothing for a role that's a process.
 type Models struct{ Builder, Explorer string }
 
 // Agent is how a role that the coordinator starts runs. Model is as configured,

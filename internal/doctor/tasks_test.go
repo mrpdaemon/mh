@@ -165,7 +165,7 @@ func TestTasksWithErrors(t *testing.T) {
 // Only a reviewer that's a subagent has a file that its customizations go into.
 func TestTasksWithAnUnreadableReviewer(t *testing.T) {
 	testutil.RequireGit(t)
-	e, _ := setup(t, "[roles.reviewer]\nharness = \"\"\n")
+	e, _ := setup(t, "", "reviewer.harness=")
 	generate(t, "a", newTask(t, e, "a", task.File{}), testVersion)
 	link := filepath.Join(filepath.Dir(e.ConfigFile), "roles", "reviewer.md")
 	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {

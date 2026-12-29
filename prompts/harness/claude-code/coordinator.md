@@ -2,7 +2,15 @@
 
 - **Arguments.** The arguments this session was started with are under **Arguments** at the end of the `/mh:new-task` prompt.
 {{- with .RolesAs "subagent"}}
-- **Subagents** ({{.}}). Start one with the Agent tool as {{$.SubagentNames}}, without a `model`: their instructions and models are set in their definitions. If the tool doesn't know the type, ask the user to run `/reload-plugins`.{{if not (and $.Builder.IsProcess $.Explorer.IsProcess)}} For a built-in agent type, always set `model` explicitly: {{if $.Builder.IsProcess}}`{{$.Models.Explorer}}`{{else if $.Explorer.IsProcess}}`{{$.Models.Builder}}`{{else}}`{{$.Models.Explorer}}` for exploration, which may otherwise use a smaller model, and `{{$.Models.Builder}}` for anything else{{end}}.{{end}}
+- **Subagents** ({{.}}). Start one with the Agent tool as {{$.SubagentNames}}, without a `model`: their instructions and models are set in their definitions. If the tool doesn't know the type, ask the user to run `/reload-plugins`.{{if not (and $.Builder.IsProcess $.Explorer.IsProcess)}}
+{{- $explore := $.Models.Explorer}}{{$other := $.Models.Builder}}
+{{- if $.Builder.IsProcess}}{{$other = $explore}}{{else if $.Explorer.IsProcess}}{{$explore = $other}}{{end}} For a built-in agent type,
+{{- if not (or $explore $other)}} leave `model` out too
+{{- else if not $explore}} leave `model` out for exploration, and set it explicitly for anything else: `{{$other}}`
+{{- else if not $other}} set `model` explicitly for exploration, which may otherwise use a smaller model: `{{$explore}}`. Leave it out for anything else
+{{- else if or $.Builder.IsProcess $.Explorer.IsProcess}} always set `model` explicitly: `{{$other}}`
+{{- else}} always set `model` explicitly: `{{$explore}}` for exploration, which may otherwise use a smaller model, and `{{$other}}` for anything else
+{{- end}}.{{end}}
 - **Parallel starts.** Start independent subagents in a single message, with one Agent call each.
 {{- if not $.Builder.IsProcess}}
 - **Fixes.** Continue a step's builder with SendMessage, passing the findings file's path. A new step, or later work on a finished one, gets a new Agent call.

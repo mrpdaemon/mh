@@ -19,13 +19,6 @@ import (
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
-const agyRoles = `
-[roles]
-coordinator = { harness = "agy", model = "" }
-builder = { model = "" }
-explorer = { model = "" }
-`
-
 // window records a task window @1 with the agent pane %2.
 func window(t *testing.T, dir string) {
 	t.Helper()
@@ -120,7 +113,7 @@ func TestPlugin(t *testing.T) {
 	wantLine(t, "hooks", "plugin", "ok plugin: "+shown+" is up to date")
 
 	// Only a Claude Code coordinator needs it.
-	write(t, e.ConfigFile, agyRoles)
+	testutil.SetProfile(t, e, "coordinator.harness=agy")
 	names := func() []string {
 		var out []string
 		for _, f := range run() {
@@ -140,7 +133,7 @@ func TestPlugin(t *testing.T) {
 }
 
 func TestPiExtension(t *testing.T) {
-	e, _ := setup(t, "roles.coordinator = { harness = \"pi\", model = \"\" }\n")
+	e, _ := setup(t, "", "coordinator.harness=pi")
 	const (
 		name  = "pi extension"
 		shown = "~/.local/share/mh/pi/mh.ts"
@@ -167,10 +160,13 @@ func TestPiExtension(t *testing.T) {
 	checked := func() bool {
 		return slices.ContainsFunc(run(), func(f Finding) bool { return f.Name == name })
 	}
-	write(t, e.ConfigFile, "roles.reviewer.harness = \"pi\"\nprofiles.p.roles.coordinator.harness = \"pi\"\n")
+	testutil.NoProfile(t, e)
+	testutil.SetProfile(t, e, "reviewer.harness=pi")
+	write(t, e.ConfigFile, "profiles.p.roles.coordinator.harness = \"pi\"\n")
 	if checked() {
 		t.Error("checked without a pi coordinator")
 	}
+	testutil.NoProfile(t, e)
 	write(t, e.ConfigFile, "roles.profile = \"p\"\nprofiles.p.roles.coordinator.harness = \"pi\"\n")
 	if !checked() {
 		t.Error("not checked with one in the default profile")
@@ -248,7 +244,7 @@ func TestClaudeCodeSettings(t *testing.T) {
 	// A configured agy coordinator leaves only the task's.
 	remove(t, policy)
 	remove(t, user)
-	write(t, e.ConfigFile, agyRoles)
+	testutil.SetProfile(t, e, "coordinator.harness=agy")
 	check(`fail Claude Code settings: enabledPlugins["mh@inline"] is false in ` + local + why)
 }
 

@@ -201,12 +201,30 @@ func (t TmuxRunner) TaskSession(project string) string {
 // IsInteractive); a Headless table lets mh agent run drive it (design §13.1).
 // UnsetEnv names variables that mh removes from the harness's environment, in
 // both cases. Needs names services. Kind is optional, and only KindHeadless is valid.
+// Without Models, mh doesn't know which models the harness has.
 type Harness struct {
-	Kind       string    `toml:"kind"`
-	LaunchArgs []string  `toml:"launch_args"`
-	UnsetEnv   []string  `toml:"unset_env"`
-	Needs      []string  `toml:"needs"`
-	Headless   *Headless `toml:"headless"`
+	Kind       string     `toml:"kind"`
+	LaunchArgs []string   `toml:"launch_args"`
+	UnsetEnv   []string   `toml:"unset_env"`
+	Needs      []string   `toml:"needs"`
+	Models     *ModelList `toml:"models"`
+	Headless   *Headless  `toml:"headless"`
+}
+
+// ModelList says how to list the harness's models: with the command Argv, whose
+// output is in Format, or else as List. Package modellist reads it.
+type ModelList struct {
+	Argv   []string `toml:"argv"`
+	Format string   `toml:"format"`
+	// For FormatJSON: the dotted path to the array, and those in each object of it.
+	Items       string `toml:"items"`
+	ID          string `toml:"id"`
+	Name        string `toml:"name"`
+	ItemEfforts string `toml:"item_efforts"`
+	// For FormatTable: the header names of the cells that make up an ID.
+	Columns []string `toml:"columns"`
+	List    []string `toml:"list"`
+	Efforts []string `toml:"efforts"` // of every model that has none of its own
 }
 
 type Headless struct {
@@ -275,6 +293,13 @@ const (
 
 // SessionGiven as harnesses.<h>.headless.session means that mh picks the session ID.
 const SessionGiven = "given"
+
+// Values of harnesses.<h>.models.format.
+const (
+	FormatLines = "lines"
+	FormatJSON  = "json"
+	FormatTable = "table"
+)
 
 // Built-in harness and role names.
 const (

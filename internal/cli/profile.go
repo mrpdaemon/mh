@@ -63,8 +63,8 @@ func newProfileShowCmd() *cobra.Command {
 		Use:   "show <name>",
 		Short: "Show what each role of a new task with this profile runs on",
 		Long: "Show what each role of a new task with this profile runs on.\n\n" +
-			"A * marks a value that comes from elsewhere than the profile or mh's own defaults. --verbose\n" +
-			"prints each value's source, the time limits and why a role runs as it does.",
+			"A * marks a value that's set elsewhere than in the profile. --verbose prints each value's\n" +
+			"source, the time limits and why a role runs as it does.",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeArgs(completeProfiles),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -137,7 +137,13 @@ func newProfileNewCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "created profile %s in %s\nTo use it: mh task new <name> --profile %[1]s\n", name, res.Files[0])
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "created profile %s in %s\n", name, res.Files[0])
+			if res.NoDefault {
+				noteNoDefault(out, name)
+			} else {
+				fmt.Fprintf(out, "To use it: mh task new <name> --profile %s\n", name)
+			}
 			return nil
 		},
 	}
@@ -189,6 +195,10 @@ func newProfileSetCmd() *cobra.Command {
 			}
 			for _, file := range res.Files {
 				fmt.Fprintf(out, "changed profile %s in %s\n", name, file)
+			}
+			if res.NoDefault {
+				noteNoDefault(out, name)
+				return nil
 			}
 			noteTasks(out, countTasks(cmd, sets), name, res.Default)
 			return nil
@@ -247,8 +257,6 @@ func newProfileDefaultCmd() *cobra.Command {
 			}
 			if name, _ := l.DefaultProfile(); name != "" {
 				fmt.Fprintln(cmd.OutOrStdout(), name)
-			} else if l.Config.Roles.Profile == "" {
-				fmt.Fprintln(cmd.ErrOrStderr(), "mh: no default profile: roles.profile isn't set")
 			}
 			return err
 		},
@@ -314,7 +322,7 @@ func parseUnset(flags []string) (config.RoleOverrides, error) {
 // The change is written, so what fails here is only a warning.
 func countTasks(cmd *cobra.Command, sets []string) *profileUse {
 	warn := func(err error) { fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err) }
-	l, err := config.Load(cmd.Context(), config.Options{Sets: sets})
+	l, err := config.Load(cmd.Context(), config.Options{Sets: sets, AllowNoProfile: true})
 	if l == nil {
 		warn(fmt.Errorf("the active tasks weren't checked: %w", err))
 		return &profileUse{}
@@ -329,6 +337,12 @@ func countTasks(cmd *cobra.Command, sets []string) *profileUse {
 	}
 	tasks.warn(cmd)
 	return tasks
+}
+
+// noteNoDefault says how to go on after a change of a profile if the config names no
+// default one, since tasks need that too.
+func noteNoDefault(w io.Writer, profile string) {
+	fmt.Fprintf(w, "The config has no default profile yet. To make it this one: mh profile default %s\n", runner.Quote([]string{profile}))
 }
 
 // noteTasks says what a change of a profile, or of which one is the default, means
@@ -590,8 +604,6 @@ func writeProfileHeader(b *strings.Builder, l *config.Loaded, p *profileInfo) {
 		b.WriteString(", the default profile")
 	case name != "":
 		b.WriteString(", on top of the default profile " + name)
-	case l.Config.Roles.Profile == "": // else it names no profile, which is an error
-		b.WriteString(", without a default profile")
 	}
 	tasks := fmt.Sprintf("%d active tasks record it", p.Tasks)
 	switch p.Tasks {

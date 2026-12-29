@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -45,7 +46,7 @@ func TestTaskRolesShow(t *testing.T) {
 		t.Fatal(errOut)
 	}
 	before := testutil.Tree(t, dir)
-	table := `task t1, no profile
+	table := `task t1, no profile, default profile test
 
 ROLE         HARNESS      MODEL      EFFORT  RUNS AS
 coordinator  claude-code  strongest  high    -
@@ -53,23 +54,23 @@ builder      claude-code  sonnet     -       subagent
 explorer     claude-code  strongest  -       subagent
 reviewer     agy          -          high    process, auto
 `
-	verbose := `task t1, no profile
+	verbose := `task t1, no profile, default profile test
 
 coordinator: claude-code, model opus (alias strongest), effort high
   harness = "claude-code"  # task t1
-  model = "strongest"  # default
-  effort = "high"  # default
+  model = "strongest"  # task t1, from profile test
+  effort = "high"  # task t1, from profile test
 builder: claude-code, model sonnet, as a subagent (the coordinator's harness)
   harness = ""  # task t1
   model = "sonnet"  # task t1
   timeout = "2h"  # default
 explorer: claude-code, model opus (alias strongest), as a subagent (the coordinator's harness)
-  model = "strongest"  # default
+  model = "strongest"  # task t1, from profile test
   timeout = "30m"  # default
 reviewer: agy, its default model, effort high, as a separate process (another harness than the coordinator's), with auto permissions
-  harness = "agy"  # default
-  model = "reviewer"  # default
-  effort = "high"  # default
+  harness = "agy"  # task t1, from profile test
+  model = "reviewer"  # task t1, from profile test
+  effort = "high"  # task t1, from profile test
   timeout = "30m"  # default
 `
 	t.Chdir(filepath.Join(dir, "app"))
@@ -110,14 +111,15 @@ reviewer: agy, its default model, effort high, as a separate process (another ha
 	if got.Task != "t1" || got.Profile != "" || !reflect.DeepEqual(got.Recorded, config.RoleOverrides{"coordinator": {"harness": "claude-code"}, "builder": {"harness": "", "model": "sonnet"}}) {
 		t.Errorf("--json: %+v", got)
 	}
+	const own = "task t1, from profile test"
 	for role, want := range map[string]roleJSON{
-		"coordinator": {Harness: "claude-code", Model: "opus", Effort: "high", Sources: map[string]string{"harness": "task t1", "model": "default", "effort": "default"}},
+		"coordinator": {Harness: "claude-code", Model: "opus", Effort: "high", Sources: map[string]string{"harness": "task t1", "model": own, "effort": own}},
 		"builder": {Harness: "claude-code", Model: "sonnet", RunAs: "subagent", Why: "the coordinator's harness",
 			Sources: map[string]string{"harness": "task t1", "model": "task t1", "timeout": "default"}},
 		"explorer": {Harness: "fake", Model: "opus", RunAs: "process", Why: "another harness than the coordinator's",
-			Sources: map[string]string{"harness": "--set", "model": "default", "timeout": "default"}},
+			Sources: map[string]string{"harness": "--set", "model": own, "timeout": "default"}},
 		"reviewer": {Harness: "claude-code", Effort: "high", RunAs: "subagent", Why: "set by run_as",
-			Sources: map[string]string{"harness": "--set", "model": "default", "effort": "default", "run_as": "--set", "timeout": "default"}},
+			Sources: map[string]string{"harness": "--set", "model": own, "effort": own, "run_as": "--set", "timeout": "default"}},
 	} {
 		if !reflect.DeepEqual(got.Roles[role], want) {
 			t.Errorf("--json: %s %+v\nwant %+v", role, got.Roles[role], want)
@@ -438,6 +440,17 @@ func TestTaskRolesRemovesFiles(t *testing.T) {
 	}
 }
 
+// coordinatorGone returns a task.toml with an unknown harness for the coordinator
+// in the task's own roles, and not in its copy of the default profile.
+func coordinatorGone(t *testing.T, text string) string {
+	t.Helper()
+	own := regexp.MustCompile(`(\[roles\.coordinator\]\s+harness = )"claude-code"`)
+	if !own.MatchString(text) {
+		t.Fatalf("no harness in %s", text)
+	}
+	return own.ReplaceAllString(text, `${1}"gone"`)
+}
+
 // The recorded roles may no longer fit the config.
 func TestTaskRolesInvalid(t *testing.T) {
 	dir := rolesTask(t)
@@ -446,11 +459,11 @@ func TestTaskRolesInvalid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, path, strings.Replace(string(b), `"claude-code"`, `"gone"`, 1))
+	writeTestFile(t, path, coordinatorGone(t, string(b)))
 	const problem = `"gone" can't run the coordinator`
 	for _, tc := range []struct{ args, out string }{
-		{"", "task t1, no profile\n\nROLE         HARNESS  MODEL "},
-		{"--verbose", "task t1, no profile\n\ncoordinator: gone, "},
+		{"", "task t1, no profile, default profile test\n\nROLE         HARNESS  MODEL "},
+		{"--verbose", "task t1, no profile, default profile test\n\ncoordinator: gone, "},
 		{"--json", "{\n  \"task\": \"t1\","},
 		{"--reset=builder", "nothing to change\n"},
 		{"--role=builder.effort=low", ""},

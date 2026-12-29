@@ -18,10 +18,15 @@ import (
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
-const processes = "[roles.builder]\nharness = \"fake\"\nmodel = \"b1\"\neffort = \"low\"\n[roles.explorer]\nharness = \"fake\"\nmodel = \"e1\"\n" +
-	"[harnesses.second.headless]\nargv = [\"{mh}\", \"internal\", \"fake-agent\", \"@resume\", \"@access\"]\nprompt_via = \"stdin\"\naccess.full = []\n" +
-	"groups.resume = [\"--session\", \"{session}\"]\n" +
-	"output = {format = \"json\", response = [\"response\"], session = \"conversation_id\"}\n"
+// newProcessFixture has a builder and an explorer that run as processes, and
+// another harness, "second".
+func newProcessFixture(t *testing.T) *fixture {
+	t.Helper()
+	return newFixture(t, "[harnesses.second.headless]\nargv = [\"{mh}\", \"internal\", \"fake-agent\", \"@resume\", \"@access\"]\nprompt_via = \"stdin\"\naccess.full = []\n"+
+		"groups.resume = [\"--session\", \"{session}\"]\n"+
+		"output = {format = \"json\", response = [\"response\"], session = \"conversation_id\"}\n",
+		"builder.harness=fake", "builder.model=b1", "builder.effort=low", "explorer.harness=fake", "explorer.model=e1")
+}
 
 func (f *fixture) runRole(req Request, script string) (*Outcome, error) {
 	f.t.Helper()
@@ -63,7 +68,7 @@ func printed(o *Outcome) string {
 }
 
 func TestBuilder(t *testing.T) {
-	f := newFixture(t, processes)
+	f := newProcessFixture(t)
 	args := filepath.Join(f.root, "args.txt")
 	t.Setenv(fakeagent.EnvArgs, args)
 	app := filepath.Join(f.taskDir, "app")
@@ -128,7 +133,7 @@ func TestBuilder(t *testing.T) {
 }
 
 func TestBuilderWarnings(t *testing.T) {
-	f := newFixture(t, processes)
+	f := newProcessFixture(t)
 	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "other", filepath.Join(f.taskDir, "other"))
 	run := func(cmds ...string) *Outcome {
 		t.Helper()
@@ -161,7 +166,7 @@ func TestUnknownCommits(t *testing.T) {
 		// task.toml records only app.
 		for _, worktree := range []string{"app", "extra"} {
 			t.Run(tc.name+", "+worktree, func(t *testing.T) {
-				f := newFixture(t, processes)
+				f := newProcessFixture(t)
 				testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "extra", filepath.Join(f.taskDir, "extra"))
 				o := f.mustRunRole(Request{Role: "builder", Out: "notes/b.md", Worktree: worktree}, commands(fmt.Sprintf(tc.command, worktree)))
 				warning := strings.ReplaceAll(tc.warning, "%s", worktree)
@@ -183,7 +188,7 @@ func TestUnknownCommits(t *testing.T) {
 }
 
 func TestBuilderFailure(t *testing.T) {
-	f := newFixture(t, processes)
+	f := newProcessFixture(t)
 	out := filepath.Join(f.taskDir, "notes", "b.md")
 	write(t, out, "old\n")
 	o := f.mustRunRole(Request{Role: "builder", Out: out, Worktree: "app"}, `{"exit_code":3,"commands":[`+jsonString(commit("app", "a"))+`,"echo x > app/new"]}`)
@@ -203,7 +208,7 @@ func TestBuilderFailure(t *testing.T) {
 }
 
 func TestExplorer(t *testing.T) {
-	f := newFixture(t, processes)
+	f := newProcessFixture(t)
 	args := filepath.Join(f.root, "args.txt")
 	t.Setenv(fakeagent.EnvArgs, args)
 	req := Request{Role: "explorer", Out: "notes/x-report.md"}
@@ -239,7 +244,7 @@ func TestExplorer(t *testing.T) {
 
 // Each role's timeout is its own.
 func TestRoleTimeout(t *testing.T) {
-	f := newFixture(t, processes)
+	f := newProcessFixture(t)
 	f.set("roles.explorer.timeout=100ms")
 	if o := f.mustRunRole(Request{Role: "explorer", Out: "notes/x.md"}, `{"delay":"60s"}`); o.Failure != "timed out after 100ms" {
 		t.Errorf("failure %q", o.Failure)
@@ -247,7 +252,7 @@ func TestRoleTimeout(t *testing.T) {
 }
 
 func TestWorktreeArgument(t *testing.T) {
-	f := newFixture(t, processes)
+	f := newProcessFixture(t)
 	extra := filepath.Join(f.taskDir, "extra")
 	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "extra", extra)
 	link := filepath.Join(f.root, "link")
@@ -278,7 +283,7 @@ func TestWorktreeArgument(t *testing.T) {
 }
 
 func TestOneBuilderPerWorktree(t *testing.T) {
-	f := newFixture(t, processes)
+	f := newProcessFixture(t)
 	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "other", filepath.Join(f.taskDir, "other"))
 	started, finish := filepath.Join(f.root, "started"), filepath.Join(f.root, "finish")
 	done := make(chan *Outcome, 1)
@@ -324,7 +329,7 @@ func TestOneBuilderPerWorktree(t *testing.T) {
 }
 
 func TestLastRun(t *testing.T) {
-	f := newFixture(t, processes)
+	f := newProcessFixture(t)
 	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "other", filepath.Join(f.taskDir, "other"))
 	refused := func(req Request, want string) {
 		t.Helper()
@@ -368,7 +373,7 @@ func TestLastRun(t *testing.T) {
 }
 
 func TestLastRunFromTheLog(t *testing.T) {
-	f := newFixture(t, processes)
+	f := newProcessFixture(t)
 	req := Request{Role: "builder", Out: "notes/b.md", Worktree: "app"}
 	f.mustRunRole(req, "{}")
 	out := filepath.Join(f.taskDir, "notes", "b.md")
@@ -418,7 +423,7 @@ func TestPrintLongRuns(t *testing.T) {
 
 // A builder's report on a final review's fixes isn't a final review.
 func TestFinalReviewAndABuildersReport(t *testing.T) {
-	f := newFixture(t, processes)
+	f := newProcessFixture(t)
 	f.mustRunRole(Request{Role: "reviewer", Out: "notes/final-review.md"}, "{}")
 	f.mustRunRole(Request{Role: "builder", Out: "notes/final-review-fixes-report.md", Worktree: "app"}, commands(commit("app", "a")))
 	rv, err := FinalReview(f.taskDir, f.runEvents())

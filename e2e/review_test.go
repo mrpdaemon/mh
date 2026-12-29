@@ -22,9 +22,7 @@ import (
 // subagent. The test does what the reviewer would, and since it's the process
 // above mh, it also stands in for the coordinator's harness.
 func TestSubagentFinalReview(t *testing.T) {
-	l := newLandRepo(t, "main")
-	l.extra = strings.Replace(l.extra, `harness = "fake"`, `harness = ""`, 1)
-	l.configure("")
+	l := newLandRepo(t, "main", "reviewer.harness=")
 	t.Setenv("MH_ROLE", "coordinator")
 	t.Setenv("PATH", filepath.Dir(mhBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	sessiontest.Put(t, l.taskDir, "coord", session.RoleCoordinator, os.Getpid())
@@ -87,9 +85,7 @@ func TestSubagentFinalReview(t *testing.T) {
 // TestHarnessHelper runs mh as a harness does that starts each command through a
 // detached copy of itself, which ends with the command.
 func TestHarnessHelper(t *testing.T) {
-	l := newLandRepo(t, "main")
-	l.extra = strings.Replace(l.extra, `harness = "fake"`, `harness = ""`, 1)
-	l.configure("")
+	l := newLandRepo(t, "main", "reviewer.harness=")
 	t.Setenv("MH_ROLE", "coordinator")
 	t.Setenv("PATH", filepath.Dir(mhBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	sessiontest.Put(t, l.taskDir, "coord", session.RoleCoordinator, os.Getpid())
@@ -127,8 +123,9 @@ func TestHarnessHelper(t *testing.T) {
 // through a helper that ends with it, and mh has no record of fx's session.
 func TestFxSubagentReview(t *testing.T) {
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, "coordinator.harness=fx", "reviewer.harness=fx")
 	fx := harnessBinary(t, t.TempDir(), "fx")
-	dir := filepath.Join(terminalSetup(t, e, "kind = \"terminal\"\n[roles]\ncoordinator.harness = \"fx\"\nreviewer.harness = \"fx\""), "t1")
+	dir := filepath.Join(terminalSetup(t, e, `kind = "terminal"`), "t1")
 	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
 	writeFile(t, filepath.Join(dir, "notes", "b.md"), "Review it all.\n")
 	out := filepath.Join(dir, "notes", "review.md")

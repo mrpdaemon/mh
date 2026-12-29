@@ -68,9 +68,10 @@ func eventTypes(evs []loggedEvent) []string {
 // land by squash, archive, and refuse then force-delete unpushed work.
 func TestLifecycle(t *testing.T) {
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, "reviewer.harness=fake")
 	codeDir := filepath.Join(e.Root, "code")
 	tasks := filepath.Join(codeDir, "tasks")
-	writeFile(t, e.ConfigFile, "[paths]\ncode_dir = \""+codeDir+"\"\n[roles.reviewer]\nharness = \"fake\"\n"+runnerConfig(t))
+	writeFile(t, e.ConfigFile, "[paths]\ncode_dir = \""+codeDir+"\"\n"+runnerConfig(t))
 
 	// One repo by path, one by URL (cloned into {code_dir}/lib).
 	app := testutil.Clone(t, testutil.Origin(t))

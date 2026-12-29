@@ -653,7 +653,7 @@ func TestJSON(t *testing.T) {
 
 	s := f.describe("t1")
 	m := object(t, s)
-	wantKeys(t, "status", m, "name dir managed created playbook profile roles issues source worktrees"+added)
+	wantKeys(t, "status", m, "name dir managed created playbook profile default_profile roles issues source worktrees"+added)
 	for k, v := range object(t, s.Info) {
 		if !reflect.DeepEqual(m[k], v) {
 			t.Errorf("%s is %v, but %v in task.Info", k, m[k], v)

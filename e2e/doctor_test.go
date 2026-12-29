@@ -16,6 +16,7 @@ import (
 // Claude Code doctor also reads its system-wide settings.
 func TestDoctor(t *testing.T) {
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, "coordinator.harness=agy", "reviewer.effort=")
 	sock := testutil.Tmux(t)
 	bin := filepath.Join(e.Root, "bin")
 	writeFile(t, filepath.Join(bin, "agy"), "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1.6.4; exit; }\nexec sleep 1000\n")
@@ -25,12 +26,11 @@ func TestDoctor(t *testing.T) {
 	t.Setenv("PATH", strings.Join([]string{bin, filepath.Dir(mhBin), os.Getenv("PATH")}, string(os.PathListSeparator)))
 	app := testutil.Clone(t, testutil.Origin(t))
 	tasks := filepath.Join(e.Root, "tasks")
-	base := "[paths]\ntasks_dir = \"" + tasks + "\"\n[runner.tmux]\nsocket = \"" + sock + "\"\n" +
-		"[roles]\ncoordinator = { harness = \"agy\", model = \"\" }\nbuilder = { model = \"\" }\nexplorer = { model = \"\" }\n"
+	base := "[paths]\ntasks_dir = \"" + tasks + "\"\n[runner.tmux]\nsocket = \"" + sock + "\"\n"
 	writeFile(t, e.ConfigFile, base+"[repos.app]\npath = \""+app+"\"\n")
 
 	r := mh(t, e.Root, nil, "doctor")
-	if r.code != 0 || r.stderr != "" || !strings.HasSuffix(r.stdout, "\n0 failures, 0 warnings, 20 ok\n") {
+	if r.code != 0 || r.stderr != "" || !strings.HasSuffix(r.stdout, "\n0 failures, 0 warnings, 21 ok\n") {
 		t.Fatalf("no tasks: %+v", r)
 	}
 

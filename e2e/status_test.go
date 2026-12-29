@@ -86,8 +86,7 @@ func TestStatusOutOfUsage(t *testing.T) {
 	e := testutil.Env(t)
 	tasks := filepath.Join(e.Root, "tasks")
 	app := testutil.Clone(t, testutil.Origin(t))
-	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
-		"[roles.reviewer]\nharness = \"agy\"\nmodel = \"\"\n")
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n")
 	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run")
 	taskDir := filepath.Join(tasks, "t1")
 	writeFile(t, filepath.Join(taskDir, "notes", "b.md"), "Review it.\n")

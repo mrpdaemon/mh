@@ -144,7 +144,7 @@ func TestBuild(t *testing.T) {
 		if err != nil || len(warnings) > 0 {
 			t.Fatalf("%+v: %v, %v", r, err, warnings)
 		}
-		if d.Harness != "other" || d.Models != (Models{"other/b1", "other/"}) || d.Builder != (Agent{"builder", "other", "b1", "subagent", "mh agent run builder", "2h"}) ||
+		if d.Harness != "other" || d.Models != (Models{Builder: "other/b1"}) || d.Builder != (Agent{"builder", "other", "b1", "subagent", "mh agent run builder", "2h"}) ||
 			d.Reviewer != (Agent{"reviewer", "fake", "r1", "process", "mh agent run reviewer", "30m"}) {
 			t.Errorf("%+v: harness %q, models %+v, builder %+v, reviewer %+v", r, d.Harness, d.Models, d.Builder, d.Reviewer)
 		}
@@ -188,49 +188,55 @@ func TestBuildRunMode(t *testing.T) {
 	ctx := context.Background()
 	tasks := filepath.Join(e.Root, "tasks")
 	dir := filepath.Join(tasks, "t1")
-	paths := "[paths]\ntasks_dir = \"" + tasks + "\"\n"
-	writeFile(t, e.ConfigFile, paths)
-	load := func(roles string) *config.Loaded {
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
+	load := func(roles ...string) *config.Loaded {
 		t.Helper()
-		l, err := config.Load(ctx, config.Options{Replace: map[string]string{e.ConfigFile: paths + roles}})
+		testutil.NoProfile(t, e)
+		testutil.SetProfile(t, e, roles...)
+		l, err := config.Load(ctx, config.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return l
 	}
-	defaults := load("")
+	defaults := load()
 
 	const (
-		claude          = "[roles.coordinator]\nharness = \"claude-code\"\n"
-		agy             = "[roles.coordinator]\nharness = \"agy\"\n"
-		pi              = "[roles.coordinator]\nharness = \"pi\"\n"
-		fx              = "[roles.coordinator]\nharness = \"fx\"\n"
-		builderProcess  = "[roles.builder]\nrun_as = \"process\"\n"
-		explorerProcess = "[roles.explorer]\nrun_as = \"process\"\n"
-		follows         = "[roles.reviewer]\nharness = \"\"\n"
-		reviewerProcess = "[roles.reviewer]\nrun_as = \"process\"\n"
+		claude          = "coordinator.harness=claude-code"
+		agy             = "coordinator.harness=agy"
+		pi              = "coordinator.harness=pi"
+		fx              = "coordinator.harness=fx"
+		builderProcess  = "builder.run_as=process"
+		explorerProcess = "explorer.run_as=process"
+		follows         = "reviewer.harness="
+		reviewerProcess = "reviewer.run_as=process"
 	)
 	for _, tt := range []struct {
-		name, roles string
-		processes   []string
+		name             string
+		roles, processes []string
 	}{
-		{"subagents", claude, []string{RoleReviewer}},
-		{"builder", claude + builderProcess, []string{RoleBuilder, RoleReviewer}},
-		{"explorer", claude + explorerProcess, []string{RoleExplorer, RoleReviewer}},
-		{"another harness", claude + "[roles.builder]\nharness = \"agy\"\n[roles.explorer]\nharness = \"agy\"\n", []string{RoleBuilder, RoleExplorer, RoleReviewer}},
-		{"subagent reviewer", claude + follows, nil},
-		{"agy subagents", agy, nil},
-		{"agy reviewer", agy + reviewerProcess, []string{RoleReviewer}},
-		{"agy processes", agy + builderProcess + explorerProcess + reviewerProcess, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
-		{"pi", pi, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
-		{"pi reviewer", pi + follows, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
-		{"fx subagents", fx + follows, nil},
-		{"fx, another harness's reviewer", fx, []string{RoleReviewer}},
-		{"fx processes", fx + builderProcess + explorerProcess + follows + "run_as = \"process\"\n", []string{RoleBuilder, RoleExplorer, RoleReviewer}},
+		{"subagents", []string{claude}, []string{RoleReviewer}},
+		{"builder", []string{claude, builderProcess}, []string{RoleBuilder, RoleReviewer}},
+		{"explorer", []string{claude, explorerProcess}, []string{RoleExplorer, RoleReviewer}},
+		{"another harness", []string{claude, "builder.harness=agy", "explorer.harness=agy"}, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
+		{"subagent reviewer", []string{claude, follows}, nil},
+		{"agy subagents", []string{agy}, nil},
+		{"agy reviewer", []string{agy, reviewerProcess}, []string{RoleReviewer}},
+		{"agy processes", []string{agy, builderProcess, explorerProcess, reviewerProcess}, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
+		{"pi", []string{pi}, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
+		{"pi reviewer", []string{pi, follows}, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
+		{"fx subagents", []string{fx, follows}, nil},
+		{"fx, another harness's reviewer", []string{fx}, []string{RoleReviewer}},
+		{"fx processes", []string{fx, builderProcess, explorerProcess, follows, reviewerProcess}, []string{RoleBuilder, RoleExplorer, RoleReviewer}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			writeFile(t, task.FilePath(dir), "schema = 2\nname = \"t1\"\n"+tt.roles)
-			for from, l := range map[string]*config.Loaded{"task": defaults, "config": load(tt.roles)} {
+			taskFile := "schema = 2\nname = \"t1\"\n"
+			for _, r := range tt.roles {
+				key, value, _ := strings.Cut(r, "=")
+				taskFile += "roles." + key + " = \"" + value + "\"\n"
+			}
+			writeFile(t, task.FilePath(dir), taskFile)
+			for from, l := range map[string]*config.Loaded{"task": defaults, "config": load(tt.roles...)} {
 				for _, role := range Roles {
 					r := Request{Role: role, Cwd: e.Root}
 					if from == "task" {

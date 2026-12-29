@@ -1,3 +1,8 @@
+# Claude Code has no command that lists its models.
+[harnesses.claude-code.models]
+list = ["opus", "sonnet", "haiku", "fable"]
+efforts = ["low", "medium", "high", "xhigh", "max"]
+
 [harnesses.claude-code.headless]
 argv = [
   "claude", "-p", "--output-format", "json", "@model", "@effort", "@resume",

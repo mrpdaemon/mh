@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
 // The outcomes of TestRunModes.
@@ -71,14 +72,14 @@ func TestRunModes(t *testing.T) {
 				for _, role := range []string{"builder", "explorer", "reviewer"} {
 					name := fmt.Sprintf("%s in %q, run_as %q, with %s", role, harness, runAs[i], coordinator)
 					// The other roles are subagents, or processes in custom, whatever this one does.
-					cfg := "[harnesses.custom.headless]\nargv = ['custom', '@access', '{prompt}']\naccess.full = []\nprompt_via = 'arg'\noutput.format = 'text'\n[roles]\n" +
-						fmt.Sprintf("coordinator.harness = %q\n%s = {harness = %q, run_as = %q}\n", coordinator, role, harness, runAs[i])
+					cfg := "[harnesses.custom.headless]\nargv = ['custom', '@access', '{prompt}']\naccess.full = []\nprompt_via = 'arg'\noutput.format = 'text'\n"
+					settings := []string{"coordinator.harness=" + coordinator, role + ".harness=" + harness, role + ".run_as=" + runAs[i]}
 					for _, r := range []string{"builder", "explorer", "reviewer"} {
 						if r != role {
-							cfg += r + ".harness = 'custom'\n"
+							settings = append(settings, r+".harness=custom")
 						}
 					}
-					setup(t, map[string]string{"config.toml": cfg})
+					setup(t, map[string]string{"config.toml": cfg}, settings...)
 					checkRunMode(t, name, role, outcome)
 				}
 			}
@@ -109,7 +110,7 @@ func checkRunMode(t *testing.T, name, role, want string) {
 }
 
 func TestRunModeWith(t *testing.T) {
-	setup(t, map[string]string{"config.toml": "[roles.builder]\nharness = 'fake'\n"})
+	setup(t, nil, "builder.harness=fake")
 	l := mustLoad(t)
 	if got := l.RunMode("builder"); got.As != config.RunProcess {
 		t.Errorf("a builder in another harness: %+v", got)
@@ -118,7 +119,7 @@ func TestRunModeWith(t *testing.T) {
 		t.Errorf("RunModeWith = %+v", got)
 	}
 	// The coordinator's harness can make a process of a role that names its own.
-	setup(t, map[string]string{"config.toml": "[roles.builder]\nharness = 'claude-code'\n"})
+	setup(t, nil, "builder.harness=claude-code")
 	l = withTask(t, mustLoad(t), overrides{"coordinator": {"harness": "agy"}})
 	if got := l.RunMode("builder"); got.As != config.RunProcess {
 		t.Errorf("another coordinator: %+v", got)
@@ -151,70 +152,70 @@ func TestRunModeErrors(t *testing.T) {
 		return fmt.Sprintf("can't be a subagent, since it runs in %q and the coordinator in %q", builder, coordinator)
 	}
 	for _, c := range []struct {
-		name, config, more string
+		name, config, more string // [roles] is short for the default profile's
 		sets               []string
 		want               string // the key and message
-		settings           string // FILE is config.toml, and MORE a file in config.d
+		settings           string // FILE has config
 	}{
 		{"a profile's reviewer", coordinator + process, pFollows, nil, "profiles.p: the reviewer " + notHeadless,
-			`roles.reviewer.harness = "" from profile p; roles.reviewer.run_as = "process" from FILE; roles.coordinator.harness = "other" from FILE`},
+			`roles.reviewer.harness = "" from profile p; roles.reviewer.run_as = "process" from profile test; roles.coordinator.harness = "other" from profile test`},
 		{"a profile's reviewer from --set", coordinator + process, "", []string{"profiles.p.roles.reviewer.harness="}, "profiles.p: the reviewer " + notHeadless,
-			`roles.reviewer.harness = "" from profile p; roles.reviewer.run_as = "process" from FILE; roles.coordinator.harness = "other" from FILE`},
+			`roles.reviewer.harness = "" from profile p; roles.reviewer.run_as = "process" from profile test; roles.coordinator.harness = "other" from profile test`},
 		{"a profile's coordinator", process + "harness = \"\"\n", pOther, nil, "profiles.p: the reviewer " + notHeadless,
-			`roles.reviewer.harness = "" from FILE; roles.reviewer.run_as = "process" from FILE; roles.coordinator.harness = "other" from profile p`},
+			`roles.reviewer.harness = "" from profile test; roles.reviewer.run_as = "process" from profile test; roles.coordinator.harness = "other" from profile p`},
 		{"both in a profile", process, pOther + pFollows, nil, "profiles.p: the reviewer " + notHeadless,
-			`roles.reviewer.harness = "" from profile p; roles.reviewer.run_as = "process" from FILE; roles.coordinator.harness = "other" from profile p`},
+			`roles.reviewer.harness = "" from profile p; roles.reviewer.run_as = "process" from profile test; roles.coordinator.harness = "other" from profile p`},
 		{"the reviewer from --set", coordinator + process, "", []string{"roles.reviewer.harness="}, "roles.reviewer: " + notHeadless,
-			`roles.reviewer.harness = "" from --set; roles.reviewer.run_as = "process" from FILE; roles.coordinator.harness = "other" from FILE`},
+			`roles.reviewer.harness = "" from --set; roles.reviewer.run_as = "process" from profile test; roles.coordinator.harness = "other" from profile test`},
 		{"the coordinator from --set", process + "harness = \"\"\n", "", []string{"roles.coordinator.harness=other"}, "roles.reviewer: " + notHeadless,
-			`roles.reviewer.harness = "" from FILE; roles.reviewer.run_as = "process" from FILE; roles.coordinator.harness = "other" from --set`},
-		{"the reviewer in config.d", coordinator + process, follows, nil, "roles.reviewer: " + notHeadless,
-			`roles.reviewer.harness = "" from MORE; roles.reviewer.run_as = "process" from FILE; roles.coordinator.harness = "other" from FILE`},
+			`roles.reviewer.harness = "" from profile test; roles.reviewer.run_as = "process" from profile test; roles.coordinator.harness = "other" from --set`},
+		{"the reviewer in config.d", coordinator + process, follows, nil, "profiles.test: the reviewer " + notHeadless,
+			`roles.reviewer.harness = "" from profile test; roles.reviewer.run_as = "process" from profile test; roles.coordinator.harness = "other" from profile test`},
 		{"a reviewer in the coordinator's harness", coordinator + process, "", []string{"roles.reviewer.harness=other"}, "roles.reviewer: " + notHeadless,
-			`roles.reviewer.harness = "other" from --set; roles.reviewer.run_as = "process" from FILE`},
-		{"a process in another harness", "[roles.builder]\nharness = \"other\"\n", "", nil, "roles.builder: " + notHeadless,
-			`roles.builder.harness = "other" from FILE; roles.coordinator.harness = "claude-code" from default`},
+			`roles.reviewer.harness = "other" from --set; roles.reviewer.run_as = "process" from profile test`},
+		{"a process in another harness", "[roles.builder]\nharness = \"other\"\n", "", nil, "profiles.test: the builder " + notHeadless,
+			`roles.builder.harness = "other" from profile test; roles.coordinator.harness = "claude-code" from profile test`},
 		{"a process from --set", coordinator, "", []string{"roles.builder.run_as=process"}, "roles.builder: " + notHeadless,
-			`roles.builder.run_as = "process" from --set; roles.coordinator.harness = "other" from FILE`},
-		{"a process whatever the coordinator's harness", "[roles.builder]\nharness = \"other\"\n", "", []string{"roles.builder.run_as=process"}, "roles.builder: " + notHeadless,
-			`roles.builder.harness = "other" from FILE; roles.builder.run_as = "process" from --set`},
-		{"a subagent, then another harness", "[roles.builder]\nrun_as = \"subagent\"\n", "[roles.builder]\nharness = \"agy\"\n", nil, "roles.builder: " + apart("agy", "claude-code"),
-			`roles.builder.harness = "agy" from MORE; roles.builder.run_as = "subagent" from FILE; roles.coordinator.harness = "claude-code" from default`},
+			`roles.builder.run_as = "process" from --set; roles.coordinator.harness = "other" from profile test`},
+		{"a process whatever the coordinator's harness", "", "", []string{"roles.builder.harness=other", "roles.builder.run_as=process"}, "roles.builder: " + notHeadless,
+			`roles.builder.harness = "other" from --set; roles.builder.run_as = "process" from --set`},
+		{"a subagent, then another harness", "[roles.builder]\nrun_as = \"subagent\"\n", "[roles.builder]\nharness = \"agy\"\n", nil, "profiles.test: the builder " + apart("agy", "claude-code"),
+			`roles.builder.harness = "agy" from profile test; roles.builder.run_as = "subagent" from profile test; roles.coordinator.harness = "claude-code" from profile test`},
 		{"another harness, then a subagent", "[roles.builder]\nharness = \"agy\"\n", "", []string{"roles.builder.run_as=subagent"}, "roles.builder: " + apart("agy", "claude-code"),
-			`roles.builder.harness = "agy" from FILE; roles.builder.run_as = "subagent" from --set; roles.coordinator.harness = "claude-code" from default`},
+			`roles.builder.harness = "agy" from profile test; roles.builder.run_as = "subagent" from --set; roles.coordinator.harness = "claude-code" from profile test`},
 		{"another coordinator for a subagent", builder, "[profiles.p.roles.coordinator]\nharness = \"agy\"\n", nil, "profiles.p: the builder " + apart("claude-code", "agy"),
-			`roles.builder.harness = "claude-code" from FILE; roles.builder.run_as = "subagent" from FILE; roles.coordinator.harness = "agy" from profile p`},
+			`roles.builder.harness = "claude-code" from profile test; roles.builder.run_as = "subagent" from profile test; roles.coordinator.harness = "agy" from profile p`},
 		{"another coordinator for a process", coordinator + "[roles.builder]\nharness = \"other\"\n", "[profiles.p.roles.coordinator]\nharness = \"claude-code\"\n", nil,
-			"profiles.p: the builder " + notHeadless, `roles.builder.harness = "other" from FILE; roles.coordinator.harness = "claude-code" from profile p`},
+			"profiles.p: the builder " + notHeadless, `roles.builder.harness = "other" from profile test; roles.coordinator.harness = "claude-code" from profile p`},
 		{"a harness set twice, around run_as", "[roles.builder]\nharness = \"other\"\n", builder, []string{"roles.builder.harness=agy"}, "roles.builder: " + apart("agy", "claude-code"),
-			`roles.builder.harness = "agy" from --set; roles.builder.run_as = "subagent" from MORE; roles.coordinator.harness = "claude-code" from default`},
-		{"the default harness again", "[roles.builder]\nrun_as = \"subagent\"\nharness = \"agy\"\n", "[roles.coordinator]\nharness = \"claude-code\"\n", nil, "roles.builder: " + apart("agy", "claude-code"),
-			`roles.builder.harness = "agy" from FILE; roles.builder.run_as = "subagent" from FILE; roles.coordinator.harness = "claude-code" from MORE`},
-		{"a coordinator without subagents", "[roles]\ncoordinator.harness = \"solo\"\nexplorer.harness = \"fake\"\n", "", []string{"roles.builder.run_as=subagent"},
-			`roles.builder: can't be a subagent, since "solo" has none`, `roles.builder.run_as = "subagent" from --set; roles.coordinator.harness = "solo" from FILE`},
+			`roles.builder.harness = "agy" from --set; roles.builder.run_as = "subagent" from profile test; roles.coordinator.harness = "claude-code" from profile test`},
+		{"the default harness again", "", "[profiles.p.roles]\nbuilder = {harness = \"agy\", run_as = \"subagent\"}\ncoordinator.harness = \"claude-code\"\n", nil, "profiles.p: the builder " + apart("agy", "claude-code"),
+			`roles.builder.harness = "agy" from profile p; roles.builder.run_as = "subagent" from profile p; roles.coordinator.harness = "claude-code" from profile p`},
+		{"a coordinator without subagents", "[roles]\ncoordinator.harness = \"solo\"\nbuilder.run_as = \"subagent\"\nexplorer.harness = \"fake\"\n", "", nil,
+			`profiles.test: the builder can't be a subagent, since "solo" has none`, `roles.builder.run_as = "subagent" from profile test; roles.coordinator.harness = "solo" from profile test`},
 		{"a reviewer under pi", "[roles.reviewer]\nharness = \"\"\nrun_as = \"subagent\"\n", "[profiles.p.roles.coordinator]\nharness = \"pi\"\n", nil,
 			`profiles.p: the reviewer can't be a subagent, since "pi" has none`,
-			`roles.reviewer.harness = "" from FILE; roles.reviewer.run_as = "subagent" from FILE; roles.coordinator.harness = "pi" from profile p`},
+			`roles.reviewer.harness = "" from profile test; roles.reviewer.run_as = "subagent" from profile test; roles.coordinator.harness = "pi" from profile p`},
 		{"a role that follows a coordinator without subagents", "[roles]\ncoordinator.harness = \"solo\"\nexplorer.harness = \"fake\"\n", "[roles.builder]\nharness = \"\"\n", nil,
-			`roles.builder: can't be a separate process, since "solo" isn't headless`, `roles.builder.harness = "" from MORE; roles.coordinator.harness = "solo" from FILE`},
+			`profiles.test: the builder can't be a separate process, since "solo" isn't headless`, `roles.builder.harness = "" from profile test; roles.coordinator.harness = "solo" from profile test`},
 		{"a reviewer's model", "[roles.reviewer]\nharness = \"\"\nmodel = \"opus[1m]\"\n", "", nil,
-			`roles.reviewer: can't be a subagent, since its model "opus[1m]"` + claudeModel + `; for another model, set roles.reviewer.run_as = "process"`,
-			`roles.reviewer.model = "opus[1m]" from FILE; roles.reviewer.harness = "" from FILE; roles.coordinator.harness = "claude-code" from default`},
+			`profiles.test: the reviewer can't be a subagent, since its model "opus[1m]"` + claudeModel + `; for another model, set profiles.test.roles.reviewer.run_as = "process"`,
+			`roles.reviewer.model = "opus[1m]" from profile test; roles.reviewer.harness = "" from profile test; roles.coordinator.harness = "claude-code" from profile test`},
 		{"a model where the role can't be a process", "[roles]\ncoordinator.harness = \"strict\"\nbuilder.harness = \"fake\"\nexplorer.harness = \"fake\"\n", "[roles.reviewer]\nharness = \"\"\nmodel = \"x\"\n", nil,
-			`roles.reviewer: can't be a subagent, since its model "x" is bad`,
-			`roles.reviewer.model = "x" from MORE; roles.reviewer.harness = "" from MORE; roles.coordinator.harness = "strict" from FILE`},
+			`profiles.test: the reviewer can't be a subagent, since its model "x" is bad`,
+			`roles.reviewer.model = "x" from profile test; roles.reviewer.harness = "" from profile test; roles.coordinator.harness = "strict" from profile test`},
 		{"a process's model for a subagent", "[roles.builder]\nrun_as = \"process\"\nmodel = \"gpt-9\"\n", "[profiles.p.roles.builder]\nrun_as = \"\"\n", nil,
 			`profiles.p: the builder can't be a subagent, since its model "gpt-9"` + claudeModel + pProcess,
-			`roles.builder.model = "gpt-9" from FILE; roles.builder.run_as = "" from profile p; roles.coordinator.harness = "claude-code" from default`},
+			`roles.builder.model = "gpt-9" from profile test; roles.builder.run_as = "" from profile p; roles.coordinator.harness = "claude-code" from profile test`},
 		{"a process's model for another coordinator's subagent", "[roles.builder]\nharness = \"agy\"\nmodel = \"g\"\n", "[profiles.p.roles.coordinator]\nharness = \"agy\"\n", nil,
 			`profiles.p: the builder can't be a subagent, since its model "g"` + agyModel + pProcess,
-			`roles.builder.model = "g" from FILE; roles.builder.harness = "agy" from FILE; roles.coordinator.harness = "agy" from profile p`},
+			`roles.builder.model = "g" from profile test; roles.builder.harness = "agy" from profile test; roles.coordinator.harness = "agy" from profile p`},
 		{"an alias", "[roles.builder]\nmodel = \"cheap\"\n[models]\ncheap = \"haiku\"\n", "", []string{"models.cheap=g"},
 			`roles.builder: can't be a subagent, since its model "g"` + claudeModel + orProcess,
-			`roles.builder.model = "cheap" from FILE; models.cheap = "g" from --set; roles.coordinator.harness = "claude-code" from default`},
+			`roles.builder.model = "cheap" from profile test; models.cheap = "g" from --set; roles.coordinator.harness = "claude-code" from profile test`},
 		{"an alias table in a profile", "[models.\"my.model\"]\nid = \"g\"\n", "[profiles.p.roles.builder]\nmodel = \"my.model\"\n", nil,
 			`profiles.p: the builder can't be a subagent, since its model "g"` + claudeModel + pProcess,
-			`roles.builder.model = "my.model" from profile p; models."my.model".id = "g" from FILE; roles.coordinator.harness = "claude-code" from default`},
+			`roles.builder.model = "my.model" from profile p; models."my.model".id = "g" from FILE; roles.coordinator.harness = "claude-code" from profile test`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			registerOther(t)
@@ -223,10 +224,10 @@ func TestRunModeErrors(t *testing.T) {
 				Rule:      func(string) (string, error) { return "", errors.New("is bad") },
 				Subagents: true,
 			}))
-			e := setup(t, map[string]string{"config.toml": c.config, "config.d/10-more.toml": c.more})
-			more := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "10-more.toml")
+			roles := strings.NewReplacer("[roles]", "[profiles.test.roles]", "[roles.", "[profiles.test.roles.")
+			e := setup(t, map[string]string{"config.d/05-config.toml": roles.Replace(c.config), "config.d/10-more.toml": roles.Replace(c.more)})
 			_, err := config.Load(ctx, config.Options{Sets: c.sets})
-			want := c.want + " (" + strings.NewReplacer("FILE", e.ConfigFile, "MORE", more).Replace(c.settings) + ")"
+			want := c.want + " (" + strings.ReplaceAll(c.settings, "FILE", filepath.Join(filepath.Dir(testutil.ProfileFile(e)), "05-config.toml")) + ")"
 			if err == nil || err.Error() != want {
 				t.Errorf("error = %v\nwant    %s", err, want)
 			}
@@ -246,7 +247,15 @@ func TestRunModeDecidesModels(t *testing.T) {
 			t.Errorf("%s: models = %+v, %+v", set, l.Models, l.DefinitionModels)
 		}
 	}
-	mustLoad(t, "roles.explorer.run_as=process", "roles.explorer.model=")
+	for _, sets := range [][]string{nil, {"roles.builder.run_as=process"}} {
+		l := mustLoad(t, append(sets, "roles.builder.model=", "roles.explorer.model=")...)
+		if none := (config.SubagentModels{}); l.Models != none || l.DefinitionModels != none {
+			t.Errorf("no models, %v: %+v, %+v", sets, l.Models, l.DefinitionModels)
+		}
+	}
+	if l := mustLoad(t, "models.strongest="); l.Models != (config.SubagentModels{}) {
+		t.Errorf("an alias of no model: %+v", l.Models)
+	}
 
 	const follows, reviewer = "roles.reviewer.harness=", "roles.reviewer.model=gemini-x"
 	mustLoad(t, reviewer) // in agy
@@ -258,7 +267,7 @@ func TestRunModeDecidesModels(t *testing.T) {
 }
 
 func TestDescribeRole(t *testing.T) {
-	setup(t, map[string]string{"config.toml": "[roles]\nbuilder = {harness = 'agy', effort = 'low'}\nexplorer.model = 'haiku'\n"})
+	setup(t, nil, "builder.harness=agy", "builder.effort=low", "explorer.model=haiku")
 	l := mustLoad(t)
 	check := func(l *config.Loaded, role, want string) {
 		t.Helper()
@@ -277,6 +286,10 @@ func TestDescribeRole(t *testing.T) {
 	tables := mustLoad(t, "models.local.id=haiku", "roles.explorer.model=local", "models.own.id=", "roles.reviewer.model=own")
 	check(tables, "explorer", "claude-code, model haiku (alias local), "+subagent)
 	check(tables, "reviewer", "agy, its default model (alias own), effort high, "+other+withAuto)
+
+	none := mustLoad(t, "roles.coordinator.model=", "roles.explorer.model=")
+	check(none, "coordinator", "claude-code, its default model, effort high")
+	check(none, "explorer", "claude-code, the coordinator's model, "+subagent)
 }
 
 // fx's own roles are its subagents, with their effort, unless their model is one

@@ -1,3 +1,9 @@
+[harnesses.pi.models]
+argv = ["pi", "--list-models", "--no-approve"]
+format = "table"
+columns = ["provider", "model"]
+efforts = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+
 [harnesses.pi.headless]
 argv = ["pi", "-p", "--no-approve", "@access", "@read_only", "@model", "@effort", "--session-id", "{session}"]
 prompt_via = "stdin"

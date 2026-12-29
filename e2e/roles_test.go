@@ -305,6 +305,7 @@ func TestSwitchHarnessInOwnPane(t *testing.T) {
 // edits that one: each task keeps running on what it was created with.
 func TestChangeDefaultProfile(t *testing.T) {
 	e := testutil.Env(t)
+	testutil.NoProfile(t, e)
 	tasks := terminalSetup(t, e, `kind = "tmux"
 [roles]
 profile = "main"

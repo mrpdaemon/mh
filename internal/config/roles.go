@@ -121,14 +121,9 @@ func (l *Loaded) Override(base, over RoleOverrides) RoleOverrides {
 
 // WithTask returns the config with a task's role overrides as a layer between
 // the config files and MH_SET, in place of any earlier task layer. Like Load,
-// it returns the config along with validation errors, but without those that only
-// follow from a default profile that lacks the coordinator's harness, which Load reports.
+// it returns the config along with validation errors.
 func (l *Loaded) WithTask(ctx context.Context, name string, roles RoleOverrides) (*Loaded, error) {
-	t, err := l.WithRoles(ctx, "task "+name, roles)
-	if joined, ok := err.(interface{ Unwrap() []error }); ok && t != nil {
-		err = errors.Join(slices.DeleteFunc(slices.Clone(joined.Unwrap()), lacksHarness)...)
-	}
-	return t, err
+	return l.WithRoles(ctx, "task "+name, roles)
 }
 
 // WithRoles is WithTask for overrides that errors and Sources call source.
@@ -136,11 +131,11 @@ func (l *Loaded) WithRoles(ctx context.Context, source string, roles RoleOverrid
 	if err := roles.Check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
-	t, err := l.combine(withResets(append(slices.Clone(l.base), layer{source: source, data: roles.data()}), l.sets), l.sets)
+	t, err := l.combine(withResets(append(slices.Clone(l.base), layer{source: source, data: roles.data()})), l.sets)
 	if err != nil {
 		return nil, err
 	}
-	err = errors.Join(t.validate(ctx)...)
+	err = errors.Join(t.validate(ctx, false)...)
 	t.Warnings = nil // Load already reported them
 	return t, err
 }
@@ -176,6 +171,35 @@ func (l *Loaded) ProfileFiles(name string) []string {
 	return files
 }
 
+// noProfileError returns the error about a config that names no default profile, or
+// one that doesn't exist. It's nil if there is one.
+func (l *Loaded) noProfileError() *KeyError {
+	name := l.Config.Roles.Profile
+	switch {
+	case name == "":
+		source := l.Sources["roles.profile"]
+		if source == SourceDefault {
+			source = ""
+		}
+		return &KeyError{Key: "roles.profile", Source: source, NoProfile: true,
+			Message: "the config has no default profile; run mh init to create one"}
+	case l.Config.Profiles[name] == nil:
+		return &KeyError{Key: "roles.profile", Source: l.Sources["roles.profile"], Message: l.Config.UnknownProfile(name).Error()}
+	}
+	return nil
+}
+
+// isRoleFault reports whether err is about settings of a role that don't fit together.
+func isRoleFault(err error) bool {
+	var ke *KeyError
+	return errors.As(err, &ke) && ke.Role != "" && len(ke.Settings) > 0
+}
+
+func isNoProfile(err error) bool {
+	var ke *KeyError
+	return errors.As(err, &ke) && ke.NoProfile
+}
+
 // WithProfile returns the config with a profile on top of the default one, or l
 // itself for the default one. Like Load, it returns the config along with
 // validation errors, but only those about the profile's roles. As the rest isn't
@@ -185,43 +209,57 @@ func (l *Loaded) WithProfile(name string) (*Loaded, error) {
 		return nil, l.Config.UnknownProfile(name)
 	}
 	if own, roles := l.DefaultProfile(); own != "" && name == own {
-		errs := l.validateDefaultProfile(slices.Concat(l.base, l.sets), name, roles)
-		return l, errors.Join(slices.DeleteFunc(errs, lacksHarness)...)
+		return l, errors.Join(l.validateDefaultProfile(slices.Concat(l.base, l.sets), name, roles)...)
 	}
-	p, errs := l.layerProfile(l.base, l.sets, name)
+	if none := l.noProfileError(); none != nil {
+		p, errs := l.soleProfile(name, none)
+		return p, errors.Join(errs...)
+	}
+	defaultName, roles := l.DefaultProfile()
+	p, errs := l.layerProfile(l.base, l.sets, name, missingHarness(slices.Concat(l.base, l.sets), defaultName, roles))
 	return p, errors.Join(errs...)
 }
 
+// soleProfile returns the config with a profile as if it were the default one,
+// along with the errors about its roles. none is the error that there's none, which
+// is among them if the profile doesn't name the coordinator's harness.
+func (l *Loaded) soleProfile(name string, none *KeyError) (*Loaded, []error) {
+	roles := l.Config.Profiles[name].Roles
+	p := l.WithDefaultProfile(profileSource+name, roles)
+	return p, p.profileErrors(slices.Concat(l.files, l.sets), name, roles, none)
+}
+
 // layerProfile returns the config that layers, a profile's roles and sets make
-// up, along with the errors about these roles.
-func (l *Loaded) layerProfile(layers, sets []layer, name string) (*Loaded, []error) {
+// up, along with the errors about these roles. missing is the error about the
+// default profile below it if that lacks the coordinator's harness, or nil.
+func (l *Loaded) layerProfile(layers, sets []layer, name string, missing *KeyError) (*Loaded, []error) {
 	roles := l.Config.Profiles[name].Roles
 	top := layer{source: profileSource + name, data: roles.goodKeys().data()}
-	p, err := l.combine(withResets(append(slices.Clone(layers), top), sets), sets)
+	p, err := l.combine(withResets(append(slices.Clone(layers), top)), sets)
 	if err != nil {
 		return nil, []error{err}
 	}
+	return p, p.profileErrors(slices.Concat(layers, sets), name, roles, missing)
+}
+
+// profileErrors returns the errors about a profile whose roles l runs on. layers are
+// the ones that define it, and missing is why l may have no coordinator's harness.
+func (l *Loaded) profileErrors(layers []layer, name string, roles RoleOverrides, missing *KeyError) []error {
 	if bad := roles.badKeys(); len(bad) > 0 {
-		return p, []error{profileKeyError(slices.Concat(layers, sets), name, bad[0])}
+		return []error{profileKeyError(layers, name, bad[0])}
 	}
-	defaultName, defaultRoles := l.DefaultProfile()
-	missing := missingHarness(slices.Concat(layers, sets), defaultName, defaultRoles)
-	v := &validator{l: p, prefix: KeyPath("profiles", name) + ".", missing: missing != nil}
+	v := &validator{l: l, prefix: KeyPath("profiles", name) + ".", missing: missing != nil}
 	v.roles()
-	if missing == nil {
-		return p, v.errs
+	if missing != nil && l.Config.Roles.Coordinator.Harness == "" {
+		return append(v.errs, missing)
 	}
-	errs := slices.DeleteFunc(slices.Clone(v.errs), lacksHarness)
-	if len(errs) < len(v.errs) || p.Config.Roles.Coordinator.Harness == "" {
-		errs = append(errs, missing)
-	}
-	return p, errs
+	return v.errs
 }
 
 // missingHarness returns the error about a default profile that doesn't name the
-// coordinator's harness, or nil, also if name is empty.
+// coordinator's harness, or nil.
 func missingHarness(layers []layer, name string, roles RoleOverrides) *KeyError {
-	if name == "" || roles[roleCoordinator]["harness"] != "" {
+	if roles[roleCoordinator]["harness"] != "" {
 		return nil
 	}
 	path := []string{"profiles", name, "roles", roleCoordinator, "harness"}
@@ -240,24 +278,31 @@ func missingHarness(layers []layer, name string, roles RoleOverrides) *KeyError 
 func (l *Loaded) WithDefaultProfile(source string, roles RoleOverrides) *Loaded {
 	own := roles.goodKeys()
 	top := layer{source: source, data: own.data()}
-	var base []layer
-	for _, ly := range l.files {
-		base = append(base, withoutOverridable(ly))
-	}
+	base := profileless(l.files)
 	for _, role := range RoleNames {
-		if _, ok := own[role]["model"]; !ok {
-			base = append(base, modelReset(role, effectiveHarness([]layer{top}, role)))
+		h := effectiveHarness([]layer{top}, role)
+		if _, ok := own[role]["model"]; !ok && h != "" {
+			base = append(base, modelReset(role, h))
 		}
 	}
 	base = append(base, top)
 
 	from := *l
 	from.base = base
-	t, err := from.combine(withResets(base, l.sets), l.sets)
+	t, err := from.combine(withResets(base), l.sets)
 	if err != nil {
 		panic(err) // l has the same layers, but for strings where they're allowed
 	}
 	return t
+}
+
+// profileless returns the layers without the roles' keys that belong in a profile.
+func profileless(layers []layer) []layer {
+	var out []layer
+	for _, ly := range layers {
+		out = append(out, withoutOverridable(ly))
+	}
+	return out
 }
 
 // withoutOverridable returns the layer without the roles' keys that a profile can set.
@@ -281,9 +326,9 @@ func withoutOverridable(ly layer) layer {
 
 // withResets returns the layers with a model reset before each one that moves a
 // role to another harness, since a model never carries over (design M2.5 §5.4).
-// That layer and the ones above it can still set a model. sets are the MH_SET and
-// --set layers that go on top: they reset nothing, but can set models.reviewer.
-func withResets(layers, sets []layer) []layer {
+// That layer and the ones above it can still set a model. MH_SET and --set go on top
+// of the result, and reset nothing.
+func withResets(layers []layer) []layer {
 	var out []layer
 	below := map[string]string{} // role -> its harness so far
 	for i, ly := range layers {
@@ -292,7 +337,7 @@ func withResets(layers, sets []layer) []layer {
 			if h == "" || h == below[role] {
 				continue
 			}
-			if below[role] != "" && (role != roleReviewer || !keepsReviewerAlias(out, slices.Concat(layers[i:], sets))) {
+			if below[role] != "" {
 				out = append(out, modelReset(role, h))
 			}
 			below[role] = h
@@ -302,26 +347,10 @@ func withResets(layers, sets []layer) []layer {
 	return out
 }
 
-// modelReset returns the layer that gives a role its model in a harness that
-// nothing chose one for.
+// modelReset returns the layer that leaves a role without a model, in a harness
+// that nothing chose one for.
 func modelReset(role, harness string) layer {
-	model := ""
-	if role != roleReviewer {
-		model = DefaultModel(harness)
-	}
-	return layer{source: resetSource + harness, data: RoleOverrides{role: {"model": model}}.data()}
-}
-
-// keepsReviewerAlias reports whether the reviewer's model below is the alias
-// "reviewer", and one of the layers from the harness change on sets that alias.
-// Only the reviewer uses it by default, so it was chosen for the new harness.
-func keepsReviewerAlias(below, from []layer) bool {
-	model, _ := lookup(below, "roles", roleReviewer, "model")
-	alias, _ := lookup(from, "models", roleReviewer)
-	if _, ok := alias.(map[string]any); ok { // needs alone don't choose a model
-		alias, _ = lookup(from, "models", roleReviewer, "id")
-	}
-	return model == roleReviewer && alias != nil
+	return layer{source: resetSource + harness, data: RoleOverrides{role: {"model": ""}}.data()}
 }
 
 // Role returns a role's own keys. The coordinator has no run_as, timeout or permissions.
@@ -403,17 +432,23 @@ func (r RoleOverrides) data() map[string]any {
 }
 
 // validateProfiles checks the default profile on its own and each other profile
-// on top of it, or else of the config files. MH_SET and --set only count where
-// they change profiles, so that an unrelated --set can't break one. It returns
-// errs, which are validate's, along with its own errors.
-func (l *Loaded) validateProfiles(errs []error) []error {
-	defaultName, defaultRoles := l.DefaultProfile()
-	if name := l.Config.Roles.Profile; name != "" && defaultName == "" {
-		v := &validator{l: l}
-		v.errorf("roles.profile", "%v", l.Config.UnknownProfile(name))
-		return append(errs, v.errs...)
-	}
-	if len(l.Config.Profiles) == 0 {
+// on top of it. Without a default one, that's the only error; with allowNone, it
+// checks what it can of the others instead. MH_SET and --set only count where they
+// change profiles, so that an unrelated --set can't break one. It returns errs,
+// which are validate's, along with its own errors.
+func (l *Loaded) validateProfiles(errs []error, allowNone bool) []error {
+	if none := l.noProfileError(); none != nil {
+		// No role runs on the files' [roles.<role>], so it doesn't matter how these keys fit together.
+		errs = slices.DeleteFunc(errs, isRoleFault)
+		if !none.NoProfile || !allowNone {
+			return append(errs, none)
+		}
+		from := *l
+		from.sets = slices.DeleteFunc(slices.Clone(l.sets), func(ly layer) bool { return ly.data["profiles"] == nil })
+		for _, name := range sortedKeys(l.Config.Profiles) {
+			_, own := from.soleProfile(name, none)
+			errs = append(errs, slices.DeleteFunc(own, isNoProfile)...)
+		}
 		return errs
 	}
 	layers := slices.Clone(l.base)
@@ -422,29 +457,25 @@ func (l *Loaded) validateProfiles(errs []error) []error {
 			layers = append(layers, ly)
 		}
 	}
-	base, err := l.combine(withResets(layers, nil))
+	defaultName, defaultRoles := l.DefaultProfile()
+	base, err := l.combine(withResets(layers))
 	if err != nil {
 		return append(errs, err)
 	}
 	bv := &validator{l: base}
 	bv.roles()
-	if defaultName != "" {
-		errs = slices.DeleteFunc(errs, func(err error) bool { return repeatsProfile(err, bv.errs) || lacksHarness(err) })
-		errs = append(errs, l.movedRoleKeys(defaultName)...)
-		own := base.validateDefaultProfile(layers, defaultName, defaultRoles)
-		errs = append(errs, own...)
-		if len(own) > 0 {
-			return errs // the other profiles are on top of it
-		}
-	}
-	if len(bv.errs) > 0 {
-		return errs // every profile would repeat these
+	errs = slices.DeleteFunc(errs, func(err error) bool { return repeatsProfile(err, bv.errs) })
+	errs = append(errs, l.movedRoleKeys(defaultName)...)
+	own := base.validateDefaultProfile(layers, defaultName, defaultRoles)
+	errs = append(errs, own...)
+	if len(own) > 0 || len(bv.errs) > 0 {
+		return errs // the other profiles are on top of it
 	}
 	for _, name := range sortedKeys(base.Config.Profiles) {
 		if name == defaultName {
 			continue
 		}
-		_, own := base.layerProfile(layers, nil, name)
+		_, own := base.layerProfile(layers, nil, name, nil)
 		errs = append(errs, own...)
 	}
 	return errs
@@ -461,14 +492,6 @@ func repeatsProfile(err error, found []error) bool {
 		var f *KeyError
 		return errors.As(err, &f) && f.Key == ke.Key && f.Message == ke.Message
 	})
-}
-
-// lacksHarness reports whether err is about a model that was reset for no
-// harness, since the default profile doesn't name the coordinator's. With one from
-// --set or a task, a role can need a model, but validateDefaultProfile reports the cause.
-func lacksHarness(err error) bool {
-	var ke *KeyError
-	return errors.As(err, &ke) && slices.ContainsFunc(ke.Settings, func(s Setting) bool { return s.Source == resetSource })
 }
 
 // validateDefaultProfile checks the default profile, whose roles are l's.
@@ -506,14 +529,9 @@ func (l *Loaded) movedRoleKeys(profile string) []error {
 		if ly.source == SourceDefault {
 			continue
 		}
-		for _, role := range RoleNames {
-			for _, key := range overridable[role] {
-				path := []string{"roles", role, key}
-				if v, _ := lookup([]layer{ly}, path...); v != nil {
-					errs = append(errs, &KeyError{Key: KeyPath(path...), Source: ly.source, Role: role, Moved: true,
-						Message: "is set in profiles now; move it to " + KeyPath(append([]string{"profiles", profile}, path...)...)})
-				}
-			}
+		for _, path := range movedKeys(ly) {
+			errs = append(errs, &KeyError{Key: KeyPath(path...), Source: ly.source, Role: path[1], Moved: true,
+				Message: "is set in profiles now; move it to " + KeyPath(append([]string{"profiles", profile}, path...)...)})
 		}
 	}
 	return errs

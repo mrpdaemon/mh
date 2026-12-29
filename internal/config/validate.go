@@ -30,10 +30,13 @@ var (
 // KeyError is a validation error about one key.
 type KeyError struct {
 	Key     string // dotted, as in KeyPath; may be a table or an array entry
-	Source  string // as in Loaded.Sources; empty if there are Settings
+	Source  string // as in Loaded.Sources; empty if there are Settings, or if nothing sets the key
 	Message string
 	Role    string // the configured role, or a task's, that it's about
-	Moved   bool   // a config file sets it in [roles.<role>], but it belongs in the default profile
+	// ProfileRole is the role if it's about a profile on top of the default one. Role is empty then.
+	ProfileRole string
+	Moved       bool // a config file sets it in [roles.<role>], but it belongs in the default profile
+	NoProfile   bool // the config names no default profile
 	// Settings are the ones that don't work together, if it isn't about one value.
 	Settings []Setting
 }
@@ -42,11 +45,17 @@ func (e *KeyError) Error() string {
 	if len(e.Settings) > 0 {
 		return e.Key + ": " + e.Detail()
 	}
+	if e.Source == "" {
+		return e.Key + ": " + e.Message
+	}
 	return fmt.Sprintf("%s (from %s): %s", e.Key, e.Source, e.Message)
 }
 
 // Detail returns the message and where the values are from, without the key.
 func (e *KeyError) Detail() string {
+	if len(e.Settings) == 0 && e.Source == "" {
+		return e.Message
+	}
 	if len(e.Settings) == 0 {
 		return fmt.Sprintf("%s (from %s)", e.Message, e.Source)
 	}
@@ -75,8 +84,8 @@ type validator struct {
 	// configured means that the profile is the default one, so that its roles are
 	// the configured ones.
 	configured bool
-	// missing means that the default profile lacks the coordinator's harness, which
-	// the caller reports.
+	// missing means that there's no default profile, or that it lacks the
+	// coordinator's harness, which the caller reports.
 	missing bool
 	errs    []error
 }
@@ -155,8 +164,9 @@ func (v *validator) path(key, value, codeDir string) string {
 	return filepath.Clean(p)
 }
 
-func (l *Loaded) validate(ctx context.Context) []error {
-	v := &validator{l: l}
+// validate checks all but the profiles. missing is as in validator.
+func (l *Loaded) validate(ctx context.Context, missing bool) []error {
+	v := &validator{l: l, missing: missing}
 	c := l.Config
 
 	v.paths()
@@ -263,6 +273,9 @@ func (v *validator) harnesses() {
 				v.errorf(key("unset_env"), "%s can't be removed; mh needs its own variables", e)
 			}
 		}
+		if h.Models != nil {
+			v.modelList(h.Models, func(k string) string { return key("models", k) })
+		}
 		if h.Kind != "" && h.Kind != KindHeadless {
 			v.errorf(key("kind"), "%q must be %q", h.Kind, KindHeadless)
 			continue
@@ -353,11 +366,38 @@ func (v *validator) harnesses() {
 	}
 }
 
+// modelList checks a harness's models table. Without argv, the keys that describe
+// its output don't count, since a list in the config leaves the built-in ones there.
+func (v *validator) modelList(m *ModelList, key func(string) string) {
+	if slices.ContainsFunc(m.List, func(id string) bool { return strings.TrimSpace(id) == "" }) {
+		v.errorf(key("list"), "must not have an empty entry")
+	}
+	if len(m.Argv) == 0 {
+		if len(m.List) == 0 {
+			v.errorf(key("argv"), "must not be empty without %s", key("list"))
+		}
+		return
+	}
+	for _, a := range m.Argv {
+		if p := argVar.FindString(a); p != "" {
+			v.errorf(key("argv"), "unknown variable %s; none are allowed here", p)
+		}
+	}
+	v.oneOf(key("format"), m.Format, FormatLines, FormatJSON, FormatTable)
+	switch {
+	case m.Format == FormatJSON && m.Items == "":
+		v.errorf(key("items"), "must not be empty for %s output", FormatJSON)
+	case m.Format == FormatTable && len(m.Columns) == 0:
+		v.errorf(key("columns"), "must not be empty for %s output", FormatTable)
+	}
+}
+
 // roleErrorf is errorf for one of a role's keys. When checking a profile, it names
 // the key that the value is from, which can be another profile's or --set's.
 func (v *validator) roleErrorf(role, key, format string, a ...any) {
+	profileRole := ""
 	if v.prefix != "" && !v.configured {
-		role = "" // it's a profile's
+		role, profileRole = "", role
 	}
 	fullKey, source := v.prefix+key, v.source(key)
 	if from := v.l.Sources[key]; v.prefix != "" && from != "" {
@@ -367,7 +407,7 @@ func (v *validator) roleErrorf(role, key, format string, a ...any) {
 			source = v.l.Sources[fullKey]
 		}
 	}
-	v.errs = append(v.errs, &KeyError{Key: fullKey, Source: source, Message: fmt.Sprintf(format, a...), Role: role})
+	v.errs = append(v.errs, &KeyError{Key: fullKey, Source: source, Message: fmt.Sprintf(format, a...), Role: role, ProfileRole: profileRole})
 }
 
 // services checks [services] and everything that needs one.
@@ -440,13 +480,13 @@ func (v *validator) roles() {
 			if v.prefix != "" {
 				ke.Key, ke.Message = strings.TrimSuffix(v.prefix, "."), "the "+role+" "+ke.Message
 				if !v.configured {
-					ke.Role = ""
+					ke.Role, ke.ProfileRole = "", role
 				}
 			}
 			v.errs = append(v.errs, ke)
 		}
 		models[role] = c.ResolveModel(r.Model)
-		if ch.Subagents && mode.As == RunSubagent && c.RoleHarness(role) == coordinator {
+		if models[role] != "" && ch.Subagents && mode.As == RunSubagent && c.RoleHarness(role) == coordinator {
 			models[role], _ = ch.Rule(models[role]) // roleFault reports the error
 		}
 	}

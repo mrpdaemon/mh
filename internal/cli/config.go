@@ -54,11 +54,11 @@ func loadConfigWith(cmd *cobra.Command, opts config.Options) (*config.Loaded, er
 }
 
 // withTaskError returns what to print of err, loadConfig's, and terr, task.Config's
-// on top of l. terr repeats err's errors, except for those about profiles. They only
-// matter to the task if the config names a default profile, and then come first.
-func withTaskError(l *config.Loaded, err, terr error) error {
+// on top of the same config. terr repeats err's errors, except for those about
+// profiles, which come first.
+func withTaskError(err, terr error) error {
 	var loaded, merged interface{ Unwrap() []error }
-	if l.Config.Roles.Profile == "" || !errors.As(err, &loaded) || !errors.As(terr, &merged) {
+	if !errors.As(err, &loaded) || !errors.As(terr, &merged) {
 		return cmp.Or(terr, err)
 	}
 	var own []error
@@ -109,7 +109,7 @@ func newConfigCmd() *cobra.Command {
 				if merged == nil {
 					return errors.Join(err, terr)
 				}
-				err = withTaskError(l, err, terr)
+				err = withTaskError(err, terr)
 				l = merged
 			}
 			var werr error

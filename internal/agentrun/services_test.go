@@ -14,6 +14,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/service"
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -25,14 +26,14 @@ func newServiceFixture(t *testing.T, start string) *fixture {
 	t.Helper()
 	f := newFixture(t, `[runner]
 kind = "terminal"
-[models]
-reviewer = {id = "m1", needs = ["a"]}
 [services.a]
 check = 'test -e "$STUB/up"'
 ready_timeout = "20s"
 start = '''
 `+start+`'''
-`)
+`, "reviewer.model=reviewer")
+	write(t, filepath.Join(filepath.Dir(f.l.ConfigFile), "config.d", "10-models.toml"), "[models]\nreviewer = {id = \"m1\", needs = [\"a\"]}\n")
+	f.load()
 	stub := filepath.Join(f.root, "stub")
 	if err := os.Mkdir(stub, 0o755); err != nil {
 		t.Fatal(err)
@@ -318,26 +319,31 @@ func TestNeedsOfTheResolvedRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	confd := filepath.Join(filepath.Dir(f.l.ConfigFile), "config.d")
-	if err := os.MkdirAll(confd, 0o755); err != nil {
+	write(t, filepath.Join(filepath.Dir(f.l.ConfigFile), "config.d", "10-fake2.toml"), strings.ReplaceAll(string(b), "harnesses.fake.", "harnesses.fake2.")+
+		"[harnesses.fake2]\nneeds = [\"b\"]\n[services.b]\ncheck = \"false\"\n[services.c]\ncheck = \"false\"\n")
+	taskFile, err := os.ReadFile(task.FilePath(f.taskDir))
+	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(confd, "10-fake2.toml"), strings.ReplaceAll(string(b), "harnesses.fake.", "harnesses.fake2.")+
-		"[harnesses.fake2]\nneeds = [\"b\"]\n[services.b]\ncheck = \"false\"\n[services.c]\ncheck = \"false\"\n")
+	setTask := func(t *testing.T, roles string) {
+		t.Helper()
+		write(t, task.FilePath(f.taskDir), string(taskFile)+"\n"+roles)
+	}
+	const fake2 = "[roles.reviewer]\nharness = \"fake2\"\n"
 	req := Request{Role: "reviewer", Brief: "notes/brief.md", Out: "notes/review.md", Cwd: f.taskDir}
 	for _, tt := range []struct {
-		name, more, set string
+		name, task, set string
 		harness, model  string
 		needs           []string
 	}{
 		{name: "as configured", harness: "fake", model: "m1", needs: []string{"a"}},
-		{name: "reset", more: "roles.reviewer.harness = 'fake2'", harness: "fake2", needs: []string{"b"}},
-		{name: "a new alias", more: "roles.reviewer.harness = 'fake2'\nmodels.reviewer = {id = 'm2', needs = ['c']}", harness: "fake2", model: "m2", needs: []string{"b", "c"}},
+		{name: "reset", task: fake2, harness: "fake2", needs: []string{"b"}},
+		{name: "reset with a new alias", task: fake2, set: `models.reviewer.id=m2;models.reviewer.needs=["c"]`, harness: "fake2", needs: []string{"b"}},
 		{name: "not reset by MH_SET", set: "roles.reviewer.harness=fake2", harness: "fake2", model: "m1", needs: []string{"a", "b"}},
-		{name: "the coordinator's harness", more: "roles.reviewer = {harness = '', run_as = 'process'}", set: "roles.coordinator.harness=fake2", harness: "fake2", needs: []string{"b"}},
+		{name: "the coordinator's harness", task: "[roles.reviewer]\nharness = \"\"\nrun_as = \"process\"\n", set: "roles.coordinator.harness=fake2", harness: "fake2", needs: []string{"b"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			write(t, filepath.Join(confd, "20-more.toml"), tt.more)
+			setTask(t, tt.task)
 			f.set(tt.set)
 			r, err := validate(context.Background(), f.l, req)
 			if err != nil {
@@ -350,8 +356,8 @@ func TestNeedsOfTheResolvedRole(t *testing.T) {
 	}
 
 	// The alias's service, which is down and has no start command, isn't in the way.
-	write(t, filepath.Join(confd, "20-more.toml"), "roles.reviewer.harness = 'fake2'\nservices.b.check = 'true'")
-	f.set("")
+	setTask(t, fake2)
+	f.set("services.b.check=true")
 	if o := f.mustRun(`{}`, false); o.Failure != "" || len(o.Warnings) != 0 {
 		t.Errorf("outcome %+v", o)
 	}

@@ -26,6 +26,8 @@ type Environment struct {
 	CacheHome  string // XDG_CACHE_HOME
 	ConfigFile string // MH_CONFIG; exists and is empty
 	GitConfig  string // GIT_CONFIG_GLOBAL
+
+	profile map[string]map[string]string // what SetProfile has set; nil without a profile
 }
 
 // keepVar reports whether an inherited variable may reach tests. Other MH_*,
@@ -46,7 +48,8 @@ func keepVar(name string) bool {
 }
 
 // Env points HOME, XDG dirs, git config and MH_CONFIG at a fresh temp tree for
-// the duration of the test. It uses t.Setenv, so tests calling it can't run in
+// the duration of the test, and gives the config a default profile, which
+// SetProfile changes and NoProfile removes. It uses t.Setenv, so tests calling it can't run in
 // parallel. Commands that might pick up repo-local state, such as git, should
 // run with their Dir inside Root.
 func Env(t testing.TB) *Environment {
@@ -72,6 +75,7 @@ func Env(t testing.TB) *Environment {
 		}
 	}
 	writeFile(t, e.ConfigFile, "")
+	SetProfile(t, e)
 	writeFile(t, e.GitConfig, "[init]\n\tdefaultBranch = main\n")
 
 	for _, kv := range os.Environ() {

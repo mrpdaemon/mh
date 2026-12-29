@@ -9,6 +9,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
 const defaultProfiles = `
@@ -19,6 +20,18 @@ reviewer    = { harness = "agy", effort = "medium" }
 coordinator = { model = "haiku" }
 `
 
+// noDefault is the error about a config where nothing sets roles.profile.
+const noDefault = "roles.profile: the config has no default profile; run mh init to create one\n"
+
+// dropCopy makes a task one from an older mh, which records no default profile.
+func dropCopy(t *testing.T, tasks, name string) {
+	t.Helper()
+	err := task.Update(filepath.Join(tasks, name), func(f *task.File) error { f.DefaultProfile = nil; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // setDefaultProfile makes a profile the config's default, or none if name is empty.
 func setDefaultProfile(t *testing.T, configFile, name string) {
 	t.Helper()
@@ -26,7 +39,7 @@ func setDefaultProfile(t *testing.T, configFile, name string) {
 }
 
 func TestTaskRolesDefaultProfile(t *testing.T) {
-	e, _ := taskSetup(t)
+	e, tasks := taskSetup(t)
 	ok := func(args ...string) string {
 		t.Helper()
 		code, out, errOut := run(t, args...)
@@ -40,13 +53,9 @@ func TestTaskRolesDefaultProfile(t *testing.T) {
 		line, _, _ := strings.Cut(ok(append([]string{"task", "roles"}, args...)...), "\n")
 		return line
 	}
-	setDefaultProfile(t, e.ConfigFile, "")
-	ok("task", "new", "old", "--repos", "app", "--no-run")
-	if got := firstLine("old"); got != "task old, no profile" {
-		t.Errorf("without a default profile: %s", got)
-	}
-
 	setDefaultProfile(t, e.ConfigFile, "main")
+	ok("task", "new", "old", "--repos", "app", "--no-run")
+	dropCopy(t, tasks, "old")
 	ok("task", "new", "t1", "--repos", "app", "--no-run")
 	ok("task", "roles", "t1", "--role", "builder.effort=high")
 	const (
@@ -57,8 +66,8 @@ func TestTaskRolesDefaultProfile(t *testing.T) {
 
 ROLE         HARNESS      MODEL   EFFORT  RUNS AS
 coordinator  claude-code  sonnet  low     -
-builder      claude-code  opus    high    subagent
-explorer     claude-code  opus    -       subagent
+builder      claude-code  -       high    subagent
+explorer     claude-code  -       -       subagent
 reviewer     agy          -       medium  process, auto
 `
 	if out := ok("task", "roles", "t1"); out != table {
@@ -69,12 +78,12 @@ reviewer     agy          -       medium  process, auto
 		"  harness = \"claude-code\"  # task t1\n" +
 		"  model = \"sonnet\"  # task t1, from profile main\n" +
 		"  effort = \"low\"  # task t1, from profile main\n" +
-		"builder: claude-code, model opus, effort high" + subagent +
-		"  model = \"opus\"  # default for claude-code\n" +
+		"builder: claude-code, the coordinator's model, effort high" + subagent +
+		"  model = \"\"  # default for claude-code\n" +
 		"  effort = \"high\"  # task t1\n" +
 		"  timeout = \"2h\"  # default\n" +
-		"explorer: claude-code, model opus" + subagent +
-		"  model = \"opus\"  # default for claude-code\n" +
+		"explorer: claude-code, the coordinator's model" + subagent +
+		"  model = \"\"  # default for claude-code\n" +
 		"  timeout = \"30m\"  # default\n" +
 		"reviewer: agy, its default model, effort medium" + process +
 		"  harness = \"agy\"  # task t1, from profile main\n" +
@@ -86,18 +95,18 @@ reviewer     agy          -       medium  process, auto
 	}
 
 	// A task without a copy follows the config's.
-	table = `task old, no profile, no default profile recorded
+	oldTable := `task old, no profile, no default profile recorded
 
 ROLE         HARNESS      MODEL    EFFORT   RUNS AS
 coordinator  claude-code  sonnet*  low*     -
-builder      claude-code  opus     -        subagent
-explorer     claude-code  opus     -        subagent
+builder      claude-code  -        -        subagent
+explorer     claude-code  -        -        subagent
 reviewer     agy*         -        medium*  process, auto
 
 * from the config's default profile main
 `
-	if out := ok("task", "roles", "old"); out != table {
-		t.Errorf("without a copy: got\n%s\nwant\n%s", out, table)
+	if out := ok("task", "roles", "old"); out != oldTable {
+		t.Errorf("without a copy: got\n%s\nwant\n%s", out, oldTable)
 	}
 	out := ok("task", "roles", "old", "--verbose")
 	for _, want := range []string{"task old, no profile, no default profile recorded\n", "  model = \"sonnet\"  # profile main\n", "  harness = \"agy\"  # profile main\n"} {
@@ -134,8 +143,10 @@ reviewer     agy*         -        medium*  process, auto
 
 	// The copy stays when the config changes, and a change prints it too.
 	setDefaultProfile(t, e.ConfigFile, "")
-	if got := firstLine("t1"); got != "task t1, no profile, default profile main" {
-		t.Errorf("after the config dropped it: %s", got)
+	for flag, want := range map[string]string{"--verbose=false": table, "--verbose": want} {
+		if code, out, errOut := run(t, "task", "roles", "t1", flag); code != ExitFailure || out != want || !strings.Contains(errOut, "run mh init") {
+			t.Errorf("after the config dropped it, %s: exit %d, stderr %q, stdout\n%s", flag, code, errOut, out)
+		}
 	}
 	setDefaultProfile(t, e.ConfigFile, "main")
 	changed := ok("task", "roles", "old", "--profile", "quick", "--json")
@@ -148,17 +159,18 @@ reviewer     agy*         -        medium*  process, auto
 }
 
 func TestTaskStatusDefaultProfile(t *testing.T) {
-	e, _ := taskSetup(t)
+	e, tasks := taskSetup(t)
 	newTask := func(name string, args ...string) {
 		t.Helper()
 		if code, _, errOut := run(t, append([]string{"task", "new", name, "--repos", "app", "--no-run"}, args...)...); code != ExitOK {
 			t.Fatal(errOut)
 		}
 	}
-	setDefaultProfile(t, e.ConfigFile, "")
+	setDefaultProfile(t, e.ConfigFile, "main")
 	newTask("a-old", "--profile", "quick")
 	newTask("b-none")
-	setDefaultProfile(t, e.ConfigFile, "main")
+	dropCopy(t, tasks, "a-old")
+	dropCopy(t, tasks, "b-none")
 	newTask("c-main")
 	newTask("d-quick", "--profile", "quick")
 
@@ -204,6 +216,7 @@ func TestTaskStatusDefaultProfile(t *testing.T) {
 // A task's own error doesn't hide the config's, which can be the cause.
 func TestTaskWithBrokenDefaultProfile(t *testing.T) {
 	e, tasks := taskSetup(t)
+	testutil.NoProfile(t, e)
 	const (
 		head    = "schema = 2\nname = \"t1\"\n[roles.coordinator]\nharness = \"claude-code\"\n"
 		badTask = head + "[roles.reviewer]\nharness = \"gone\"\n"
@@ -231,7 +244,7 @@ func TestTaskWithBrokenDefaultProfile(t *testing.T) {
 		{"nothing but what the task's repeats", badTask, main + "[profiles.main.roles]\ncoordinator.harness = \"claude-code\"\n", jira, inTask + tracker + gone},
 		{"an unknown default profile", badTask, "[roles]\nprofile = \"nope\"\n" + broken, nil,
 			"invalid config:\nroles.profile (from " + dropIn + "): no profile named \"nope\"; want one of main\n" + inTask + gone},
-		{"no default profile", badTask, badProfile, jira, inTask + tracker + gone},
+		{"no default profile", badTask, badProfile, jira, "invalid config:\n" + noDefault + inTask + tracker + gone},
 	} {
 		writeTestFile(t, taskFile, tc.task)
 		writeTestFile(t, dropIn, tc.config)
@@ -240,6 +253,43 @@ func TestTaskWithBrokenDefaultProfile(t *testing.T) {
 			if code != ExitFailure || !strings.Contains(out, "claude-code") || errOut != "mh: "+tc.want {
 				t.Errorf("%s, %q: exit %d, stderr\n%s\nwant\nmh: %s\nstdout\n%s", tc.name, cmd, code, errOut, tc.want, out)
 			}
+		}
+	}
+}
+
+// Only what repairs a config, or doesn't need one, runs without a default profile.
+// The rest fails with the same error, which names mh init.
+func TestCommandsWithoutDefaultProfile(t *testing.T) {
+	e, tasks := taskSetup(t)
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
+		t.Fatal(errOut)
+	}
+	testutil.NoProfile(t, e)
+	before := testutil.Tree(t, tasks)
+	for _, args := range [][]string{
+		{"task", "list"}, {"task", "status", "t1"}, {"task", "new", "t2", "--no-run"}, {"task", "run", "t1"}, {"role", "coordinator"}, {"repo", "list"}, {"up"},
+	} {
+		if code, out, errOut := run(t, args...); code != ExitFailure || out != "" || errOut != "mh: invalid config:\n"+noDefault {
+			t.Errorf("%q: exit %d, stderr %q, stdout\n%s", args, code, errOut, out)
+		}
+	}
+	if after := testutil.Tree(t, tasks); !reflect.DeepEqual(before, after) {
+		t.Errorf("the tasks folder changed: %v", after)
+	}
+
+	if code, out, errOut := run(t, "config", "show"); code != ExitFailure || !strings.Contains(out, "\n[roles.builder]\ntimeout = \"2h\"") || errOut != "mh: invalid config:\n"+noDefault {
+		t.Errorf("config show: exit %d, stderr %q, stdout\n%s", code, errOut, out)
+	}
+	if code, out, _ := run(t, "doctor"); code != ExitFailure || !strings.Contains(out, "run mh init to create one") || strings.Contains(out, "can't run the coordinator") {
+		t.Errorf("doctor: exit %d\n%s", code, out)
+	}
+	for _, args := range [][]string{
+		{"version"}, {"config", "set", "tracker.kind", "linear"},
+		{"profile", "new", "main", "--role", "coordinator.harness=claude-code"}, {"profile", "set", "main", "--role", "builder.effort=low"}, {"profile", "default", "main"},
+		{"task", "list"},
+	} {
+		if code, _, errOut := run(t, args...); code != ExitOK || errOut != "" {
+			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
 		}
 	}
 }

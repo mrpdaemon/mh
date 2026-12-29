@@ -17,58 +17,59 @@ const (
 	builderLine  = "ok builder: claude-code, model opus (alias strongest)" + asSubagent
 	explorerLine = "ok explorer: claude-code, model opus (alias strongest)" + asSubagent
 	reviewerLine = "ok reviewer: agy, its default model, effort high" + asProcess
+	profileLine  = "ok profile test (default): the roles above run on it"
+
+	inProfile = " in ~/.config/mh/config.d/00-test-profile.toml"
+	// The reviewer's finding when it's a subagent in agy.
+	noEffort = `; effort = "high" has no effect for a subagent in agy [remove profiles.test.roles.reviewer.effort` + inProfile + ", unless another harness uses it]"
 )
 
 func TestRoles(t *testing.T) {
 	const coordinator = "claude-code, model opus (alias strongest), effort high"
 	for _, tc := range []struct {
 		name, cfg string
+		settings  []string
 		want      []string
 	}{
-		{"defaults", "", []string{"ok coordinator: " + coordinator, builderLine, explorerLine, reviewerLine}},
-		{"agy as the coordinator", `
-[roles]
-coordinator = { harness = "agy", model = "", effort = "" }
-builder = { model = "flash" }
-explorer = { model = "" }
-reviewer = { harness = "claude-code", model = "opus[1m]" }
-`, []string{
+		{"defaults", "", nil, []string{"ok coordinator: " + coordinator, builderLine, explorerLine, reviewerLine, profileLine}},
+		{"agy as the coordinator", "", []string{
+			"coordinator.harness=agy", "coordinator.effort=", "builder.model=flash", "reviewer.harness=claude-code", "reviewer.model=opus[1m]",
+		}, []string{
 			"ok coordinator: agy, its default model; it doesn't report permission prompts, interrupts and session ends",
 			"ok builder: agy, model flash" + asSubagent,
 			"ok explorer: agy, the coordinator's model" + asSubagent,
 			"ok reviewer: claude-code, model opus[1m], effort high" + asProcess,
+			profileLine,
 		}},
-		{"models that aren't Claude's", `
-[roles]
-coordinator = { model = "gpt-9" }
-reviewer = { harness = "claude-code", model = "reviewer", run_as = "process" }
-[models]
-reviewer = "gemini-4-neon"
-`, []string{
-			`warn coordinator: claude-code, model gpt-9, effort high; "gpt-9" is neither an alias nor a Claude model that mh knows [correct roles.coordinator.model with mh config edit, unless Claude Code takes it]`,
+		{"models that aren't Claude's", "", []string{
+			"coordinator.model=gpt-9", "reviewer.harness=claude-code", "reviewer.model=reviewer", "reviewer.run_as=process", "models.reviewer=gemini-4-neon",
+		}, []string{
+			`warn coordinator: claude-code, model gpt-9, effort high; "gpt-9" is neither an alias nor a Claude model that mh knows [correct profiles.test.roles.coordinator.model` + inProfile + `, unless Claude Code takes it]`,
 			builderLine, explorerLine,
-			`warn reviewer: claude-code, model gemini-4-neon (alias reviewer), effort high` + setProcess + `; "gemini-4-neon" is neither an alias nor a Claude model that mh knows [correct models.reviewer with mh config edit, unless Claude Code takes it]`,
+			`warn reviewer: claude-code, model gemini-4-neon (alias reviewer), effort high` + setProcess + `; "gemini-4-neon" is neither an alias nor a Claude model that mh knows [correct models.reviewer` + inProfile + `, unless Claude Code takes it]`,
+			profileLine,
 		}},
 		{"settings that only a process has", `
 [roles]
 builder = { timeout = "1h" }
-explorer = { harness = "agy", timeout = "1h" }
-reviewer = { harness = "", timeout = "1h", permissions = "auto" }
-`, []string{
+explorer = { timeout = "1h" }
+reviewer = { timeout = "1h" }
+`, []string{"explorer.harness=agy", "reviewer.harness=", "reviewer.permissions=auto"}, []string{
 			"ok coordinator: " + coordinator,
 			"warn " + strings.TrimPrefix(builderLine, "ok ") + `; timeout = "1h" has no effect for a subagent [remove roles.builder.timeout with mh config edit, unless the role is a process in some tasks]`,
 			"ok explorer: agy, its default model" + asProcess,
 			"warn reviewer: claude-code, the coordinator's model, effort high" + asSubagent + `; permissions = "auto" has no effect for a subagent; timeout = "1h" has no effect for a subagent ` +
-				"[remove roles.reviewer.permissions with mh config edit and roles.reviewer.timeout with mh config edit, unless the role is a process in some tasks]",
+				"[remove profiles.test.roles.reviewer.permissions" + inProfile + " and roles.reviewer.timeout with mh config edit, unless the role is a process in some tasks]",
+			profileLine,
 		}},
-		{"an unknown coordinator harness", "roles.coordinator.harness = \"nope\"\n", []string{reviewerLine}},
-		{"an invalid builder model", "roles.builder.model = \"flash\"\n", []string{"ok coordinator: " + coordinator, explorerLine, reviewerLine}},
-		{"no valid role", "roles.coordinator.harness = \"nope\"\nroles.reviewer.harness = \"nope\"\n", []string{
+		{"an unknown coordinator harness", "", []string{"coordinator.harness=nope"}, []string{reviewerLine}},
+		{"an invalid builder model", "", []string{"builder.model=flash"}, []string{"ok coordinator: " + coordinator, explorerLine, reviewerLine}},
+		{"no valid role", "", []string{"coordinator.harness=nope", "reviewer.harness=nope"}, []string{
 			"warn roles: not checked, since no role is valid [correct the config first]",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setup(t, tc.cfg)
+			setup(t, tc.cfg, tc.settings...)
 			wantIn(t, run(), "roles", tc.want...)
 		})
 	}
@@ -88,15 +89,15 @@ builder = { model = "sonnet" }
 	const (
 		configured = "ok coordinator: claude-code, model opus (alias strongest), effort high"
 		subagents  = "builder: agy, the coordinator's model" + asSubagent + "; explorer: agy, the coordinator's model" + asSubagent
-		agy        = "ok profile agy: coordinator: agy, its default model, effort high; it doesn't report permission prompts, interrupts and session ends; " + subagents + "; reviewer: agy, the coordinator's model, effort high" + asSubagent
+		agy        = "warn profile agy: coordinator: agy, its default model, effort high; it doesn't report permission prompts, interrupts and session ends; " + subagents + "; reviewer: agy, the coordinator's model, effort high" + asSubagent + noEffort
 		own        = `warn profile own: coordinator: claude-code, model gpt-9, effort high; builder: claude-code, model sonnet` + asSubagent + `; explorer: claude-code, model opus (alias strongest)` + asSubagent + `; reviewer: agy, its default model, effort high` + asProcess + `; "gpt-9" is neither an alias nor a Claude model that mh knows [correct profiles.own.roles.coordinator.model with mh config edit, unless Claude Code takes it]`
 	)
-	wantIn(t, run(), "roles", configured, builderLine, explorerLine, reviewerLine, agy, own)
+	wantIn(t, run(), "roles", configured, builderLine, explorerLine, reviewerLine, profileLine, agy, own)
 
 	// Load checks profiles without --set, so only doctor sees this.
 	got := in(run("roles.builder.model=haiku"), "roles")
 	const want = `warn profile agy: doesn't work with MH_SET or --set: roles.builder: can't be a subagent, since its model "haiku" isn't a model agy subagents take; use inherit, flash_lite, flash, pro, or an empty value for the coordinator's model; for another model, set roles.builder.run_as = "process" (roles.builder.model = "haiku" from --set; roles.coordinator.harness = "agy" from profile agy) [change profiles.agy, MH_SET or --set]`
-	if len(got) != 6 || got[4] != want {
+	if len(got) != 7 || got[5] != want {
 		t.Errorf("with --set: %q\nwant %q", got, want)
 	}
 
@@ -106,7 +107,7 @@ builder = { model = "sonnet" }
 	}
 
 	remove(t, filepath.Join(bin, "git"))
-	wantIn(t, run(), "roles", configured, builderLine, explorerLine, reviewerLine, "warn profiles: not checked, since git doesn't work [fix git first]")
+	wantIn(t, run(), "roles", configured, builderLine, explorerLine, reviewerLine, profileLine, "warn profiles: not checked, since git doesn't work [fix git first]")
 }
 
 // The fix names the alias, and where that's set, if the role's model is one.
@@ -185,16 +186,15 @@ func TestProfileErrorsNameTheProfile(t *testing.T) {
 // A profile can make a subagent of a process, whose own settings then have no effect.
 func TestProfilesChangeRunModes(t *testing.T) {
 	setup(t, `
-[roles]
-builder = { harness = "agy", permissions = "full", timeout = "1h" }
-reviewer = { harness = "", run_as = "subagent" }
+[roles.builder]
+timeout = "1h"
 [profiles.p.roles]
 builder = { permissions = "auto" }
 explorer = { run_as = "process", model = "gpt-9" }
 [profiles.q.roles]
 builder = { harness = "" }
 reviewer = { run_as = "" }
-`)
+`, "builder.harness=agy", "builder.permissions=full", "reviewer.harness=", "reviewer.run_as=subagent")
 	const (
 		coordinator = "coordinator: claude-code, model opus (alias strongest), effort high"
 		builder     = "builder: agy, its default model" + fullProcess
@@ -204,34 +204,31 @@ reviewer = { run_as = "" }
 		"ok "+builder,
 		explorerLine,
 		"ok "+reviewer,
+		profileLine,
 		"warn profile p: "+coordinator+"; builder: agy, its default model"+asProcess+"; explorer: claude-code, model gpt-9, as a separate process (set by run_as), with auto permissions; "+reviewer+
 			`; "gpt-9" is neither an alias nor a Claude model that mh knows `+
 			"[correct profiles.p.roles.explorer.model with mh config edit, unless Claude Code takes it]",
-		"warn profile q: "+coordinator+"; builder: claude-code, model opus"+asSubagent+"; explorer: claude-code, model opus (alias strongest)"+asSubagent+
+		"warn profile q: "+coordinator+"; builder: claude-code, the coordinator's model"+asSubagent+"; explorer: claude-code, model opus (alias strongest)"+asSubagent+
 			"; reviewer: claude-code, the coordinator's model, effort high"+asSubagent+
 			`; permissions = "full" has no effect for a subagent; timeout = "1h" has no effect for a subagent `+
-			"[remove roles.builder.permissions with mh config edit and roles.builder.timeout with mh config edit, unless the role is a process in some tasks]",
+			"[remove profiles.test.roles.builder.permissions"+inProfile+" and roles.builder.timeout with mh config edit, unless the role is a process in some tasks]",
 	)
 }
 
 func TestCoordinatorWithoutSessions(t *testing.T) {
-	setup(t, "[roles.coordinator]\nharness = \"silent\"\nmodel = \"\"\neffort = \"\"\n")
+	setup(t, "", "coordinator.harness=silent", "coordinator.effort=")
 	t.Cleanup(config.RegisterInteractive("silent", config.InteractiveHarness{
 		Rule:      func(m string) (string, error) { return m, nil },
 		Subagents: true,
 	}))
 	wantIn(t, run(), "roles", "ok coordinator: silent, its default model; it doesn't report sessions, permission prompts and interrupts, "+
 		"so mh keeps no document history and can't have it ask before a landing or a deletion",
-		"ok builder: silent, the coordinator's model"+asSubagent, "ok explorer: silent, the coordinator's model"+asSubagent, reviewerLine)
+		"ok builder: silent, the coordinator's model"+asSubagent, "ok explorer: silent, the coordinator's model"+asSubagent, reviewerLine, profileLine)
 }
 
 // Where subagents don't take an effort, one that's set is a warning.
 func TestSubagentEffort(t *testing.T) {
 	setup(t, `
-[roles.coordinator]
-harness = "agy"
-[roles.builder]
-effort = "low"
 [profiles.c.roles]
 coordinator = { harness = "claude-code" }
 explorer = { effort = "max" }
@@ -239,7 +236,7 @@ explorer = { effort = "max" }
 explorer = { effort = "low" }
 [profiles.r.roles]
 reviewer = { run_as = "subagent" }
-`)
+`, "coordinator.harness=agy", "builder.effort=low")
 	const (
 		coordinator = "coordinator: agy, its default model, effort high; it doesn't report permission prompts, interrupts and session ends"
 		builder     = "builder: agy, the coordinator's model, effort low" + asSubagent
@@ -247,23 +244,23 @@ reviewer = { run_as = "subagent" }
 		reviewer    = "reviewer: agy, the coordinator's model, effort high" + asSubagent
 	)
 	wantIn(t, run(), "roles", "ok "+coordinator,
-		"warn "+builder+`; effort = "low" has no effect for a subagent in agy [remove roles.builder.effort with mh config edit, unless another harness uses it]`,
-		"ok "+explorer, "ok "+reviewer,
-		"ok profile c: coordinator: claude-code, model opus, effort high; builder: claude-code, model opus, effort low"+asSubagent+
-			"; explorer: claude-code, model opus, effort max"+asSubagent+"; reviewer: agy, its default model, effort high"+asProcess,
+		"warn "+builder+`; effort = "low" has no effect for a subagent in agy [remove profiles.test.roles.builder.effort`+inProfile+`, unless another harness uses it]`,
+		"ok "+explorer, "warn "+reviewer+noEffort, profileLine,
+		"ok profile c: coordinator: claude-code, its default model, effort high; builder: claude-code, the coordinator's model, effort low"+asSubagent+
+			"; explorer: claude-code, the coordinator's model, effort max"+asSubagent+"; reviewer: agy, its default model, effort high"+asProcess,
 		"warn profile e: "+coordinator+"; "+builder+"; explorer: agy, the coordinator's model, effort low"+asSubagent+"; "+reviewer+
 			`; effort = "low" has no effect for a subagent in agy [remove profiles.e.roles.explorer.effort with mh config edit, unless another harness uses it]`,
-		// The reviewer's effort is a built-in default, so there's nothing to remove.
+		// The reviewer's effort is the default profile's, which has the finding.
 		"ok profile r: "+coordinator+"; "+builder+"; "+explorer+"; reviewer: agy, the coordinator's model, effort high, as a subagent (set by run_as)",
 	)
 
 	// A profile that moves the role to such a harness.
-	setup(t, "roles.builder.effort = \"low\"\nprofiles.a.roles.coordinator.harness = \"agy\"\n")
+	setup(t, "profiles.a.roles.coordinator.harness = \"agy\"\n", "builder.effort=low", "reviewer.effort=")
 	found := run()
 	if got := line(t, found, "roles", "builder"); !strings.HasPrefix(got, "ok ") {
 		t.Errorf("in Claude Code: %s", got)
 	}
-	want := "; effort = \"low\" has no effect for a subagent in agy [remove roles.builder.effort with mh config edit, unless another harness uses it]"
+	want := "; effort = \"low\" has no effect for a subagent in agy [remove profiles.test.roles.builder.effort" + inProfile + ", unless another harness uses it]"
 	if got := line(t, found, "roles", "profile a"); !strings.HasPrefix(got, "warn ") || !strings.HasSuffix(got, want) {
 		t.Errorf("got  %s\nwant …%s", got, want)
 	}
@@ -283,9 +280,9 @@ func TestInvalidRoleKeys(t *testing.T) {
 	// The errors are about the builder and explorer, though the coordinator's harness led to them.
 	agy := run("roles.coordinator.harness=agy", "roles.coordinator.model=")
 	wantIn(t, agy, "roles", "ok coordinator: agy, its default model, effort high; it doesn't report permission prompts, interrupts and session ends",
-		"ok reviewer: agy, the coordinator's model, effort high"+asSubagent)
+		"warn reviewer: agy, the coordinator's model, effort high"+asSubagent+noEffort)
 	if got := in(agy, "config"); len(got) < 2 || !strings.HasPrefix(got[0], `fail roles.builder: can't be a subagent, since its model "opus" isn't a model agy subagents take; `) ||
-		!strings.HasSuffix(got[0], `; roles.coordinator.harness = "agy" from --set) [change roles.coordinator.harness in --set]`) {
+		!strings.HasSuffix(got[0], `; roles.coordinator.harness = "agy" from --set) [change profiles.test.roles.builder.model`+inProfile+` or models.strongest`+inProfile+` or roles.coordinator.harness in --set]`) {
 		t.Errorf("config: %q", got)
 	}
 }
@@ -297,10 +294,10 @@ func TestInvalidDefaultProfile(t *testing.T) {
 		{"no coordinator harness, and a key that's no profile's", `builder = { harness = "nope", timeout = "1h" }` + "\n" + `reviewer.harness = ""`, invalid},
 		{"no coordinator harness, and an unknown one", `reviewer.harness = "nope"`, invalid},
 		{"a key that's no profile's", `coordinator.harness = "claude-code"` + "\n" + `builder = { harness = "nope", timeout = "1h" }` + "\n" + `explorer.timeout = "1h"` + "\n" + `reviewer.run_as = "x"`,
-			"ok coordinator: claude-code, model opus"},
+			"ok coordinator: claude-code, its default model"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setup(t, "roles.profile = \"main\"\n[profiles.main.roles]\n"+tc.roles)
+			setupOwn(t, "roles.profile = \"main\"\n[profiles.main.roles]\n"+tc.roles)
 			wantIn(t, run(), "roles", tc.want)
 		})
 	}
@@ -309,23 +306,14 @@ func TestInvalidDefaultProfile(t *testing.T) {
 // An error about a subagent's model names the key that holds it, for both forms of an alias.
 func TestSubagentModelFromAnAlias(t *testing.T) {
 	for alias, key := range map[string]string{`"gpt-9"`: "models.local", `{ id = "gpt-9" }`: "models.local.id"} {
-		setup(t, "[models]\nlocal = "+alias+"\n[roles.builder]\nmodel = \"local\"\n")
-		got := line(t, run(), "config", "roles.builder")
+		setup(t, "[models]\nlocal = "+alias+"\n", "builder.model=local")
+		got := line(t, run(), "config", "profiles.test")
 		if want := "; " + key + ` = "gpt-9" from `; !strings.Contains(got, want) {
 			t.Errorf("%s: %s\nlacks %s", alias, got, want)
 		}
-		if want := " [change roles.builder.model with mh config edit or " + key + " with mh config edit]"; !strings.HasSuffix(got, want) {
+		if want := " [change profiles.test.roles.builder.model" + inProfile + " or " + key + " with mh config edit or profiles.test.roles.coordinator.harness" + inProfile + "]"; !strings.HasSuffix(got, want) {
 			t.Errorf("%s: %s\nwant …%s", alias, got, want)
 		}
-	}
-}
-
-// The fix leaves out a model that was reset, since no file sets it.
-func TestFixLeavesOutResetModels(t *testing.T) {
-	setup(t, "roles.coordinator.harness = \"agy\"\n")
-	got := line(t, run("roles.coordinator.harness=claude-code"), "config", "roles.builder")
-	if want := `(roles.builder.model = "" from default for agy; roles.coordinator.harness = "claude-code" from --set) [change roles.coordinator.harness in --set]`; !strings.HasSuffix(got, want) {
-		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
 
@@ -333,16 +321,16 @@ func TestFixLeavesOutResetModels(t *testing.T) {
 // configured roles, but not its own of the same kind.
 func TestProfileRepeatsOnlyItsOwnProblems(t *testing.T) {
 	const edit = " with mh config edit"
-	for _, tc := range []struct{ name, roles, profile, want string }{
-		{"the config's timeout", `reviewer = { harness = "", timeout = "1h" }`, `explorer = { model = "sonnet" }`, ""},
-		{"the same permissions", `builder = { permissions = "full" }`, `builder = { permissions = "full" }`,
+	for _, tc := range []struct{ name, settings, profile, want string }{
+		{"the config's timeout", "reviewer.harness=", `explorer = { model = "sonnet" }`, ""},
+		{"the same permissions", "builder.permissions=full", `builder = { permissions = "full" }`,
 			`; permissions = "full" has no effect for a subagent [remove profiles.p.roles.builder.permissions` + edit + ", unless the role is a process in some tasks]"},
-		{"the same model", `coordinator = { model = "gpt-9" }`, `coordinator = { model = "gpt-9" }`,
+		{"the same model", "coordinator.model=gpt-9", `coordinator = { model = "gpt-9" }`,
 			`; "gpt-9" is neither an alias nor a Claude model that mh knows [correct profiles.p.roles.coordinator.model` + edit + ", unless Claude Code takes it]"},
-		{"another role", `builder = { harness = "agy", permissions = "full" }`, `explorer = { model = "sonnet" }`, ""},
+		{"another role", "builder.harness=agy;builder.permissions=full", `explorer = { model = "sonnet" }`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setup(t, "[roles]\n"+tc.roles+"\n[profiles.p.roles]\n"+tc.profile+"\n")
+			setup(t, "[roles.reviewer]\ntimeout = \"1h\"\n[profiles.p.roles]\n"+tc.profile+"\n", strings.Split(tc.settings, ";")...)
 			checkProfileLine(t, tc.want)
 		})
 	}

@@ -3,6 +3,7 @@ package doctor
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,11 +37,13 @@ func TestConfigDoesNotParse(t *testing.T) {
 
 func TestConfigFiles(t *testing.T) {
 	e, _ := setup(t, "")
+	testutil.NoProfile(t, e)
 	testutil.Unsetenv(t, "MH_CONFIG") // that file has to exist
 	repos := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "repos.toml")
+	sets := []string{"roles.profile=p", "profiles.p.roles.coordinator.harness=claude-code"}
 	check := func(want string) {
 		t.Helper()
-		if got := in(run(), "config")[0]; got != "ok files: "+want {
+		if got := in(run(sets...), "config")[0]; got != "ok files: "+want {
 			t.Errorf("%s\nwant %s", got, want)
 		}
 	}
@@ -53,14 +56,38 @@ func TestConfigFiles(t *testing.T) {
 	check("there are no config files yet; mh init writes them")
 }
 
+func TestNoDefaultProfile(t *testing.T) {
+	_, bin := setupOwn(t, "[profiles.quick.roles.reviewer]\nharness = \"fx\"\n")
+	for _, name := range []string{"claude", "agy", "fx"} {
+		remove(t, filepath.Join(bin, name))
+	}
+	const message = "fail roles.profile: the config has no default profile; run mh init to create one"
+	for _, tc := range []struct {
+		sets      []string
+		from, fix string
+	}{
+		{nil, "", "mh init"},
+		{[]string{"roles.profile="}, " (from --set)", "correct it in --set"}, // mh init doesn't read it
+	} {
+		findings := run(tc.sets...)
+		if got, want := in(findings, "config")[0], message+tc.from+" ["+tc.fix+"]"; got != want {
+			t.Errorf("config: %s\nwant    %s", got, want)
+		}
+		if got, want := in(findings, "roles"), []string{"warn roles: not checked, since there's no default profile [" + tc.fix + "]"}; !slices.Equal(got, want) {
+			t.Errorf("roles: %q\nwant   %q", got, want)
+		}
+		if got := in(findings, "tools"); len(got) != 2 || !strings.HasPrefix(got[0], "ok git: ") || !strings.HasPrefix(got[1], "ok tmux: ") {
+			t.Errorf("tools: %q", got)
+		}
+	}
+}
+
 func TestConfigIsInvalid(t *testing.T) {
 	e, _ := setup(t, `
 bogus = 1
 [runner]
 kind = "screen"
-[roles.reviewer]
-harness = "nope"
-`)
+`, "reviewer.harness=nope")
 	more := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "more.toml")
 	write(t, more, "[tracker]\nkind = \"jira\"\n")
 	findings := run("branch.standalone_template=")
@@ -68,7 +95,7 @@ harness = "nope"
 		"fail branch.standalone_template: must not be empty (from --set) [correct it in --set]",
 		`fail tracker.kind: "jira" must be one of none, linear (from `+more+`) [correct it in ~/.config/mh/config.d/more.toml]`,
 		`fail runner.kind: "screen" must be one of tmux, terminal (from `+e.ConfigFile+`) [correct it with mh config edit]`,
-		`fail roles.reviewer.harness: no harness named "nope" (from `+e.ConfigFile+`) [correct it with mh config edit]`,
+		`fail profiles.test.roles.reviewer.harness: no harness named "nope" (from `+testutil.ProfileFile(e)+`) [correct it`+inProfile+`]`,
 		"warn bogus: "+e.ConfigFile+": unknown key bogus [correct or remove it]",
 		"ok aliases: none names another alias",
 		"ok task repos: no active tasks")
@@ -86,7 +113,7 @@ func TestOldRunnerName(t *testing.T) {
 	const warning = `warn runner.kind: "foreground" is the old name of "terminal" [set it to "terminal" `
 	rest := []string{"ok aliases: none names another alias", "ok task repos: no active tasks"}
 	wantIn(t, run(), "config", append([]string{warning + "with mh config edit]"}, rest...)...)
-	valid := []string{"ok files: ~/.config/mh/config.toml is valid"}
+	valid := []string{"ok files: ~/.config/mh/config.toml and config.d/ are valid"}
 	wantIn(t, run("runner.kind=terminal"), "config", append(valid, rest...)...)
 
 	more := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "more.toml")
@@ -111,7 +138,7 @@ func TestConfigHasAnInvalidProfile(t *testing.T) {
 	findings := run()
 	wantIn(t, findings, "config",
 		`fail profiles.p.roles.coordinator.harness: "nope" can't run the coordinator; interactive harnesses: agy, claude-code, fx, pi (from `+e.ConfigFile+`) [correct it with mh config edit]`,
-		`fail profiles.q: the explorer can't be a subagent, since its model "flash" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…; for another model, set profiles.q.roles.explorer.run_as = "process" (roles.explorer.model = "flash" from profile q; roles.coordinator.harness = "claude-code" from default) [change profiles.q.roles.explorer.model with mh config edit]`,
+		`fail profiles.q: the explorer can't be a subagent, since its model "flash" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…; for another model, set profiles.q.roles.explorer.run_as = "process" (roles.explorer.model = "flash" from profile q; roles.coordinator.harness = "claude-code" from profile test) [change profiles.q.roles.explorer.model with mh config edit or profiles.test.roles.coordinator.harness`+inProfile+`]`,
 		"ok aliases: none names another alias",
 		"ok task repos: no active tasks")
 }

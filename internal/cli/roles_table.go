@@ -8,8 +8,7 @@ import (
 )
 
 // configuredModel returns a role's model as the config names it, so that an alias
-// for a long URL stays short, or "" if it stands for no model, as the built-in
-// "reviewer" does.
+// for a long URL stays short, or "" if it stands for no model.
 func configuredModel(c *config.Config, role string) string {
 	if model := c.Role(role).Model; c.ResolveModel(model) != "" {
 		return model
@@ -17,8 +16,8 @@ func configuredModel(c *config.Config, role string) string {
 	return ""
 }
 
-// rolesTable prints what each role runs on in l, and marks the values that are
-// neither the shown profile's or task's own nor mh's defaults.
+// rolesTable prints what each role runs on in l, and marks the values that are set
+// elsewhere than in the shown profile or task.
 type rolesTable struct {
 	l   *config.Loaded
 	own func(source string) bool
@@ -55,7 +54,7 @@ func (t *rolesTable) row(role string) []string {
 		t.cell(configuredModel(c, role), source(role, "model")),
 		t.cell(r.Effort, source(role, "effort")),
 	}
-	if role == "coordinator" {
+	if role == "coordinator" || c.RoleHarness(role) == "" { // no harness: an invalid config
 		return append(row, "-")
 	}
 	mode, modeSource := t.l.RunMode(role), ""
@@ -72,7 +71,8 @@ func (t *rolesTable) row(role string) []string {
 }
 
 // cell returns a value with its mark, if its source needs one. An empty source is
-// that of a value that nothing sets.
+// that of a value that nothing sets, and mh's own are a reset model and the usual
+// permissions.
 func (t *rolesTable) cell(value, source string) string {
 	value = printable(orDash(value))
 	if source == "" || config.IsDefault(source) || t.own(source) {

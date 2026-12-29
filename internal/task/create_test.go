@@ -25,10 +25,12 @@ type fixture struct {
 	c         *config.Config // l.Config
 }
 
-// newFixture registers repos app and lib, with extra config appended.
-func newFixture(t *testing.T, extra string) *fixture {
+// newFixture registers repos app and lib, with extra config appended. The
+// settings change the default profile.
+func newFixture(t *testing.T, extra string, settings ...string) *fixture {
 	t.Helper()
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, settings...)
 	f := &fixture{t: t, env: e, tasks: filepath.Join(e.Root, "tasks")}
 	f.appOrigin = testutil.Origin(t)
 	f.app = testutil.Clone(t, f.appOrigin)

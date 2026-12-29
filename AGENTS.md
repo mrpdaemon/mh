@@ -49,6 +49,10 @@ maintainer's approval.
   `CLAUDE*`, `PI_*`, `COLUMNS`, `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`
   variables; the last two keep tests off the user's session bus. Since it uses
   `t.Setenv`, those tests can't call `t.Parallel`.
+- **The default profile:** mh doesn't run a task without one, so `testutil.Env` gives
+  every test one, named `test`, in `config.d/00-test-profile.toml`. Change its roles
+  and aliases with `testutil.SetProfile`, not with keys in the test's `config.toml`,
+  and remove it with `testutil.NoProfile` for a test that has its own or needs none.
 - **Never touch the user's machine:** no writes outside `t.TempDir()`, no reads
   of the real `~/.config/mh` or `~/.claude`, and no network access.
 - **tmux** tests use a private server (`-L mh-test-<random>`), kill it on

@@ -165,7 +165,8 @@ func TestTerminalServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, e.ConfigFile, string(b)+"[models]\nlocal = { id = \"sonnet\", needs = [\"a\"] }\n[roles.builder]\nmodel = \"local\"\n")
+	writeTestFile(t, e.ConfigFile, string(b)+"[models]\nlocal = { id = \"sonnet\", needs = [\"a\"] }\n")
+	testutil.SetProfile(t, e, "builder.model=local")
 	launched := 0
 	terminalExec = func(dir, _ string, argv, _ []string) error {
 		launched++

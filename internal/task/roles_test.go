@@ -75,7 +75,7 @@ func TestWritersKeepRoles(t *testing.T) {
 	for _, w := range writers {
 		t.Run(w.name, func(t *testing.T) {
 			// The config's coordinator harness never replaces the recorded one.
-			f := newFixture(t, "[roles.coordinator]\nharness = \"other\"\n")
+			f := newFixture(t, "", "coordinator.harness=other")
 			dir := filepath.Join(f.tasks, "t1")
 			for _, tc := range []struct {
 				name, content, profile string
@@ -348,9 +348,14 @@ func TestNewRecordsOverrides(t *testing.T) {
 func TestReviewerModelKeepsHarness(t *testing.T) {
 	f := rolesFixture(t)
 	dir := f.new(NewOptions{Name: "t1", Roles: config.RoleOverrides{"reviewer": {"model": "gemini"}}}).Dir
-	writeFile(t, filepath.Join(filepath.Dir(f.env.ConfigFile), "config.d", "reviewer.toml"), "[roles.reviewer]\nharness = \"fake\"\n")
+	testutil.SetProfile(t, f.env, "reviewer.harness=fake")
 	f.reload()
-	l, err := Config(context.Background(), f.l, dir, f.entry("t1").File)
+	tf := f.entry("t1").File
+	if h := tf.Roles["reviewer"]["harness"]; h != "agy" {
+		t.Errorf("recorded harness %q", h)
+	}
+	tf.DefaultProfile = nil // the copy would keep the harness too
+	l, err := Config(context.Background(), f.l, dir, tf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,9 +367,14 @@ func TestReviewerModelKeepsHarness(t *testing.T) {
 func TestBuilderModelKeepsHarness(t *testing.T) {
 	f := rolesFixture(t)
 	dir := f.new(NewOptions{Name: "t1", Roles: config.RoleOverrides{"builder": {"model": "sonnet"}}}).Dir
-	writeFile(t, filepath.Join(filepath.Dir(f.env.ConfigFile), "config.d", "builder.toml"), "[roles.builder]\nharness = \"fake\"\n")
+	testutil.SetProfile(t, f.env, "builder.harness=fake")
 	f.reload()
-	l, err := Config(context.Background(), f.l, dir, f.entry("t1").File)
+	tf := f.entry("t1").File
+	if h, ok := tf.Roles["builder"]["harness"]; !ok || h != "" {
+		t.Errorf("recorded harness %q, %v; want an empty one", h, ok)
+	}
+	tf.DefaultProfile = nil // the copy would keep the harness too
+	l, err := Config(context.Background(), f.l, dir, tf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +421,6 @@ func TestNewRefusesRoles(t *testing.T) {
 		{"reviewer harness", "other", roles{"reviewer": {"harness": "gone"}}, `no harness named "gone"`},
 		{"reviewer can't run headless", "", roles{"reviewer": {"harness": "other"}}, `"other" isn't headless`},
 		{"builder model", "", roles{"builder": {"model": "gemini"}}, "isn't a Claude model"},
-		{"empty explorer model", "", roles{"explorer": {"model": ""}}, "isn't a Claude model"},
 		{"reviewer model", "", roles{"reviewer": {"harness": "", "model": "opus[1m]"}}, `for another model, set roles.reviewer.run_as = "process"`},
 	} {
 		for _, name := range []string{"t1", "v2"} {
@@ -709,7 +718,9 @@ func TestChangeRolesResult(t *testing.T) {
 		t.Fatalf("events: %+v, %v", read, err)
 	}
 	want := `{"from":{"profile":"","roles":{"coordinator":{"harness":"claude-code","model":"sonnet"},"explorer":{"harness":"","model":"strongest"},"reviewer":{"effort":"low"}}},` +
-		`"to":{"profile":"quick","roles":{"coordinator":{"harness":"claude-code","model":"sonnet"},"reviewer":{"effort":"low","harness":"claude-code"}}}}`
+		`"to":{"profile":"quick","roles":{"coordinator":{"harness":"claude-code","model":"sonnet"},"reviewer":{"effort":"low","harness":"claude-code"}},` +
+		`"default_profile":{"name":"test","roles":{"builder":{"model":"strongest"},"coordinator":{"effort":"high","harness":"claude-code","model":"strongest"},` +
+		`"explorer":{"model":"strongest"},"reviewer":{"effort":"high","harness":"agy","model":"reviewer"}}}}}`
 	if ev := read.Events[0]; ev.Type != events.RolesChanged || ev.Task != "t1" || ev.Session != "" || string(ev.Data) != want {
 		t.Errorf("event %+v with %s\nwant %s", ev, ev.Data, want)
 	}

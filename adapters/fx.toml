@@ -1,3 +1,11 @@
+[harnesses.fx.models]
+argv = ["fx", "models", "--json"]
+format = "json"
+items = "models"
+id = "id"
+name = "name"
+item_efforts = "efforts"
+
 [harnesses.fx.headless]
 argv = ["fx", "ask", "--json", "--no-color", "@access", "@model", "@effort", "@resume"]
 prompt_via = "stdin"

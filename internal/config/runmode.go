@@ -92,8 +92,8 @@ func (l *Loaded) roleFault(role, prefix string) *KeyError {
 		return fault(fmt.Sprintf("can't be a subagent, since %q has none", harness), own, runAs, coordinators)
 	default:
 		model := c.ResolveModel(r.Model)
-		if model == "" && role == roleReviewer {
-			break // a reviewer's model is optional
+		if model == "" {
+			break // the coordinator's
 		}
 		if _, err := ch.Rule(model); err != nil {
 			alias := c.AliasKey(r.Model)
@@ -130,7 +130,11 @@ func (l *Loaded) DescribeRole(role string) string {
 	} else if l.Config.Models[r.Model].table { // it can still have needs
 		model += " (alias " + r.Model + ")"
 	}
-	parts := []string{l.Config.RoleHarness(role), model}
+	harness := l.Config.RoleHarness(role)
+	if harness == "" { // an invalid config
+		return "no harness"
+	}
+	parts := []string{harness, model}
 	if r.Effort != "" {
 		parts = append(parts, "effort "+r.Effort)
 	}

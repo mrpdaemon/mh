@@ -84,9 +84,8 @@ func TestCoordinator(t *testing.T) {
 	remove := Register(h)
 	t.Cleanup(remove)
 	t.Cleanup(config.RegisterInteractive("stub", config.InteractiveHarness{
-		Rule:         func(m string) (string, error) { return m, nil },
-		DefaultModel: "stub-model",
-		Subagents:    true,
+		Rule:      func(m string) (string, error) { return m, nil },
+		Subagents: true,
 	}))
 	ctx := context.Background()
 	l, err := config.Load(ctx, config.Options{})
@@ -95,7 +94,7 @@ func TestCoordinator(t *testing.T) {
 	}
 	// The harness comes from task.toml; the config's is claude-code.
 	dir := t.TempDir()
-	writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\n")
+	writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\nmodel = \"stub-model\"\n")
 	in := harness.Launch{Task: "ABC-1-x", TaskDir: dir, Source: "ABC-1", Version: "1.2.3"}
 	for _, submit := range []bool{true, false} {
 		h.calls = nil
@@ -129,7 +128,7 @@ func TestCoordinator(t *testing.T) {
 		t.Errorf("Idle: %+v, %v, calls %v\nwant %+v", idle, err, h.calls, want)
 	}
 
-	writeTask(t, dir, "schema = 2\nname = \"x\"\nproject = \"p\"\n[roles.coordinator]\nharness = \"stub\"\n")
+	writeTask(t, dir, "schema = 2\nname = \"x\"\nproject = \"p\"\n[roles.coordinator]\nharness = \"stub\"\nmodel = \"stub-model\"\n")
 	for layout, want := range map[string]string{config.LayoutPerProject: "p", config.LayoutSingle: "mh"} {
 		l, err := config.Load(ctx, config.Options{Sets: []string{"runner.tmux.layout=" + layout}})
 		if err != nil {
@@ -393,6 +392,27 @@ func TestReviewerDefinition(t *testing.T) {
 	}
 }
 
+// In Claude Code too, a builder and an explorer without a model run on the coordinator's.
+func TestDefinitionsWithoutModels(t *testing.T) {
+	testutil.Env(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"claude-code\"\n[roles.builder]\nmodel = \"\"\n[roles.explorer]\nmodel = \"\"\n")
+	l, err := config.Load(ctx, config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteTaskFiles(ctx, l, harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"mh-builder", "mh-explorer"} {
+		b, err := os.ReadFile(filepath.Join(dir, ".claude", "agents", name+".md"))
+		if err != nil || !strings.Contains(string(b), "\nmodel: \"inherit\"\n") {
+			t.Errorf("%s: %v\n%s", name, err, b)
+		}
+	}
+}
+
 // The generated files depend on what a subagent's role comes to, not on how it's written.
 func TestTaskFilesWithTheRolesWrittenOut(t *testing.T) {
 	e := testutil.Env(t)
@@ -401,11 +421,17 @@ func TestTaskFilesWithTheRolesWrittenOut(t *testing.T) {
 		dir := t.TempDir()
 		writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n")
 		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
-		files := func(cfg string) (stale []string) {
+		testutil.NoProfile(t, e)
+		setConfig := func(cfg string) {
 			t.Helper()
 			if err := os.WriteFile(e.ConfigFile, []byte(cfg), 0o644); err != nil {
 				t.Fatal(err)
 			}
+		}
+		setConfig("")
+		files := func(settings ...string) (stale []string) {
+			t.Helper()
+			testutil.SetProfile(t, e, settings...)
 			l, err := config.Load(ctx, config.Options{})
 			if err != nil {
 				t.Fatal(err)
@@ -418,18 +444,19 @@ func TestTaskFilesWithTheRolesWrittenOut(t *testing.T) {
 			}
 			return stale
 		}
-		if stale := files(""); len(stale) == 0 {
+		if stale := files(); len(stale) == 0 {
 			t.Errorf("%s: nothing was generated", name)
 		}
-		cfg := "[roles]\ncoordinator.harness = \"" + name + "\"\n"
+		setConfig("[roles]\nbuilder.timeout = \"1m\"\nexplorer.timeout = \"1m\"\n")
+		settings := []string{"coordinator.harness=" + name}
 		for _, role := range []string{"builder", "explorer"} {
-			cfg += role + " = {harness = \"" + name + "\", effort = \"\", run_as = \"subagent\", timeout = \"1m\", permissions = \"auto\"}\n"
+			settings = append(settings, role+".harness="+name, role+".effort=", role+".run_as=subagent", role+".permissions=auto")
 		}
-		if stale := files(cfg); len(stale) > 0 {
+		if stale := files(settings...); len(stale) > 0 {
 			t.Errorf("%s: changed %q", name, stale)
 		}
 		// Only a harness whose subagents take an effort gets it, and only in that role's definition.
-		stale := files(strings.Replace(cfg, `effort = ""`, `effort = "low"`, 1))
+		stale := files("builder.effort=low")
 		if config.SubagentEffort(name) {
 			if len(stale) != 1 || stale[0] != definitionFile(name, harness.BuilderAgent) {
 				t.Errorf("%s: a builder's effort changed %q, want only its definition", name, stale)
@@ -596,7 +623,7 @@ func TestRemoveTaskFiles(t *testing.T) {
 			}
 			dir := t.TempDir()
 			writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n"+roles)
-			l, err := config.Load(ctx, config.Options{Sets: []string{"models.special=" + config.DefaultModel(name)}})
+			l, err := config.Load(ctx, config.Options{Sets: []string{"models.special=" + map[string]string{"claude-code": "opus"}[name]}})
 			if err != nil {
 				t.Fatal(err)
 			}

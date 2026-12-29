@@ -20,10 +20,12 @@ import (
 var ctx = context.Background()
 
 // setup writes config.toml plus config.d files (names relative to the config
-// folder, e.g. "config.d/repos.toml") into a fresh hermetic env.
-func setup(t *testing.T, files map[string]string) *testutil.Environment {
+// folder, e.g. "config.d/repos.toml") into a fresh hermetic env. The settings
+// change its default profile.
+func setup(t *testing.T, files map[string]string, settings ...string) *testutil.Environment {
 	t.Helper()
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, settings...)
 	for name, content := range files {
 		p := filepath.Join(filepath.Dir(e.ConfigFile), name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -36,9 +38,27 @@ func setup(t *testing.T, files map[string]string) *testutil.Environment {
 	return e
 }
 
+// setupOwn is setup for a config that names a default profile of its own, or none.
+func setupOwn(t *testing.T, files map[string]string) *testutil.Environment {
+	t.Helper()
+	e := setup(t, files)
+	testutil.NoProfile(t, e)
+	return e
+}
+
 func mustLoad(t *testing.T, sets ...string) *config.Loaded {
 	t.Helper()
 	l, err := config.Load(ctx, config.Options{Sets: sets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// loadWithout is mustLoad for config files that may name no default profile.
+func loadWithout(t *testing.T, sets ...string) *config.Loaded {
+	t.Helper()
+	l, err := config.Load(ctx, config.Options{Sets: sets, AllowNoProfile: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,8 +78,8 @@ func hasWarning(l *config.Loaded, sub string) bool {
 }
 
 func TestDefaults(t *testing.T) {
-	e := setup(t, nil)
-	l := mustLoad(t)
+	e := setupOwn(t, nil)
+	l := loadWithout(t)
 	c := l.Config
 	if c.Paths.CodeDir != filepath.Join(e.Home, "Code") || c.Paths.TasksDir != filepath.Join(e.Home, "Code", "tasks") {
 		t.Errorf("paths = %+v", c.Paths)
@@ -70,20 +90,11 @@ func TestDefaults(t *testing.T) {
 	if c.Paths.RolesDir != filepath.Join(e.ConfigHome, "mh", "roles") || l.Sources["paths.roles_dir"] != config.SourceDefault {
 		t.Errorf("roles_dir = %q, from %q", c.Paths.RolesDir, l.Sources["paths.roles_dir"])
 	}
-	if got := c.ResolveModel(c.Roles.Coordinator.Model); got != "opus" {
-		t.Errorf("coordinator model = %q", got)
+	if want := (config.Roles{Builder: config.Role{Timeout: "2h"}, Explorer: config.Role{Timeout: "30m"}, Reviewer: config.Role{Timeout: "30m"}}); c.Roles != want {
+		t.Errorf("roles = %+v, want only the timeouts", c.Roles)
 	}
-	if got := c.ResolveModel(c.Roles.Reviewer.Model); got != "" {
-		t.Errorf("reviewer model = %q, want empty", got)
-	}
-	if want := (config.SubagentModels{Builder: "opus", Explorer: "opus"}); l.Models != want || l.DefinitionModels != want {
-		t.Errorf("models = %+v, %+v", l.Models, l.DefinitionModels)
-	}
-	if want := (config.Role{Model: "strongest", Timeout: "2h"}); c.Roles.Builder != want {
-		t.Errorf("builder = %+v", c.Roles.Builder)
-	}
-	if want := (config.Role{Model: "strongest", Timeout: "30m"}); c.Roles.Explorer != want {
-		t.Errorf("explorer = %+v", c.Roles.Explorer)
+	if len(c.Models) != 0 || len(c.Profiles) != 0 {
+		t.Errorf("aliases %v and profiles %v", c.Models, c.Profiles)
 	}
 	for _, h := range []string{"claude-code", "agy", "fake", "fx", "pi"} {
 		if c.Harnesses[h] == nil {
@@ -340,7 +351,7 @@ func TestMHConfig(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(alt, "config.d"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(alt, "mh.toml"), []byte("[runner.tmux]\nsession = \"alt\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(alt, "mh.toml"), []byte("roles.profile = \"a\"\nprofiles.a.roles.coordinator.harness = \"agy\"\n[runner.tmux]\nsession = \"alt\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(alt, "config.d", "x.toml"), []byte("[tracker]\nkind = \"linear\"\n"), 0o644); err != nil {
@@ -447,11 +458,11 @@ func TestFilesAndAllowMissing(t *testing.T) {
 	if _, _, err := config.Files(); err == nil {
 		t.Error("Files() accepted a missing MH_CONFIG")
 	}
-	l, err := config.Load(ctx, config.Options{AllowMissing: true})
+	l, err := config.Load(ctx, config.Options{AllowMissing: true, AllowNoProfile: true})
 	if err != nil || l.ConfigFile != missing {
 		t.Errorf("AllowMissing: %v", err)
 	}
-	l, err = config.Load(ctx, config.Options{AllowMissing: true, Replace: map[string]string{missing: "[runner.tmux]\nsession = \"new\"\n"}})
+	l, err = config.Load(ctx, config.Options{AllowMissing: true, AllowNoProfile: true, Replace: map[string]string{missing: "[runner.tmux]\nsession = \"new\"\n"}})
 	if err != nil || l.Config.Runner.Tmux.Session != "new" {
 		t.Errorf("AllowMissing with Replace: %v", err)
 	}
@@ -729,7 +740,6 @@ func TestValidation(t *testing.T) {
 		{[]string{"harnesses.x.launch_args=[]"}, "harnesses.x (from default): needs a headless table (harnesses.x.headless)"},
 		{[]string{"harnesses.x.headless.prompt_via=arg"}, "harnesses.x.headless.argv"},
 		{[]string{"harnesses.claude-code.headless.prompt_via=arg"}, `harnesses.claude-code.headless.argv (from default): prompt_via "arg" needs {prompt} in argv`},
-		{[]string{"roles.builder.model="}, `roles.builder: can't be a subagent, since its model "" isn't a Claude model; Claude Code subagents take opus, sonnet, haiku, fable, or an ID like claude-<family>-…`},
 		{[]string{"harnesses.fake.launch_args=[\"x\"]"}, "harnesses.fake.launch_args (from --set): only applies to interactive harnesses (agy, claude-code, fx, pi)"},
 		{[]string{`harnesses.agy.unset_env=["A=B"]`}, `harnesses.agy.unset_env (from --set): "A=B" is not a variable name`},
 		{[]string{`harnesses.agy.unset_env=["OK", ""]`}, `harnesses.agy.unset_env (from --set): "" is not a variable name`},
@@ -752,6 +762,14 @@ func TestValidation(t *testing.T) {
 		{[]string{`harnesses.agy.headless.access.full=["{bogus}"]`}, "harnesses.agy.headless.access.full (from --set): unknown variable {bogus}"},
 		{[]string{`harnesses.agy.headless.read_only=["{bogus}"]`}, "harnesses.agy.headless.read_only (from --set): unknown variable {bogus}"},
 		{[]string{"harnesses.agy.headless.output.format=xml"}, "output.format"},
+		{[]string{"harnesses.agy.models.format=xml"}, `harnesses.agy.models.format (from --set): "xml" must be one of lines, json, table`},
+		{[]string{"harnesses.agy.models.format=json"}, "harnesses.agy.models.items (from default): must not be empty for json output"},
+		{[]string{"harnesses.agy.models.format=table"}, "harnesses.agy.models.columns (from default): must not be empty for table output"},
+		{[]string{`harnesses.agy.models.argv=["agy", "{model}"]`}, "harnesses.agy.models.argv (from --set): unknown variable {model}; none are allowed here"},
+		{[]string{"harnesses.agy.models.argv=[]"}, "harnesses.agy.models.argv (from --set): must not be empty without harnesses.agy.models.list"},
+		{[]string{"harnesses.agy.models.argv=[]", `harnesses.agy.models.list=["a", " "]`}, "harnesses.agy.models.list (from --set): must not have an empty entry"},
+		{[]string{`harnesses.agy.models.list=[""]`}, "harnesses.agy.models.list (from --set): must not have an empty entry"},
+		{[]string{`harnesses.claude-code.models.argv=["claude-models"]`}, `harnesses.claude-code.models.format (from default): "" must be one of lines, json, table`},
 		{[]string{"harnesses.agy.headless.session=random"}, `harnesses.agy.headless.session (from --set): "random" must be one of given`},
 		{[]string{"harnesses.agy.headless.session=given"}, `harnesses.agy.headless.session (from --set): "given" can't be combined with harnesses.agy.headless.output.session`},
 		{[]string{"harnesses.x.headless.session=given", `harnesses.x.headless.argv=["x", "@model"]`, `harnesses.x.headless.groups.resume=["{session}"]`},
@@ -897,10 +915,10 @@ func TestUnsetEnv(t *testing.T) {
 func TestInteractiveCapability(t *testing.T) {
 	setup(t, nil)
 	remove := config.RegisterInteractive("stub", config.InteractiveHarness{Subagents: true, Rule: func(model string) (string, error) {
-		if model == "" {
-			return "", errors.New("is empty")
+		if model != "gemini-3-pro" {
+			return "", errors.New("is another")
 		}
-		return model, nil
+		return "pro", nil
 	}})
 	t.Cleanup(remove)
 	if got := config.InteractiveHarnesses(); !slices.Equal(got, []string{"agy", "claude-code", "fx", "pi", "stub"}) {
@@ -908,12 +926,11 @@ func TestInteractiveCapability(t *testing.T) {
 	}
 
 	const coordinator = "roles.coordinator.harness=stub"
-	mustLoad(t, coordinator)
-	l := mustLoad(t, coordinator, `harnesses.stub.launch_args=["--x"]`, "roles.builder.model=gemini-3-pro")
-	if l.Models != (config.SubagentModels{Builder: "gemini-3-pro", Explorer: "opus"}) {
+	l := mustLoad(t, coordinator, `harnesses.stub.launch_args=["--x"]`, "roles.builder.model=gemini-3-pro", "roles.explorer.model=")
+	if l.Models != (config.SubagentModels{Builder: "pro"}) { // the rule isn't asked about no model
 		t.Errorf("models = %+v", l.Models)
 	}
-	loadErr(t, `roles.builder: can't be a subagent, since its model "" is empty`, coordinator, "roles.builder.model=")
+	loadErr(t, `roles.builder: can't be a subagent, since its model "opus" is another`, coordinator, "roles.explorer.model=")
 	loadErr(t, `"gemini-3-pro" isn't a Claude model`, "roles.builder.model=gemini-3-pro")
 	loadErr(t, "only applies to interactive harnesses (agy, claude-code, fx, pi, stub)", `harnesses.fake.launch_args=["x"]`)
 	loadErr(t, `"stub" isn't headless`, `harnesses.stub.launch_args=["--x"]`, "roles.reviewer.harness=stub")

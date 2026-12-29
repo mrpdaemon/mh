@@ -2,7 +2,9 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,51 +16,77 @@ import (
 type ProfileEdit struct {
 	Name   string
 	Create bool          // the profile must not exist yet; else it must
-	Remove bool          // remove the profile; Unset and Set don't count
+	Remove bool          // remove the profile; the other changes don't count
 	Unset  RoleOverrides // keys to remove, also unknown ones; a role with no keys means all of it
 	Set    RoleOverrides // keys to set, after Unset
+
+	Default bool // also make it the default profile, in the file that sets roles.profile, or else config.toml
+	// MoveRoleKeys also removes the keys that belong in a profile from [roles.<role>]
+	// in every config file. Set has to have the values to keep.
+	MoveRoleKeys bool
+
+	DryRun bool // write nothing
+	// Replace is as in Options, and needs DryRun, since these texts aren't written.
+	// If it isn't nil, $MH_CONFIG may name a file that doesn't exist.
+	Replace map[string]string
 }
 
 // ProfileResult is what EditProfile did.
 type ProfileResult struct {
-	Files    []string      // the files it wrote, in the order mh reads them; none if nothing changed
-	Skipped  []string      // <role>.<key> or <role> of Unset that the profile didn't set
-	Roles    RoleOverrides // the profile's own keys afterwards
-	Default  bool          // it's the config files' default profile
-	Warnings []Warning
+	Files     []string          // the files it changed, or would change without DryRun, in the order mh reads them
+	Texts     map[string]string // the new text of each of Files
+	Skipped   []string          // <role>.<key> or <role> of Unset that the profile didn't set
+	Roles     RoleOverrides     // the profile's own keys afterwards
+	Default   bool              // it's the config files' default profile afterwards
+	NoDefault bool              // they name no default profile afterwards
+	Warnings  []Warning
 }
 
 // EditProfile creates, changes or removes a profile in the config files, keeping
 // the rest of their text. A key is set in the last file that sets it; else in the
 // last one that has the role in this profile; else in the last one that defines
 // the profile; else in config.toml. What's removed is removed from every file. A
-// profile that loses its last role stays, without roles.
-// Files are only written if the resulting config files are valid.
+// profile that loses its last role stays, without roles. Files are only written if
+// the resulting config files are valid. They may lack a default profile only if
+// they did before.
 func EditProfile(ctx context.Context, e ProfileEdit) (ProfileResult, error) {
 	unchanged := func(err error) (ProfileResult, error) {
 		return ProfileResult{}, fmt.Errorf("%w (nothing was changed)", err)
 	}
-	l, err := parse(Options{FilesOnly: true})
+	if e.Replace != nil && !e.DryRun {
+		return unchanged(errors.New("a profile can't be written on top of texts that aren't in the config files"))
+	}
+	opts := Options{Replace: e.Replace, FilesOnly: true, AllowMissing: e.Replace != nil}
+	l, err := parse(opts)
 	if err != nil {
 		return unchanged(err)
 	}
 	if err := l.checkProfileEdit(e); err != nil {
 		return unchanged(err)
 	}
+	opts.AllowNoProfile = l.Config.Roles.Profile == ""
 
 	texts := map[string]string{}
 	var files []string
 	defining := l.ProfileFiles(e.Name) // those that still do
 	edits := l.profileFileEdits(e)
+	last := -1 // the last edit of the profile itself
 	for i, fe := range edits {
-		old, err := readOptional(fe.file)
-		if err != nil {
-			return unchanged(err)
+		if fe.profile {
+			last = i
+		}
+	}
+	for i, fe := range edits {
+		old, replaced := e.Replace[fe.file]
+		if !replaced {
+			if old, err = readOptional(fe.file); err != nil {
+				return unchanged(err)
+			}
 		}
 		text, defined, err := fe.apply(old, false)
 		if err == nil && !defined {
 			defining = slices.DeleteFunc(defining, func(f string) bool { return f == fe.file })
-			if i == len(edits)-1 && len(defining) == 0 && !e.Remove {
+			if i == last && len(defining) == 0 && !e.Remove {
 				text, _, err = fe.apply(old, true)
 			}
 		}
@@ -72,18 +100,26 @@ func EditProfile(ctx context.Context, e ProfileEdit) (ProfileResult, error) {
 	}
 
 	after := l
-	res := ProfileResult{Files: files, Default: l.Config.Roles.Profile == e.Name}
+	res := ProfileResult{Files: files, Texts: texts}
 	if !e.Remove {
 		res.Skipped = l.notSet(e)
 	}
 	if len(files) > 0 {
-		if after, err = Load(ctx, Options{Replace: texts, FilesOnly: true}); err != nil {
+		opts.Replace = map[string]string{}
+		maps.Copy(opts.Replace, e.Replace)
+		maps.Copy(opts.Replace, texts)
+		if after, err = Load(ctx, opts); err != nil {
 			return ProfileResult{}, fmt.Errorf("with this change, the config is invalid (nothing was changed):\n%w", err)
 		}
 		res.Warnings = after.Warnings
 	}
 	if p := after.Config.Profiles[e.Name]; p != nil {
 		res.Roles = p.Roles
+	}
+	res.Default, res.NoDefault = after.Config.Roles.Profile == e.Name, after.Config.Roles.Profile == ""
+	res.Warnings = append(res.Warnings, e.envWarnings()...)
+	if e.DryRun {
+		return res, nil
 	}
 	for i, f := range files {
 		if err := writeConfigFile(f, texts[f]); err != nil {
@@ -93,7 +129,6 @@ func EditProfile(ctx context.Context, e ProfileEdit) (ProfileResult, error) {
 			return ProfileResult{}, fmt.Errorf("%w (already changed: %s)", err, strings.Join(files[:i], ", "))
 		}
 	}
-	res.Warnings = append(res.Warnings, envProfileWarnings(e.Name)...)
 	return res, nil
 }
 
@@ -101,16 +136,25 @@ func (l *Loaded) checkProfileEdit(e ProfileEdit) error {
 	if err := e.Set.Check(); err != nil && !e.Remove {
 		return err
 	}
-	files := l.ProfileFiles(e.Name)
 	switch {
-	case e.Create && !bareKey.MatchString(e.Name):
-		return fmt.Errorf("invalid profile name %q; use letters, digits, '-' and '_'", e.Name)
-	case e.Create && len(files) > 0:
-		return fmt.Errorf("profile %q already exists, in %s; change it with mh profile set", e.Name, strings.Join(files, ", "))
-	case !e.Create && len(files) == 0:
+	case e.Create:
+		return l.CheckNewProfileName(e.Name)
+	case len(l.ProfileFiles(e.Name)) == 0:
 		return l.Config.UnknownProfile(e.Name)
 	case e.Remove && l.Config.Roles.Profile == e.Name:
 		return fmt.Errorf("%s is the default profile; make another one the default first, with mh profile default <name>", e.Name)
+	}
+	return nil
+}
+
+// CheckNewProfileName checks that name is valid and that no config file has such
+// a profile yet.
+func (l *Loaded) CheckNewProfileName(name string) error {
+	if !bareKey.MatchString(name) {
+		return fmt.Errorf("invalid profile name %q; use letters, digits, '-' and '_'", name)
+	}
+	if files := l.ProfileFiles(name); len(files) > 0 {
+		return fmt.Errorf("profile %q already exists, in %s; change it with mh profile set", name, strings.Join(files, ", "))
 	}
 	return nil
 }
@@ -158,6 +202,24 @@ func profilePath(name string, below ...string) []string {
 	return slices.Concat([]string{"profiles", name, "roles"}, below)
 }
 
+// defaultPath is the key that names the default profile.
+var defaultPath = []string{"roles", "profile"}
+
+// movedKeys returns the paths of the keys in a file's [roles.<role>] that belong
+// in a profile.
+func movedKeys(ly layer) [][]string {
+	var paths [][]string
+	for _, role := range RoleNames {
+		for _, key := range overridable[role] {
+			path := []string{"roles", role, key}
+			if v, _ := lookup([]layer{ly}, path...); v != nil {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
+}
+
 // profileKeyFile returns the file to set a key of a profile in. mh merges the
 // files in order, so no later one can override the key.
 func (l *Loaded) profileKeyFile(name, role, key string) string {
@@ -172,8 +234,10 @@ func (l *Loaded) profileKeyFile(name, role, key string) string {
 // profileFileEdit is the part of a ProfileEdit for one file.
 type profileFileEdit struct {
 	name, file string
+	profile    bool // it changes the profile itself
 	set        RoleOverrides
-	unset      [][]string // the profile, or roles and keys that aren't in set
+	unset      [][]string // the profile, or roles and keys that aren't in set; also keys of [roles.<role>]
+	setDefault bool       // set roles.profile
 }
 
 // profileFileEdits returns the edits for the files that e changes, in the order
@@ -182,6 +246,13 @@ func (l *Loaded) profileFileEdits(e ProfileEdit) []profileFileEdit {
 	layers := slices.DeleteFunc(slices.Clone(l.files), func(ly layer) bool { return ly.source == SourceDefault })
 	if len(layers) == 0 || layers[0].source != l.ConfigFile {
 		layers = slices.Insert(layers, 0, layer{source: l.ConfigFile}) // it doesn't exist yet
+	}
+	defaultFile := l.ConfigFile
+	if v, file := lookup(l.files, defaultPath...); v != nil && file != SourceDefault {
+		defaultFile = file
+		if v == e.Name {
+			defaultFile = "" // it's the default already
+		}
 	}
 	var edits []profileFileEdit
 	for _, ly := range layers {
@@ -195,7 +266,14 @@ func (l *Loaded) profileFileEdits(e ProfileEdit) []profileFileEdit {
 				fe.planRole(l, ly, e, role)
 			}
 		}
-		if len(fe.set) > 0 || len(fe.unset) > 0 || e.Create && ly.source == l.ConfigFile {
+		fe.profile = len(fe.set) > 0 || len(fe.unset) > 0 || e.Create && ly.source == l.ConfigFile
+		if !e.Remove {
+			fe.setDefault = e.Default && ly.source == defaultFile
+			if e.MoveRoleKeys {
+				fe.unset = append(fe.unset, movedKeys(ly)...)
+			}
+		}
+		if fe.profile || fe.setDefault || len(fe.unset) > 0 {
 			edits = append(edits, fe)
 		}
 	}
@@ -250,6 +328,9 @@ func (fe profileFileEdit) apply(text string, keep bool) (out string, defined boo
 	_, defined = lookupKey(got, []string{"profiles", fe.name})
 
 	ok := err == nil && (defined || !keep)
+	if fe.setDefault {
+		ok = insertKey(want, defaultPath, fe.name) && ok
+	}
 	for role, keys := range fe.set {
 		for key, value := range keys {
 			ok = insertKey(want, profilePath(fe.name, role, key), value) && ok
@@ -277,6 +358,11 @@ func (fe profileFileEdit) apply(text string, keep bool) (out string, defined boo
 // where it is. data is what text decodes to.
 func (fe profileFileEdit) edit(text string, data map[string]any, keep bool) (string, error) {
 	var err error
+	if fe.setDefault {
+		if text, err = setKey(text, defaultPath, tomlValue(fe.name)); err != nil {
+			return "", err
+		}
+	}
 	for _, role := range RoleNames {
 		keys := fe.set.keys(role)
 		if len(keys) == 0 {
@@ -306,10 +392,27 @@ func (fe profileFileEdit) edit(text string, data map[string]any, keep bool) (str
 			return "", err
 		}
 	}
+	if text, err = dropEmptyRoles(text, data); err != nil {
+		return "", err
+	}
 	if keep {
 		return keepProfile(text, fe.name)
 	}
 	return text, nil
+}
+
+// dropEmptyRoles removes [roles] if it's empty and wasn't before.
+func dropEmptyRoles(text string, before map[string]any) (string, error) {
+	after := map[string]any{}
+	if _, err := toml.Decode(text, &after); err != nil {
+		return "", err
+	}
+	old, _ := before["roles"].(map[string]any)
+	if roles, ok := after["roles"].(map[string]any); !ok || len(roles) > 0 || len(old) == 0 {
+		return text, nil
+	}
+	text, _, err := unsetKey(text, []string{"roles"}, false)
+	return text, err
 }
 
 // addRole adds a role that the text's profile doesn't have yet, in the profile's
@@ -383,18 +486,25 @@ func keepProfile(text, name string) (string, error) {
 		return "", err
 	}
 	path := profilePath(name)
-	if slices.ContainsFunc(stmts, func(s statement) bool { return s.kind == stmtKey && slices.Equal(s.path, path[:1]) }) {
-		return setKey(text, path, "{}") // profiles is an inline table
+	if inlineProfiles(stmts) {
+		return setKey(text, path, "{}")
 	}
 	return appendTable(text, path), nil
 }
 
-// envProfileWarnings warns about the keys of a profile that MH_SET sets.
-func envProfileWarnings(name string) []Warning {
+// inlineProfiles reports whether profiles is an inline table.
+func inlineProfiles(stmts []statement) bool {
+	return slices.ContainsFunc(stmts, func(s statement) bool { return s.kind == stmtKey && slices.Equal(s.path, []string{"profiles"}) })
+}
+
+// envWarnings warns about the keys of the profile that MH_SET sets, and about
+// another default profile there if e sets that.
+func (e ProfileEdit) envWarnings() []Warning {
 	var warnings []Warning
 	for _, kv := range envSets() {
 		p, _, err := splitSet(kv)
-		if err != nil || !hasPrefix(p, []string{"profiles", name}) {
+		overrides := hasPrefix(p, []string{"profiles", e.Name}) || e.Default && !e.Remove && slices.Equal(p, defaultPath)
+		if err != nil || !overrides {
 			continue
 		}
 		key := KeyPath(p...)

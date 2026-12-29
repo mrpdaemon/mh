@@ -40,6 +40,9 @@ type Options struct {
 	Replace      map[string]string
 	FilesOnly    bool // leave out MH_SET and Sets
 	AllowMissing bool // accept an $MH_CONFIG file that doesn't exist
+	// AllowNoProfile accepts a config that names no default profile, for what
+	// repairs one.
+	AllowNoProfile bool
 }
 
 // Loaded is the effective config plus where each value came from.
@@ -51,7 +54,8 @@ type Loaded struct {
 	ConfigFile string // config.toml, or $MH_CONFIG; may not exist
 	ReposFile  string // config.d/repos.toml next to ConfigFile
 	// Models holds the builder's and explorer's models as the coordinator's
-	// harness names them, or as configured for one that runs as a process.
+	// harness names them, or as configured for one that runs as a process. Empty
+	// means the coordinator's model, or a process's harness's default.
 	Models SubagentModels
 	// DefinitionModels holds them, and the reviewer's, as configured, with aliases
 	// resolved, for the generated subagent definitions, which also take full model IDs.
@@ -60,7 +64,8 @@ type Loaded struct {
 	repoSources map[string][]string // repo name -> sources that define it
 	// The parsed layers, for merging again with a task layer in between.
 	files, sets []layer
-	// What role merging uses in place of files. It's the same without a default profile.
+	// What role merging uses in place of files: them without the roles' keys that belong
+	// in a profile, and the default profile, if there is one.
 	base []layer
 }
 
@@ -123,7 +128,7 @@ func Load(ctx context.Context, opts Options) (*Loaded, error) {
 	if err != nil {
 		return nil, err
 	}
-	return l, errors.Join(l.validateProfiles(l.validate(ctx))...)
+	return l, errors.Join(l.validateProfiles(l.validate(ctx, l.noProfileError() != nil), opts.AllowNoProfile)...)
 }
 
 // LoadPaths returns the paths that Load would, without checking the rest of the
@@ -160,12 +165,14 @@ func parse(opts Options) (*Loaded, error) {
 		return nil, err
 	}
 	parsed.base = parsed.files
-	l, err := parsed.combine(withResets(parsed.base, parsed.sets), parsed.sets)
+	l, err := parsed.combine(withResets(parsed.base), parsed.sets)
 	if err != nil {
 		return nil, err
 	}
 	if name, roles := l.DefaultProfile(); name != "" {
 		l = l.WithDefaultProfile(profileSource+name, roles)
+	} else {
+		l.base = profileless(l.files)
 	}
 	l.Warnings = parsed.Warnings
 	return l, nil

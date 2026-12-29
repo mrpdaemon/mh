@@ -17,13 +17,14 @@ import (
 
 const moreProfiles = defaultProfiles + "builder = { model = \"strongest\", effort = \"high\" }\n"
 
-// profileSetup writes config.d/default.toml, and a task.toml for each of tasks,
-// which are by name.
+// profileSetup writes config.d/default.toml, which is the only file with profiles,
+// and a task.toml for each of tasks, which are by name.
 func profileSetup(t *testing.T, text string, tasks map[string]string) (dropIn string) {
 	t.Helper()
 	e := testutil.Env(t)
+	testutil.NoProfile(t, e)
 	dir := filepath.Join(e.Root, "tasks")
-	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+dir+"\"\n")
+	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+dir+"\"\n[models]\nstrongest = \"opus\"\n")
 	dropIn = filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "default.toml")
 	writeTestFile(t, dropIn, text)
 	for name, roles := range tasks {
@@ -53,14 +54,14 @@ func TestProfileList(t *testing.T) {
 	code, out, errOut := run(t, "profile", "list")
 	want := `main (default), 4 tasks
   coordinator  claude-code sonnet
-  builder      claude-code opus
-  explorer     claude-code opus
+  builder      claude-code
+  explorer     claude-code
   reviewer     agy
 
 quick, 2 tasks
   coordinator  claude-code haiku
   builder      claude-code strongest
-  explorer     claude-code opus
+  explorer     claude-code
   reviewer     agy
 
 2 tasks have no copy of a default profile, and follow main
@@ -128,33 +129,48 @@ func TestProfileListLongModel(t *testing.T) {
 	}
 }
 
+// A profile that names the coordinator's harness shows what it would be as the
+// default one. The error is there once.
 func TestProfileListWithoutDefault(t *testing.T) {
+	const wantErr = "mh: invalid config:\n" + noDefault
 	dropIn := profileSetup(t, defaultProfiles, map[string]string{"t1": coordinatorRole})
 	code, out, errOut := run(t, "profile", "list")
 	want := `main, 0 tasks
   coordinator  claude-code sonnet
-  builder      claude-code strongest
-  explorer     claude-code strongest
+  builder      claude-code
+  explorer     claude-code
   reviewer     agy
 
-quick, 0 tasks
-  coordinator  claude-code haiku
-  builder      claude-code strongest
-  explorer     claude-code strongest
-  reviewer     agy
+quick (invalid), 0 tasks
 `
-	if code != ExitOK || errOut != "" || out != want {
+	if code != ExitFailure || errOut != wantErr || out != want {
 		t.Errorf("exit %d, stderr %q, stdout\n%s\nwant\n%s", code, errOut, out, want)
 	}
-	if _, out, _ := run(t, "profile", "list", "--json"); !strings.HasPrefix(out, "{\n  \"default\": \"\",\n  \"tasks_following_default\": 0,") {
+	if _, out, _ := run(t, "profile", "list", "--json"); !strings.HasPrefix(out, "{\n  \"default\": \"\",\n  \"tasks_following_default\": 0,") ||
+		!strings.Contains(out, "\"error\": \""+strings.TrimSuffix(noDefault, "\n")+"\"") {
 		t.Errorf("--json:\n%s", out)
 	}
-	if _, out, _ := run(t, "profile", "list", "--set", "roles.profile=main"); !strings.HasSuffix(out, "\n\n1 task has no copy of a default profile, and follows main\n") {
-		t.Errorf("with a default profile from --set:\n%s", out)
+	if code, out, _ := run(t, "profile", "list", "--set", "roles.profile=main"); code != ExitOK || !strings.HasSuffix(out, "\n\n1 task has no copy of a default profile, and follows main\n") {
+		t.Errorf("with a default profile from --set: exit %d\n%s", code, out)
+	}
+	code, out, errOut = run(t, "profile", "show", "quick")
+	header := "profile quick\ndefined in " + dropIn + ", no active tasks record it\n\n"
+	want = header + `ROLE         HARNESS  MODEL  EFFORT  RUNS AS
+coordinator  -        haiku  -       -
+builder      -        -      -       -
+explorer     -        -      -       -
+reviewer     -        -      -       -
+`
+	if code != ExitFailure || out != want || errOut != wantErr {
+		t.Errorf("show: exit %d, stderr %q, stdout\n%s\nwant\n%s", code, errOut, out, want)
+	}
+	code, out, errOut = run(t, "profile", "show", "quick", "--verbose")
+	if want := header + "coordinator: no harness\n  model = \"haiku\"  # profile quick\n"; code != ExitFailure || !strings.HasPrefix(out, want) || errOut != wantErr {
+		t.Errorf("show --verbose: exit %d, stderr %q, stdout\n%s", code, errOut, out)
 	}
 
 	writeTestFile(t, dropIn, "")
-	if code, out, errOut := run(t, "profile", "list"); code != ExitOK || out != "no profiles are configured\n" || errOut != "" {
+	if code, out, errOut := run(t, "profile", "list"); code != ExitFailure || out != "no profiles are configured\n" || errOut != wantErr {
 		t.Errorf("no profiles: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	if _, out, _ := run(t, "profile", "list", "--json"); !strings.Contains(out, `"profiles": []`) {
@@ -182,7 +198,7 @@ func TestProfileShow(t *testing.T) {
 	want := header + `ROLE         HARNESS       MODEL      EFFORT   RUNS AS
 coordinator  claude-code*  haiku      low*     -
 builder      claude-code*  strongest  high     subagent
-explorer     claude-code*  opus       -        subagent
+explorer     claude-code*  -          -        subagent
 reviewer     agy*          -          medium*  process, auto
 
 * from the default profile main
@@ -200,8 +216,8 @@ builder: claude-code, model opus (alias strongest), effort high, as a subagent (
   model = "strongest"  # profile quick
   effort = "high"  # profile quick
   timeout = "2h"  # default
-explorer: claude-code, model opus, as a subagent (the coordinator's harness)
-  model = "opus"  # default for claude-code
+explorer: claude-code, the coordinator's model, as a subagent (the coordinator's harness)
+  model = ""  # default for claude-code
   timeout = "30m"  # default
 reviewer: agy, its default model, effort medium, as a separate process (another harness than the coordinator's), with auto permissions
   harness = "agy"  # profile main
@@ -217,26 +233,26 @@ reviewer: agy, its default model, effort medium, as a separate process (another 
 	want = "profile main, the default profile\ndefined in " + dropIn + ", 4 active tasks record it\n\n" +
 		`ROLE         HARNESS      MODEL   EFFORT  RUNS AS
 coordinator  claude-code  sonnet  low     -
-builder      claude-code  opus    -       subagent
-explorer     claude-code  opus    -       subagent
+builder      claude-code  -       -       subagent
+explorer     claude-code  -       -       subagent
 reviewer     agy          -       medium  process, auto
 `
 	if out != want {
 		t.Errorf("the default profile:\n%s\nwant\n%s", out, want)
 	}
-	withoutDefault := []string{"profile", "show", "quick", "--set", "roles.profile=", "--set", "roles.reviewer.model=pro"}
-	_, out, _ = run(t, withoutDefault...)
-	want = "profile quick, without a default profile\ndefined in " + dropIn + ", 2 active tasks record it\n\n" +
-		`ROLE         HARNESS      MODEL      EFFORT  RUNS AS
-coordinator  claude-code  haiku      high    -
-builder      claude-code  strongest  high    subagent
-explorer     claude-code  strongest  -       subagent
-reviewer     agy          pro*       high    process, auto
+	withoutDefault := []string{"profile", "show", "main", "--set", "roles.profile=", "--set", "roles.reviewer.model=pro"}
+	code, out, _ = run(t, withoutDefault...)
+	want = "profile main\ndefined in " + dropIn + ", 4 active tasks record it\n\n" +
+		`ROLE         HARNESS      MODEL   EFFORT  RUNS AS
+coordinator  claude-code  sonnet  low     -
+builder      claude-code  -       -       subagent
+explorer     claude-code  -       -       subagent
+reviewer     agy          pro*    medium  process, auto
 
 * from --set
 `
-	if out != want {
-		t.Errorf("without a default profile:\n%s\nwant\n%s", out, want)
+	if code != ExitFailure || out != want {
+		t.Errorf("without a default profile: exit %d\n%s\nwant\n%s", code, out, want)
 	}
 	if _, out, _ = run(t, append(withoutDefault, "--verbose")...); !strings.Contains(out, "  model = \"pro\"  # --set\n") {
 		t.Errorf("without a default profile, --verbose:\n%s", out)
@@ -324,10 +340,16 @@ func TestProfileShowMarks(t *testing.T) {
 	}
 	t.Setenv("MH_SET", "")
 
-	// Without a default profile, the files' own [roles.<role>] count.
-	writeTestFile(t, dropIn, "[roles.builder]\nmodel = \"sonnet\"\n[profiles.some.roles]\nreviewer = { effort = \"low\" }\n")
-	if _, out, _ := run(t, "profile", "show", "some"); !strings.Contains(out, "builder      claude-code  sonnet*  ") || !strings.HasSuffix(out, "\n\n* from "+dropIn+"\n") {
-		t.Errorf("a config file as the source:\n%s", out)
+	// The files' own [roles.<role>] are an error, and no source of a value.
+	const moved = "[roles.builder]\nmodel = \"sonnet\"\neffort = \"low\"\n[profiles.some.roles]\n"
+	for _, tc := range []struct{ text, builder, end string }{
+		{mainIsDefault + defaultProfiles + moved + "reviewer = { effort = \"medium\" }\n", "claude-code*  -        -       subagent", "\n\n* from the default profile main\n"},
+		{moved + "coordinator = { harness = \"claude-code\" }\n", "claude-code  -      -       subagent", "\nreviewer     claude-code  -      -       subagent\n"},
+	} {
+		writeTestFile(t, dropIn, tc.text)
+		if code, out, _ := run(t, "profile", "show", "some"); code != ExitFailure || !strings.Contains(out, "\nbuilder      "+tc.builder+"\n") || !strings.HasSuffix(out, tc.end) {
+			t.Errorf("roles in a config file: exit %d\n%s\nwant the builder %q and the end %q", code, out, tc.builder, tc.end)
+		}
 	}
 }
 
@@ -434,10 +456,10 @@ func TestProfileInvalid(t *testing.T) {
 		{"the default one", mainIsDefault + "[profiles.main.roles]\nreviewer = { harness = \"agy\" }\n" + "[profiles.quick.roles]\ncoordinator = { harness = \"agy\" }\n", nil, " main ",
 			"invalid config:\nprofiles.main.roles.coordinator.harness (from " + dropIn + "): must be set, since main is the default profile (roles.profile)\n"},
 		{"keys outside of it", mainIsDefault + defaultProfiles + "[roles.builder]\nmodel = \"sonnet\"\n", nil, " ", "invalid config:\n" + moved},
-		{"no such default", "[roles]\nprofile = \"nope\"\n" + defaultProfiles, nil, " ",
+		{"no such default", "[roles]\nprofile = \"nope\"\n" + defaultProfiles, nil, " quick ",
 			"invalid config:\nroles.profile (from " + dropIn + "): no profile named \"nope\"; want one of main, quick\n"},
-		{"the roles", "[roles.builder]\nrun_as = \"x\"\n" + defaultProfiles, nil, " main quick ",
-			"invalid config:\nroles.builder.run_as (from " + dropIn + "): \"x\" must be one of subagent, process\n"},
+		{"the roles", "[roles.builder]\nrun_as = \"x\"\n" + defaultProfiles, nil, " quick ",
+			"invalid config:\nroles.builder.run_as (from " + dropIn + "): \"x\" must be one of subagent, process\n" + noDefault},
 		{"something else", mainIsDefault + defaultProfiles, []string{"--set", "tracker.kind=jira"}, " ",
 			"invalid config:\ntracker.kind (from --set): \"jira\" must be one of none, linear\n"},
 		{"repaired only for the roles", badQuick, []string{"--set", "roles.reviewer.harness=agy"}, " quick ", "invalid config:\n" + gone},
@@ -524,10 +546,10 @@ func TestProfileInvalidReasons(t *testing.T) {
 		{"a moved key and --set", mainIsDefault + defaultProfiles + subagent + "[roles.builder]\nmodel = \"sonnet\"\n", inAgy,
 			moved + quickIs + "profiles.quick: " + strings.ReplaceAll(cantBe, "%", "quick"), "", "profiles.quick: " + strings.ReplaceAll(cantBe, "%", "quick")},
 		{"a bad timeout", mainIsDefault + defaultProfiles + badReviewer + "[roles.builder]\ntimeout = \"x\"\n", nil, timeout + quickIs + quickGone, "", quickGone},
-		{"no such default", "[roles]\nprofile = \"nope\"\n" + defaultProfiles + badReviewer, nil, noMain + quickIs + quickGone, "", quickGone},
+		{"no such default", "[roles]\nprofile = \"nope\"\n" + defaultProfiles + badReviewer, nil, noMain + quickIs + quickGone, "", quickGone + noMain},
 		{"the default one too", lacking + badReviewer, nil, missing + quickIs + quickGone, missing, quickGone + missing},
 		{"only the default one", lacking, nil, missing, missing, missing},
-		{"only the default one, with a harness from --set", lacking, []string{"--set", "roles.coordinator.harness=claude-code"}, missing, missing, missing},
+		{"only the default one, with a harness from --set", lacking, []string{"--set", "roles.coordinator.harness=claude-code"}, missing, missing, ""},
 		{"what it inherits", mainIsDefault + strings.Replace(defaultProfiles, "\"agy\"", "\"gone\"", 1), nil,
 			goneAt("profiles.main.roles.reviewer.harness", dropIn), goneAt("profiles.main.roles.reviewer.harness", dropIn), goneAt("profiles.main.roles.reviewer.harness", dropIn)},
 		{"settings that it inherits", mainIsDefault + strings.Replace(defaultProfiles, "[profiles.quick", subagent+"[profiles.quick", 1), inAgy,
@@ -579,12 +601,12 @@ func TestProfileDefault(t *testing.T) {
 	check("a default profile", ExitOK, "main\n", "")
 	check("from --set", ExitOK, "quick\n", "", "--set", "roles.profile=quick", "--set", "profiles.quick.roles.coordinator.harness=agy")
 	writeTestFile(t, dropIn, defaultProfiles)
-	check("none", ExitOK, "", "mh: no default profile: roles.profile isn't set\n")
+	check("none", ExitFailure, "", "mh: invalid config:\n"+noDefault)
 	check("an unknown one", ExitFailure, "", "mh: invalid config:\nroles.profile (from --set): no profile named \"nope\"; want one of main, quick\n", "--set", "roles.profile=nope")
 }
 
 func TestProfileErrors(t *testing.T) {
-	dropIn := profileSetup(t, defaultProfiles, nil)
+	dropIn := profileSetup(t, mainIsDefault+defaultProfiles, nil)
 	for _, args := range [][]string{{"show"}, {"show", "main", "quick"}, {"list", "main"}, {"nope"},
 		{"new"}, {"new", "x"}, {"new", "x", "--from", ""}, {"new", "x", "--role", "builder"}, {"new", "x", "--role", "bulder.model=opus"}, {"new", "x", "y", "--from", "main"},
 		{"set", "main"}, {"set", "--unset", "builder"}, {"set", "main", "--role", "builder.mdl=opus"},
@@ -595,7 +617,7 @@ func TestProfileErrors(t *testing.T) {
 			t.Errorf("%q: exit %d, stdout %q, stderr %q", args, code, out, errOut)
 		}
 	}
-	if b, err := os.ReadFile(dropIn); err != nil || string(b) != defaultProfiles {
+	if b, err := os.ReadFile(dropIn); err != nil || string(b) != mainIsDefault+defaultProfiles {
 		t.Errorf("the config changed: %q, %v", b, err)
 	}
 	for _, args := range [][]string{{"show", "nope"}, {"show", "nope", "--json"}} {
@@ -607,7 +629,7 @@ func TestProfileErrors(t *testing.T) {
 	if err := os.Remove(dropIn); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, errOut := run(t, "profile", "show", "nope"); errOut != "mh: no profile named \"nope\"; none are configured\n" {
+	if _, _, errOut := run(t, "profile", "show", "nope"); errOut != "mh: invalid config:\n"+noDefault+"no profile named \"nope\"; none are configured\n" {
 		t.Errorf("without profiles: stderr %q", errOut)
 	}
 }
@@ -727,11 +749,11 @@ func TestProfileSet(t *testing.T) {
 
 func TestProfileSetTaskNotes(t *testing.T) {
 	const always = " To move one: mh task roles <task> --profile quick\n"
-	dropIn := profileSetup(t, defaultProfiles, map[string]string{"t1": "profile = \"quick\"\n" + coordinatorRole})
+	dropIn := profileSetup(t, mainIsDefault+defaultProfiles, map[string]string{"t1": "profile = \"quick\"\n" + coordinatorRole})
 	changed := "changed profile quick in " + dropIn + "\n"
 	profileChange(t, ExitOK, changed+"1 active task records quick and keeps what it was created with."+always, "", "set", "quick", "--role", "coordinator.effort=low")
 
-	dropIn = profileSetup(t, defaultProfiles, map[string]string{"bad": "= x\n"})
+	dropIn = profileSetup(t, mainIsDefault+defaultProfiles, map[string]string{"bad": "= x\n"})
 	changed = "changed profile quick in " + dropIn + "\n"
 	code, out, errOut := run(t, "profile", "set", "quick", "--role", "coordinator.effort=low")
 	if code != ExitOK || out != changed+"Existing tasks keep what they were created with."+always || !strings.HasPrefix(errOut, "mh: warning: task bad isn't counted: ") {
@@ -749,6 +771,16 @@ func TestProfileSetTaskNotes(t *testing.T) {
 	if code != ExitOK || !strings.HasPrefix(out, changed) || !strings.Contains(errOut, "mh: warning: invalid config:\nroles.profile (from --set): no profile named \"nope\"") {
 		t.Errorf("a bad --set: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
+}
+
+// Without a default profile, a task can't use any yet.
+func TestProfileChangesWithoutDefault(t *testing.T) {
+	dropIn := profileSetup(t, defaultProfiles, map[string]string{"t1": "profile = \"quick\"\n" + coordinatorRole})
+	configFile := filepath.Join(filepath.Dir(filepath.Dir(dropIn)), "config.toml")
+	const next = "The config has no default profile yet. To make it this one: mh profile default "
+	profileChange(t, ExitOK, "created profile new in "+configFile+"\n"+next+"new\n", "", "new", "new", "--from", "main")
+	profileChange(t, ExitOK, "changed profile quick in "+dropIn+"\n"+next+"quick\n", "", "set", "quick", "--role", "coordinator.effort=low")
+	profileChange(t, ExitOK, "removed profile quick from "+dropIn+"\n1 active task records it and keeps running on what it recorded: t1\n", "", "rm", "quick")
 }
 
 func TestProfileRm(t *testing.T) {

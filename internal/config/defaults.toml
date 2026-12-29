@@ -10,10 +10,6 @@ display_name = ""
 github_owner = ""
 review_marker = ""
 
-[models]
-strongest = "opus"
-reviewer = ""
-
 [branch]
 standalone_template = "{task}"
 template = "{project}/{task}"
@@ -21,23 +17,13 @@ template = "{project}/{task}"
 [roles]
 profile = ""
 
-[roles.coordinator]
-harness = "claude-code"
-model = "strongest"
-effort = "high"
-
 [roles.builder]
-model = "strongest"
 timeout = "2h"
 
 [roles.explorer]
-model = "strongest"
 timeout = "30m"
 
 [roles.reviewer]
-harness = "agy"
-model = "reviewer"
-effort = "high"
 timeout = "30m"
 
 [tracker]

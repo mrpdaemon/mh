@@ -34,12 +34,9 @@ func newRoles(ctx context.Context, l *config.Loaded, o NewOptions) (*File, *conf
 	return &File{Profile: name, DefaultProfile: copyDefault(l), Roles: roles}, merged, nil
 }
 
-// copyDefault returns a copy of the config's default profile, or nil without one.
+// copyDefault returns a copy of the config's default profile.
 func copyDefault(l *config.Loaded) *DefaultProfile {
 	name, roles := l.DefaultProfile()
-	if name == "" {
-		return nil
-	}
 	return &DefaultProfile{Name: name, Roles: l.Override(roles, nil)}
 }
 
@@ -109,7 +106,7 @@ func changedRoles(l, merged *config.Loaded) []RoleLine {
 // task run` with role flags. They apply in the order of the fields.
 type ChangeOptions struct {
 	Profile string   // replaces what's recorded, the default profile too; "" keeps it
-	Reset   []string // roles that go back to the task's default profile, or else the config
+	Reset   []string // roles that go back to the task's default profile, or else the config's
 	Roles   config.RoleOverrides
 	// CheckHarness is called before the coordinator's recorded harness changes.
 	// An error from it refuses the change.

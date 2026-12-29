@@ -5,9 +5,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,16 +23,21 @@ import (
 type fixture struct {
 	*testutil.Environment
 	code, reposFile string
-	path            []string // the commands on PATH
-	withoutTmux     bool     // --without-tmux
+	bin             string            // the stubs of the harnesses
+	path            []string          // the commands on PATH
+	broken          map[string]string // harnesses whose stub fails -> what it does instead
+	withoutTmux     bool              // --without-tmux
 }
 
 // newFixture is a home folder without a config, where tmux, claude and agy are on PATH.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	e := testutil.Env(t)
+	testutil.NoProfile(t, e)
 	testutil.Unsetenv(t, "MH_CONFIG")
 	f := &fixture{
+		bin:         t.TempDir(),
+		broken:      map[string]string{},
 		Environment: e,
 		code:        filepath.Join(e.Home, "Code"),
 		reposFile:   filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "repos.toml"),
@@ -57,22 +62,93 @@ func (f *fixture) repo(t *testing.T, name string) {
 	}
 }
 
+// lists has what the stubs of the harnesses print as their models, shortened from
+// the real output, and for claude, which has no such command, its version.
+var lists = map[string]string{
+	"claude": "2.1.400 (Claude Code)\n",
+	"agy":    "gemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\n",
+	"fx": `{"kind":"models","models":[{"id":"anthropic/claude-sonnet-5.6","name":"Claude Sonnet 5.6","efforts":["low","high"]},` +
+		`{"id":"example/plain","name":"Plain","efforts":[]},{"id":"example/some","name":"Some","efforts":["none","high"]}]}` + "\n",
+	"pi": "provider   model             context\nanthropic  claude-fable-5-2  1M\nllama.cpp  default           128K\n",
+}
+
+// lookPath finds the commands in f.path, as stubs that list their models.
+func (f *fixture) lookPath(name string) (string, error) {
+	if !slices.Contains(f.path, name) {
+		return "", exec.ErrNotFound
+	}
+	path := filepath.Join(f.bin, name)
+	body := cmp.Or(f.broken[name], "case $1 in --version) echo '9.9.9';; *) cat <<'EOF'\n"+lists[name]+"EOF\n;; esac")
+	if name == "claude" {
+		body = "echo '" + strings.TrimSpace(lists[name]) + "'"
+	}
+	return path, os.WriteFile(path, []byte("#!/bin/sh\nPATH=/usr/bin:/bin\n"+body+"\n"), 0o755)
+}
+
+func (f *fixture) runWith(yes bool, in io.Reader, out io.Writer) error {
+	return Run(context.Background(), Options{Yes: yes, WithoutTmux: f.withoutTmux, In: in, Out: out, LookPath: f.lookPath})
+}
+
 func (f *fixture) run(yes bool, answers ...string) (string, error) {
 	in := ""
 	if len(answers) > 0 {
 		in = strings.Join(answers, "\n") + "\n"
 	}
 	var out bytes.Buffer
-	err := Run(context.Background(), Options{
-		Yes: yes, WithoutTmux: f.withoutTmux, In: strings.NewReader(in), Out: &out,
-		LookPath: func(name string) (string, error) {
-			if slices.Contains(f.path, name) {
-				return "/bin/" + name, nil
-			}
-			return "", exec.ErrNotFound
-		},
-	})
+	err := f.runWith(yes, strings.NewReader(in), &out)
 	return out.String(), err
+}
+
+// answers maps a question, or the title of its menu, to the answers it gets.
+type answers map[string][]string
+
+// user answers the questions in out, with Enter if there's nothing else to say.
+type user struct {
+	out     bytes.Buffer
+	seen    int // how much of out is already answered
+	answers answers
+	current string // the question that's asked again if there's no other title
+	reads   int
+}
+
+func (u *user) Read(p []byte) (int, error) {
+	if u.reads++; u.reads > 60 {
+		return 0, errors.New("the wizard asks too much")
+	}
+	text := u.out.String()[u.seen:]
+	u.seen = u.out.Len()
+	for question := range u.answers {
+		if strings.Contains(text, question) {
+			u.current = question
+		}
+	}
+	answer := ""
+	if left := u.answers[u.current]; len(left) > 0 {
+		answer, u.answers[u.current] = left[0], left[1:]
+	}
+	return copy(p, answer+"\n"), nil
+}
+
+// answer runs the wizard with the answers to some questions, all of which have to be used.
+func (f *fixture) answer(t *testing.T, a answers) (string, error) {
+	t.Helper()
+	u := &user{answers: maps.Clone(a)}
+	err := f.runWith(false, u, &u.out)
+	for question, left := range u.answers {
+		if len(left) > 0 && err == nil {
+			t.Errorf("%s: %q wasn't asked for:\n%s", question, left, u.out.String())
+		}
+	}
+	return u.out.String(), err
+}
+
+func (f *fixture) mustAnswer(t *testing.T, a answers) string {
+	t.Helper()
+	out, err := f.answer(t, a)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return out
 }
 
 func (f *fixture) mustRun(t *testing.T, yes bool, answers ...string) string {
@@ -132,26 +208,34 @@ const defaultConfig = header + `
 code_dir = "~/Code"
 tasks_dir = "{code_dir}/tasks"
 
-[roles.coordinator]
-harness = "claude-code"
-
-[roles.reviewer]
-harness = "agy"
-
 [tracker]
 kind = "none"
 
 [branch]
 standalone_template = "{task}"
+` + defaultProfile
+
+const defaultProfile = `
+[roles]
+profile = "default"
+
+[profiles.default.roles]
+coordinator = { harness = "claude-code" }
+reviewer = { harness = "agy" }
 `
 
 // enter returns n empty answers, which take the defaults.
 func enter(n int) []string { return make([]string, n) }
 
+// questions is how many there are with newFixture's harnesses, the confirmation
+// included: 2 folders, the harness, model and effort of 3 roles, the harness and
+// model of the reviewer, the tracker, the branch template and the confirmation.
+const questions = 16
+
 func TestDefaults(t *testing.T) {
 	f := newFixture(t)
 	f.repo(t, "app")
-	out := f.mustRun(t, false, enter(10)...)
+	out := f.mustAnswer(t, nil)
 	check(t, f.ConfigFile, defaultConfig)
 	check(t, f.reposFile, "")
 	contains(t, out, "1) app (git, delivery merge)", f.code+"/tasks doesn't exist yet",
@@ -185,8 +269,7 @@ func TestRepos(t *testing.T) {
 			for _, name := range []string{"gh", "app", "b.c", "not valid"} {
 				f.repo(t, name)
 			}
-			answers := slices.Concat(enter(2), strings.Split(answer, "\n"), enter(7))
-			out := f.mustRun(t, false, answers...)
+			out := f.mustAnswer(t, answers{"Repos in ": strings.Split(strings.TrimRight(answer, "\n"), "\n")})
 			check(t, f.reposFile, want)
 			contains(t, out, "3) gh (github, delivery pr)", "left out "+f.code+"/not valid: invalid repo name")
 			if n := len(load(t).Repos); n != strings.Count(want, "[repos.") {
@@ -204,387 +287,21 @@ func TestPaths(t *testing.T) {
 	write(t, filepath.Join(f.Home, "file"), "")
 	src := filepath.Join(f.Home, "src")
 	testutil.Git(t, f.Root, "init", "--quiet", filepath.Join(src, "app"))
-	out := f.mustRun(t, false, slices.Concat([]string{"src", "~/file", "~/src", "{nope}/x", "~/tasks", "app"}, enter(7))...)
+	out := f.mustAnswer(t, answers{
+		"Code folder": {"src", "~/file", "~/src"}, "Tasks folder": {"{nope}/x", "~/tasks"}, "Repos in ": {"app"},
+	})
 	contains(t, out, `"src" must be an absolute path`, f.Home+"/file isn't a folder", "unknown variable {nope}")
 	if c := load(t); c.Paths.CodeDir != src || c.Paths.TasksDir != filepath.Join(f.Home, "tasks") || c.Repos["app"].Path != filepath.Join(src, "app") {
 		t.Errorf("paths %+v, repo %+v", c.Paths, c.Repos["app"])
 	}
 }
 
-func TestAgyCoordinator(t *testing.T) {
-	f := newFixture(t)
-	out := f.mustRun(t, false, "", "", "agy", "", "", "", "", "", "")
-	c := load(t)
-	if c.Roles.Coordinator.Harness != "agy" || c.Roles.Reviewer.Harness != "claude-code" ||
-		c.Roles.Coordinator.Model != "" || c.Roles.Builder.Model != "" || c.Roles.Explorer.Model != "" {
-		t.Errorf("roles %+v", c.Roles)
-	}
-	check(t, f.ConfigFile, strings.NewReplacer(`"claude-code"`, `"agy"`, `"agy"`, `"claude-code"`).Replace(defaultConfig))
-	if strings.Contains(out, "mh install") {
-		t.Errorf("next commands:\n%s", out)
-	}
-}
-
-// A role's own harness and model in config.d win over what the coordinator's harness implies.
-func TestAgyCoordinatorWithDropIn(t *testing.T) {
-	f := newFixture(t)
-	mine := filepath.Join(filepath.Dir(f.reposFile), "mine.toml")
-	write(t, mine, "[roles.coordinator]\nmodel = \"mine\"\n[roles.builder]\nharness = \"claude-code\"\nmodel = \"sonnet\"\n")
-	out := f.mustRun(t, false, "", "", "agy", "", "", "", "", "")
-	contains(t, out, "roles.builder.harness is already set in "+mine)
-	r := load(t).Roles
-	if r.Coordinator.Harness != "agy" || r.Coordinator.Model != "mine" ||
-		r.Builder.Harness != "claude-code" || r.Builder.Model != "sonnet" ||
-		r.Explorer.Harness != "" || r.Explorer.Model != "" {
-		t.Errorf("roles %+v", r)
-	}
-}
-
-// A coordinator's harness that doesn't work with config.d isn't offered.
-func TestCoordinatorThatDoesntFit(t *testing.T) {
-	const (
-		model    = "[roles.builder]\nmodel = \"haiku\"\n"
-		subagent = "[roles.reviewer]\nharness = \"claude-code\"\nrun_as = \"subagent\"\n"
-		stays    = "none of the harnesses on PATH that can run the coordinator fits the config files; it stays claude-code, which isn't on PATH"
-		alias    = "[services.a]\ncheck = \"true\"\n[models]\nlocal = { id = \"haiku\", needs = [\"a\"] }\n[roles.builder]\nmodel = \"local\"\n"
-		noModel  = `left out agy: roles.builder: can't be a subagent, since its model "haiku" isn't a model agy subagents take`
-	)
-	for _, tc := range []struct {
-		name, dropIn string
-		path         []string
-		answers      int
-		menu         []string // of coordinators; nil: not asked
-		notes        []string
-	}{
-		{"only agy", model, []string{"agy"}, 8, nil, []string{noModel, `roles.builder.model = "haiku" from `, stays}},
-		{"only agy, reviewer as a subagent", subagent, []string{"agy"}, 7, nil, []string{"left out agy: roles.reviewer: can't be a subagent", stays}},
-		{"both", model, []string{"claude", "agy"}, 9, []string{"claude-code"}, []string{noModel}},
-		{"both, alias table", alias, []string{"claude", "agy"}, 9, []string{"claude-code"}, []string{noModel, `roles.builder.model = "local" from `, `models.local.id = "haiku" from `}},
-		{"none", model, nil, 6, []string{"claude-code", "pi"}, []string{noModel, "is on PATH (agy, claude, fx, pi)"}},
-	} {
-		for _, yes := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, yes %v", tc.name, yes), func(t *testing.T) {
-				f := newFixture(t)
-				f.path = append(tc.path, "tmux")
-				write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"), tc.dropIn)
-				out := f.mustRun(t, yes, enter(tc.answers)...)
-				contains(t, out, tc.notes...)
-				if tc.menu != nil && !yes {
-					contains(t, out, menuOf("Coordinator", tc.menu...)+"Number")
-				} else if strings.Contains(out, "Coordinator's harness:") {
-					t.Errorf("it asked:\n%s", out)
-				}
-				if tc.menu != nil && strings.Contains(out, "it stays claude-code") {
-					t.Errorf("claude-code fits:\n%s", out)
-				}
-				want := defaultConfig
-				if tc.dropIn == subagent {
-					want = strings.Replace(want, "[roles.reviewer]\nharness = \"agy\"\n\n", "", 1)
-				}
-				check(t, f.ConfigFile, want)
-				load(t)
-			})
-		}
-	}
-}
-
-func menuOf(title string, names ...string) string {
-	var b strings.Builder
-	b.WriteString(title + "'s harness:\n")
-	for i, name := range names {
-		fmt.Fprintf(&b, "  %d) %s\n", i+1, name)
-	}
-	return b.String()
-}
-
-func TestRoleHarnesses(t *testing.T) {
-	const myagent = "[harnesses.myagent.headless]\nargv = [\"myagent\", \"@access\", \"{prompt}\"]\naccess.full = []\nprompt_via = \"arg\"\noutput.format = \"text\"\n"
-	for _, tc := range []struct {
-		name, dropIn              string
-		path                      []string // on PATH, besides the usual ones
-		answers                   []string
-		coordinator               string
-		builder, explorer         string   // as written, empty if not
-		builderMenu, explorerMenu []string // nil: not asked
-	}{
-		{
-			name: "defaults", answers: []string{"", "", ""}, coordinator: "claude-code",
-			builderMenu: []string{"agy", "claude-code", "fx", "myagent"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent"},
-		},
-		{
-			name: "others", answers: []string{"", "nope", "agy", "4"}, coordinator: "claude-code", builder: "agy", explorer: "myagent",
-			builderMenu: []string{"agy", "claude-code", "fx", "myagent"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent"},
-		},
-		{
-			name: "agy coordinator", answers: []string{"agy", "claude-code", "agy"}, coordinator: "agy", builder: "claude-code",
-			builderMenu: []string{"agy", "claude-code", "fx", "myagent"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent"},
-		},
-		{
-			name: "only as a subagent", dropIn: "[roles.builder]\nrun_as = \"subagent\"\n",
-			answers: []string{"", "agy"}, coordinator: "claude-code", explorer: "agy",
-			explorerMenu: []string{"agy", "claude-code", "fx", "myagent"},
-		},
-		{
-			name: "set elsewhere", dropIn: "[roles.explorer]\nharness = \"agy\"\n",
-			answers: []string{"", ""}, coordinator: "claude-code",
-			builderMenu: []string{"agy", "claude-code", "fx", "myagent"},
-		},
-		{
-			name:    "a harness that doesn't say what a builder may do",
-			dropIn:  "[harnesses.zagent.headless]\nargv = [\"zagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n",
-			answers: []string{"", "", ""}, coordinator: "claude-code",
-			builderMenu: []string{"agy", "claude-code", "fx", "myagent"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent", "zagent"},
-		},
-		{
-			name: "pi, by default", path: []string{"pi"}, answers: []string{"", "", ""}, coordinator: "claude-code",
-			builderMenu: []string{"agy", "claude-code", "fx", "myagent", "pi"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent", "pi"},
-		},
-		{
-			name: "pi, chosen", path: []string{"pi"}, answers: []string{"", "pi", "5"}, coordinator: "claude-code", builder: "pi", explorer: "pi",
-			builderMenu: []string{"agy", "claude-code", "fx", "myagent", "pi"}, explorerMenu: []string{"agy", "claude-code", "fx", "myagent", "pi"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t)
-			f.path = append(f.path, append(tc.path, "fx", "myagent", "zagent")...)
-			write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"), myagent+tc.dropIn)
-			// The folders; after the roles, the reviewer, tracker, branch template and confirmation.
-			out := f.mustRun(t, false, slices.Concat(enter(2), tc.answers, enter(4))...)
-
-			for title, menu := range map[string][]string{"Builder": tc.builderMenu, "Explorer": tc.explorerMenu} {
-				if menu != nil {
-					contains(t, out, menuOf(title, menu...))
-				} else if strings.Contains(out, title+"'s harness:") {
-					t.Errorf("asked for the %s's harness:\n%s", title, out)
-				}
-			}
-			want := "\n[roles.coordinator]\nharness = \"" + tc.coordinator + "\"\n"
-			for _, r := range [][2]string{{"builder", tc.builder}, {"explorer", tc.explorer}} {
-				if r[1] != "" {
-					want += "\n[roles." + r[0] + "]\nharness = \"" + r[1] + "\"\n"
-				}
-			}
-			b, err := os.ReadFile(f.ConfigFile)
-			if err != nil || !strings.Contains(string(b), want+"\n[roles.reviewer]\n") {
-				t.Errorf("config.toml: %v\n%s\nlacks\n%s", err, b, want)
-			}
-			load(t)
-		})
-	}
-}
-
-// A reviewer that must be a subagent can only run in the coordinator's harness.
-func TestReviewerAsSubagent(t *testing.T) {
-	const none = "no harness that can run the reviewer is on PATH; it stays agy"
-	for _, tc := range []struct {
-		name string
-		path []string
-	}{
-		{"both", []string{"claude", "agy"}},
-		{"none that can", []string{"claude"}},
-	} {
-		for _, yes := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, yes %v", tc.name, yes), func(t *testing.T) {
-				f := newFixture(t)
-				f.path = append(tc.path, "tmux")
-				// The builder and explorer are set so that they aren't asked for.
-				write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"),
-					"[roles.coordinator]\nharness = \"agy\"\n[roles.builder]\nharness = \"\"\n[roles.explorer]\nharness = \"\"\n[roles.reviewer]\nrun_as = \"subagent\"\n")
-				offered := slices.Contains(tc.path, "agy")
-				answers := enter(5) // the folders, tracker, branch template and confirmation
-				if offered {
-					answers = enter(6)
-				}
-				out := f.mustRun(t, yes, answers...)
-				contains(t, out, "reviews won't be independent")
-				if strings.Contains(out, none) == offered || !yes && strings.Contains(out, menuOf("Reviewer", "agy")) != offered || strings.Contains(out, ") claude-code") {
-					t.Errorf("output:\n%s", out)
-				}
-				check(t, f.ConfigFile, strings.Replace(defaultConfig, "[roles.coordinator]\nharness = \"claude-code\"\n\n", "", 1))
-				load(t)
-			})
-		}
-	}
-}
-
-func TestYesWithEveryHarness(t *testing.T) {
-	f := newFixture(t)
-	f.path = append(f.path, "fx")
-	f.mustRun(t, true)
-	check(t, f.ConfigFile, defaultConfig)
-}
-
-func TestHarnessesOnPath(t *testing.T) {
-	for _, tc := range []struct {
-		path                  []string
-		coordinator, reviewer string
-		note                  string
-	}{
-		{[]string{"claude"}, "claude-code", "claude-code", "reviews won't be independent"},
-		{[]string{"agy"}, "agy", "agy", "reviews won't be independent"},
-		{[]string{"claude", "fx"}, "claude-code", "fx", "mh has no read-only arguments for fx"},
-		{nil, "claude-code", "agy", "is on PATH (agy, claude, fx, pi)"},
-		{[]string{"agy", "fx"}, "agy", "fx", ""},
-		{[]string{"fx"}, "claude-code", "fx", "of the harnesses on PATH, only fx can run the coordinator, and it's never the default; that stays claude-code, which isn't on PATH"},
-		{nil, "claude-code", "agy", "no harness that can run the reviewer is on PATH; it stays agy"},
-		// pi offers only full permissions, so it's never the default.
-		{[]string{"claude", "pi"}, "claude-code", "claude-code", "reviews won't be independent"},
-		{[]string{"agy", "pi"}, "agy", "agy", "reviews won't be independent"},
-		{[]string{"claude", "agy", "pi"}, "claude-code", "agy", ""},
-		{[]string{"pi"}, "claude-code", "agy", "of the harnesses on PATH, only pi can run the coordinator, and it's never the default; that stays claude-code, which isn't on PATH"},
-		{[]string{"pi"}, "claude-code", "agy", "no harness on PATH can run the reviewer with auto permissions; the default stays agy, which isn't on PATH"},
-		{[]string{"fx", "pi"}, "claude-code", "fx", "of the harnesses on PATH, only fx and pi can run the coordinator, and they're never the default; that stays claude-code, which isn't on PATH"},
-		{[]string{"agy", "fx", "pi"}, "agy", "fx", ""},
-	} {
-		t.Run(strings.Join(tc.path, ","), func(t *testing.T) {
-			f := newFixture(t)
-			f.path = append(tc.path, "tmux")
-			out := f.mustRun(t, true)
-			contains(t, out, tc.note)
-			if r := load(t).Roles; r.Coordinator.Harness != tc.coordinator || r.Reviewer.Harness != tc.reviewer || r.Builder.Harness+r.Explorer.Harness != "" {
-				t.Errorf("roles %+v", r)
-			}
-		})
-	}
-}
-
-func TestCoordinatorMenuWithPi(t *testing.T) {
-	for _, tc := range []struct {
-		path                  []string
-		menu                  []string
-		answer, prompt        string
-		coordinator, reviewer string
-	}{
-		{[]string{"claude", "pi"}, []string{"claude-code", "pi"}, "", "[claude-code]", "claude-code", "claude-code"},
-		{[]string{"claude", "pi"}, []string{"claude-code", "pi"}, "pi", "[claude-code]", "pi", "claude-code"},
-		{[]string{"agy", "pi"}, []string{"agy", "pi"}, "", "[agy]", "agy", "agy"},
-		{[]string{"pi"}, []string{"claude-code", "pi"}, "", "[claude-code]", "claude-code", "agy"},
-	} {
-		t.Run(strings.Join(tc.path, ",")+" "+tc.answer, func(t *testing.T) {
-			f := newFixture(t)
-			f.path = append(tc.path, "tmux")
-			// The folders; then the builder, explorer, reviewer, tracker, branch template and confirmation.
-			out := f.mustRun(t, false, slices.Concat(enter(2), []string{tc.answer}, enter(6))...)
-			contains(t, out, menuOf("Coordinator", tc.menu...)+"Number or name "+tc.prompt)
-			if r := load(t).Roles; r.Coordinator.Harness != tc.coordinator || r.Reviewer.Harness != tc.reviewer || r.Builder.Harness+r.Explorer.Harness != "" {
-				t.Errorf("roles %+v", r)
-			}
-		})
-	}
-	// Alone on PATH, a chosen pi isn't asked about again for the builder and explorer.
-	f := newFixture(t)
-	f.path = []string{"pi", "tmux"}
-	f.mustRun(t, false, slices.Concat(enter(2), []string{"pi"}, enter(4))...)
-	if r := load(t).Roles; r.Coordinator.Harness != "pi" || r.Reviewer.Harness != "pi" || r.Builder.Harness+r.Explorer.Harness != "" {
-		t.Errorf("roles %+v", r)
-	}
-}
-
-// fx is offered as a coordinator, marked as experimental, but never the default.
-func TestCoordinatorMenuWithFx(t *testing.T) {
-	for _, tc := range []struct {
-		path                  []string
-		menu                  []string
-		answer, prompt        string
-		coordinator, reviewer string
-	}{
-		{[]string{"claude", "fx"}, []string{"claude-code", "fx (experimental)"}, "", "[claude-code]", "claude-code", "fx"},
-		{[]string{"claude", "fx"}, []string{"claude-code", "fx (experimental)"}, "fx", "[claude-code]", "fx", "claude-code"},
-		{[]string{"agy", "fx"}, []string{"agy", "fx (experimental)"}, "2", "[agy]", "fx", "agy"},
-		{[]string{"fx"}, []string{"claude-code", "fx (experimental)"}, "", "[claude-code]", "claude-code", "fx"},
-		{[]string{"fx", "pi"}, []string{"claude-code", "fx (experimental)", "pi"}, "", "[claude-code]", "claude-code", "fx"},
-		{[]string{"fx", "pi"}, []string{"claude-code", "fx (experimental)", "pi"}, "pi", "[claude-code]", "pi", "fx"},
-		{[]string{"fx", "pi"}, []string{"claude-code", "fx (experimental)", "pi"}, "2", "[claude-code]", "fx", "fx"},
-	} {
-		t.Run(strings.Join(tc.path, ",")+" "+tc.answer, func(t *testing.T) {
-			f := newFixture(t)
-			f.path = append(tc.path, "tmux")
-			// The folders; then the builder, explorer, reviewer, tracker, branch template and confirmation.
-			out := f.mustRun(t, false, slices.Concat(enter(2), []string{tc.answer}, enter(6))...)
-			contains(t, out, menuOf("Coordinator", tc.menu...)+"Number or name "+tc.prompt)
-			if strings.Count(out, "experimental") != 1 {
-				t.Errorf("another menu marks fx too:\n%s", out)
-			}
-			r := load(t).Roles
-			if r.Coordinator.Harness != tc.coordinator || r.Reviewer.Harness != tc.reviewer || r.Builder.Harness+r.Explorer.Harness != "" {
-				t.Errorf("roles %+v", r)
-			}
-			if tc.coordinator == "fx" && r.Coordinator.Model+r.Builder.Model+r.Explorer.Model != "" {
-				t.Errorf("fx has another harness's models: %+v", r)
-			}
-		})
-	}
-	// Alone on PATH, a chosen fx isn't asked about again for the builder and explorer.
-	f := newFixture(t)
-	f.path = []string{"fx", "tmux"}
-	out := f.mustRun(t, false, slices.Concat(enter(2), []string{"fx"}, enter(4))...)
-	contains(t, out, "reviews won't be independent")
-	if r := load(t).Roles; r.Coordinator.Harness != "fx" || r.Reviewer.Harness != "fx" || r.Builder.Harness+r.Explorer.Harness != "" {
-		t.Errorf("roles %+v", r)
-	}
-}
-
-func TestReviewerMenuWithPi(t *testing.T) {
-	for _, tc := range []struct {
-		path           []string
-		menu           []string
-		answer, prompt string
-		reviewer       string
-	}{
-		{[]string{"claude", "pi"}, []string{"claude-code", "pi"}, "", "[claude-code]", "claude-code"},
-		{[]string{"claude", "pi"}, []string{"claude-code", "pi"}, "pi", "[claude-code]", "pi"},
-		{[]string{"pi"}, []string{"agy", "pi"}, "", "[agy]", "agy"},
-		{[]string{"pi"}, []string{"agy", "pi"}, "2", "[agy]", "pi"},
-	} {
-		t.Run(strings.Join(tc.path, ",")+" "+tc.answer, func(t *testing.T) {
-			f := newFixture(t)
-			f.path = append(tc.path, "tmux")
-			// The folders, coordinator, builder and explorer; then the tracker, branch template and confirmation.
-			out := f.mustRun(t, false, slices.Concat(enter(5), []string{tc.answer}, enter(3))...)
-			contains(t, out, menuOf("Reviewer", tc.menu...)+"Number or name "+tc.prompt)
-			if r := load(t).Roles; r.Reviewer.Harness != tc.reviewer || r.Builder.Harness+r.Explorer.Harness != "" {
-				t.Errorf("roles %+v", r)
-			}
-		})
-	}
-}
-
-func TestReviewerWithoutReadOnly(t *testing.T) {
-	const note = "mh has no read-only arguments for "
-	for _, tc := range []struct {
-		reviewer string // the answer
-		noted    string
-	}{
-		{"", ""},
-		{"claude-code", ""},
-		{"fx", "fx"},
-		{"myagent", "myagent"},
-	} {
-		t.Run(tc.reviewer, func(t *testing.T) {
-			f := newFixture(t)
-			f.path = append(f.path, "fx", "myagent")
-			write(t, filepath.Join(filepath.Dir(f.reposFile), "mine.toml"),
-				"[harnesses.myagent.headless]\nargv = [\"myagent\", \"{prompt}\"]\nprompt_via = \"arg\"\noutput.format = \"text\"\n"+
-					// It doesn't matter for a subagent.
-					"[harnesses.claude-code.headless]\nargv = [\"claude\", \"-p\", \"@access\"]\n")
-			// The folders and the other roles; then the tracker, branch template and confirmation.
-			out := f.mustRun(t, false, slices.Concat(enter(5), []string{tc.reviewer}, enter(3))...)
-			if want := cmp.Or(tc.reviewer, "agy"); load(t).Roles.Reviewer.Harness != want {
-				t.Errorf("the reviewer isn't %s:\n%s", want, out)
-			}
-			if tc.noted != "" {
-				contains(t, out, note+tc.noted+",")
-			} else if strings.Contains(out, note) {
-				t.Errorf("noted for a reviewer that has no edit tools:\n%s", out)
-			}
-		})
-	}
-}
-
 func TestLinear(t *testing.T) {
 	f := newFixture(t)
 	const url = "https://linear.app/acme/issue/{id}"
-	out := f.mustRun(t, false, "", "", "", "", "", "", "2", "a b", "1a", "abc", "[", "", "https://linear.app/acme", url, "", "")
+	out := f.mustAnswer(t, answers{
+		"Issue tracker": {"2"}, "Default team": {"a b", "1a", "abc"}, "Issue ID pattern": {"["}, "Issue URL": {"https://linear.app/acme", url},
+	})
 	contains(t, out, `"a b" isn't a team key`, `"1a" isn't a team key: a letter, then letters and digits`, "[ABC-[0-9]+]", `invalid regular expression "["`, "must contain {id}")
 	want := config.Tracker{Kind: "linear", DefaultTeam: "ABC", IDPattern: "ABC-[0-9]+", URLTemplate: url}
 	if c := load(t); c.Tracker != want {
@@ -594,7 +311,7 @@ func TestLinear(t *testing.T) {
 
 func TestLinearDefaults(t *testing.T) {
 	f := newFixture(t)
-	f.mustRun(t, false, slices.Concat(enter(6), []string{"linear"}, enter(5))...)
+	f.mustAnswer(t, answers{"Issue tracker": {"linear"}})
 	check(t, f.ConfigFile, strings.Replace(defaultConfig, `kind = "none"
 `, `kind = "linear"
 default_team = ""
@@ -606,8 +323,8 @@ func TestNothingWritten(t *testing.T) {
 	for name, answers := range map[string][]string{
 		"no input":        nil,
 		"ends early":      enter(4),
-		"ends at the end": enter(8),
-		"no":              append(enter(8), "maybe", "n"),
+		"ends at the end": enter(questions - 1),
+		"no":              append(enter(questions-1), "maybe", "n"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -632,8 +349,8 @@ func TestPartialLastLine(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			in := io.MultiReader(strings.NewReader(strings.Repeat("\n", 8)+"y"), tc.end)
-			err := Run(context.Background(), Options{In: in, Out: new(bytes.Buffer), LookPath: exec.LookPath})
+			in := io.MultiReader(strings.NewReader(strings.Repeat("\n", questions-1)+"y"), tc.end)
+			err := f.runWith(false, in, new(bytes.Buffer))
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
@@ -649,117 +366,16 @@ func TestPartialLastLine(t *testing.T) {
 	}
 }
 
-func TestExistingConfig(t *testing.T) {
-	f := newFixture(t)
-	f.repo(t, "app")
-	f.repo(t, "old")
-	write(t, f.ConfigFile, "")
-	const old = "# mine\n[repos.old]\nlabel = \"Old\""
-	write(t, f.reposFile, old)
-
-	out := f.mustRun(t, false, "")
-	contains(t, out, "mh config edit", "1) app", "Nothing to write")
-	check(t, f.reposFile, old)
-
-	if _, err := f.run(false, "app", "n"); err == nil {
-		t.Error("no: exit 0")
-	}
-	check(t, f.reposFile, old)
-
-	out = f.mustRun(t, false, "app", "")
-	contains(t, out, f.reposFile+" (added at the end):\n\n  [repos.app]\n  kind = \"git\"\n\nWrite")
-	check(t, f.reposFile, old+"\n\n[repos.app]\nkind = \"git\"\n")
-	if b, err := os.ReadFile(f.ConfigFile); err != nil || len(b) > 0 {
-		t.Errorf("config.toml: %v\n%s", err, b)
-	}
-
-	contains(t, f.mustRun(t, false), "No unregistered repos")
-}
-
 func TestInvalidConfig(t *testing.T) {
 	f := newFixture(t)
 	bad := filepath.Join(filepath.Dir(f.reposFile), "a.toml")
 	write(t, bad, "[runner]\nkind = \"x\"\n")
 	for _, yes := range []bool{false, true} {
-		if _, err := f.run(yes, enter(10)...); err == nil || !strings.Contains(err.Error(), bad) {
+		if _, err := f.run(yes, enter(questions)...); err == nil || !strings.Contains(err.Error(), bad) {
 			t.Errorf("yes %v: err = %v", yes, err)
 		}
 	}
 	check(t, f.ConfigFile, "")
-}
-
-// The rest of config.d overrides config.toml, so what it sets isn't asked.
-func TestExistingDropIns(t *testing.T) {
-	f := newFixture(t)
-	f.repo(t, "old")
-	f.repo(t, "new")
-	write(t, f.reposFile, "[repos.old]\n")
-	mine := filepath.Join(filepath.Dir(f.reposFile), "mine.toml")
-	write(t, mine, "[paths]\ntasks_dir = \"~/tasks\"\n[tracker]\nkind = \"linear\"\ndefault_team = \"XY\"\n[roles.builder]\nmodel = \"opus\"\n")
-
-	// agy doesn't take the builder's model, so it isn't offered.
-	out := f.mustRun(t, false, "", "all", "agy", "", "", "", "", "", "", "", "")
-	contains(t, out, "paths.tasks_dir is already set in "+mine, "1) new", `"opus" isn't a model agy subagents take`,
-		menuOf("Coordinator", "claude-code"), `"agy" isn't in the list`, "[XY-[0-9]+]")
-	check(t, f.ConfigFile, header+`
-[paths]
-code_dir = "~/Code"
-
-[roles.coordinator]
-harness = "claude-code"
-
-[roles.reviewer]
-harness = "agy"
-
-[tracker]
-id_pattern = "XY-[0-9]+"
-
-[branch]
-standalone_template = "{task}"
-`)
-	check(t, f.reposFile, "[repos.old]\n\n[repos.new]\nkind = \"git\"\n")
-	load(t)
-}
-
-// Only profiles can set the roles' harnesses then, whichever the default one names.
-func TestDefaultProfileInDropIn(t *testing.T) {
-	for _, tc := range []struct{ name, profile, next string }{
-		{"only the coordinator's", "coordinator.harness = \"agy\"\n", ""},
-		{"the coordinator's in fx", "coordinator.harness = \"fx\"\n", ""},
-		{"the coordinator's and the reviewer's", "coordinator.harness = \"claude-code\"\nreviewer.harness = \"agy\"\n", "mh install claude-code"},
-	} {
-		for _, yes := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, yes=%v", tc.name, yes), func(t *testing.T) {
-				f := newFixture(t)
-				f.path = append(f.path, "fx") // without the profile, it's a choice for the builder too
-				mine := filepath.Join(filepath.Dir(f.reposFile), "mine.toml")
-				write(t, mine, "[roles]\nprofile = \"main\"\n[profiles.main.roles]\n"+tc.profile)
-				var answers []string
-				if !yes {
-					answers = enter(5) // the folders, the tracker, the branch, and whether to write
-				}
-				out := f.mustRun(t, yes, answers...)
-				contains(t, out, `the default profile "main" decides the roles' harnesses (roles.profile in `+mine+")", tc.next)
-				if strings.Contains(out, "'s harness:") || tc.next == "" && strings.Contains(out, "mh install claude-code") {
-					t.Errorf("output:\n%s", out)
-				}
-				check(t, f.ConfigFile, header+`
-[paths]
-code_dir = "~/Code"
-tasks_dir = "{code_dir}/tasks"
-
-[tracker]
-kind = "none"
-
-[branch]
-standalone_template = "{task}"
-`)
-				if name := load(t).Roles.Profile; name != "main" {
-					t.Errorf("default profile = %q", name)
-				}
-			})
-		}
-	}
 }
 
 func TestMissingMHConfig(t *testing.T) {
@@ -767,7 +383,7 @@ func TestMissingMHConfig(t *testing.T) {
 	f.repo(t, "app")
 	custom := filepath.Join(f.Root, "custom", "mh.toml")
 	t.Setenv("MH_CONFIG", custom)
-	f.mustRun(t, false, slices.Concat(enter(2), []string{"app"}, enter(7))...)
+	f.mustAnswer(t, answers{"Repos in ": {"app"}})
 	check(t, custom, defaultConfig)
 	check(t, filepath.Join(f.Root, "custom", "config.d", "repos.toml"), "[repos.app]\nkind = \"git\"\n")
 	check(t, f.ConfigFile, "")
@@ -799,8 +415,8 @@ func (r writeOnRead) Read(p []byte) (int, error) {
 
 func TestConfigAppearsMeanwhile(t *testing.T) {
 	f := newFixture(t)
-	in := writeOnRead{strings.NewReader(strings.Repeat("\n", 9)), func() { write(t, f.ConfigFile, "# other\n") }}
-	err := Run(context.Background(), Options{In: in, Out: new(bytes.Buffer), LookPath: exec.LookPath})
+	in := writeOnRead{strings.NewReader(strings.Repeat("\n", questions)), func() { write(t, f.ConfigFile, "# other\n") }}
+	err := f.runWith(false, in, new(bytes.Buffer))
 	if err == nil || !strings.Contains(err.Error(), "changed in the meantime") {
 		t.Errorf("err = %v", err)
 	}
@@ -826,14 +442,14 @@ func TestWithoutTmux(t *testing.T) {
 		err     string // "" if mh is set up
 		asks    bool
 	}{
-		{name: "yes", answers: append([]string{"y"}, enter(10)...), asks: true},
-		{name: "yes, on the second try", answers: append([]string{"sure", "YES"}, enter(10)...), asks: true},
-		{name: "no", answers: append([]string{"n"}, enter(10)...), err: again, asks: true},
-		{name: "Enter", answers: enter(9), err: again, asks: true},
+		{name: "yes", answers: append([]string{"y"}, enter(questions)...), asks: true},
+		{name: "yes, on the second try", answers: append([]string{"sure", "YES"}, enter(questions)...), asks: true},
+		{name: "no", answers: append([]string{"n"}, enter(questions)...), err: again, asks: true},
+		{name: "Enter", answers: enter(questions), err: again, asks: true},
 		{name: "end of input", err: again, asks: true},
 		{name: "--yes", yes: true, err: "add --without-tmux; nothing was written"},
 		{name: "--yes with answers", yes: true, answers: []string{"y"}, err: "add --without-tmux; nothing was written"},
-		{name: "--without-tmux", flag: true, answers: enter(10)},
+		{name: "--without-tmux", flag: true, answers: enter(questions)},
 		{name: "--yes --without-tmux", flag: true, yes: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -905,10 +521,11 @@ func TestTmuxIsntAsked(t *testing.T) {
 		f := newFixture(t)
 		f.repo(t, "app")
 		f.path = nil
-		write(t, f.ConfigFile, "# mine\n")
+		const mine = "# mine\n[roles]\nprofile = \"a\"\n[profiles.a.roles.coordinator]\nharness = \"claude-code\"\n"
+		write(t, f.ConfigFile, mine)
 		quiet(t, f.mustRun(t, true))
 		quiet(t, f.mustRun(t, false, "app", ""))
-		check(t, f.ConfigFile, "# mine\n")
+		check(t, f.ConfigFile, mine)
 		check(t, f.reposFile, "[repos.app]\nkind = \"git\"\n")
 	})
 }

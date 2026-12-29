@@ -91,6 +91,7 @@ coordinator:  idle, 3h (process ` + fmt.Sprint(pid) + `, pane %12)
 issues:       ABC-12
 created:      CREATED
 playbook:     coordinated
+profile:      none, default profile test
 roles:        coordinator.harness=claude-code
 last event:   turn.ended, 3h ago
 steps: 1 of 3 done

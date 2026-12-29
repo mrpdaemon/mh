@@ -102,7 +102,6 @@ func TestNewCopiesDefaultProfile(t *testing.T) {
 	for _, tc := range []struct{ name, config, coordinator, effort string }{
 		{"no change", "roles.profile = 'main'", "sonnet", ""},
 		{"another default", "roles.profile = 'next'", "sonnet", ""},
-		{"no default", "roles.profile = ''\nroles.builder.effort = 'high'", "sonnet", ""},
 		{"an edited default", "roles.profile = 'main'\nprofiles.main.roles.coordinator.model = 'haiku'\nprofiles.main.roles.builder.effort = 'high'", "sonnet", ""},
 		{"a removed profile", "roles.profile = 'only'\nprofiles.only.roles.coordinator.harness = 'agy'", "sonnet", ""},
 		{"an edited alias", "roles.profile = 'main'\nmodels.smart = 'opus'", "opus", ""},
@@ -111,7 +110,7 @@ func TestNewCopiesDefaultProfile(t *testing.T) {
 		l := f.config("t1")
 		r := l.Config.Roles
 		if got := l.Config.ResolveModel(r.Coordinator.Model); r.Coordinator.Harness != "claude-code" || got != tc.coordinator || r.Coordinator.Effort != "low" ||
-			r.Builder.Model != "opus" || r.Builder.Effort != tc.effort || r.Reviewer.Harness != "agy" || r.Reviewer.Effort != "medium" {
+			r.Builder.Model != "" || r.Builder.Effort != tc.effort || r.Reviewer.Harness != "agy" || r.Reviewer.Effort != "medium" {
 			t.Errorf("%s: roles %+v", tc.name, r)
 		}
 		for key, want := range map[string]string{
@@ -134,7 +133,7 @@ func TestNewCopiesDefaultProfile(t *testing.T) {
 func TestNewWithDefaultProfile(t *testing.T) {
 	f := defaultFixture(t)
 	type roles = config.RoleOverrides
-	const main, none = "roles.profile = 'main'", "roles.profile = ''"
+	const main = "roles.profile = 'main'"
 	for _, tc := range []struct {
 		name, config, set, profile string
 		given                      roles
@@ -150,8 +149,6 @@ func TestNewWithDefaultProfile(t *testing.T) {
 			want: roles{"coordinator": {"harness": "claude-code", "model": "haiku"}}},
 		{name: "set", config: main, set: "roles.profile=next", wantDefault: nextCopy(), want: roles{"coordinator": {"harness": "other"}}},
 		{name: "set-harness", config: main, set: "roles.coordinator.harness=other", wantDefault: mainCopy(), want: roles{"coordinator": {"harness": "other"}}},
-		{name: "no-default", config: none, want: claudeOnly()},
-		{name: "no-default-profile", config: none, profile: "main", wantProfile: "main", want: copied()},
 	} {
 		t.Setenv("MH_SET", tc.set)
 		f.override(tc.config)
@@ -198,8 +195,7 @@ func TestTaskWithoutDefaultProfile(t *testing.T) {
 	for _, upgraded := range []bool{false, true} {
 		for _, tc := range []struct{ config, model, source, reviewer string }{
 			{"roles.profile = 'main'", "smart", "profile main", "agy"},
-			{"roles.profile = 'next'", "opus", "default for claude-code", ""},
-			{"roles.profile = ''", "strongest", "default", "agy"},
+			{"roles.profile = 'next'", "", "default for claude-code", ""},
 		} {
 			f.override(tc.config)
 			l := f.config("t1")
@@ -260,7 +256,7 @@ func TestChangeRolesDefaultProfile(t *testing.T) {
 	f := defaultFixture(t)
 	type roles = config.RoleOverrides
 	otherOnly := roles{"coordinator": {"harness": "other"}}
-	const next, none = "roles.profile = 'next'", "roles.profile = ''"
+	const next = "roles.profile = 'next'"
 	for _, tc := range []struct {
 		name, config string
 		set          string // MH_SET
@@ -281,8 +277,6 @@ func TestChangeRolesDefaultProfile(t *testing.T) {
 			o: ChangeOptions{Reset: []string{"reviewer"}}, wantDefault: mainCopy(), want: claudeOnly()},
 		{name: "reset the coordinator", config: next, profile: "quick", old: mainCopy(), roles: roles{"coordinator": {"harness": "agy", "model": "m"}},
 			o: ChangeOptions{Reset: []string{"coordinator"}}, wantDefault: mainCopy(), want: claudeOnly()},
-		{name: "reset without a default in the config", config: none, old: nextCopy(), roles: claudeOnly(),
-			o: ChangeOptions{Reset: []string{"coordinator"}}, wantDefault: nextCopy(), want: otherOnly},
 		{name: "reset without a copy", config: next, roles: claudeOnly(), o: ChangeOptions{Reset: []string{"coordinator"}}, want: otherOnly},
 		{name: "a role without a copy", config: next, roles: otherOnly, o: ChangeOptions{Roles: roles{"explorer": {"effort": "low"}}},
 			want: roles{"coordinator": {"harness": "other"}, "explorer": {"effort": "low"}}},
@@ -299,7 +293,6 @@ func TestChangeRolesDefaultProfile(t *testing.T) {
 			o: ChangeOptions{Profile: "main"}, wantDefault: mainCopy(), want: claudeOnly()},
 		{name: "only the default's name differs", config: "roles.profile = 'main'", old: &DefaultProfile{Name: "old", Roles: copied()}, roles: claudeOnly(),
 			o: ChangeOptions{Profile: "main"}, wantDefault: mainCopy(), want: claudeOnly()},
-		{name: "profile without a default in the config", config: none, old: nextCopy(), roles: otherOnly, o: ChangeOptions{Profile: "main"}, wantProfile: "main", want: copied()},
 
 		{name: "the default profile's harness beats MH_SET", config: "roles.profile = 'main'", set: "roles.coordinator.harness=other", old: nextCopy(), roles: otherOnly,
 			o: ChangeOptions{Profile: "main"}, wantDefault: mainCopy(), want: claudeOnly()},
@@ -363,7 +356,7 @@ func TestChangeRolesDefaultProfileEvent(t *testing.T) {
 		main  = `{` + quick + `,"default_profile":{"name":"main","roles":{"coordinator":{"effort":"low","harness":"claude-code","model":"smart"},"reviewer":{"effort":"medium","harness":"agy"}}}}`
 	)
 	change("roles.profile = 'main'", `{"from":{"profile":"","roles":{"coordinator":{"harness":"claude-code"}},"default_profile":{"name":"old","roles":{"coordinator":{"harness":"claude-code"}}}},"to":`+main+`}`)
-	change("roles.profile = ''", `{"from":`+main+`,"to":{`+quick+`}}`)
+	change("roles.profile = 'next'", `{"from":`+main+`,"to":{"profile":"quick","roles":{"coordinator":{"harness":"other","model":"haiku"}},"default_profile":{"name":"next","roles":{"builder":{"model":"small"},"coordinator":{"harness":"other","model":"big"}}}}}`)
 }
 
 func TestChangeRolesDefaultProfileRefused(t *testing.T) {

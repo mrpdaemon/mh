@@ -79,3 +79,36 @@ func TestInitWithoutTmux(t *testing.T) {
 		t.Errorf("runner.kind: exit %d, %q", code, out)
 	}
 }
+
+// An existing config without a default profile gets one, which mh init reads
+// models for. Without a harness for the coordinator, nothing changes.
+func TestInitAddsProfile(t *testing.T) {
+	e := testutil.Env(t)
+	testutil.NoProfile(t, e)
+	noManagedSettings(t)
+	const old = "[roles.reviewer]\nharness = \"agy\"\n"
+	writeTestFile(t, e.ConfigFile, old)
+	unchanged := func() {
+		t.Helper()
+		if b, err := os.ReadFile(e.ConfigFile); err != nil || string(b) != old {
+			t.Errorf("config.toml: %v\n%s", err, b)
+		}
+	}
+
+	// testutil's agy fails, and that's what the config names.
+	code, out, errOut := run(t, "init", "--yes")
+	if code != ExitFailure || !strings.Contains(errOut, `roles.reviewer.harness = "agy" in `+e.ConfigFile+" can't move into the default profile: agy models failed") ||
+		!strings.Contains(errOut, "nothing was written") || strings.Contains(out, "Checking the setup") {
+		t.Errorf("broken agy: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	unchanged()
+
+	testutil.StubAgent(t, "agy")
+	code, out, errOut = run(t, "init", "--yes")
+	if code != ExitOK || errOut != "" || !strings.Contains(out, "wrote "+e.ConfigFile) || !strings.Contains(out, "Checking the setup") {
+		t.Errorf("--yes: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	if code, out, errOut := run(t, "profile", "default"); code != ExitOK || out != "default\n" || errOut != "" {
+		t.Errorf("default profile: exit %d, %q, stderr %q", code, out, errOut)
+	}
+}

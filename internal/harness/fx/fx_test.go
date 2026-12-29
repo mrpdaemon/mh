@@ -379,11 +379,11 @@ func TestRemoveGeneratedFiles(t *testing.T) {
 
 // A builder's model left over from a Claude Code coordinator is a config error, not a broken profile.
 func TestLeftoverModel(t *testing.T) {
-	_, _, load := fxTask(t)
+	e, _, load := fxTask(t)
 	l, err := load("roles.builder.model=strongest")
-	const want = "roles.builder: can't be a subagent, since its model \"opus\" is another harness's model name; use an ID from `fx models`, " +
+	want := "roles.builder: can't be a subagent, since its model \"opus\" is another harness's model name; use an ID from `fx models`, " +
 		"such as <provider>/<model>, or an empty value for the coordinator's model " +
-		`(roles.builder.model = "strongest" from --set; models.strongest = "opus" from default; roles.coordinator.harness = "fx" from --set)`
+		`(roles.builder.model = "strongest" from --set; models.strongest = "opus" from ` + testutil.ProfileFile(e) + `; roles.coordinator.harness = "fx" from --set)`
 	if err == nil || err.Error() != want {
 		t.Errorf("%+v, %v", l, err)
 	}

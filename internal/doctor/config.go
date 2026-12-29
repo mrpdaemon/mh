@@ -40,6 +40,8 @@ func (c *checker) checkFiles() {
 			fix := "correct it " + c.where(ke.Source)
 			if len(ke.Settings) > 0 {
 				fix = "change " + c.changeable(ke.Settings)
+			} else if ke.NoProfile {
+				fix = c.addProfile(ke)
 			}
 			c.fail(ke.Key, fix, "%s", ke.Detail())
 		}
@@ -84,6 +86,14 @@ func (c *checker) configInvalid() bool {
 		var ke *config.KeyError
 		return !errors.As(err, &ke) || !c.isRepoPath(ke.Key)
 	})
+}
+
+// addProfile says how to correct ke, which is about a config without a default profile.
+func (c *checker) addProfile(ke *config.KeyError) string {
+	if ke.Source == config.SourceEnv || ke.Source == config.SourceFlag {
+		return "correct it " + c.where(ke.Source) // mh init doesn't read those
+	}
+	return "mh init"
 }
 
 // where says how to change a value from source, which is as in Loaded.Sources.

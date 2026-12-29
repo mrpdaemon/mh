@@ -33,7 +33,7 @@ func TestPermissions(t *testing.T) {
 	} {
 		for _, role := range []string{"builder", "explorer", "reviewer"} {
 			setup(t, map[string]string{"config.toml": "[harnesses.custom.headless]\n" + tc.adapter +
-				"prompt_via = 'stdin'\noutput.format = 'text'\n[roles." + role + "]\nharness = 'custom'\n"})
+				"prompt_via = 'stdin'\noutput.format = 'text'\n"}, role+".harness=custom")
 			unset := tc.want.unset
 			if role == "builder" {
 				unset = tc.want.builderUnset
@@ -48,6 +48,9 @@ func TestPermissions(t *testing.T) {
 				}
 				l, err := config.Load(ctx, config.Options{Sets: sets})
 				if msg, ok := strings.CutPrefix(c.want, "!"); ok {
+					if c.set == "" { // then it's the profile's
+						msg = strings.ReplaceAll(msg, "roles.R: ", "profiles.test: the "+role+" ")
+					}
 					if msg = strings.ReplaceAll(msg, "roles.R", "roles."+role) + " ("; err == nil || !strings.HasPrefix(err.Error(), msg) {
 						t.Errorf("%s: error = %v\nwant    %s", name, err, msg)
 					}
@@ -94,9 +97,9 @@ func TestDescribePermissions(t *testing.T) {
 // The error lists the settings that make the role a process with that value,
 // and a value from one layer meets the harness of another.
 func TestPermissionsErrors(t *testing.T) {
-	e := setup(t, map[string]string{"config.toml": "[roles.reviewer]\npermissions = 'auto'\n[profiles.p.roles.reviewer]\nharness = 'pi'\n"})
+	setup(t, map[string]string{"config.toml": "[profiles.p.roles.reviewer]\nharness = 'pi'\n"}, "reviewer.permissions=auto")
 	loadErr(t, `profiles.p: the reviewer can't be a separate process with permissions = "auto", since "pi" has no harnesses.pi.headless.access.auto `+
-		`(roles.reviewer.permissions = "auto" from `+e.ConfigFile+`; roles.reviewer.harness = "pi" from profile p; roles.coordinator.harness = "claude-code" from default)`)
+		`(roles.reviewer.permissions = "auto" from profile test; roles.reviewer.harness = "pi" from profile p; roles.coordinator.harness = "claude-code" from profile test)`)
 
 	setup(t, nil)
 	for _, role := range []string{"builder", "explorer", "reviewer"} {

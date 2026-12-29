@@ -3,6 +3,7 @@ package doctor
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -15,43 +16,47 @@ import (
 )
 
 func TestTools(t *testing.T) {
-	const agyInstead = ", or change roles.reviewer.harness]"
+	const agyInstead = ", or change profiles.test.roles.reviewer.harness]"
 	for _, tc := range []struct {
 		name  string
 		cfg   string
+		role  string            // a setting of the default profile, if not empty
 		tools map[string]string // script bodies; "" removes the tool
 		want  []string
 	}{
-		{"all fine", "", nil, []string{
+		{"all fine", "", "", nil, []string{
 			"ok git: 2.40.1 (needs 2.38)", "ok tmux: 3.4 (needs 3.0)", "ok claude: 2.1.400 (needs 2.1.357)", "ok agy: 1.7.0 (needs 1.6.2)",
 		}},
-		{"missing", "", map[string]string{"git": "", "tmux": "", "agy": ""}, []string{
+		{"missing", "", "", map[string]string{"git": "", "tmux": "", "agy": ""}, []string{
 			"fail git: not found on PATH; needed by every task [install git 2.38 or later]",
 			`fail tmux: not found on PATH; needed by the tmux runner [install tmux 3.0 or later, or set runner.kind to "terminal"]`,
 			"ok claude: 2.1.400 (needs 2.1.357)",
 			"fail agy: not found on PATH; needed by the reviewer [install agy 1.6.2 or later" + agyInstead,
 		}},
-		{"too old", "", map[string]string{"git": "echo git version 2.9.5", "tmux": "echo tmux 2.9a", "claude": "echo 2.1.356", "agy": "echo 1.6.1"}, []string{
+		{"too old", "", "", map[string]string{"git": "echo git version 2.9.5", "tmux": "echo tmux 2.9a", "claude": "echo 2.1.356", "agy": "echo 1.6.1"}, []string{
 			"fail git: 2.9.5 is older than the 2.38 that mh needs; needed by every task [upgrade to git 2.38 or later]",
 			`fail tmux: 2.9 is older than the 3.0 that mh needs; needed by the tmux runner [upgrade to tmux 3.0 or later, or set runner.kind to "terminal"]`,
-			"fail claude: 2.1.356 is older than the 2.1.357 that mh needs; needed by the coordinator [upgrade to Claude Code 2.1.357 or later, or change roles.coordinator.harness]",
+			"fail claude: 2.1.356 is older than the 2.1.357 that mh needs; needed by the coordinator [upgrade to Claude Code 2.1.357 or later, or change profiles.test.roles.coordinator.harness]",
 			"fail agy: 1.6.1 is older than the 1.6.2 that mh needs; needed by the reviewer [upgrade to agy 1.6.2 or later" + agyInstead,
 		}},
-		{"no version, or doesn't run", "", map[string]string{"tmux": "echo tmux master", "agy": "echo 1.7.0; echo broken >&2; echo more >&2; exit 3"}, []string{
+		{"no version, or doesn't run", "", "", map[string]string{"tmux": "echo tmux master", "agy": "echo 1.7.0; echo broken >&2; echo more >&2; exit 3"}, []string{
 			"ok git: 2.40.1 (needs 2.38)",
 			`warn tmux: can't find a version in what tmux -V prints: "tmux master" [check that it's tmux 3.0 or later]`,
 			"ok claude: 2.1.400 (needs 2.1.357)",
 			"fail agy: agy --version failed: exit status 3: broken; needed by the reviewer [install a working agy 1.6.2 or later" + agyInstead,
 		}},
-		{"tools not in use", "runner.kind = \"terminal\"\nroles.reviewer.harness = \"claude-code\"\n", map[string]string{"tmux": "", "agy": ""}, []string{
+		{"tools not in use", "runner.kind = \"terminal\"\n", "reviewer.harness=claude-code", map[string]string{"tmux": "", "agy": ""}, []string{
 			"ok git: 2.40.1 (needs 2.38)", "ok claude: 2.1.400 (needs 2.1.357)",
 		}},
-		{"mh itself and a private socket", "runner.tmux.socket = \"s\"\nroles.reviewer.harness = \"fake\"\n", map[string]string{"tmux": `[ "$*" = "-L s -V" ] && echo tmux 3.1`}, []string{
+		{"mh itself and a private socket", "runner.tmux.socket = \"s\"\n", "reviewer.harness=fake", map[string]string{"tmux": `[ "$*" = "-L s -V" ] && echo tmux 3.1`}, []string{
 			"ok git: 2.40.1 (needs 2.38)", "ok tmux: 3.1 (needs 3.0)", "ok claude: 2.1.400 (needs 2.1.357)",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, bin := setup(t, tc.cfg)
+			e, bin := setup(t, tc.cfg)
+			if tc.role != "" {
+				testutil.SetProfile(t, e, tc.role)
+			}
 			script(t, bin, "git", "echo git version 2.40.1")
 			for name, body := range tc.tools {
 				if body == "" {
@@ -75,12 +80,12 @@ func TestFxTool(t *testing.T) {
 		{"same", "echo 0.0.21", "ok fx: 0.0.21 (the adapter was tested with 0.0.21)"},
 		{"older", "echo 0.0.20", "ok fx: 0.0.20 (the adapter was tested with 0.0.21)"},
 		{"newer", "echo 0.0.23", "ok fx: 0.0.23 (the adapter was tested with 0.0.21)"},
-		{"missing", "", "fail fx: not found on PATH; needed by the reviewer [install fx, or change roles.reviewer.harness]"},
+		{"missing", "", "fail fx: not found on PATH; needed by the reviewer [install fx, or change profiles.test.roles.reviewer.harness]"},
 		{"no version", "echo fx master", `warn fx: can't find a version in what fx --version prints: "fx master" [check that it's fx]`},
-		{"doesn't run", "echo broken >&2; exit 3", "fail fx: fx --version failed: exit status 3: broken; needed by the reviewer [install a working fx, or change roles.reviewer.harness]"},
+		{"doesn't run", "echo broken >&2; exit 3", "fail fx: fx --version failed: exit status 3: broken; needed by the reviewer [install a working fx, or change profiles.test.roles.reviewer.harness]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, bin := setup(t, "roles.reviewer.harness = \"fx\"\n")
+			_, bin := setup(t, "", "reviewer.harness=fx")
 			if tc.body == "" {
 				remove(t, filepath.Join(bin, "fx"))
 			} else {
@@ -95,7 +100,7 @@ func TestFxTool(t *testing.T) {
 
 // pi fails below its minimum, and says the version its adapter was tested with.
 func TestPiTool(t *testing.T) {
-	const instead = ", or change roles.reviewer.harness]"
+	const instead = ", or change profiles.test.roles.reviewer.harness]"
 	for _, tc := range []struct {
 		name string
 		body string // "" removes pi
@@ -109,7 +114,7 @@ func TestPiTool(t *testing.T) {
 		{"doesn't run", "echo broken >&2; exit 3", "fail pi: pi --version failed: exit status 3: broken; needed by the reviewer [install a working pi 1.1.0 or later" + instead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, bin := setup(t, "roles.reviewer.harness = \"pi\"\n")
+			_, bin := setup(t, "", "reviewer.harness=pi")
 			if tc.body == "" {
 				remove(t, filepath.Join(bin, "pi"))
 			} else {
@@ -125,38 +130,37 @@ func TestPiTool(t *testing.T) {
 // A coordinator needs a later pi than the other roles.
 func TestPiToolForACoordinator(t *testing.T) {
 	const (
-		coordinator = "roles.coordinator.harness = \"pi\"\nroles.coordinator.model = \"\"\n"
-		builder     = "roles.builder.harness = \"agy\"\nroles.builder.model = \"\"\n"
-		explorer    = "roles.explorer.harness = \"agy\"\nroles.explorer.model = \"\"\n"
-		only        = coordinator + builder + explorer
-		reviewer    = "roles.reviewer.harness = \"pi\"\n"
+		coordinator = "coordinator.harness=pi"
+		reviewer    = "reviewer.harness=pi"
 		profile     = "profiles.p.roles.coordinator.harness = \"pi\"\n"
-		byDefault   = "roles.profile = \"p\"\n" + profile + "profiles.p.roles.reviewer.harness = \"agy\"\n"
 		tested      = "; the adapter was tested with 1.12.0)"
 		upgrade     = " [upgrade to pi 1.8.0 or later"
 	)
+	only := []string{coordinator, "builder.harness=agy", "explorer.harness=agy"}
+	both := append(slices.Clone(only), reviewer)
 	inTask := config.RoleOverrides{"coordinator": {"harness": "pi"}}
 	for _, tc := range []struct {
 		name, cfg string
+		settings  []string // of the default profile
 		task      config.RoleOverrides
 		version   string // "" removes pi
 		want      string
 	}{
-		{"minimum", only, nil, "1.8.0", "ok pi: 1.8.0 (needs 1.8.0" + tested},
-		{"older", only, nil, "1.7.9", "fail pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by the coordinator" + upgrade + ", or change roles.coordinator.harness]"},
-		{"missing", only, nil, "", "fail pi: not found on PATH; needed by the coordinator [install pi 1.8.0 or later, or change roles.coordinator.harness]"},
-		{"no version", only, nil, "master", `warn pi: can't find a version in what pi --version prints: "master" [check that it's pi 1.8.0 or later]`},
+		{"minimum", "", only, nil, "1.8.0", "ok pi: 1.8.0 (needs 1.8.0" + tested},
+		{"older", "", only, nil, "1.7.9", "fail pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by the coordinator" + upgrade + ", or change profiles.test.roles.coordinator.harness]"},
+		{"missing", "", only, nil, "", "fail pi: not found on PATH; needed by the coordinator [install pi 1.8.0 or later, or change profiles.test.roles.coordinator.harness]"},
+		{"no version", "", only, nil, "master", `warn pi: can't find a version in what pi --version prints: "master" [check that it's pi 1.8.0 or later]`},
 		// Between the two, only the coordinator has a problem.
-		{"with a reviewer", only + reviewer, nil, "1.1.0", "fail pi: 1.1.0 is older than the 1.8.0 that mh needs; needed by the coordinator" + upgrade + ", or change roles.coordinator.harness]"},
-		{"with a reviewer, too old for both", only + reviewer, nil, "1.0.0", "fail pi: 1.0.0 is older than the 1.8.0 that mh needs; needed by the coordinator and the reviewer" + upgrade + ", or change roles.coordinator.harness and roles.reviewer.harness]"},
-		{"in a task", reviewer, inTask, "1.7.9", "fail pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by task fix's coordinator" + upgrade + "]"},
-		{"in a profile", profile, nil, "1.7.9", "warn pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by profile p's coordinator" + upgrade + ", or change profiles.p.roles.coordinator.harness]"},
-		{"in the default profile", byDefault, nil, "1.7.9", "fail pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by the coordinator" + upgrade + ", or change profiles.p.roles.coordinator.harness]"},
-		{"in a profile, with a reviewer", reviewer + profile, nil, "1.7.9", "warn pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by profile p's coordinator" + upgrade + ", or change profiles.p.roles.coordinator.harness]"},
-		{"in a profile, with a reviewer, too old for both", reviewer + profile, nil, "1.0.0", "fail pi: 1.0.0 is older than the 1.1.0 that mh needs; needed by the reviewer [upgrade to pi 1.1.0 or later, or change roles.reviewer.harness]"},
+		{"with a reviewer", "", both, nil, "1.1.0", "fail pi: 1.1.0 is older than the 1.8.0 that mh needs; needed by the coordinator" + upgrade + ", or change profiles.test.roles.coordinator.harness]"},
+		{"with a reviewer, too old for both", "", both, nil, "1.0.0", "fail pi: 1.0.0 is older than the 1.8.0 that mh needs; needed by the coordinator and the reviewer" + upgrade + ", or change profiles.test.roles.coordinator.harness and profiles.test.roles.reviewer.harness]"},
+		{"in a task", "", []string{reviewer}, inTask, "1.7.9", "fail pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by task fix's coordinator" + upgrade + "]"},
+		{"in a profile", profile, nil, nil, "1.7.9", "warn pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by profile p's coordinator" + upgrade + ", or change profiles.p.roles.coordinator.harness]"},
+		{"with the others following it", "", []string{coordinator}, nil, "1.7.9", "fail pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by the coordinator" + upgrade + ", or change profiles.test.roles.coordinator.harness]"},
+		{"in a profile, with a reviewer", profile, []string{reviewer}, nil, "1.7.9", "warn pi: 1.7.9 is older than the 1.8.0 that mh needs; needed by profile p's coordinator" + upgrade + ", or change profiles.p.roles.coordinator.harness]"},
+		{"in a profile, with a reviewer, too old for both", profile, []string{reviewer}, nil, "1.0.0", "fail pi: 1.0.0 is older than the 1.1.0 that mh needs; needed by the reviewer [upgrade to pi 1.1.0 or later, or change profiles.test.roles.reviewer.harness]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, bin := setup(t, tc.cfg)
+			e, bin := setup(t, tc.cfg, tc.settings...)
 			if tc.version != "" {
 				prints(t, bin, "pi", tc.version)
 			}
@@ -187,8 +191,6 @@ func toolLine(t *testing.T, name string, sets ...string) string {
 
 func TestWhoNeedsAHarness(t *testing.T) {
 	const custom = `
-[roles.reviewer]
-harness = "claude-code"
 [harnesses.other.headless]
 argv = ["@nice", "other", "@model"]
 prompt_via = "stdin"
@@ -201,7 +203,7 @@ harness = "other"
 [profiles.bad.roles.reviewer]
 harness = "nope"
 `
-	e, bin := setup(t, custom)
+	e, bin := setup(t, custom, "reviewer.harness=claude-code")
 	remove(t, filepath.Join(bin, "agy"))
 
 	// Only profiles use them.
@@ -242,10 +244,10 @@ func TestTasksThatPickTheirHarness(t *testing.T) {
 	e, bin := setup(t, "")
 	remove(t, filepath.Join(bin, "agy"))
 	remove(t, filepath.Join(bin, "claude"))
-	const reviewerOnly = "fail agy: not found on PATH; needed by the reviewer [install agy 1.6.2 or later, or change roles.reviewer.harness]"
+	const reviewerOnly = "fail agy: not found on PATH; needed by the reviewer [install agy 1.6.2 or later, or change "
 
 	newTask(t, e, "plain", task.File{}) // records only the coordinator's
-	if got := toolLine(t, "agy"); got != reviewerOnly {
+	if got := toolLine(t, "agy"); got != reviewerOnly+"profiles.test.roles.reviewer.harness]" {
 		t.Error(got)
 	}
 	if got := toolLine(t, "claude"); got != "fail claude: not found on PATH; needed by the coordinator and task plain's coordinator [install Claude Code 2.1.357 or later]" {
@@ -260,23 +262,18 @@ func TestTasksThatPickTheirHarness(t *testing.T) {
 		t.Errorf("--set overrides the task's harness: %s", got)
 	}
 	const agy = "roles.reviewer.harness=agy"
-	if got := toolLine(t, "agy", agy); got != reviewerOnly {
+	if got := toolLine(t, "agy", agy); got != reviewerOnly+"roles.reviewer.harness]" {
 		t.Errorf("--set: %s", got)
 	}
 	t.Setenv("MH_SET", agy)
-	if got := toolLine(t, "agy"); got != reviewerOnly {
+	if got := toolLine(t, "agy"); got != reviewerOnly+"roles.reviewer.harness]" {
 		t.Errorf("MH_SET: %s", got)
 	}
 }
 
 // Other roles than the coordinator need a program only if they run as processes.
 func TestProcessesNeedTheirHarness(t *testing.T) {
-	e, bin := setup(t, `
-[roles.reviewer]
-harness = "claude-code"
-[profiles.p.roles.builder]
-harness = "agy"
-`)
+	e, bin := setup(t, "[profiles.p.roles.builder]\nharness = \"agy\"\n", "reviewer.harness=claude-code")
 	remove(t, filepath.Join(bin, "agy"))
 	if got := toolLine(t, "agy"); got != "warn agy: not found on PATH; needed by profile p's builder [install agy 1.6.2 or later, or change profiles.p.roles.builder.harness]" {
 		t.Errorf("a profile: %s", got)
@@ -306,14 +303,11 @@ argv = ["wrapper"]
 [harnesses.agy.headless]
 argv = ["wrapper"]
 prompt_via = "stdin"
-[roles.reviewer]
-harness = "fake"
-run_as = "process"
 [profiles.clears.roles.reviewer]
 harness = ""
 [profiles.other.roles.coordinator]
 harness = "agy"
-`)
+`, "reviewer.harness=fake", "reviewer.run_as=process")
 	if got := toolLine(t, "wrapper"); got != "warn wrapper: not found on PATH; needed by profile clears's reviewer [install wrapper, or change profiles.clears.roles.reviewer.harness]" {
 		t.Errorf("a profile that clears the harness: %s", got)
 	}
@@ -326,12 +320,13 @@ harness = "agy"
 	}
 
 	// The configured reviewer follows too, so the coordinator's harness decides.
-	write(t, e.ConfigFile, "[harnesses.agy.headless]\nargv = [\"wrapper\"]\nprompt_via = \"stdin\"\n[roles.reviewer]\nharness = \"\"\nrun_as = \"process\"\n[profiles.other.roles.coordinator]\nharness = \"agy\"\n")
+	testutil.SetProfile(t, e, "reviewer.harness=")
+	write(t, e.ConfigFile, "[harnesses.agy.headless]\nargv = [\"wrapper\"]\nprompt_via = \"stdin\"\n[profiles.other.roles.coordinator]\nharness = \"agy\"\n")
 	if got := toolLine(t, "wrapper"); got != "warn wrapper: not found on PATH; needed by profile other's reviewer [install wrapper, or change profiles.other.roles.reviewer.harness]" {
 		t.Errorf("another coordinator: %s", got)
 	}
 	newTask(t, e, "both", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "claude-code"}, "reviewer": {"harness": ""}}})
-	if got := toolLine(t, "wrapper", "roles.coordinator.harness=agy"); got != "fail wrapper: not found on PATH; needed by the reviewer [install wrapper, or change roles.reviewer.harness]" {
+	if got := toolLine(t, "wrapper", "roles.coordinator.harness=agy"); got != "fail wrapper: not found on PATH; needed by the reviewer [install wrapper, or change profiles.test.roles.reviewer.harness]" {
 		t.Errorf("a coordinator from --set: %s", got)
 	}
 }

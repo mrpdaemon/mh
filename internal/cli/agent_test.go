@@ -27,11 +27,7 @@ func agentRun(t *testing.T, args ...string) (code int, stdout, stderr string) {
 
 func TestAgentRun(t *testing.T) {
 	e, tasks := taskSetup(t)
-	cfg, err := os.ReadFile(e.ConfigFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(t, e.ConfigFile, string(cfg)+"[roles.reviewer]\nharness = \"fake\"\n")
+	testutil.SetProfile(t, e, "reviewer.harness=fake")
 	t.Setenv("MH_TEST_AS_MH", "1")
 	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
 		t.Fatalf("new: %s", errOut)
@@ -230,11 +226,7 @@ func finishCommand(t *testing.T, begun string) []string {
 
 func TestAgentBeginFinish(t *testing.T) {
 	e, tasks := taskSetup(t)
-	cfg, err := os.ReadFile(e.ConfigFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(t, e.ConfigFile, string(cfg)+"[roles.reviewer]\nharness = \"claude-code\"\nrun_as = \"subagent\"\nmodel = \"opus\"\n")
+	testutil.SetProfile(t, e, "reviewer.harness=claude-code", "reviewer.run_as=subagent", "reviewer.model=opus")
 	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {
 		t.Fatalf("new: %s", errOut)
 	}

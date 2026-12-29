@@ -29,11 +29,11 @@ func newTaskRolesCmd(version string) *cobra.Command {
 		Short: "Show or change the harness, model and effort of a task's roles",
 		Long: "Show or change the harness, model and effort of a task's roles.\n\n" +
 			"Without --profile, --role and --reset, it prints what each role runs on and changes nothing.\n" +
-			"A * marks a value that the task doesn't record and that isn't mh's own default. --verbose\n" +
-			"prints each value's source, the time limits and why a role runs as it does.\n\n" +
+			"A * marks a value that's set elsewhere than in the task. --verbose prints each value's source,\n" +
+			"the time limits and why a role runs as it does.\n\n" +
 			"With these flags, it changes what the task records: first --profile, then --reset, then\n" +
-			"--role. --profile also records the config's current default profile, if it names one. The\n" +
-			"coordinator's harness can change only while no coordinator runs.",
+			"--role. --profile also records the config's current default profile. The coordinator's\n" +
+			"harness can change only while no coordinator runs.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -65,7 +65,7 @@ func newTaskRolesCmd(version string) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&profile, "profile", "", "replace the recorded roles with this profile's")
 	f.StringArrayVar(&roleFlags, "role", nil, "change one value, as <role>.<key>=<value> (repeatable)")
-	f.StringArrayVar(&reset, "reset", nil, "drop what's recorded for this role, so that it follows the task's default profile, or else the config (repeatable)")
+	f.StringArrayVar(&reset, "reset", nil, "drop what's recorded for this role, so that it follows the task's default profile, or else the config's (repeatable)")
 	f.BoolVar(&asJSON, "json", false, "print JSON")
 	f.BoolVar(&verbose, "verbose", false, "show the roles with every value's source, the time limits and why each runs as it does")
 	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
@@ -107,7 +107,7 @@ func showRoles(cmd *cobra.Command, hint string, asJSON, verbose bool) error {
 		write = writeRolesVerbose
 	}
 	werr := write(cmd.OutOrStdout(), merged, e.FullName(), e.File)
-	return cmp.Or(withTaskError(l, err, terr), werr)
+	return cmp.Or(withTaskError(err, terr), werr)
 }
 
 func changeRoles(cmd *cobra.Command, version, hint string, o task.ChangeOptions, asJSON bool) error {

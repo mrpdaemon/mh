@@ -297,7 +297,7 @@ func TestConfigEditCreatesFolder(t *testing.T) {
 	}
 	t.Setenv("VISUAL", "")
 	t.Setenv("EDITOR", "test -d '"+filepath.Dir(e.ConfigFile)+"' && test ! -e")
-	if code, _, errOut := run(t, "config", "edit"); code != ExitOK {
+	if code, _, errOut := run(t, "config", "edit"); code != ExitFailure || errOut != "mh: invalid config:\n"+noDefault {
 		t.Errorf("exit %d, stderr %q", code, errOut)
 	}
 	if _, err := os.Stat(e.ConfigFile); !os.IsNotExist(err) {
@@ -315,6 +315,11 @@ func newConfigSet(t *testing.T, files map[string]string) configSet {
 	t.Helper()
 	e := testutil.Env(t)
 	c := configSet{dir: filepath.Dir(e.ConfigFile), files: map[string]string{"config.toml": ""}}
+	profile, err := os.ReadFile(testutil.ProfileFile(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.files["config.d/"+filepath.Base(testutil.ProfileFile(e))] = string(profile)
 	for name, text := range files {
 		writeTestFile(t, c.path(name), text)
 		c.files[name] = text
@@ -408,7 +413,7 @@ func TestConfigSetServicesAndAliases(t *testing.T) {
 	c := newConfigSet(t, map[string]string{"config.toml": head})
 	c.refuses(t, ExitFailure, "models.local isn't a table; use mh config edit (nothing was changed)", "models.local.needs", `["stub"]`)
 	c.refuses(t, ExitFailure, `harnesses.agy.needs (from `+c.path("config.toml")+`): no service named "stub"`, "harnesses.agy.needs", `["stub"]`)
-	c.refuses(t, ExitFailure, "models.strongest.id (from default): must be set", "models.strongest.needs", "[]")
+	c.refuses(t, ExitFailure, "models.new.id (from default): must be set", "models.new.needs", "[]")
 	c.refuses(t, ExitFailure, "services.stub is a table; set its keys instead", "services.stub", "x")
 	c.refuses(t, ExitFailure, "unknown key models.local.need", "models.local.need", "[]")
 

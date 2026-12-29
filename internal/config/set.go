@@ -31,7 +31,8 @@ type SetResult struct {
 // is read as in --set. An empty file means the last one that sets the key; for
 // a key of a repo, else the last one that defines the repo; else config.toml.
 // It refuses keys of a repo that no config file defines.
-// The file is only written if the resulting config files are valid.
+// The file is only written if the resulting config files are valid. They may lack a
+// default profile only if they did before.
 func Set(ctx context.Context, path []string, raw, file string) (SetResult, error) {
 	value, err := newValue(path, raw)
 	if err != nil {
@@ -73,7 +74,9 @@ func Set(ctx context.Context, path []string, raw, file string) (SetResult, error
 		if err != nil || !insertKey(want, path, value) || !reflect.DeepEqual(got, want) {
 			return unchanged(fmt.Errorf("setting %s in %s didn't work as expected; %s", key, target, byHand))
 		}
-		candidate, err := Load(ctx, Options{Replace: map[string]string{target: text}, FilesOnly: true})
+		candidate, err := Load(ctx, Options{
+			Replace: map[string]string{target: text}, FilesOnly: true, AllowNoProfile: l.Config.Roles.Profile == "",
+		})
 		if err != nil {
 			return unchanged(fmt.Errorf("with %s = %s in %s, the config is invalid:\n%w\nTo change several keys at once, %s",
 				key, res.Value.TOML(), target, err, byHand))

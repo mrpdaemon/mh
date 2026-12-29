@@ -10,12 +10,15 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 )
 
-// rolesUnknown reports whether roles.profile names no profile. The roles in c.l are
-// then built in, and not what the config asks for.
+// rolesUnknown reports whether there's no default profile, or roles.profile names
+// one that doesn't exist. The roles in c.l then have no harness.
 func (c *checker) rolesUnknown() bool { return c.keyError("roles.profile") != nil }
 
 func (c *checker) checkRoles(ctx context.Context) {
-	if c.rolesUnknown() {
+	if ke := c.keyError("roles.profile"); ke != nil && ke.NoProfile {
+		c.warn("roles", c.addProfile(ke), "not checked, since there's no default profile")
+		return
+	} else if ke != nil {
 		c.warn("roles", "correct roles.profile first", "not checked, since roles.profile names no profile")
 		return
 	}
@@ -145,7 +148,7 @@ func (c *checker) checkDefaultProfile() {
 }
 
 // otherProfiles returns the names of the profiles that go on top of the default
-// one, or else of the config's roles. There are none if mh can't tell those.
+// one. There are none if mh can't tell which that is.
 func (c *checker) otherProfiles() []string {
 	if c.rolesUnknown() {
 		return nil

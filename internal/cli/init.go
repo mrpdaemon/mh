@@ -15,7 +15,7 @@ func newInitCmd(version string) *cobra.Command {
 	var o setup.Options
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Set up mh: ask for the main settings and the repos, then write the config files",
+		Short: "Set up mh: ask for the main settings, the roles and the repos, then write the config files",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()

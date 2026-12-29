@@ -16,7 +16,8 @@ import (
 
 type edit = config.ProfileEdit
 
-// readConfig returns the config files' texts, named as in setup.
+// readConfig returns the config files' texts, named as in setup, without the
+// test's default profile.
 func readConfig(t *testing.T, e *testutil.Environment) map[string]string {
 	t.Helper()
 	dir := filepath.Dir(e.ConfigFile)
@@ -26,6 +27,9 @@ func readConfig(t *testing.T, e *testutil.Environment) map[string]string {
 	}
 	files := map[string]string{}
 	for _, f := range append(more, e.ConfigFile) {
+		if f == testutil.ProfileFile(e) {
+			continue
+		}
 		b, err := os.ReadFile(f)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -145,7 +149,7 @@ func TestEditProfileForms(t *testing.T) {
 			for _, eol := range []string{"\n", "\r\n"} {
 				t.Run(tt.name+"/"+step.name+strings.TrimSuffix(eol, "\n"), func(t *testing.T) {
 					native := func(s string) string { return strings.ReplaceAll(s, "\n", eol) }
-					e := setup(t, map[string]string{"config.toml": native(head + tt.text + tail)})
+					e := setupOwn(t, map[string]string{"config.toml": native(head + tt.text + tail)})
 					step.edit.Name = "q"
 					res, err := config.EditProfile(ctx, step.edit)
 					if err != nil {
@@ -245,6 +249,9 @@ func TestEditProfileCreate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			other := "[profiles.other.roles]\nbuilder = { model = \"haiku\" }\n"
 			e := setup(t, map[string]string{"config.toml": tt.text, "config.d/other.toml": other})
+			if strings.Contains(tt.text, "profile = ") {
+				testutil.NoProfile(t, e)
+			}
 			res, err := config.EditProfile(ctx, edit{Name: "quick", Create: true, Set: tt.set})
 			if err != nil {
 				t.Fatal(err)
@@ -307,7 +314,7 @@ func TestEditProfileFiles(t *testing.T) {
 			want: map[string]string{"config.d/a.toml": "", "config.d/b.toml": "", "config.d/c.toml": ""}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			e := setup(t, files)
+			e := setupOwn(t, files)
 			tt.edit.Name = "q"
 			res, err := config.EditProfile(ctx, tt.edit)
 			if err != nil {
@@ -375,7 +382,7 @@ func TestEditProfileRefuses(t *testing.T) {
 			if tt.files == nil {
 				tt.files = files
 			}
-			e := setup(t, tt.files)
+			e := setupOwn(t, tt.files)
 			before := readConfig(t, e)
 			res, err := config.EditProfile(ctx, tt.edit)
 			want := strings.ReplaceAll(tt.want, "$CONFIG", filepath.Dir(e.ConfigFile))
@@ -427,7 +434,7 @@ func TestEditProfileRepairs(t *testing.T) {
 }
 
 func TestEditProfileWarnings(t *testing.T) {
-	setup(t, map[string]string{"config.toml": mainDefault + "\n[profiles.q]\nnote = \"x\"\n"})
+	setupOwn(t, map[string]string{"config.toml": mainDefault + "\n[profiles.q]\nnote = \"x\"\n"})
 	t.Setenv("MH_SET", "profiles.q.roles.builder.model=haiku; profiles.main.roles.builder.model=haiku; broken")
 	res, err := config.EditProfile(ctx, edit{Name: "q", Set: overrides{"builder": {"model": "opus"}}})
 	if err != nil {
@@ -464,4 +471,239 @@ func TestEditProfileWriteFails(t *testing.T) {
 		t.Errorf("the only file: %v", err)
 	}
 	checkFiles(t, e, before)
+}
+
+// moveRoles makes a new profile the default one, with the keys of [roles.<role>] in it.
+func moveRoles(set overrides) edit {
+	return edit{Name: "default", Create: true, Default: true, MoveRoleKeys: true, Set: set}
+}
+
+func TestEditProfileDefault(t *testing.T) {
+	const (
+		roles   = "[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\n"
+		role    = "[profiles.q.roles]\ncoordinator = { harness = \"claude-code\" }\n"
+		profile = "[roles]\nprofile = \"default\"\n"
+	)
+	set := overrides{"coordinator": {"harness": "claude-code"}}
+	for _, tt := range []struct {
+		name  string
+		files map[string]string
+		edit  edit
+		want  map[string]string // the files that change
+	}{
+		{name: "an empty config.toml", edit: moveRoles(overrides{"coordinator": {"harness": "claude-code"}, "reviewer": {"model": "x", "harness": "agy"}}),
+			want: map[string]string{"config.toml": profile + "\n" + roles + "reviewer = { harness = \"agy\", model = \"x\" }\n"}},
+		{name: "keys that move", edit: moveRoles(set),
+			files: map[string]string{"config.toml": "# Mine.\n[roles]\n# b\nbuilder = { model = \"opus\", timeout = \"1h\" }\n\n" +
+				"# c\n[roles.coordinator]\nmodel = \"opus\"\neffort = \"low\"\n\n[roles.reviewer]\nharness = \"agy\"\nrun_as = \"process\"\npermissions = \"skip\"\ntimeout = \"2h\" # long\n\n" +
+				"[identity]\ndisplay_name = \"me\"\n"},
+			want: map[string]string{"config.toml": "# Mine.\n[roles]\n# b\nbuilder = { timeout = \"1h\" }\nprofile = \"default\"\n\n" +
+				"[roles.reviewer]\ntimeout = \"2h\" # long\n\n[identity]\ndisplay_name = \"me\"\n\n" + roles}},
+		{name: "keys in config.d", edit: moveRoles(set),
+			files: map[string]string{
+				"config.toml":     "[roles.builder]\nmodel = \"opus\"\n",
+				"config.d/a.toml": "[roles.builder]\nmodel = \"haiku\"\ntimeout = \"1h\"\n",
+				"config.d/b.toml": "[identity]\ndisplay_name = \"me\"\n\n[roles]\nexplorer = { model = \"haiku\" }\n",
+				"config.d/c.toml": "[roles.reviewer]\ntimeout = \"1h\"\n",
+			},
+			want: map[string]string{
+				"config.toml":     profile + "\n" + roles,
+				"config.d/a.toml": "[roles.builder]\ntimeout = \"1h\"\n",
+				"config.d/b.toml": "[identity]\ndisplay_name = \"me\"\n",
+			}},
+		{name: "roles in inline tables and dotted keys", edit: moveRoles(set),
+			files: map[string]string{
+				"config.toml":     "roles.builder.model = \"opus\"\nroles.builder.timeout = \"1h\"\n",
+				"config.d/a.toml": "roles = { builder = { model = \"haiku\" } }\n",
+				"config.d/b.toml": "roles = { builder = { model = \"haiku\" }, explorer = { timeout = \"1h\" } }\n",
+				"config.d/c.toml": "[roles]\n\n[roles.builder]\nmodel = \"haiku\"\n",
+			},
+			want: map[string]string{
+				"config.toml":     "roles.builder.timeout = \"1h\"\nroles.profile = \"default\"\n\n" + roles,
+				"config.d/a.toml": "",
+				"config.d/b.toml": "roles = { explorer = { timeout = \"1h\" } }\n",
+				"config.d/c.toml": "",
+			}},
+		{name: "roles.profile in config.d", edit: moveRoles(set),
+			files: map[string]string{"config.toml": "[roles]\nprofile = \"old\"\n", "config.d/a.toml": "[roles]\nprofile = \"\" # none\n"},
+			want:  map[string]string{"config.toml": "[roles]\nprofile = \"old\"\n\n" + roles, "config.d/a.toml": "[roles]\nprofile = \"default\" # none\n"}},
+		{name: "profiles in an inline table", edit: moveRoles(set),
+			files: map[string]string{"config.toml": "profiles = { a = {} }\n"},
+			want: map[string]string{"config.toml": "profiles = { a = {}, default = { roles = { coordinator = { harness = \"claude-code\" } } } }\n\n" +
+				profile}},
+		{name: "an existing profile", edit: edit{Name: "q", Default: true},
+			files: map[string]string{"config.toml": mainDefault, "config.d/q.toml": role},
+			want:  map[string]string{"config.toml": strings.Replace(mainDefault, `"main"`, `"q"`, 1)}},
+		{name: "already the default", edit: edit{Name: "main", Default: true, MoveRoleKeys: true}, files: map[string]string{"config.toml": mainDefault}},
+		{name: "already the default, in another form", edit: edit{Name: "main", Default: true},
+			files: map[string]string{"config.toml": strings.Replace(mainDefault, `"main"`, "'main'", 1)}},
+		{name: "already the default, on several lines", edit: edit{Name: "main", Default: true},
+			files: map[string]string{"config.toml": strings.Replace(mainDefault, `"main"`, "'''\nmain'''", 1)}},
+		{name: "a default profile that keys are left beside", edit: edit{Name: "main", MoveRoleKeys: true},
+			files: map[string]string{"config.toml": mainDefault, "config.d/a.toml": "[roles.builder]\nmodel = \"haiku\"\n"},
+			want:  map[string]string{"config.d/a.toml": ""}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := setupOwn(t, tt.files)
+			res, err := config.EditProfile(ctx, tt.edit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkResult(t, e, res, tt.want)
+			if !res.Default || len(res.Skipped) > 0 {
+				t.Errorf("result = %+v", res)
+			}
+			want := map[string]string{}
+			maps.Copy(want, tt.files)
+			maps.Copy(want, tt.want)
+			checkFiles(t, e, want)
+			if name, _ := mustLoad(t).DefaultProfile(); name != tt.edit.Name {
+				t.Errorf("default profile %q", name)
+			}
+		})
+	}
+}
+
+// checkResult checks the files that EditProfile says it changed, and their texts.
+func checkResult(t *testing.T, e *testutil.Environment, res config.ProfileResult, want map[string]string) {
+	t.Helper()
+	var files []string
+	texts := map[string]string{}
+	add := func(name string) {
+		f := filepath.Join(filepath.Dir(e.ConfigFile), name)
+		files, texts[f] = append(files, f), want[name]
+	}
+	if _, ok := want["config.toml"]; ok {
+		add("config.toml")
+	}
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if name != "config.toml" {
+			add(name)
+		}
+	}
+	if !slices.Equal(res.Files, files) || !maps.Equal(res.Texts, texts) {
+		t.Errorf("files %q with %q\nwant %q with %q", res.Files, res.Texts, files, texts)
+	}
+}
+
+// A file that only loses keys of [roles.<role>] doesn't get the profile that's
+// left without roles in another one.
+func TestEditProfileKeepsItsFile(t *testing.T) {
+	e := setupOwn(t, map[string]string{
+		"config.toml":     mainDefault + "\n[profiles.q.roles]\nbuilder = { model = \"haiku\" }\n",
+		"config.d/a.toml": "[roles.builder]\nmodel = \"haiku\"\n",
+	})
+	if _, err := config.EditProfile(ctx, edit{Name: "q", Unset: overrides{"builder": nil}, MoveRoleKeys: true}); err != nil {
+		t.Fatal(err)
+	}
+	checkFiles(t, e, map[string]string{"config.toml": mainDefault + "\n[profiles.q.roles]\n", "config.d/a.toml": ""})
+}
+
+func TestEditProfileDefaultRefuses(t *testing.T) {
+	files := map[string]string{
+		"config.toml":     "[roles.coordinator]\nmodel = \"opus\"\n",
+		"config.d/a.toml": "[roles.builder]\nmodel = \"haiku\"\n",
+	}
+	set := overrides{"coordinator": {"harness": "claude-code"}}
+	const invalid = "with this change, the config is invalid (nothing was changed):\n"
+	for _, tt := range []struct {
+		name  string
+		files map[string]string // files by default
+		edit  edit
+		want  string // $CONFIG is the config folder
+	}{
+		{name: "keys that stay", edit: edit{Name: "default", Create: true, Default: true, Set: set},
+			want: invalid + "roles.coordinator.model (from $CONFIG/config.toml): is set in profiles now"},
+		{name: "no coordinator's harness", edit: moveRoles(overrides{"builder": {"model": "haiku"}}),
+			want: invalid + "profiles.default.roles.coordinator.harness (from $CONFIG/config.toml): must be set"},
+		{name: "a harness that doesn't exist", edit: moveRoles(overrides{"coordinator": {"harness": "nope"}}),
+			want: invalid + "profiles.default.roles.coordinator.harness (from $CONFIG/config.toml): "},
+		{name: "a value that spans lines", edit: moveRoles(set),
+			files: map[string]string{"config.toml": files["config.toml"], "config.d/a.toml": "[roles]\nprofile = '''\n'''\n"},
+			want:  "can't change profile default in $CONFIG/config.d/a.toml: the value of roles.profile spans several lines; edit it by hand (nothing was changed)"},
+		{name: "texts that aren't on disk", edit: edit{Name: "default", Create: true, Default: true, Set: set, Replace: map[string]string{"/x": ""}},
+			want: "a profile can't be written on top of texts that aren't in the config files (nothing was changed)"},
+		{name: "no texts, but Replace", edit: edit{Name: "default", Create: true, Default: true, Set: set, Replace: map[string]string{}},
+			want: "a profile can't be written on top of texts that aren't in the config files (nothing was changed)"},
+		{name: "a text for another file", edit: edit{Name: "default", Create: true, Set: set, DryRun: true, Replace: map[string]string{"/x": ""}},
+			want: "/x isn't a config file mh reads (nothing was changed)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.files == nil {
+				tt.files = files
+			}
+			e := setupOwn(t, tt.files)
+			res, err := config.EditProfile(ctx, tt.edit)
+			if want := strings.ReplaceAll(tt.want, "$CONFIG", filepath.Dir(e.ConfigFile)); err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("error = %v, want %q", err, want)
+			}
+			if !reflect.DeepEqual(res, config.ProfileResult{}) {
+				t.Errorf("result = %+v", res)
+			}
+			checkFiles(t, e, tt.files)
+		})
+	}
+}
+
+func TestEditProfileDryRun(t *testing.T) {
+	files := map[string]string{
+		"config.toml":     "[roles.builder]\nmodel = \"opus\"\n",
+		"config.d/a.toml": "[roles.builder]\nmodel = \"haiku\"\n",
+	}
+	const added = "[roles]\nprofile = \"default\"\n\n[profiles.default.roles]\ncoordinator = { harness = \"claude-code\" }\n"
+	e := setupOwn(t, files)
+	dry := moveRoles(overrides{"coordinator": {"harness": "claude-code"}})
+	dry.DryRun = true
+	res, err := config.EditProfile(ctx, dry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkResult(t, e, res, map[string]string{"config.toml": added, "config.d/a.toml": ""})
+	if !res.Default || res.Roles["coordinator"]["harness"] != "claude-code" {
+		t.Errorf("result = %+v", res)
+	}
+	checkFiles(t, e, files)
+
+	// On top of a config.toml that isn't written yet, also if $MH_CONFIG names it,
+	// and of another text that the edit doesn't change but that has to be valid with it.
+	const identity = "[identity]\ndisplay_name = \"me\"\n"
+	e = setupOwn(t, nil)
+	t.Setenv("MH_CONFIG", e.ConfigFile)
+	if err := os.Remove(e.ConfigFile); err != nil {
+		t.Fatal(err)
+	}
+	more := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "a.toml")
+	dry.Replace = map[string]string{e.ConfigFile: identity, more: "[models]\nbig = \"opus\"\n"}
+	dry.Set["builder"] = map[string]string{"model": "big"}
+	if res, err = config.EditProfile(ctx, dry); err != nil {
+		t.Fatal(err)
+	}
+	checkResult(t, e, res, map[string]string{"config.toml": identity + "\n" + added + "builder = { model = \"big\" }\n"})
+	checkFiles(t, e, nil)
+
+	dry.Replace[more] = "[models]\nbig = 3\n"
+	if _, err = config.EditProfile(ctx, dry); err == nil || !strings.Contains(err.Error(), more) {
+		t.Errorf("an invalid text: %v", err)
+	}
+	dry.Replace = nil
+	if _, err = config.EditProfile(ctx, dry); err == nil || !strings.Contains(err.Error(), "MH_CONFIG") {
+		t.Errorf("a missing $MH_CONFIG file: %v", err)
+	}
+}
+
+func TestEditProfileDefaultWarnings(t *testing.T) {
+	setupOwn(t, map[string]string{"config.toml": mainDefault + "\n[profiles.q.roles]\ncoordinator = { harness = \"claude-code\" }\n"})
+	t.Setenv("MH_SET", "roles.profile=main")
+	for _, tt := range []struct {
+		edit edit
+		want int
+	}{{edit{Name: "q"}, 0}, {edit{Name: "q", Default: true}, 1}} {
+		res, err := config.EditProfile(ctx, tt.edit)
+		if err != nil || len(res.Warnings) != tt.want {
+			t.Fatalf("%+v, %v", res, err)
+		}
+		if tt.want > 0 && res.Warnings[0].Text != "MH_SET also sets roles.profile and overrides the config files" {
+			t.Errorf("warning = %q", res.Warnings[0].Text)
+		}
+	}
 }

@@ -168,11 +168,7 @@ func TestTaskRunOpenWindowBroken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			broken := strings.Replace(string(b), `"claude-code"`, `"gone"`, 1)
-			if broken == string(b) {
-				t.Fatalf("no harness in %s", b)
-			}
-			writeTestFile(t, path, broken)
+			writeTestFile(t, path, coordinatorGone(t, string(b)))
 		},
 		"prepare": func(t *testing.T, e *testutil.Environment, _ string) {
 			// A file where the plugin's folder goes.
@@ -641,9 +637,8 @@ func (stubHarness) ContinueCommand(_ *config.Loaded, _ harness.Launch, earlier [
 func registerStub(t *testing.T, h stubHarness) {
 	t.Helper()
 	t.Cleanup(config.RegisterInteractive(h.Name(), config.InteractiveHarness{
-		Rule:         func(m string) (string, error) { return m, nil },
-		DefaultModel: "stub-model",
-		Subagents:    true,
+		Rule:      func(m string) (string, error) { return m, nil },
+		Subagents: true,
 	}))
 	t.Cleanup(launch.Register(h))
 }
@@ -672,7 +667,7 @@ func TestStubHarnessTmux(t *testing.T) {
 	if code != ExitOK || !strings.Contains(out, "coordinator started in tmux session home, window t1") {
 		t.Fatalf("task new: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
-	first := "ARGS [--model] [stub-model] [start ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
+	first := "ARGS [--model] [] [start ABC-1 it's; urgent]\nPWD " + dir + "\nENV coordinator t1\n"
 	if got := waitCalls(t, log, 1); got != first {
 		t.Errorf("launch log = %q\nwant %q", got, first)
 	}
@@ -689,7 +684,7 @@ func TestStubHarnessTmux(t *testing.T) {
 	if code != ExitOK || !strings.Contains(out, "coordinator started") {
 		t.Errorf("task run: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
-	want := first + "ARGS [--model] [stub-model] [start ]\nPWD " + dir + "\nENV coordinator t1\n"
+	want := first + "ARGS [--model] [] [start ]\nPWD " + dir + "\nENV coordinator t1\n"
 	if got := waitCalls(t, log, 2); got != want {
 		t.Errorf("relaunch log = %q\nwant %q", got, want)
 	}
@@ -725,7 +720,7 @@ func TestStubHarnessTerminal(t *testing.T) {
 	if !strings.Contains(errOut, "mh: warning: stub files\n") {
 		t.Errorf("no warning about the task files in stderr %q", errOut)
 	}
-	if want := []string{"stub", "--model", "stub-model", "start ABC-1"}; dir != filepath.Join(tasks, "t1") || !slices.Equal(argv, want) {
+	if want := []string{"stub", "--model", "", "start ABC-1"}; dir != filepath.Join(tasks, "t1") || !slices.Equal(argv, want) {
 		t.Errorf("exec in %q: %q, want %q", dir, argv, want)
 	}
 	for _, v := range []string{"MH_ROLE=coordinator", "MH_TASK=t1", "MH_TASK_DIR=" + dir} {

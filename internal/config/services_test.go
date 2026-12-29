@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
 const stubServices = `
@@ -135,12 +136,29 @@ func TestModelAliasLayers(t *testing.T) {
 			if err := l.WriteTOML(&b); err != nil {
 				t.Fatal(err)
 			}
-			setup(t, map[string]string{"config.toml": b.String()})
-			if again := mustLoad(t); !reflect.DeepEqual(again.Config.Models, l.Config.Models) {
+			setupOwn(t, map[string]string{"config.toml": b.String()})
+			again, err := config.Load(ctx, config.Options{})
+			if !onlyMoved(err) { // it also prints the roles that the profile gives
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(again.Config.Models, l.Config.Models) {
 				t.Errorf("read back as %+v, want %+v", again.Config.Models, l.Config.Models)
 			}
 		})
 	}
+}
+
+// onlyMoved reports whether err is nil or only about keys that belong in the
+// default profile.
+func onlyMoved(err error) bool {
+	if err == nil {
+		return true
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	return ok && !slices.ContainsFunc(joined.Unwrap(), func(err error) bool {
+		var ke *config.KeyError
+		return !errors.As(err, &ke) || !ke.Moved
+	})
 }
 
 // Without services, needs and alias tables, nothing about them is printed.
@@ -247,8 +265,8 @@ func TestServiceErrors(t *testing.T) {
 		{"needs with a number", "[models.x]\nid = \"x\"\nneeds = [\"a\", 1]\n", "needs must be an array of strings"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			e := setup(t, map[string]string{"config.toml": tt.text + stubServices})
-			loadErr(t, strings.ReplaceAll(tt.want, "FILE", e.ConfigFile))
+			e := setup(t, map[string]string{"config.d/z.toml": tt.text + stubServices})
+			loadErr(t, strings.ReplaceAll(tt.want, "FILE", filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "z.toml")))
 		})
 	}
 
@@ -259,27 +277,24 @@ func TestServiceErrors(t *testing.T) {
 	loadErr(t, "models.strongest.id (from default): must be set", `models.strongest.needs=["a"]`)
 
 	// The model of an alias table is traced to the layer that has its ID.
-	loadErr(t, `(roles.builder.model = "strongest" from default; models.strongest.id = "gpt-9" from --set; `, "models.strongest.id=gpt-9")
+	loadErr(t, `(roles.builder.model = "strongest" from profile test; models.strongest.id = "gpt-9" from --set; `, "models.strongest.id=gpt-9")
 }
 
 func TestNeeds(t *testing.T) {
 	setup(t, map[string]string{"config.toml": `
 [models]
-strongest = "opus"
 builder   = {id = "sonnet", needs = ["c", "a", "c"]}
 explorer  = {id = "haiku", needs = ["b"]}
 local     = {id = "x/y", needs = ["d"]}
 default   = {id = "", needs = ["d"]}
 [harnesses.claude-code]
 needs = ["b"]
-[roles.explorer]
-model = "explorer"
 [services]
 a.check = "true"
 b.check = "true"
 c.check = "true"
 d.check = "true"
-`})
+`}, "explorer.model=explorer")
 	l := mustLoad(t, "roles.reviewer.model=default")
 	c := l.Config
 	for _, tt := range []struct {
@@ -341,11 +356,6 @@ rev         = {id = "opus", needs = ["r"]}
 [harnesses]
 claude-code.needs = ["cc"]
 fake.needs = ["fake"]
-[roles]
-coordinator.model = "coordinator"
-builder.model = "builder"
-explorer.model = "explorer"
-reviewer = {harness = "fake", model = "rev"}
 `
 	for _, tt := range []struct {
 		name string
@@ -359,7 +369,8 @@ reviewer = {harness = "fake", model = "rev"}
 		{"the explorer as a process by run_as", []string{"roles.explorer.run_as=process", "roles.explorer.harness=fake"}, []string{"b", "c", "cc"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			setup(t, map[string]string{"config.toml": cfg})
+			setup(t, map[string]string{"config.toml": cfg},
+				"coordinator.model=coordinator", "builder.model=builder", "explorer.model=explorer", "reviewer.harness=fake", "reviewer.model=rev")
 			if got := mustLoad(t, tt.sets...).CoordinatorNeeds(); !slices.Equal(got, tt.want) {
 				t.Errorf("CoordinatorNeeds() = %q, want %q", got, tt.want)
 			}
@@ -375,30 +386,24 @@ strongest = {id = "opus", needs = ["a"]}
 reviewer  = {id = "x", needs = ["b"]}
 `
 	for _, tt := range []struct {
-		name, config, more    string
+		name, setting         string // of the default profile
 		task                  overrides
 		sets                  []string
 		coordinator, reviewer []string
 		model                 string // the reviewer's, resolved
 	}{
 		{name: "no reset", coordinator: []string{"a"}, reviewer: []string{"b"}, model: "x"},
-		{name: "a coordinator's harness in config.d", more: "roles.coordinator.harness = 'agy'", reviewer: []string{"b"}, model: "x"},
 		{name: "a coordinator's harness in a task", task: overrides{"coordinator": {"harness": "agy"}}, reviewer: []string{"b"}, model: "x"},
-		{name: "a reviewer's harness in config.d", more: "roles.reviewer.harness = 'fake'", coordinator: []string{"a"}},
 		{name: "a reviewer's harness in a task", task: overrides{"reviewer": {"harness": "fake"}}, coordinator: []string{"a"}},
-		{name: "a reviewer that follows a task's coordinator", config: "roles.reviewer.harness = ''", task: overrides{"coordinator": {"harness": "agy"}}},
-
-		// models.reviewer is kept if its model was chosen for the new harness.
-		{name: "models.reviewer with an id", more: "roles.reviewer.harness = 'fake'\nmodels.reviewer = {id = 'y', needs = ['a']}",
-			coordinator: []string{"a"}, reviewer: []string{"a"}, model: "y"},
-		{name: "models.reviewer as a string", more: "roles.reviewer.harness = 'fake'\nmodels.reviewer = 'y'", coordinator: []string{"a"}, model: "y"},
-		{name: "models.reviewer with only needs", more: "roles.reviewer.harness = 'fake'\nmodels.reviewer.needs = ['a']", coordinator: []string{"a"}},
-		{name: "only needs from --set", more: "roles.reviewer.harness = 'fake'", sets: []string{`models.reviewer.needs=["a"]`}, coordinator: []string{"a"}},
-		{name: "an id from --set", more: "roles.reviewer.harness = 'fake'", sets: []string{"models.reviewer.id=y"}, coordinator: []string{"a"}, reviewer: []string{"b"}, model: "y"},
+		{name: "a reviewer that follows a task's coordinator", setting: "reviewer.harness=", task: overrides{"coordinator": {"harness": "agy"}}},
+		{name: "an alias from --set", task: overrides{"reviewer": {"harness": "fake"}}, sets: []string{"models.reviewer.id=y"}, coordinator: []string{"a"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// As a subagent, the reviewer couldn't have these models.
-			setup(t, map[string]string{"config.toml": "roles.reviewer.run_as = 'process'\n" + tt.config + "\n" + cfg, "config.d/z.toml": tt.more})
+			e := setup(t, map[string]string{"config.d/10-models.toml": cfg}, "reviewer.run_as=process")
+			if tt.setting != "" {
+				testutil.SetProfile(t, e, tt.setting)
+			}
 			l := mustLoad(t, tt.sets...)
 			if tt.task != nil {
 				l = withTask(t, l, tt.task)

@@ -29,12 +29,12 @@ func copyOfMain() *task.DefaultProfile {
 func TestDefaultProfileRoles(t *testing.T) {
 	const (
 		coordinator = "coordinator: claude-code, model sonnet"
-		builder     = "builder: claude-code, model opus" + asSubagent
-		explorer    = "explorer: claude-code, model opus" + asSubagent
+		builder     = "builder: claude-code, the coordinator's model" + asSubagent
+		explorer    = "explorer: claude-code, the coordinator's model" + asSubagent
 		reviewer    = "reviewer: agy, its default model" + asProcess
 		own         = "ok profile main (default): the roles above run on it"
 	)
-	_, bin := setup(t, mainDefault+`
+	_, bin := setupOwn(t, mainDefault+`
 [profiles.quick.roles]
 coordinator = { model = "haiku" }
 `)
@@ -44,7 +44,7 @@ coordinator = { model = "haiku" }
 	wantIn(t, run(), "roles", append(configured, "warn profiles: not checked, since git doesn't work [fix git first]")...)
 
 	// With no other profile, nothing needs git.
-	_, bin = setup(t, mainDefault)
+	_, bin = setupOwn(t, mainDefault)
 	remove(t, filepath.Join(bin, "git"))
 	wantIn(t, run(), "roles", configured...)
 
@@ -52,7 +52,7 @@ coordinator = { model = "haiku" }
 
 // A problem of the default profile is reported once, on its key.
 func TestDefaultProfileProblems(t *testing.T) {
-	setup(t, strings.Replace(mainDefault, "sonnet", "gpt-9", 1)+"[profiles.quick.roles.builder]\nmodel = \"haiku\"\n")
+	setupOwn(t, strings.Replace(mainDefault, "sonnet", "gpt-9", 1)+"[profiles.quick.roles.builder]\nmodel = \"haiku\"\n")
 	findings := run()
 	const fix = " [correct profiles.main.roles.coordinator.model with mh config edit, unless Claude Code takes it]"
 	if got := line(t, findings, "roles", "coordinator"); !strings.HasPrefix(got, "warn ") || !strings.HasSuffix(got, fix) {
@@ -81,7 +81,7 @@ func TestDefaultProfileWithoutACoordinatorHarness(t *testing.T) {
 		{"a builder with its own harness", `builder = { harness = "agy", run_as = "process" }`, none},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setup(t, "roles.profile = \"main\"\n[profiles.main.roles]\n"+tc.roles)
+			setupOwn(t, "roles.profile = \"main\"\n[profiles.main.roles]\n"+tc.roles)
 			for _, sets := range [][]string{nil, {repair}} {
 				findings := run(sets...)
 				if got := in(findings, "roles"); len(got) != 1 || !strings.HasPrefix(got[0], tc.want) {
@@ -96,7 +96,7 @@ func TestDefaultProfileWithoutACoordinatorHarness(t *testing.T) {
 }
 
 func TestDefaultProfileTools(t *testing.T) {
-	_, bin := setup(t, mainDefault+`
+	_, bin := setupOwn(t, mainDefault+`
 [profiles.p.roles.reviewer]
 harness = "fx"
 [profiles.q.roles.reviewer]
@@ -129,7 +129,7 @@ harness = "agy"
 // A task with a copy needs the harnesses of the copy, whatever the config's default is.
 func TestToolsOfTasksWithACopy(t *testing.T) {
 	const next = "[roles]\nprofile = \"next\"\n[profiles.next.roles.coordinator]\nharness = \"claude-code\"\n"
-	e, bin := setup(t, next)
+	e, bin := setupOwn(t, next)
 	remove(t, filepath.Join(bin, "agy"))
 	remove(t, filepath.Join(bin, "fx"))
 	newTask(t, e, "plain", task.File{})
@@ -146,7 +146,7 @@ func TestToolsOfTasksWithACopy(t *testing.T) {
 		t.Errorf("--set overrides it: %s", got)
 	}
 	write(t, e.ConfigFile, "")
-	if got := toolLine(t, "agy"); got != "fail agy: not found on PATH; needed by the reviewer and task old's reviewer [install agy 1.6.2 or later]" {
+	if got := toolLine(t, "agy"); got != "fail agy: not found on PATH; needed by task old's reviewer [install agy 1.6.2 or later]" {
 		t.Errorf("without a default profile in the config: %s", got)
 	}
 
@@ -186,7 +186,7 @@ func TestTaskWithACopyThatDoesNotFit(t *testing.T) {
 
 // Which roles are configured isn't known then, so doctor doesn't check mh's built-in ones instead.
 func TestUnknownDefaultProfile(t *testing.T) {
-	e, bin := setup(t, strings.Replace(mainDefault, `profile = "main"`, `profile = "daily"`, 1))
+	e, bin := setupOwn(t, strings.Replace(mainDefault, `profile = "main"`, `profile = "daily"`, 1))
 	remove(t, filepath.Join(bin, "agy"))
 	remove(t, filepath.Join(bin, "claude"))
 	findings := run()
@@ -230,7 +230,7 @@ func TestKeysLeftInRoles(t *testing.T) {
 		{"only a bad timeout", `reviewer.timeout = "x"`, []string{"coordinator: ", "builder: ", "explorer: "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setup(t, "[roles]\nprofile = \"main\"\n"+tc.roles+"\n"+strings.Replace(mainDefault, "[roles]\nprofile = \"main\"\n", "", 1)+
+			setupOwn(t, "[roles]\nprofile = \"main\"\n"+tc.roles+"\n"+strings.Replace(mainDefault, "[roles]\nprofile = \"main\"\n", "", 1)+
 				"[profiles.quick.roles.coordinator]\nmodel = \"haiku\"\n")
 			got := in(run(), "roles")
 			if !slices.EqualFunc(got, tc.want, func(got, want string) bool {

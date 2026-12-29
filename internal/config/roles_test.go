@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
 type overrides = config.RoleOverrides
@@ -46,14 +47,7 @@ func TestTaskLayerOrder(t *testing.T) {
 bogus = 1
 [repos.r]
 path = "/nonexistent/r"
-[roles.coordinator]
-effort = "low"
-[roles.builder]
-model = "haiku"
-[roles.reviewer]
-model = "from-file"
-effort = "low"
-`})
+`}, "coordinator.effort=low", "builder.model=haiku", "reviewer.model=from-file", "reviewer.effort=low")
 	t.Setenv("MH_SET", "roles.reviewer.model=from-env")
 	l := mustLoad(t, "roles.explorer.model=haiku")
 	if len(l.Warnings) != 2 {
@@ -77,8 +71,8 @@ effort = "low"
 		"roles.explorer.model":     config.SourceFlag,
 		"roles.reviewer.model":     config.SourceEnv,
 		"roles.reviewer.effort":    "task ABC-1-x",
-		"roles.coordinator.effort": filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "10-a.toml"),
-		"roles.coordinator.model":  config.SourceDefault,
+		"roles.coordinator.effort": "profile test",
+		"roles.coordinator.model":  "profile test",
 	})
 	if len(got.Warnings) != 0 {
 		t.Errorf("warnings repeated: %q", got.Warnings)
@@ -174,33 +168,23 @@ func TestCheckAndParseRole(t *testing.T) {
 
 // A model never carries over to a harness it wasn't chosen for.
 func TestHarnessChangeResetsModels(t *testing.T) {
-	const otherConfig = `
-[roles.coordinator]
-harness = "other"
-model = "gemini-pro"
-effort = "low"
-[roles.builder]
-model = "gemini-pro"
-[roles.explorer]
-model = "gemini-flash"
-[roles.reviewer]
-model = "gemini-pro"
-`
-	type models struct{ coordinator, builder, explorer, reviewer string }
+	inOther := []string{"coordinator.harness=other", "coordinator.model=gemini-pro", "coordinator.effort=low",
+		"builder.model=gemini-pro", "explorer.model=gemini-flash", "reviewer.model=gemini-pro"}
 	for _, c := range []struct {
-		name, config string
-		sets         []string
-		roles        overrides
-		want         models
-		sources      map[string]string
+		name     string
+		settings []string // of the default profile
+		sets     []string
+		roles    overrides
+		want     models
+		sources  map[string]string
 	}{
 		{
-			name: "coordinator harness only", config: "[roles.reviewer]\nmodel = \"r\"\n",
+			name: "coordinator harness only", settings: []string{"reviewer.model=r"},
 			roles: overrides{"coordinator": {"harness": "other"}}, want: models{"", "", "", "r"},
 			sources: map[string]string{
 				"roles.coordinator.harness": "task ABC-1-x", "roles.coordinator.model": "default for other",
 				"roles.builder.model": "default for other", "roles.explorer.model": "default for other",
-				"roles.coordinator.effort": config.SourceDefault,
+				"roles.coordinator.effort": "profile test",
 			},
 		},
 		{
@@ -217,18 +201,18 @@ model = "gemini-pro"
 			want:  models{"gemini-pro", "", "", "reviewer"},
 		},
 		{
-			name: "drift: the config moved to another harness", config: otherConfig,
-			roles: overrides{"coordinator": {"harness": "claude-code"}}, want: models{"opus", "opus", "opus", "gemini-pro"},
+			name: "drift: the config moved to another harness", settings: inOther,
+			roles: overrides{"coordinator": {"harness": "claude-code"}}, want: models{"", "", "", "gemini-pro"},
 			sources: map[string]string{"roles.coordinator.model": "default for claude-code"},
 		},
 		{
-			name: "same harness", config: otherConfig,
+			name: "same harness", settings: inOther,
 			roles: overrides{"coordinator": {"harness": "other"}}, want: models{"gemini-pro", "gemini-pro", "gemini-flash", "gemini-pro"},
 		},
 		{
-			name: "reviewer", config: "[roles.reviewer]\nmodel = \"r\"\n",
+			name: "reviewer", settings: []string{"reviewer.model=r"},
 			roles: overrides{"reviewer": {"harness": "fake"}}, want: models{"strongest", "strongest", "strongest", ""},
-			sources: map[string]string{"roles.reviewer.model": "default for fake", "roles.reviewer.effort": config.SourceDefault},
+			sources: map[string]string{"roles.reviewer.model": "default for fake", "roles.reviewer.effort": "profile test"},
 		},
 		{
 			name:  "reviewer with a model",
@@ -245,7 +229,7 @@ model = "gemini-pro"
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			registerOther(t)
-			setup(t, map[string]string{"config.toml": c.config})
+			setup(t, nil, c.settings...)
 			l := withTask(t, mustLoad(t, c.sets...), c.roles)
 			r := l.Config.Roles
 			if got := (models{r.Coordinator.Model, r.Builder.Model, r.Explorer.Model, r.Reviewer.Model}); got != c.want {
@@ -342,10 +326,9 @@ func TestHarness(t *testing.T) {
 func TestRoleHarness(t *testing.T) {
 	registerOther(t)
 	setup(t, map[string]string{
-		"config.toml":      "[roles.explorer]\nharness = \"fake\"\n[roles.reviewer]\nharness = \"\"\n",
-		"config.d/10.toml": "[roles.builder]\nharness = \"fake\"\n",
-		"config.d/20.toml": "[roles.builder]\nharness = \"\"\n",
-	})
+		"config.d/10.toml": "[profiles.test.roles.builder]\nharness = \"fake\"\n",
+		"config.d/20.toml": "[profiles.test.roles.builder]\nharness = \"\"\n",
+	}, "explorer.harness=fake", "reviewer.harness=")
 	l := mustLoad(t, "roles.explorer.harness=agy")
 	roles := overrides{"coordinator": {"harness": "other"}, "explorer": {"harness": ""}}
 	for role, want := range map[string]struct{ config, file, task, own string }{
@@ -389,134 +372,118 @@ func TestRoleKeyValues(t *testing.T) {
 	mustLoad(t, "roles.coordinator.harness=other", "roles.coordinator.model=", "roles.builder.harness=other") // without a harnesses table
 }
 
-// The rule about models and harnesses is the same in every layer below MH_SET
-// and --set.
-func TestLayersResetModels(t *testing.T) {
-	const (
-		file, more = "config.toml", "config.d/10-more.toml"
-		kept       = "strongest"
-		ccDefault  = "default for claude-code"
-	)
-	type models struct{ coordinator, builder, explorer, reviewer string }
-	for _, c := range []struct {
-		name, config, more string
-		profile, task      overrides
-		env                string
-		sets               []string
-		want               models
-		sources            map[string]string // of role.model; a file by its name here
-		reviewer           string            // the resolved model, if not empty
-	}{
-		{name: "the coordinator's harness", config: "coordinator.harness = 'agy'", want: models{"", "", "", "reviewer"},
-			sources: map[string]string{"coordinator": "default for agy", "builder": "default for agy", "explorer": "default for agy", "reviewer": "default"}},
-		{name: "a builder's harness", config: "builder.harness = 'fake'", want: models{kept, "", kept, "reviewer"},
-			sources: map[string]string{"coordinator": "default", "builder": "default for fake", "explorer": "default"}},
-		{name: "a harness with a model", config: "coordinator = {harness = 'agy', model = 'gem'}\nbuilder = {harness = 'fake', model = 'm'}", want: models{"gem", "m", "", "reviewer"},
-			sources: map[string]string{"coordinator": file, "builder": file, "explorer": "default for agy"}},
-		{name: "a model above the harness", config: "builder.harness = 'fake'", more: "builder.model = 'm'", want: models{kept, "m", kept, "reviewer"},
-			sources: map[string]string{"builder": more}},
-		{name: "a model below the harness", config: "builder.model = 'haiku'", more: "builder.harness = 'fake'", want: models{kept, "", kept, "reviewer"},
-			sources: map[string]string{"builder": "default for fake"}},
-		{name: "another harness in config.d", config: "builder = {harness = 'fake', model = 'm'}", more: "builder.harness = 'agy'", want: models{kept, "", kept, "reviewer"},
-			sources: map[string]string{"builder": "default for agy"}},
-		{name: "the same harness in config.d", config: "builder = {harness = 'fake', model = 'm'}", more: "builder.harness = 'fake'", want: models{kept, "m", kept, "reviewer"},
-			sources: map[string]string{"builder": file}},
-		{name: "the coordinator's harness by name", config: "builder = {model = 'haiku'}", more: "builder.harness = 'claude-code'", want: models{kept, "haiku", kept, "reviewer"},
-			sources: map[string]string{"builder": file}},
-		{name: "back to the coordinator's harness", config: "builder = {harness = 'fake', model = 'm'}", more: "builder.harness = ''", want: models{kept, "opus", kept, "reviewer"},
-			sources: map[string]string{"builder": ccDefault}},
-		{name: "there and back", config: "coordinator.harness = 'agy'", more: "coordinator.harness = 'claude-code'", want: models{"opus", "opus", "opus", "reviewer"},
-			sources: map[string]string{"coordinator": ccDefault, "builder": ccDefault}},
-		{name: "a profile keeps a builder with its own harness", config: "builder = {harness = 'fake', model = 'm'}", profile: overrides{"coordinator": {"harness": "agy"}},
-			want: models{"", "m", "", "reviewer"}, sources: map[string]string{"builder": file, "explorer": "default for agy"}},
-		{name: "a builder's harness in a profile", profile: overrides{"builder": {"harness": "fake"}, "explorer": {"harness": "fake", "model": "m"}},
-			want: models{kept, "", "m", "reviewer"}, sources: map[string]string{"builder": "default for fake", "explorer": "profile p"}},
-		{name: "a builder's harness in a task", config: "builder.model = 'haiku'", task: overrides{"builder": {"harness": "fake"}},
-			want: models{kept, "", kept, "reviewer"}, sources: map[string]string{"builder": "default for fake"}},
-		{name: "a task that follows the coordinator", config: "builder = {harness = 'fake', model = 'm'}", task: overrides{"builder": {"harness": "", "model": "sonnet"}},
-			want: models{kept, "sonnet", kept, "reviewer"}, sources: map[string]string{"builder": "task ABC-1-x"}},
-		{name: "a task moves every role", config: "reviewer.harness = ''", task: overrides{"coordinator": {"harness": "agy"}},
-			want: models{"", "", "", ""}, sources: map[string]string{"coordinator": "default for agy", "reviewer": "default for agy"}},
-		{name: "MH_SET merges key by key", env: "roles.builder.harness=fake", want: models{kept, kept, kept, "reviewer"},
-			sources: map[string]string{"builder": "default"}},
-		{name: "--set merges key by key", config: "builder.harness = 'fake'", sets: []string{"roles.builder.harness=agy", "roles.builder.model=pro"}, want: models{kept, "pro", kept, "reviewer"},
-			sources: map[string]string{"builder": "--set"}},
+// resetCase is a case of TestLayersResetModels.
+type resetCase struct {
+	name          string
+	settings      []string  // of the default profile
+	profile, task overrides // on top of it
+	env           string
+	sets          []string
+	want          models
+	sources       map[string]string // of role.model
+}
 
-		// The reviewer's own alias is meant for the harness it's set with.
-		{name: "models.reviewer with the harness", config: "reviewer.harness = 'fake'\n[models]\nreviewer = 'x'", want: models{kept, kept, kept, "reviewer"},
-			sources: map[string]string{"reviewer": "default"}},
-		{name: "models.reviewer above the harness", config: "reviewer.harness = 'fake'", more: "[models]\nreviewer = 'x'", want: models{kept, kept, kept, "reviewer"},
-			sources: map[string]string{"reviewer": "default"}},
-		{name: "models.reviewer below the harness", config: "[models]\nreviewer = 'x'", more: "reviewer.harness = 'fake'", want: models{kept, kept, kept, ""},
-			sources: map[string]string{"reviewer": "default for fake"}},
-		{name: "models.reviewer with another reviewer model below", config: "reviewer.model = 'r'", more: "reviewer.harness = 'fake'\n[models]\nreviewer = 'x'", want: models{kept, kept, kept, ""},
-			sources: map[string]string{"reviewer": "default for fake"}},
-		{name: "models.reviewer, then a third harness", config: "reviewer.harness = 'fake'\n[models]\nreviewer = 'x'", more: "reviewer.harness = 'claude-code'", want: models{kept, kept, kept, ""},
-			sources: map[string]string{"reviewer": ccDefault}},
-		{name: "models.reviewer and a profile's harness", config: "reviewer.harness = 'fake'\n[models]\nreviewer = 'x'", profile: overrides{"reviewer": {"harness": "claude-code"}},
-			want: models{kept, kept, kept, ""}, sources: map[string]string{"reviewer": ccDefault}},
-		{name: "models.reviewer and a task's harness", config: "[models]\nreviewer = 'x'", task: overrides{"reviewer": {"harness": "fake"}},
-			want: models{kept, kept, kept, ""}, sources: map[string]string{"reviewer": "default for fake"}},
-		{name: "models.reviewer from --set over a file's harness", config: "reviewer.harness = 'fake'", sets: []string{"models.reviewer=x"},
-			want: models{kept, kept, kept, "reviewer"}, sources: map[string]string{"reviewer": "default"}, reviewer: "x"},
-		{name: "models.reviewer from MH_SET over a file's harness", config: "reviewer.harness = 'fake'\n[models]\nreviewer = 'y'", env: "models.reviewer=x",
-			want: models{kept, kept, kept, "reviewer"}, sources: map[string]string{"reviewer": "default"}, reviewer: "x"},
-		{name: "models.reviewer from --set over a profile's harness", config: "[models]\nreviewer = 'y'", profile: overrides{"reviewer": {"harness": "fake"}}, sets: []string{"models.reviewer=x"},
-			want: models{kept, kept, kept, "reviewer"}, sources: map[string]string{"reviewer": "default"}, reviewer: "x"},
-		{name: "models.reviewer from MH_SET over a task's harness", config: "reviewer.harness = 'fake'", task: overrides{"reviewer": {"harness": "claude-code", "run_as": "process"}}, env: "models.reviewer=x",
-			want: models{kept, kept, kept, "reviewer"}, sources: map[string]string{"reviewer": "default"}, reviewer: "x"},
-		{name: "models.reviewer from --set with another reviewer model below", config: "reviewer.model = 'r'", more: "reviewer.harness = 'fake'", sets: []string{"models.reviewer=x"},
-			want: models{kept, kept, kept, ""}, sources: map[string]string{"reviewer": "default for fake"}},
-		{name: "other aliases from --set aren't kept", config: "builder.harness = 'fake'", sets: []string{"models.strongest=opus", "models.reviewer=x"},
-			want: models{kept, "", kept, "reviewer"}, sources: map[string]string{"builder": "default for fake"}, reviewer: "x"},
-		{name: "other aliases aren't kept", config: "coordinator.harness = 'agy'\nbuilder = {harness = 'fake', model = 'reviewer'}\nexplorer.harness = 'fake'\nreviewer.run_as = 'process'\n[models]\nstrongest = 'x'\nreviewer = 'x'",
-			more: "builder.harness = 'claude-code'", want: models{"", "opus", "", "reviewer"},
-			sources: map[string]string{"coordinator": "default for agy", "builder": ccDefault, "explorer": "default for fake"}},
+type models struct{ coordinator, builder, explorer, reviewer string }
+
+const (
+	file, more = "config.toml", "config.d/10-more.toml"
+	kept       = "strongest"
+	ccDefault  = "default for claude-code"
+)
+
+func (c resetCase) check(t *testing.T, e *testutil.Environment) {
+	t.Helper()
+	t.Setenv("MH_SET", c.env)
+	l := mustLoad(t, c.sets...)
+	var err error
+	if c.profile != nil {
+		l, err = l.WithRoles(ctx, "profile p", c.profile)
+	} else if c.task != nil {
+		l, err = l.WithTask(ctx, "ABC-1-x", c.task)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := l.Config.Roles
+	if got := (models{r.Coordinator.Model, r.Builder.Model, r.Explorer.Model, r.Reviewer.Model}); got != c.want {
+		t.Errorf("models = %+v, want %+v", got, c.want)
+	}
+	sources := map[string]string{}
+	for role, source := range c.sources {
+		sources["roles."+role+".model"] = source
+	}
+	checkSources(t, l, sources)
+}
+
+// Also between the config files, whose roles mh init moves into a default profile.
+func TestFilesResetModels(t *testing.T) {
+	const both = "[roles]\ncoordinator = {harness = 'claude-code', model = 'opus'}\nbuilder = {harness = 'fake', model = 'm'}\n"
+	for _, c := range []struct {
+		name, more string
+		want       models
+		source     string // of the builder's model
+	}{
+		{"another harness", "builder.harness = 'agy'", models{coordinator: "opus"}, "default for agy"},
+		{"another harness and a model", "builder = {harness = 'agy', model = 'x'}", models{coordinator: "opus", builder: "x"}, more},
+		{"the same harness", "builder.harness = 'fake'", models{coordinator: "opus", builder: "m"}, file},
+		{"the coordinator's", "builder.harness = ''", models{coordinator: "opus"}, ccDefault},
+		{"another coordinator's", "coordinator.harness = 'agy'", models{builder: "m"}, file},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			// The cases write [roles] and TOML's literal strings for short.
-			roles := func(s string) string { return "[roles]\n" + s + "\n" }
-			e := setup(t, map[string]string{file: roles(c.config), more: roles(c.more)})
-			t.Setenv("MH_SET", c.env)
-			l := mustLoad(t, c.sets...)
-			var err error
-			if c.profile != nil {
-				l, err = l.WithRoles(ctx, "profile p", c.profile)
-			} else if c.task != nil {
-				l, err = l.WithTask(ctx, "ABC-1-x", c.task)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			e := setupOwn(t, map[string]string{file: both, more: "[roles]\n" + c.more + "\n"})
+			l := loadWithout(t)
 			r := l.Config.Roles
 			if got := (models{r.Coordinator.Model, r.Builder.Model, r.Explorer.Model, r.Reviewer.Model}); got != c.want {
 				t.Errorf("models = %+v, want %+v", got, c.want)
 			}
-			if got := l.Config.ResolveModel(r.Reviewer.Model); c.reviewer != "" && got != c.reviewer {
-				t.Errorf("reviewer runs on %q, want %q", got, c.reviewer)
+			if c.source == file || c.source == more {
+				c.source = filepath.Join(filepath.Dir(e.ConfigFile), c.source)
 			}
-			sources := map[string]string{}
-			for role, source := range c.sources {
-				if source == file || source == more {
-					source = filepath.Join(filepath.Dir(e.ConfigFile), source)
-				}
-				sources["roles."+role+".model"] = source
-			}
-			checkSources(t, l, sources)
+			checkSources(t, l, map[string]string{"roles.builder.model": c.source})
 		})
 	}
 }
 
-func TestSetHarnessResetsModels(t *testing.T) {
-	e := setup(t, map[string]string{"config.toml": "[roles.reviewer]\nmodel = \"r\"\nrun_as = \"process\"\n"})
-	if _, err := config.Set(ctx, []string{"roles", "coordinator", "harness"}, "agy", ""); err != nil {
-		t.Fatal(err)
-	}
-	if b, err := os.ReadFile(e.ConfigFile); err != nil || strings.Contains(string(b), "strongest") || strings.Contains(string(b), "model = \"\"") {
-		t.Errorf("%v:\n%s", err, b)
-	}
-	if got := mustLoad(t).Config.Roles.Coordinator; got != (config.CoordinatorRole{Harness: "agy", Effort: "high"}) {
-		t.Errorf("coordinator = %+v", got)
+// The rule is the same in every layer below MH_SET and --set, and for an alias too.
+func TestLayersResetModels(t *testing.T) {
+	const own = "profile test"
+	for _, c := range []resetCase{
+		{name: "the coordinator's harness", settings: []string{"coordinator.harness=agy"}, want: models{"", "", "", "reviewer"},
+			sources: map[string]string{"coordinator": "default for agy", "builder": "default for agy", "explorer": "default for agy", "reviewer": own}},
+		{name: "a builder's harness", settings: []string{"builder.harness=fake"}, want: models{kept, "", kept, "reviewer"},
+			sources: map[string]string{"coordinator": own, "builder": "default for fake", "explorer": own}},
+		{name: "a harness with a model", settings: []string{"coordinator.harness=agy", "coordinator.model=gem", "builder.harness=fake", "builder.model=m"}, want: models{"gem", "m", "", "reviewer"},
+			sources: map[string]string{"coordinator": own, "builder": own, "explorer": "default for agy"}},
+		{name: "a profile keeps a builder with its own harness", settings: []string{"builder.harness=fake", "builder.model=m"}, profile: overrides{"coordinator": {"harness": "agy"}},
+			want: models{"", "m", "", "reviewer"}, sources: map[string]string{"builder": own, "explorer": "default for agy"}},
+		{name: "a builder's harness in a profile", profile: overrides{"builder": {"harness": "fake"}, "explorer": {"harness": "fake", "model": "m"}},
+			want: models{kept, "", "m", "reviewer"}, sources: map[string]string{"builder": "default for fake", "explorer": "profile p"}},
+		{name: "a builder's harness in a task", settings: []string{"builder.model=haiku"}, task: overrides{"builder": {"harness": "fake"}},
+			want: models{kept, "", kept, "reviewer"}, sources: map[string]string{"builder": "default for fake"}},
+		{name: "a task that follows the coordinator", settings: []string{"builder.harness=fake", "builder.model=m"}, task: overrides{"builder": {"harness": "", "model": "sonnet"}},
+			want: models{kept, "sonnet", kept, "reviewer"}, sources: map[string]string{"builder": "task ABC-1-x"}},
+		{name: "a task that names the coordinator's harness", settings: []string{"builder.model=haiku"}, task: overrides{"builder": {"harness": "claude-code"}},
+			want: models{kept, "haiku", kept, "reviewer"}, sources: map[string]string{"builder": own}},
+		{name: "a task that goes back to the coordinator's harness", settings: []string{"builder.harness=fake", "builder.model=m"}, task: overrides{"builder": {"harness": ""}},
+			want: models{kept, "", kept, "reviewer"}, sources: map[string]string{"builder": ccDefault}},
+		{name: "a task moves every role", settings: []string{"reviewer.harness="}, task: overrides{"coordinator": {"harness": "agy"}},
+			want: models{"", "", "", ""}, sources: map[string]string{"coordinator": "default for agy", "reviewer": "default for agy"}},
+		{name: "MH_SET merges key by key", env: "roles.builder.harness=fake", want: models{kept, kept, kept, "reviewer"},
+			sources: map[string]string{"builder": own}},
+		{name: "--set merges key by key", settings: []string{"builder.harness=fake"}, sets: []string{"roles.builder.harness=agy", "roles.builder.model=pro"}, want: models{kept, "pro", kept, "reviewer"},
+			sources: map[string]string{"builder": "--set"}},
+		{name: "models.reviewer and a profile's harness", settings: []string{"reviewer.harness=fake", "reviewer.model=reviewer", "models.reviewer=x"}, profile: overrides{"reviewer": {"harness": "claude-code"}},
+			want: models{kept, kept, kept, ""}, sources: map[string]string{"reviewer": ccDefault}},
+		{name: "models.reviewer and a task's harness", settings: []string{"models.reviewer=x"}, task: overrides{"reviewer": {"harness": "fake"}},
+			want: models{kept, kept, kept, ""}, sources: map[string]string{"reviewer": "default for fake"}},
+		{name: "models.reviewer from --set over a profile's harness", settings: []string{"models.reviewer=y"}, profile: overrides{"reviewer": {"harness": "fake"}}, sets: []string{"models.reviewer=x"},
+			want: models{kept, kept, kept, ""}, sources: map[string]string{"reviewer": "default for fake"}},
+		{name: "models.reviewer from MH_SET over a task's harness", settings: []string{"reviewer.harness=fake", "reviewer.model=reviewer"}, task: overrides{"reviewer": {"harness": "claude-code", "run_as": "process"}}, env: "models.reviewer=x",
+			want: models{kept, kept, kept, ""}, sources: map[string]string{"reviewer": ccDefault}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.check(t, setup(t, nil, c.settings...))
+		})
 	}
 }
 
@@ -597,19 +564,13 @@ func TestProfileSurvivesUnrelatedSet(t *testing.T) {
 	mustLoad(t, "roles.coordinator.harness=other", "roles.builder.model=gemini-pro")
 }
 
-// The files' models were chosen for their coordinator harness, not the profile's.
+// The default profile's models were chosen for its coordinator harness, not the profile's.
 func TestProfileResetsModels(t *testing.T) {
 	registerOther(t)
 	setup(t, map[string]string{"config.toml": `
-[roles.coordinator]
-harness = "other"
-[roles.builder]
-model = "gemini-pro"
-[roles.explorer]
-model = "gemini-pro"
 [profiles.cc.roles.coordinator]
 harness = "claude-code"
-`})
+`}, "coordinator.harness=other", "builder.model=gemini-pro", "explorer.model=gemini-pro")
 	mustLoad(t)
 	loadErr(t, `profiles.cc: the builder can't be a subagent, since its model "gemini-pro" isn't a Claude model`,
 		"profiles.cc.roles.builder.model=gemini-pro")
@@ -677,14 +638,9 @@ model = "opus"
 	}
 
 	// The config's own role errors aren't repeated for each profile.
-	setup(t, map[string]string{"config.toml": `
-[roles.builder]
-model = "gpt-9"
-[profiles.a.roles.reviewer]
-model = "x"
-`})
+	setup(t, map[string]string{"config.toml": "[profiles.a.roles.reviewer]\nmodel = \"x\"\n"}, "builder.model=gpt-9")
 	_, err := config.Load(ctx, config.Options{})
-	if err == nil || !strings.Contains(err.Error(), "roles.builder.model") || strings.Contains(err.Error(), "profiles.") {
+	if err == nil || !strings.Contains(err.Error(), "roles.builder.model") || strings.Contains(err.Error(), "profiles.a") {
 		t.Errorf("error = %v", err)
 	}
 

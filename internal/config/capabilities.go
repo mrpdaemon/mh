@@ -6,8 +6,9 @@ import (
 	"strings"
 )
 
-// ModelRule turns a role's resolved model into the name the harness's
-// subagents take. The error completes the sentence `"<model>" …`.
+// ModelRule turns a role's resolved model into the name the harness's subagents
+// take. The error completes the sentence `"<model>" …`. A role without a model has
+// the coordinator's, so the rule isn't asked.
 type ModelRule func(model string) (string, error)
 
 // InteractiveHarness is the capability entry of a harness mh can launch a
@@ -16,11 +17,11 @@ type InteractiveHarness struct {
 	Rule ModelRule
 	// Command is the harness's executable.
 	Command string
-	// DefaultModel is for roles moved to this harness without a model. Empty
-	// means the harness's own default.
-	DefaultModel string
 	// Subagents means the harness can run other roles as the coordinator's subagents.
 	Subagents bool
+	// SubagentChoices are the models to offer for a subagent, if Rule takes none
+	// that the harness lists.
+	SubagentChoices []string
 	// SubagentEffort means a subagent's definition can set its effort.
 	SubagentEffort bool
 	// SameModels means a separate process takes the same models as a subagent, so
@@ -38,9 +39,9 @@ type InteractiveHarness struct {
 }
 
 var interactive = map[string]InteractiveHarness{
-	HarnessClaudeCode: {Rule: claudeSubagentModel, Command: "claude", DefaultModel: "opus", Subagents: true, SubagentEffort: true,
+	HarnessClaudeCode: {Rule: claudeSubagentModel, Command: "claude", Subagents: true, SubagentEffort: true,
 		ReportsSessions: true, ReportsPermissions: true, ReportsEnds: true, ReportsInterrupts: true},
-	HarnessAgy: {Rule: agySubagentModel, Command: "agy", Subagents: true, ReportsSessions: true},
+	HarnessAgy: {Rule: agySubagentModel, Command: "agy", Subagents: true, SubagentChoices: agyTiers, ReportsSessions: true},
 	HarnessPi:  {Command: "pi", ReportsSessions: true, ReportsPermissions: true, ReportsEnds: true, ReportsInterrupts: true},
 	HarnessFx:  {Rule: fxSubagentModel, Command: "fx", Subagents: true, SubagentEffort: true, SameModels: true, NeedsProgress: true},
 }
@@ -91,16 +92,27 @@ func Unreported(harness string) []string {
 	return missing
 }
 
+// SubagentChoices returns the models to offer for a subagent of the harness, or
+// nil if they are the ones it lists that its rule takes.
+func SubagentChoices(name string) []string { return slices.Clone(interactive[name].SubagentChoices) }
+
+// CheckSubagentModel returns why the harness's subagents don't take a resolved
+// model, if they don't. The error completes a sentence, as ModelRule's.
+func CheckSubagentModel(harness, model string) error {
+	rule := interactive[harness].Rule
+	if rule == nil || model == "" {
+		return nil
+	}
+	_, err := rule(model)
+	return err
+}
+
 // SubagentEffort reports whether the harness's subagents can have an effort of
 // their own.
 func SubagentEffort(name string) bool { return interactive[name].SubagentEffort }
 
 // InteractiveCommand returns the executable of an interactive harness.
 func InteractiveCommand(name string) string { return interactive[name].Command }
-
-// DefaultModel returns the model for roles moved to an interactive harness.
-// Empty means the harness's own default.
-func DefaultModel(harness string) string { return interactive[harness].DefaultModel }
 
 // InteractiveHarnesses returns the interactive harnesses' names, sorted.
 func InteractiveHarnesses() []string { return sortedKeys(interactive) }
@@ -187,7 +199,10 @@ func claudeSubagentModel(model string) (string, error) {
 
 // Models an agy agent file may name. agy silently drops an agent whose file
 // names anything else, gemini-… IDs included.
-var agyModels = []string{"inherit", "flash_lite", "flash", "pro"}
+var (
+	agyTiers  = []string{"flash_lite", "flash", "pro"}
+	agyModels = append([]string{"inherit"}, agyTiers...)
+)
 
 func agySubagentModel(model string) (string, error) {
 	if model == "" || slices.Contains(agyModels, model) {

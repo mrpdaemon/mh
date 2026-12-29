@@ -15,6 +15,7 @@ import (
 // TestCoordinatorServices starts coordinators that need a service that's down.
 func TestCoordinatorServices(t *testing.T) {
 	e := testutil.Env(t)
+	testutil.SetProfile(t, e, "coordinator.model=served")
 	sock := testutil.Tmux(t)
 	log := testutil.StubClaude(t)
 	t.Setenv("PATH", filepath.Dir(mhBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -22,7 +23,7 @@ func TestCoordinatorServices(t *testing.T) {
 	file := func(name string) string { return filepath.Join(e.Root, name) }
 	// The service gets ready once the file "go" exists, and its check needs the file up.
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+file("tasks")+"\"\n[repos.app]\npath = \""+app+"\"\n"+
-		"[runner.tmux]\nsocket = \""+sock+"\"\n[models]\nstrongest = { id = \"opus\", needs = [\"llama\"] }\n"+
+		"[runner.tmux]\nsocket = \""+sock+"\"\n[models]\nserved = { id = \"opus\", needs = [\"llama\"] }\n"+
 		"[services.llama]\ncheck = 'read -r pid < \""+file("up")+"\" && kill -0 \"$pid\"'\n"+
 		"start = 'echo loading; until test -f \""+file("go")+"\"; do sleep 0.05; done; echo $$ > \""+file("up")+"\"; exec sleep 1000'\n")
 	tmux := func(args ...string) string {
