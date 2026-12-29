@@ -372,6 +372,9 @@ func (v *validator) modelList(m *ModelList, key func(string) string) {
 	if slices.ContainsFunc(m.List, func(id string) bool { return strings.TrimSpace(id) == "" }) {
 		v.errorf(key("list"), "must not have an empty entry")
 	}
+	if slices.ContainsFunc(m.EffortSuffixes, func(s string) bool { return strings.TrimSpace(s) == "" }) {
+		v.errorf(key("effort_suffixes"), "must not have an empty entry")
+	}
 	if len(m.Argv) == 0 {
 		if len(m.List) == 0 {
 			v.errorf(key("argv"), "must not be empty without %s", key("list"))

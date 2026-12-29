@@ -18,7 +18,8 @@ func newDoctorCmd(version string) *cobra.Command {
 		Use:   "doctor",
 		Short: "Check mh's setup, and say how to fix what's wrong",
 		Long: "Check mh's setup, and say how to fix what's wrong. It changes nothing and uses no\n" +
-			"network itself, but it runs the check of each service, which is your own command.\n" +
+			"network itself. But it asks each harness in use for its models, which can use it,\n" +
+			"and runs the check of each service, which is your own command.\n" +
 			"It exits 1 if a check fails, and 0 if there are only warnings.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

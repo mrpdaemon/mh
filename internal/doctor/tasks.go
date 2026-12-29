@@ -14,7 +14,10 @@ import (
 )
 
 // skipped is why a check wasn't done, and what to do about that.
-type skipped struct{ why, fix string }
+type skipped struct {
+	why, fix  string
+	onlyFiles bool // the task's models were still noted for checkModels
+}
 
 func (c *checker) checkTasks(ctx context.Context) {
 	const name = "tasks"
@@ -25,11 +28,11 @@ func (c *checker) checkTasks(ctx context.Context) {
 	var skip skipped
 	switch { // task.Config would report these for every task
 	case !c.gitWorks():
-		skip = skipped{"git doesn't work", "fix git first"}
+		skip = skipped{why: "git doesn't work", fix: "fix git first"}
 	case c.configInvalid():
-		skip = skipped{"the config isn't valid", "correct the config first"}
+		skip = skipped{why: "the config isn't valid", fix: "correct the config first"}
 	case len(c.loadErrs) > 0:
-		skip = skipped{"a repo's path isn't valid", "correct the repos' paths first"}
+		skip = skipped{why: "a repo's path isn't valid", fix: "correct the repos' paths first"}
 	}
 	compare := skip == skipped{}
 	managed, incomplete := false, false
@@ -51,7 +54,11 @@ func (c *checker) checkTasks(ctx context.Context) {
 	}
 	switch {
 	case incomplete:
-		c.warn(name, skip.fix, "generated files not checked, since %s", skip.why)
+		what := "generated files and models"
+		if skip.onlyFiles {
+			what = "generated files"
+		}
+		c.warn(name, skip.fix, "%s not checked, since %s", what, skip.why)
 	case !managed:
 		c.ok(name, "no active tasks")
 	}
@@ -71,16 +78,24 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 	name := "task " + e.FullName()
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	stale, warnings, err := launch.CheckTaskFiles(ctx, c.l, harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: c.Version})
+	var stale []string
+	var warnings []harness.FileWarning
+	l, err := task.Config(ctx, c.l, e.Dir, e.File)
+	if err == nil {
+		for _, role := range config.RoleNames {
+			c.noteModel(l, role, name)
+		}
+		stale, warnings, err = launch.CheckFiles(ctx, l, harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: c.Version})
+	}
 	if ctx.Err() != nil { // then the errors blame the repos
-		return skipped{fmt.Sprintf("git didn't answer within %s", gitTimeout), "find out why git hangs in the repos"}, false
+		return skipped{why: fmt.Sprintf("git didn't answer within %s", gitTimeout), fix: "find out why git hangs in the repos"}, false
 	}
 	roles := roleErrors(err)
 	switch {
 	case len(roles) > 0:
 		c.fail(name, "correct the config, or "+c.changeTaskRoles(e, roles), "its roles don't fit the config: %s", joinErrors(roles))
 	case err != nil && c.unreadablePrompts():
-		skip = skipped{"mh can't read the prompt customizations", "correct those first"}
+		skip = skipped{why: "mh can't read the prompt customizations", fix: "correct those first", onlyFiles: true}
 	case err != nil:
 		c.fail(name, "correct that; until then, its coordinator can't start", "mh can't generate its files: %s", oneLine(err))
 	}

@@ -30,6 +30,7 @@ func (c *checker) checkRoles(ctx context.Context) {
 		}
 		none = false
 		c.report(role, []string{describeRole(c.l, role)}, c.roleProblems(c.l, role))
+		c.noteModel(c.l, role, "")
 	}
 	if none {
 		c.warn("roles", "correct the config first", "not checked, since no role is valid")
@@ -159,7 +160,11 @@ func (c *checker) otherProfiles() []string {
 
 // invalidProfile reports whether the config has an error about the profile.
 func (c *checker) invalidProfile(name string) bool {
-	key := config.KeyPath("profiles", name)
+	return c.invalidTable(config.KeyPath("profiles", name))
+}
+
+// invalidTable reports whether the config has an error about the table or a key in it.
+func (c *checker) invalidTable(key string) bool {
 	return slices.ContainsFunc(keyErrors(c.loadErrs...), func(ke *config.KeyError) bool {
 		return ke.Key == key || strings.HasPrefix(ke.Key, key+".")
 	})
@@ -204,6 +209,7 @@ func (c *checker) checkProfile(ctx context.Context, name string) {
 	var problems []problem
 	for _, role := range config.RoleNames {
 		parts = append(parts, role+": "+describeRole(l, role))
+		c.noteModel(l, role, label)
 		configured := c.roleProblems(c.l, role)
 		for _, p := range c.roleProblems(l, role) {
 			if !slices.ContainsFunc(configured, p.same) {

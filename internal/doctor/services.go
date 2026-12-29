@@ -45,11 +45,5 @@ func (c *checker) checkServices(ctx context.Context) {
 }
 
 func (c *checker) invalidService(name string) bool {
-	key := config.KeyPath("services", name)
-	for _, ke := range keyErrors(c.loadErrs...) {
-		if ke.Key == key || strings.HasPrefix(ke.Key, key+".") {
-			return true
-		}
-	}
-	return false
+	return c.invalidTable(config.KeyPath("services", name))
 }

@@ -55,6 +55,10 @@ func IsInteractive(name string) bool {
 // HasSubagents reports whether the harness can run roles as the coordinator's subagents.
 func HasSubagents(name string) bool { return interactive[name].Subagents }
 
+// SameModels reports whether the harness's subagents take the same models as a
+// separate process, so the ones that it lists.
+func SameModels(harness string) bool { return interactive[harness].SameModels }
+
 // ReportsSessions reports whether mh knows the harness's sessions. When it
 // doesn't, having no session records says nothing about the coordinator.
 func ReportsSessions(name string) bool { return interactive[name].ReportsSessions }

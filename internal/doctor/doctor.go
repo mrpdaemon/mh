@@ -1,6 +1,6 @@
 // Package doctor checks mh's setup and reports what's wrong (design M2 §11).
-// It writes nothing and uses no network itself. A service's check is a command
-// from the user's config, which may use it.
+// It writes nothing and uses no network itself. What it runs may: each harness's
+// command that lists its models, and each service's check from the user's config.
 package doctor
 
 import (
@@ -61,6 +61,7 @@ var groups = []group{
 	{name: "prompts", needsConfig: true, check: (*checker).checkPrompts},
 	{name: "repos", needsConfig: true, check: (*checker).checkRepos},
 	{name: "tasks", needsConfig: true, check: (*checker).checkTasks},
+	{name: "models", needsConfig: true, check: (*checker).checkModels}, // after roles and tasks, which note them
 }
 
 // checker collects findings, and holds what several groups need.
@@ -74,6 +75,8 @@ type checker struct {
 	loadErrs []error        // why it doesn't parse, or its validation errors
 	tasks    []*task.Entry  // the active tasks
 	tasksErr error
+
+	modelUses []modelUse // for models
 }
 
 // gitTimeout bounds the git calls for the config, for each repo and task, and for all profiles.
@@ -202,6 +205,11 @@ func list(items []string) string {
 	if len(items) > most {
 		items = append(slices.Clone(items[:most]), fmt.Sprintf("%d more", len(items)-most))
 	}
+	return enumerate(items)
+}
+
+// enumerate joins items, naming all of them.
+func enumerate(items []string) string {
 	if n := len(items); n > 1 {
 		return strings.Join(items[:n-1], ", ") + " and " + items[n-1]
 	}

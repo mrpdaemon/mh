@@ -1,5 +1,6 @@
 // Package modellist reads which models a harness has, and which efforts each one
-// takes, as the harness's models table says. The harness may use the network for it.
+// takes, as the harness's models table says, and looks up a role's model in them. The
+// harness may use the network for its list.
 package modellist
 
 import (

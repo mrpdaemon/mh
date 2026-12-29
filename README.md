@@ -1647,8 +1647,9 @@ mh doctor [--json]
 ```
 
 Checks mh's setup and says how to fix what's wrong. It changes nothing, and exits 1
-if a check fails, or 0 if there are only warnings. It uses no network itself, but
-runs the `check` of each [service](#services), which is your own command.
+if a check fails, or 0 if there are only warnings. It uses no network itself, but it
+asks each harness in use [for its models](#lists-of-models), which can use it, and runs
+the `check` of each [service](#services), which is your own command.
 
 ```
 config
@@ -1685,12 +1686,30 @@ tools
 | `prompts` | for each role, which [customizations](#customizing-prompts) apply. It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
 | `repos` | each checkout exists, is a main checkout and has an `origin`; its default branch is known, and exists as `origin/<default>` |
 | `tasks` | each active task's `task.toml` can be read, and its roles fit the config; its generated [definitions](#subagent-definitions), [gate rules](#gate-rules), agy files and fx files are up to date. It warns about a definition that fx could still use though its role is a process now, if mh left it alone because it isn't as mh wrote it. A task with a pi coordinator has no generated files |
+| `models` | for each harness with a command that [lists its models](#lists-of-models), which are `agy`, `fx` and `pi`: the models that the roles, the profiles and the active tasks run on are in the list. It warns about one that isn't, with up to three similar names, who uses it and the key to correct: the alias's if the model comes from one in `[models]`. A profile or a task that has the model from the same key as the configured role isn't named. Left out if no such harness has a model to check |
 
 - **Only the agent CLIs in use are checked:** those of the configured coordinator
   and of roles that run as processes, also in active tasks and in profiles. If only a
   profile other than the [default one](#the-default-profile) uses one, a problem with
   it is a warning. If only such a profile has a coordinator in pi, so is a pi that's too
   old just for that, even if other roles run in pi too.
+- **A model that isn't listed** is only a warning, since a harness can take one that it
+  doesn't list, such as a private one in fx. For agy, whose IDs can end in the effort,
+  both `gemini-4-neon-high` and `gemini-4-neon` with the effort `high` are listed, and
+  there's a warning if agy lists the model only with other efforts.
+- **If a harness can't list its models,** because you aren't signed in, there's no
+  network or it takes more than 10 seconds, that's one warning with the harness's own
+  message, and none of its models are checked. So is a list command that isn't on your
+  `PATH`, unless it's the agent CLI itself, which `tools` reports. All harnesses are
+  asked at the same time, each only once.
+- **What the check of the models can't tell:** whether a listed model answers, and
+  whether it takes the role's effort, except in agy. If agy lists a role's model only
+  with an effort and the role has none, mh can't tell what agy does. That's no warning,
+  but the line says so. The check leaves out a model that needs a [service](#services),
+  and says so, since a local server's model can have another name in the list. It also
+  leaves out a role without a model, and an agy subagent's, which isn't in agy's list:
+  the config only takes the names that agy's subagents know. Claude Code has no command
+  that lists its models, so they're checked by name, under `roles`.
 - **After you upgrade mh,** the plugin and the files of active tasks are out of date,
   since they carry its version. That's only a warning. `mh install claude-code`,
   with `--global` if you use that, updates the plugin, and `/mh:new-task`
@@ -1704,12 +1723,12 @@ tools
   those can still turn the hooks off.
 - **If the config doesn't parse,** only that, git and the `mh` on `PATH` are checked.
   If it parses but isn't valid, each error is listed, and the rest is checked without
-  the invalid parts. The tasks' generated files aren't compared then, nor if only a
-  repo's path is invalid, which is listed under `repos`. If there's no [default
+  the invalid parts. The tasks' generated files and models aren't compared then, nor if
+  only a repo's path is invalid, which is listed under `repos`. If there's no [default
   profile](#the-default-profile), or `roles.profile` names one that doesn't exist, the
   roles and the profiles aren't checked either, nor their agent CLIs.
 - **Without a working git,** mh only checks that the repos' folders exist, and leaves
-  out the profiles and the tasks' generated files.
+  out the profiles and the tasks' generated files and models.
 - `--json` prints a list of `{group, name, status, message, fix}`. `fix` is empty
   if there's nothing to do.
 
@@ -2891,10 +2910,11 @@ headless; `kind = "headless"` is optional, and the only value `kind` takes.
 
 #### Lists of models
 
-A harness's `models` table says which models and efforts it has, for `mh init` to
-offer. If the list can't be read, `mh init` leaves the harness out. Nothing else in mh
-uses it: outside `mh init`, a role can name a model that isn't listed. The built-in
-harnesses have one each, and your own can too:
+A harness's `models` table says which models and efforts it has. `mh init` offers them,
+and leaves the harness out if the list can't be read. [`mh doctor`](#checking-the-setup)
+warns about a role's model that isn't in the list, if that comes from a command. Nothing
+else in mh uses it, so a role can name a model that isn't listed. The built-in harnesses
+have one each, and your own can too:
 
 ```toml
 [harnesses.myagent.models]
@@ -2907,6 +2927,7 @@ item_efforts = "efforts"             # json, optional: its array of efforts
 # columns    = ["provider", "model"] # table: the columns that make up the ID
 efforts      = ["low", "high"]       # optional; for each model that has none of its own
 # list       = ["small", "large"]    # the models, instead of a command
+# effort_suffixes = ["low", "high"]  # optional: the efforts that an ID can end in
 ```
 
 - **`lines`** is one model per line: its ID, then optionally a tab and a name. A line
@@ -2917,14 +2938,17 @@ efforts      = ["low", "high"]       # optional; for each model that has none of
   required. The cells are separated by spaces, so none can have a space in it. Those
   below `columns` are joined with `/`, as in `<provider>/<model>`.
 - **The command** gets no input and runs in an empty folder, with the harness's
-  `unset_env` applied. It has 30 seconds. An exit code other than 0 is an error, and
-  so is a list without models. `argv` takes no placeholders.
+  `unset_env` applied. It has 30 seconds, or 10 in `mh doctor`. An exit code other than
+  0 is an error, and so is a list without models. `argv` takes no placeholders.
 - **`argv` or `list` has to be set,** and `argv` comes first if both are.
 - **Without any efforts,** there's none to choose.
+- **`effort_suffixes`** is for a harness whose IDs can end in `-` and an effort, like
+  agy's. With it, a listed `small-high` is also the model `small` with the effort
+  `high`. `mh doctor` goes by that, and `mh init` still offers the full IDs.
 
 | Harness | Models | Efforts |
 |---|---|---|
-| `agy` | `agy models` | part of most IDs, such as `gemini-4-neon-high` |
+| `agy` | `agy models` | part of most IDs, such as `gemini-4-neon-high`; `effort_suffixes` has `minimal` to `max` |
 | `claude-code` | a fixed list: `opus`, `sonnet`, `haiku`, `fable` | `low` to `max` |
 | `fx` | `fx models --json` | each model's own |
 | `pi` | `pi --list-models --no-approve` | `off` to `max` |
@@ -2937,6 +2961,8 @@ command with a list:
 argv = []
 list = ["gemini-4-neon-high", "gemini-4-neon-low"]
 ```
+
+`mh doctor` then no longer checks that harness's models.
 
 If you replaced a built-in harness's command in `headless.argv`, for example with a
 wrapper, set `models.argv` too.

@@ -225,6 +225,8 @@ type ModelList struct {
 	Columns []string `toml:"columns"`
 	List    []string `toml:"list"`
 	Efforts []string `toml:"efforts"` // of every model that has none of its own
+	// An ID can end in "-" and one of these: the effort of a role whose model is the rest.
+	EffortSuffixes []string `toml:"effort_suffixes"`
 }
 
 type Headless struct {

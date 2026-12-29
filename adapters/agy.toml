@@ -6,6 +6,8 @@ unset_env = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
 [harnesses.agy.models]
 argv = ["agy", "models"]
 format = "lines"
+# An ID can end in "-" and one of these: the effort of a role that has the rest as its model.
+effort_suffixes = ["minimal", "low", "medium", "high", "xhigh", "max"]
 
 [harnesses.agy.headless]
 # -p takes the prompt as its value, so it must come last.

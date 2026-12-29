@@ -32,6 +32,25 @@ func TestModelListWithoutHeadless(t *testing.T) {
 	loadErr(t, "harnesses.other.models.format", `harnesses.other.models.argv=["other", "models"]`)
 }
 
+func TestEffortSuffixes(t *testing.T) {
+	setup(t, nil)
+	if got := mustLoad(t).Config.Harnesses["agy"].Models.EffortSuffixes; !slices.Contains(got, "high") {
+		t.Errorf("agy's effort suffixes: %v", got)
+	}
+	const key, wrong = "harnesses.agy.models.effort_suffixes", " (from --set): must not have an empty entry"
+	mustLoad(t, key+"=[]")
+	loadErr(t, key+wrong, key+`=["low", ""]`)
+	loadErr(t, key+wrong, key+`=[" "]`, "harnesses.agy.models.argv=[]", `harnesses.agy.models.list=["m-low"]`)
+}
+
+func TestSameModels(t *testing.T) {
+	for name, want := range map[string]bool{"fx": true, "agy": false, "claude-code": false, "pi": false, "nope": false} {
+		if got := config.SameModels(name); got != want {
+			t.Errorf("SameModels(%s) = %v", name, got)
+		}
+	}
+}
+
 func TestSubagentChoices(t *testing.T) {
 	setup(t, nil)
 	want := []string{"flash_lite", "flash", "pro"}

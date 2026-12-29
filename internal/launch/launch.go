@@ -147,6 +147,12 @@ func CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (s
 	if err != nil {
 		return nil, nil, err
 	}
+	return CheckFiles(ctx, l, in)
+}
+
+// CheckFiles is CheckTaskFiles for a caller that has the task's config, as from
+// task.Config.
+func CheckFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (stale []string, warnings []harness.FileWarning, err error) {
 	h, err := Harness(l.Config.Roles.Coordinator.Harness)
 	if err != nil {
 		return nil, nil, err

@@ -144,7 +144,7 @@ func TestTasksWithErrors(t *testing.T) {
 		t.Error(got)
 	}
 
-	check("invalid config", run("tracker.kind=jira"), "warn tasks: generated files not checked, since the config isn't valid [correct the config first]")
+	check("invalid config", run("tracker.kind=jira"), "warn tasks: generated files and models not checked, since the config isn't valid [correct the config first]")
 
 	// Customizations that can't be read are the prompts group's finding.
 	link := filepath.Join(filepath.Dir(e.ConfigFile), "roles", "builder.md")
@@ -159,7 +159,7 @@ func TestTasksWithErrors(t *testing.T) {
 	remove(t, link)
 
 	remove(t, filepath.Join(bin, "git"))
-	check("without git", run(), "warn tasks: generated files not checked, since git doesn't work [fix git first]")
+	check("without git", run(), "warn tasks: generated files and models not checked, since git doesn't work [fix git first]")
 }
 
 // Only a reviewer that's a subagent has a file that its customizations go into.
@@ -190,9 +190,9 @@ func TestTasksWithAnInvalidRepoPath(t *testing.T) {
 	if got := line(t, findings, "config", "files"); !strings.HasPrefix(got, "ok files: ") {
 		t.Error(got)
 	}
-	wantIn(t, findings, "tasks", "warn tasks: generated files not checked, since a repo's path isn't valid [correct the repos' paths first]")
+	wantIn(t, findings, "tasks", "warn tasks: generated files and models not checked, since a repo's path isn't valid [correct the repos' paths first]")
 
-	wantIn(t, run("tracker.kind=jira"), "tasks", "warn tasks: generated files not checked, since the config isn't valid [correct the config first]")
+	wantIn(t, run("tracker.kind=jira"), "tasks", "warn tasks: generated files and models not checked, since the config isn't valid [correct the config first]")
 }
 
 func TestTaskWhereGitHangs(t *testing.T) {
@@ -208,5 +208,5 @@ func TestTaskWhereGitHangs(t *testing.T) {
 	script(t, bin, "git", `[ "$1" = --version ] && { echo git version 2.40.1; exit; }
 [ -e '`+asked+`' ] && exec sleep 1000
 echo x > '`+asked+`'; echo true`)
-	wantIn(t, run(), "tasks", "warn tasks: generated files not checked, since git didn't answer within 500ms [find out why git hangs in the repos]")
+	wantIn(t, run(), "tasks", "warn tasks: generated files and models not checked, since git didn't answer within 500ms [find out why git hangs in the repos]")
 }
