@@ -63,6 +63,9 @@ type WindowSpec struct {
 	Panes              []Pane
 	// Stacked puts the second pane above the first. Only for windows with two panes.
 	Stacked bool
+	// Zoom makes the last pane active and zooms the window on it. Only task
+	// windows set it, and their last pane is the coordinator's.
+	Zoom bool
 }
 
 // Pane is a shell with Keys, if any, typed into it. Submit presses Enter after them.
@@ -76,7 +79,7 @@ func (p Pane) submits() bool { return p.Submit && p.Keys != "" }
 
 func (r *Runner) Open(ctx context.Context, s runner.SessionSpec) (runner.Handle, error) {
 	agent := agentPane(s)
-	w := WindowSpec{Session: s.Session, Name: s.Task, Dir: s.TaskDir, Stacked: s.Stacked, Panes: []Pane{{Env: s.Env}, agent}}
+	w := WindowSpec{Session: s.Session, Name: s.Task, Dir: s.TaskDir, Stacked: s.Stacked, Zoom: s.Zoom, Panes: []Pane{{Env: s.Env}, agent}}
 	return r.openWindow(ctx, w, func(h runner.Handle, panes []string) error {
 		return writeState(s.TaskDir, state{Session: h.Session, Window: h.Window, AgentPane: panes[1], AgentSubmitted: agent.submits()})
 	})
@@ -141,7 +144,7 @@ func (r *Runner) Relaunch(ctx context.Context, h runner.Handle, taskDir string, 
 		return runner.Relaunched{Outcome: runner.PaneBusy, Command: p.command}, nil
 	}
 
-	agent, _, err := buildAgent(build)
+	agent, _, zoom, err := buildAgent(build)
 	if err != nil {
 		return runner.Relaunched{}, err
 	}
@@ -161,21 +164,26 @@ func (r *Runner) Relaunch(ctx context.Context, h runner.Handle, taskDir string, 
 	if err := writeState(taskDir, st); err != nil {
 		return runner.Relaunched{}, err
 	}
+	if zoom {
+		if err := r.focusZoom(ctx, p.id); err != nil {
+			return runner.Relaunched{}, err
+		}
+	}
 	if err := r.typeKeys(ctx, p.id, agent); err != nil {
 		return runner.Relaunched{}, err
 	}
 	return runner.Relaunched{Outcome: runner.PaneReused}, nil
 }
 
-func buildAgent(build func() (runner.SessionSpec, error)) (agent Pane, stacked bool, err error) {
+func buildAgent(build func() (runner.SessionSpec, error)) (agent Pane, stacked, zoom bool, err error) {
 	s, err := build()
 	if err == nil && len(s.AgentCommand) == 0 {
 		err = errors.New("no agent command")
 	}
 	if err != nil {
-		return Pane{}, false, err
+		return Pane{}, false, false, err
 	}
-	return agentPane(s), s.Stacked, nil
+	return agentPane(s), s.Stacked, s.Zoom, nil
 }
 
 // replaceAgentPane splits a new agent pane into h and records it. On failure it
@@ -184,7 +192,7 @@ func (r *Runner) replaceAgentPane(ctx context.Context, h runner.Handle, taskDir 
 	if err := checkFolder(taskDir); err != nil {
 		return runner.Relaunched{}, err
 	}
-	agent, stacked, err := buildAgent(build)
+	agent, stacked, zoom, err := buildAgent(build)
 	if err != nil {
 		return runner.Relaunched{}, err
 	}
@@ -200,6 +208,11 @@ func (r *Runner) replaceAgentPane(ctx context.Context, h runner.Handle, taskDir 
 	st.AgentPane, st.AgentSubmitted = id, agent.submits()
 	if err := writeState(taskDir, st); err != nil {
 		return runner.Relaunched{}, err
+	}
+	if zoom {
+		if err := r.focusZoom(ctx, id); err != nil {
+			return runner.Relaunched{}, err
+		}
 	}
 	if err := r.typeKeys(ctx, id, agent); err != nil {
 		return runner.Relaunched{}, err
@@ -283,6 +296,11 @@ func (r *Runner) openWindow(ctx context.Context, w WindowSpec, built func(h runn
 	if err := built(h, panes); err != nil {
 		return runner.Handle{}, err
 	}
+	if w.Zoom {
+		if err := r.focusZoom(ctx, panes[len(panes)-1]); err != nil {
+			return runner.Handle{}, err
+		}
+	}
 	for i, p := range w.Panes {
 		if err := r.typeKeys(ctx, panes[i], p); err != nil {
 			return runner.Handle{}, err
@@ -318,6 +336,23 @@ func (r *Runner) typeKeys(ctx context.Context, pane string, p Pane) error {
 	_, err := r.run(ctx, "send-keys", "-t", pane, "-l", "--", p.Keys)
 	if err == nil && p.Submit {
 		_, err = r.run(ctx, "send-keys", "-t", pane, "Enter")
+	}
+	return err
+}
+
+// focusZoom selects pane and leaves its window zoomed on it. select-pane
+// unzooms a window that was zoomed on another pane, so read the flag after
+// selecting: a window already zoomed on pane stays zoomed.
+func (r *Runner) focusZoom(ctx context.Context, pane string) error {
+	if _, err := r.run(ctx, "select-pane", "-t", pane); err != nil {
+		return err
+	}
+	zoomed, err := r.run(ctx, "display-message", "-p", "-t", pane, "#{window_zoomed_flag}")
+	if err != nil {
+		return err
+	}
+	if zoomed != "1" {
+		_, err = r.run(ctx, "resize-pane", "-Z", "-t", pane)
 	}
 	return err
 }

@@ -236,6 +236,7 @@ func session(ctx context.Context, l *config.Loaded, in harness.Launch) (*config.
 		Task: in.Task, TaskDir: in.TaskDir,
 		Session:  l.Config.Runner.Tmux.TaskSession(f.Project),
 		Stacked:  l.Config.Runner.Tmux.Split == config.SplitStacked,
+		Zoom:     l.Config.Runner.Tmux.Zoom,
 		Env:      map[string]string{"MH_TASK": in.Task, "MH_TASK_DIR": in.TaskDir},
 		AgentEnv: map[string]string{"MH_ROLE": "coordinator"}, AgentUnset: unset,
 		Services: l.CoordinatorNeeds(),

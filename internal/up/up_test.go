@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -223,6 +224,49 @@ func TestRunStacked(t *testing.T) {
 		if got := f.tmux("list-panes", "-t", "=home:"+name, "-F", "#{?pane_left,right,#{?pane_top,below,first}}"); got != want {
 			t.Errorf("panes of %s = %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestRunZoom(t *testing.T) {
+	for _, split := range []string{config.SplitSideBySide, config.SplitStacked} {
+		t.Run(split, func(t *testing.T) {
+			f := newFixture(t)
+			f.managed("active", "01", config.HarnessClaudeCode)
+			f.managed("finished", "02", config.HarnessClaudeCode)
+			f.write("tasks/finished/progress.md", doneFrontMatter)
+			f.unmanaged("v2")
+			l := f.load(fmt.Sprintf("[[runner.tmux.pinned]]\nname = \"notes\"\ndir = %q\n", f.e.Home),
+				"runner.tmux.zoom=true", "runner.tmux.split="+split)
+			_, got := f.up(l, Options{})
+			f.equal("windows", got, []string{"notes home created", "active home created", "finished home created: " + doneReason, "v2 home created"})
+			for name, zoom := range map[string]bool{"notes": false, "active": true, "finished": true, "v2": false} {
+				first, second, active := "", "", ""
+				lo, hi := 1<<30, -1
+				for _, line := range strings.Split(f.tmux("list-panes", "-t", "=home:"+name, "-F", "#{pane_id} #{pane_active}"), "\n") {
+					id, flag, _ := strings.Cut(line, " ")
+					n, _ := strconv.Atoi(strings.TrimPrefix(id, "%"))
+					if n < lo {
+						lo, first = n, id
+					}
+					if n > hi {
+						hi, second = n, id
+					}
+					if flag == "1" {
+						active = id
+					}
+				}
+				wantActive, wantZoom := first, "0"
+				if zoom {
+					wantActive, wantZoom = second, "1"
+				}
+				if active != wantActive {
+					t.Errorf("%s: active pane %q, want %q", name, active, wantActive)
+				}
+				if got := f.tmux("display-message", "-p", "-t", "=home:"+name, "#{window_zoomed_flag}"); got != wantZoom {
+					t.Errorf("%s: zoomed = %q, want %q", name, got, wantZoom)
+				}
+			}
+		})
 	}
 }
 

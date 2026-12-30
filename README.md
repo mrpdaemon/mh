@@ -1285,7 +1285,13 @@ The runner (`runner.kind`) decides where the session runs:
   the tmux session that mh runs in, it then switches to the window. Otherwise,
   such as outside tmux or in a detached session, it prints the `tmux attach`
   command. The window and the coordinator's pane are recorded in
-  `.mh/runner.toml`.
+  `.mh/runner.toml`. With `runner.tmux.zoom = true` (default `false`), the
+  coordinator's pane is active and its window is zoomed around it when a task
+  window opens or the coordinator pane is created or reused, so pressing Enter in
+  it resumes the task right away. The shell pane stays in the window; `prefix z`
+  toggles the zoom to get back to it. Pinned windows, service windows and
+  unmanaged-folder windows are not zoomed, and neither are windows mh only finds
+  open, or when the coordinator pane is mh's own, busy or still starting.
 - **terminal** runs the coordinator in the
   [current terminal](#the-current-terminal), in place of `mh`. It doesn't need
   tmux. Its old name, `foreground`, still works, but `mh doctor` warns about it.
@@ -1315,7 +1321,7 @@ safe to run again:
    [fx](#what-mh-cant-see-in-fx) that runs without a window, so for each window that it
    opens for one, a note says that another may be running;
 3. one with two plain shells per `unmanaged` task folder, split like the others
-   (`runner.tmux.split`).
+   (`runner.tmux.split`), and not zoomed.
 
 It prints what it created, restarted, found open, skipped or couldn't open, then, outside
 tmux, the `tmux attach` command. It exits 1 if anything failed. `--dry-run` only
@@ -2107,6 +2113,7 @@ layout       = "per-project"         # per-project | single
 home_session = "home"                # per-project: standalone tasks and pinned windows
 session      = "mh"                  # single: tasks and pinned windows
 split        = "side-by-side"        # side-by-side | stacked (coordinator above the shell)
+zoom         = false                 # coordinator pane active and zoomed (prefix z toggles)
 
 [[runner.tmux.pinned]]               # a window that isn't a task's; none by default
 name    = "dotfiles"

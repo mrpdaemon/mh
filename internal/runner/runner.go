@@ -32,6 +32,8 @@ type SessionSpec struct {
 	Session string
 	// Stacked puts the agent pane above the shell instead of to its right.
 	Stacked bool
+	// Zoom makes the agent pane the active one and zooms its window around it.
+	Zoom bool
 	// Env goes to every pane (MH_TASK, MH_TASK_DIR); AgentEnv only to the agent pane (MH_ROLE).
 	Env, AgentEnv map[string]string
 	// AgentUnset names variables removed from the agent command's environment only.

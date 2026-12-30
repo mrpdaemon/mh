@@ -971,16 +971,19 @@ func TestStartingPane(t *testing.T) {
 			t.Errorf("AgentCommand = %q, %v, %v, %v; want launching %v", got, launching, ok, err, want)
 		}
 	}
-	// left checks that a relaunch types nothing.
+	// left checks that a relaunch types nothing and leaves the zoom alone.
 	left := func(t *testing.T, r *Runner, h runner.Handle, s runner.SessionSpec) {
 		t.Helper()
 		launching(t, r, s, true)
+		s.Zoom = true
 		var debug bytes.Buffer
 		r.DebugOut = &debug
 		t.Setenv("MH_DEBUG", "1")
 		relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneLaunching})
-		if strings.Contains(debug.String(), "send-keys") {
-			t.Errorf("commands:\n%s", debug.String())
+		for _, sub := range []string{"send-keys", "select-pane", "resize-pane"} {
+			if strings.Contains(debug.String(), sub) {
+				t.Errorf("commands:\n%s", debug.String())
+			}
 		}
 	}
 	t.Run("typed only", func(t *testing.T) {
@@ -1129,6 +1132,194 @@ func TestRelaunchReplaceCleansUp(t *testing.T) {
 	}
 }
 
+// TestZoom checks the zoom setting: the window opens, and comes back after a
+// relaunch, with the agent pane active and the window zoomed on it.
+func TestZoom(t *testing.T) {
+	// zoomState returns the active pane ID and whether the window is zoomed.
+	zoomState := func(t *testing.T, sock string, h runner.Handle) (active, zoomed string) {
+		t.Helper()
+		for _, line := range strings.Split(tmuxOut(t, sock, "list-panes", "-t", h.Window, "-F", "#{pane_id} #{pane_active}"), "\n") {
+			id, flag, _ := strings.Cut(line, " ")
+			if flag == "1" {
+				active = id
+			}
+		}
+		zoomed = tmuxOut(t, sock, "display-message", "-p", "-t", h.Window, "#{window_zoomed_flag}")
+		return active, zoomed
+	}
+	check := func(t *testing.T, sock string, h runner.Handle, shell, agent string, zoom bool) {
+		t.Helper()
+		active, zoomed := zoomState(t, sock, h)
+		wantActive, wantZoomed := shell, "0"
+		if zoom {
+			wantActive, wantZoomed = agent, "1"
+		}
+		if active != wantActive || zoomed != wantZoomed {
+			t.Errorf("active pane %s, zoomed %s; want active %s, zoomed %s", active, zoomed, wantActive, wantZoomed)
+		}
+	}
+	// shellOf returns the pane of h that isn't agent.
+	shellOf := func(t *testing.T, sock string, h runner.Handle, agent string) string {
+		t.Helper()
+		for _, p := range panesOf(t, sock, h) {
+			if p != agent {
+				return p
+			}
+		}
+		t.Fatalf("no pane other than %s in %+v", agent, h)
+		return ""
+	}
+	// checkZoomOrder checks that the zoom sequence, including resize-pane when
+	// needed, runs before the command is typed.
+	checkZoomOrder := func(t *testing.T, debug string) {
+		t.Helper()
+		selectAt, flagAt, keysAt, zoomEnd := -1, -1, -1, -1
+		for i, line := range strings.Split(debug, "\n") {
+			if selectAt < 0 && strings.Contains(line, " select-pane ") {
+				selectAt = i
+			}
+			if flagAt < 0 && strings.Contains(line, " display-message ") && strings.Contains(line, "#{window_zoomed_flag}") {
+				flagAt = i
+			}
+			if strings.Contains(line, " resize-pane ") {
+				zoomEnd = max(zoomEnd, i)
+			}
+			if keysAt < 0 && strings.Contains(line, " send-keys ") && strings.Contains(line, " -l -- ") {
+				keysAt = i
+			}
+		}
+		if selectAt < 0 || flagAt < 0 || keysAt < 0 {
+			t.Errorf("select-pane line %d, zoom flag line %d, typed keys line %d; want them all:\n%s", selectAt, flagAt, keysAt, debug)
+			return
+		}
+		if zoomEnd = max(zoomEnd, selectAt, flagAt); zoomEnd > keysAt {
+			t.Errorf("zoom ends at line %d, typed keys at line %d; want zoom before typing:\n%s", zoomEnd, keysAt, debug)
+		}
+	}
+
+	for _, c := range []struct {
+		name          string
+		stacked, zoom bool
+	}{
+		{"open zoom side by side", false, true},
+		{"open zoom stacked", true, true},
+		{"open no zoom side by side", false, false},
+		{"open no zoom stacked", true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := testutil.Env(t)
+			sock := testutil.Tmux(t)
+			t.Setenv("MH_DEBUG", "1")
+			var debug bytes.Buffer
+			r := &Runner{Socket: sock, DebugOut: &debug}
+			dir := taskDir(t, e.Root, "t1")
+			out := filepath.Join(e.Root, "out")
+			s := spec("t1", dir, out)
+			s.Stacked, s.Zoom = c.stacked, c.zoom
+			h, err := r.Open(context.Background(), s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := waitFile(t, out), "coordinator|t1|"+dir+"|it's a;\ntest $HOME\n"; got != want {
+				t.Errorf("agent pane got %q, want %q", got, want)
+			}
+			st, err := readState(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, sock, h, shellOf(t, sock, h, st.AgentPane), st.AgentPane, c.zoom)
+			if c.zoom {
+				checkZoomOrder(t, debug.String())
+			}
+		})
+	}
+
+	for _, c := range []struct {
+		name                string
+		stacked, zoom, dead bool
+	}{
+		{"replaced zoom side by side", false, true, false},
+		{"replaced zoom stacked", true, true, false},
+		{"replaced zoom dead", false, true, true},
+		{"replaced no zoom", false, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := testutil.Env(t)
+			t.Setenv("MH_DEBUG", "1")
+			var debug bytes.Buffer
+			r := &Runner{Socket: testutil.Tmux(t), DebugOut: &debug}
+			h, s, old, out := relaunchable(t, r, e.Root)
+			s.Stacked, s.Zoom = c.stacked, c.zoom
+			if c.dead {
+				tmuxOut(t, r.Socket, "set-option", "-w", "-t", h.Window, "remain-on-exit", "on")
+				tmuxOut(t, r.Socket, "send-keys", "-t", old, "exit", "Enter")
+				waitPane(t, r.Socket, old, "#{pane_dead}", "1")
+			} else {
+				tmuxOut(t, r.Socket, "kill-pane", "-t", old)
+			}
+			debug.Reset()
+			relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReplaced})
+			if got, want := waitFile(t, out), "coordinator|"+s.TaskDir+"\n"; got != want {
+				t.Errorf("ran %q, want %q", got, want)
+			}
+			st, err := readState(s.TaskDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.AgentPane == old {
+				t.Errorf("agent pane wasn't replaced: %s", old)
+			}
+			check(t, r.Socket, h, shellOf(t, r.Socket, h, st.AgentPane), st.AgentPane, c.zoom)
+			if c.zoom {
+				checkZoomOrder(t, debug.String())
+			}
+		})
+	}
+
+	for _, c := range []struct {
+		name     string
+		zoom     bool
+		zoomedOn string // "", "agent" or "shell"
+	}{
+		{"reused zoom", true, ""},
+		{"reused zoom already zoomed on agent", true, "agent"},
+		{"reused zoom zoomed on shell", true, "shell"},
+		{"reused no zoom", false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := testutil.Env(t)
+			t.Setenv("MH_DEBUG", "1")
+			var debug bytes.Buffer
+			r := &Runner{Socket: testutil.Tmux(t), DebugOut: &debug}
+			h, s, agent, out := relaunchable(t, r, e.Root)
+			s.Zoom = c.zoom
+			shell := shellOf(t, r.Socket, h, agent)
+			switch c.zoomedOn {
+			case "agent":
+				tmuxOut(t, r.Socket, "select-pane", "-t", agent)
+				tmuxOut(t, r.Socket, "resize-pane", "-Z", "-t", agent)
+			case "shell":
+				tmuxOut(t, r.Socket, "select-pane", "-t", shell)
+				tmuxOut(t, r.Socket, "resize-pane", "-Z", "-t", shell)
+			}
+			if c.zoomedOn != "" {
+				if active, zoomed := zoomState(t, r.Socket, h); zoomed != "1" || (c.zoomedOn == "agent" && active != agent) || (c.zoomedOn == "shell" && active != shell) {
+					t.Fatalf("setup: active %s zoomed %s", active, zoomed)
+				}
+			}
+			debug.Reset()
+			relaunch(t, r, h, s, runner.Relaunched{Outcome: runner.PaneReused})
+			if got, want := waitFile(t, out), "coordinator|"+s.TaskDir+"\n"; got != want {
+				t.Errorf("ran %q, want %q", got, want)
+			}
+			check(t, r.Socket, h, shell, agent, c.zoom)
+			if c.zoom {
+				checkZoomOrder(t, debug.String())
+			}
+		})
+	}
+}
+
 // TestRelaunchLeavesPaneAlone covers the outcomes that must not type anything.
 func TestRelaunchLeavesPaneAlone(t *testing.T) {
 	record := func(t *testing.T, s runner.SessionSpec, st string) {
@@ -1179,6 +1370,7 @@ func TestRelaunchLeavesPaneAlone(t *testing.T) {
 			var debug bytes.Buffer
 			r := &Runner{Socket: testutil.Tmux(t), DebugOut: &debug}
 			h, s, agent, _ := relaunchable(t, r, e.Root)
+			s.Zoom = true
 			c.prepare(t, r, h, s, agent)
 			t.Setenv("MH_DEBUG", "1")
 			debug.Reset()
@@ -1189,7 +1381,7 @@ func TestRelaunchLeavesPaneAlone(t *testing.T) {
 			if err != nil || got != c.want {
 				t.Errorf("Relaunch = %+v, %v; want %+v", got, err, c.want)
 			}
-			for _, sub := range []string{"send-keys", "split-window", "new-window"} {
+			for _, sub := range []string{"send-keys", "split-window", "new-window", "select-pane", "resize-pane"} {
 				if strings.Contains(debug.String(), sub) {
 					t.Errorf("commands:\n%s", debug.String())
 				}

@@ -109,7 +109,7 @@ func TestDefaults(t *testing.T) {
 			t.Errorf("%s: unset_env = %q, want %q", name, got, want)
 		}
 	}
-	if r := c.Runner.Tmux; r.Layout != "per-project" || r.HomeSession != "home" || r.Session != "mh" || r.Split != "side-by-side" || len(r.Pinned) != 0 {
+	if r := c.Runner.Tmux; r.Layout != "per-project" || r.HomeSession != "home" || r.Session != "mh" || r.Split != "side-by-side" || r.Zoom || len(r.Pinned) != 0 {
 		t.Errorf("runner = %+v", r)
 	}
 	if c.Runner.Kind != "tmux" || c.Tracker.Kind != "none" || c.Branch.StandaloneTemplate != "{task}" {
@@ -343,6 +343,8 @@ func TestParseErrorsNameTheFile(t *testing.T) {
 	loadErr(t, filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "bad.toml"))
 	setup(t, map[string]string{"config.toml": "[runner\n"})
 	loadErr(t, "config.toml")
+	setup(t, map[string]string{"config.toml": "[runner.tmux]\nzoom = \"true\"\n"})
+	loadErr(t, "runner.tmux.zoom")
 }
 
 func TestMHConfig(t *testing.T) {
@@ -612,6 +614,7 @@ func TestSetTyping(t *testing.T) {
 		"identity.github_owner=a=b",
 		`repos.r.init=["make", "make test"]`,
 		"repos.r.slow_init=true",
+		"runner.tmux.zoom=true",
 		"repos.r.path=/nonexistent/r",
 		`repos."my.repo".path=/nonexistent/m`,
 		"harnesses.agy.headless.max_arg_bytes=5",
@@ -636,12 +639,16 @@ func TestSetTyping(t *testing.T) {
 	if c.Harnesses["agy"].Headless.MaxArgBytes != 5 {
 		t.Errorf("max_arg_bytes = %d", c.Harnesses["agy"].Headless.MaxArgBytes)
 	}
+	if !c.Runner.Tmux.Zoom {
+		t.Error("runner.tmux.zoom = false")
+	}
 	if l.Models.Explorer != "haiku" || l.Models.Builder != "opus" {
 		t.Errorf("models = %+v", l.Models)
 	}
 
 	for _, c := range []struct{ set, want string }{
 		{"repos.r.slow_init=yes", "not a valid boolean"},
+		{"runner.tmux.zoom=yes", "not a valid boolean"},
 		{"repos.r.init=make", "not a valid array of strings"},
 		{"repos.r.init=[1]", "not a valid array of strings"},
 		{"harnesses.agy.headless.max_arg_bytes=lots", "not a valid integer"},

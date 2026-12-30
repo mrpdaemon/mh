@@ -94,6 +94,46 @@ func TestTaskNewStacked(t *testing.T) {
 	}
 }
 
+func TestTaskNewZoom(t *testing.T) {
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubClaude(t)
+	app := testutil.Clone(t, testutil.Origin(t))
+	tasks := filepath.Join(e.Root, "tasks")
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n[repos.app]\npath = \""+app+"\"\n"+
+		"[runner.tmux]\nsocket = \""+sock+"\"\nzoom = true\n")
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app")
+	waitFile(t, log, "ENV coordinator t1\n")
+
+	state, err := os.ReadFile(filepath.Join(tasks, "t1", ".mh", "runner.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agent string
+	for _, line := range strings.Split(string(state), "\n") {
+		if rest, ok := strings.CutPrefix(line, "agent_pane = \""); ok {
+			agent, _, _ = strings.Cut(rest, `"`)
+		}
+	}
+	if agent == "" {
+		t.Fatalf("runner.toml = %q", state)
+	}
+	tmuxOut := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("tmux", append([]string{"-L", sock}, args...)...).Output()
+		if err != nil {
+			t.Fatalf("tmux %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if got := tmuxOut("display-message", "-p", "-t", "=home:t1", "#{window_zoomed_flag}"); got != "1" {
+		t.Errorf("zoomed = %q, want 1", got)
+	}
+	if got := tmuxOut("display-message", "-p", "-t", agent, "#{pane_active}"); got != "1" {
+		t.Errorf("agent pane %s active = %q, want 1", agent, got)
+	}
+}
+
 // TestTaskRunInOwnPane runs `mh task run` in the agent pane itself: the
 // coordinator replaces mh there, but only at a terminal.
 func TestTaskRunInOwnPane(t *testing.T) {

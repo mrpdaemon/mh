@@ -150,6 +150,18 @@ func TestCoordinator(t *testing.T) {
 			t.Errorf("%s: Idle has Stacked %v, %v", split, got.Stacked, err)
 		}
 	}
+	for _, zoom := range []bool{false, true} {
+		l, err := config.Load(ctx, config.Options{Sets: []string{fmt.Sprintf("runner.tmux.zoom=%v", zoom)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := Coordinator(ctx, l, in, true); err != nil || got.Zoom != zoom {
+			t.Errorf("zoom %v: Coordinator has Zoom %v, %v", zoom, got.Zoom, err)
+		}
+		if got, err := Idle(ctx, l, in); err != nil || got.Zoom != zoom {
+			t.Errorf("zoom %v: Idle has Zoom %v, %v", zoom, got.Zoom, err)
+		}
+	}
 
 	needs, err := config.Load(ctx, config.Options{Sets: []string{
 		"services.s1.check=true", "services.s2.check=true", "services.unused.check=true",

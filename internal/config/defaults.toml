@@ -43,6 +43,7 @@ layout = "per-project"
 home_session = "home"
 session = "mh"
 split = "side-by-side"
+zoom = false
 pinned = []
 
 [harnesses.claude-code]

@@ -375,6 +375,8 @@ func TestConfigSet(t *testing.T) {
 	c.set(t, "config.toml", "# mine\n[runner.tmux]\nsession = \"b c\" # why\n", `runner.tmux.session = "b c"`, "runner.tmux.session", " b c ")
 	text := "# mine\n[runner.tmux]\nsession = \"b c\" # why\nlayout = \"single\"\n"
 	c.set(t, "config.toml", text, `runner.tmux.layout = "single"`, "runner.tmux.layout", "single")
+	text += "zoom = true\n"
+	c.set(t, "config.toml", text, "runner.tmux.zoom = true", "runner.tmux.zoom", "true")
 	text += "\n[identity]\ndisplay_name = \"123\"\n"
 	c.set(t, "config.toml", text, `identity.display_name = "123"`, "identity.display_name", "123")
 	text += "\n[models]\n\"a=b\" = \"say \\\"hi\\\"\\nagain\"\n"
@@ -385,8 +387,8 @@ func TestConfigSet(t *testing.T) {
 	c.set(t, "config.toml", text, `repos."my.app".init = ["make", "x"]`, `repos.'my.app'.init`, "[\n'make', # first\n'x',\n]")
 	text += "slow_init = true\n"
 	c.set(t, "config.toml", text, `repos."my.app".slow_init = true`, `repos."my.app".slow_init`, "true")
-	c.files["config.toml"] = strings.Replace(text, "[runner.tmux]\nsession = \"b c\" # why\nlayout = \"single\"\n",
-		"[runner.tmux]\nsession = \"b c\" # why\nlayout = \"single\"\npinned = [{dir = \"/\", name = \"x\", panes = [\"\", \"top\"]}]\n", 1)
+	c.files["config.toml"] = strings.Replace(text, "[runner.tmux]\nsession = \"b c\" # why\nlayout = \"single\"\nzoom = true\n",
+		"[runner.tmux]\nsession = \"b c\" # why\nlayout = \"single\"\nzoom = true\npinned = [{dir = \"/\", name = \"x\", panes = [\"\", \"top\"]}]\n", 1)
 	c.set(t, "config.toml", c.files["config.toml"], `runner.tmux.pinned = [{dir = "/", name = "x", panes = ["", "top"]}]`,
 		"runner.tmux.pinned", `[{panes = ["", "top"], name = "x", dir = "/"}]`)
 

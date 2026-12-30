@@ -184,6 +184,7 @@ type TmuxRunner struct {
 	HomeSession string   `toml:"home_session"`
 	Session     string   `toml:"session"`
 	Split       string   `toml:"split"`
+	Zoom        bool     `toml:"zoom"`
 	Pinned      []Pinned `toml:"pinned"`
 	// Socket adds -L <socket> to every tmux call. Internal, for tests.
 	Socket string `toml:"socket"`
