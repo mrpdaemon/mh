@@ -346,7 +346,7 @@ type SyncResult struct {
 	Err          error
 }
 
-// Sync updates each repo's default branch from origin (v2 §4.4): pull
+// Sync updates each repo's default branch from origin: pull
 // --ff-only when it's checked out, otherwise `fetch origin b:b`. names
 // defaults to every repo; an unknown name fails before anything runs.
 func Sync(ctx context.Context, c *config.Config, names []string) ([]SyncResult, error) {

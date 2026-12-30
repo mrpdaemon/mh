@@ -82,7 +82,7 @@ maintainer's approval.
 
 Prompt files live in `prompts/` and are embedded in the binary.
 
-- **Written fresh** from the v2 workflow spec. Don't copy text from other prompt
+- **Written fresh.** Don't copy text from other prompt
   collections, and keep anything specific to one workplace or person out.
 - **Base and playbook sections describe outcomes and constraints.** They never
   name a harness tool (Agent, SendMessage, Bash, …). Tool-specific guidance lives

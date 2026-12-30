@@ -1,11 +1,11 @@
 # mh: Per-task Harnesses and the agy Coordinator
 
-Status: draft 0.1 (2026-12-21). Pulls three parts of the product spec ahead of M1's wave 2:
-- a second interactive harness, agy, for the coordinator (spec §8 had it in v3.3). This settles spec §11's open question 2;
-- per-task role overrides, `task.toml` schema 2 and the two-pass config load (spec §6.3 and §8, M3);
-- Claude Code as a headless reviewer (spec §3 and §8, v3.1).
+Status: draft 0.1 (2026-12-21). Pulls three parts of the plan ahead of M1's wave 2:
+- a second interactive harness, agy, for the coordinator (planned for v3.3);
+- per-task role overrides, `task.toml` schema 2 and the two-pass config load (planned for M3);
+- Claude Code as a headless reviewer (planned for v3.1).
 
-"Spec §6.3" points to the product spec, "M0 §9.1" to `docs/design/m0.md`, and "M1 §8" to `docs/design/m1.md`. The decisions in §15 were made by the user or approved with this design. The work items in §12 are issues in the tracker's `mh` project, under the "Harnesses" milestone.
+"M0 §9.1" points to `docs/design/m0.md`, and "M1 §8" to `docs/design/m1.md`. The decisions in §15 were made by the user or approved with this design. The work items in §12 are issues in the tracker's `mh` project, under the "Harnesses" milestone.
 
 This document lives in the repo as `docs/design/harnesses.md`, so it contains nothing machine- or person-specific.
 
@@ -190,7 +190,7 @@ model = "<model>"
 harness = "claude-code"
 model   = "opus"
 ```
-- **The coordinator's harness is always recorded** (spec §6.8), because `task run` depends on it, and later so do resuming and transcripts. It's the effective one at creation, including one from `MH_SET` or `--set`.
+- **The coordinator's harness is always recorded,** because `task run` depends on it, and later so do resuming and transcripts. It's the effective one at creation, including one from `MH_SET` or `--set`.
 - **A recorded reviewer model comes with its harness.** If a profile or `--role` sets `reviewer.model`, `reviewer.harness` is recorded too: the one they give, else the effective one at creation, including one from `MH_SET` or `--set`. §6.2's model rule then covers a later change to the config's reviewer harness. The exception is a model that only the profile gives, without a harness, when `MH_SET` or `--set` changes the reviewer's harness from the config files' one: the model was chosen for the config files' harness, so neither is recorded. A file with a model and no harness is still valid.
 - **Every other key appears only if a profile or `--role` set it.**
 - **Values are recorded as given.** An alias stays an alias, so a change to `[models]` still reaches the task. A later edit to the profile doesn't.
@@ -198,8 +198,8 @@ model   = "opus"
 - **An older mh refuses schema 2** (M0 §9.1). That's the point: otherwise it would silently ignore the overrides.
 
 ### 6.2 The task layer
-- **Two-pass load** (spec §8): a command finds its task with the normal config, then loads again with the task's `[roles]` as a layer.
-  - The layer sits after `config.d` and before `MH_SET` and `--set` (spec §6.1), so a one-off `--set` still wins.
+- **Two-pass load:** a command finds its task with the normal config, then loads again with the task's `[roles]` as a layer.
+  - The layer sits after `config.d` and before `MH_SET` and `--set`, so a one-off `--set` still wins.
   - Its source in `mh config show` is `task <full name>`.
 - **A model never carries over to another harness.** This applies when role overrides (a profile, `--role` or a task's `[roles]`) give a role a different harness from the layer below. Models they don't set are then reset:
   - for the coordinator, its own model and the builder's and explorer's become the new harness's default (§3.2);
@@ -238,7 +238,7 @@ model   = "opus"
 ### 6.4 Commands
 - **`mh task new … [--profile <name>] [--role <role>.<key>=<value>]…`**
   - `--role` takes the keys of §6.2 and applies on top of the profile.
-  - Everything is checked before anything is created (spec §6.3):
+  - Everything is checked before anything is created:
     - the profile exists;
     - each harness exists and can do what its role needs;
     - each subagent model passes the coordinator harness's rule.
@@ -295,7 +295,7 @@ agy has no `--plugin-dir`. A global plugin would carry one set of models for eve
   - `commandExecutionPolicy` is left out: no value made a difference in Auto mode (A4).
 - **The skill** tells the agent to run `mh role coordinator` outside the sandbox, read the saved output to its end if it was cut, stop if the command fails, and follow the output as its instructions. Whatever follows `/mh-new-task` is the session's arguments.
 - **`WriteTaskFiles` regenerates the files** when their content differs, atomically (M2 §8.1; until M2, `Prepare` did). They depend on the task's config, so every launch checks them, and so does `mh role coordinator` in the coordinator's session.
-- **Never written:** `AGENTS.md`, `GEMINI.md`, `.agents/rules/`, or anything else agy reads as ambient instructions. Assembled prompts stay mh's only channel for context (spec §6.6); the skill file only points at `mh role`, and the agent files hold what `mh role` prints.
+- **Never written:** `AGENTS.md`, `GEMINI.md`, `.agents/rules/`, or anything else agy reads as ambient instructions. Assembled prompts stay mh's only channel for context; the skill file only points at `mh role`, and the agent files hold what `mh role` prints.
 - **Only agy tasks get them.** They're written only for tasks whose coordinator runs in agy, and they move with the folder when it's archived.
 
 ### 7.3 Loading the coordinator prompt
@@ -406,7 +406,7 @@ Approved by the user on 2026-12-21, and recorded in M1 §21:
 - **C (`mh up`) and F (`task run`, `--continue`):** coordinator commands come from the task's interactive harness, through §3.3's helper, not from the `claudecode` package directly. F's `--continue` was Claude Code only until item O (§8.4).
 - **E, F and D (hooks, sessions, transcript) were Claude Code only in M1.** Item O brought them to agy (§8). Until then, a task whose coordinator ran in agy had no hooks:
   - it had no session records, so `status` showed it as `unknown` (at first "stopped"; changed by the user on 2026-12-22), and `mh task run` fell back to M0's window check;
-  - its front matter was checked whenever mh read it, as spec §6.8 says for harnesses without hooks. That still holds for any later harness without them.
+  - its front matter was checked whenever mh read it, as is the rule for harnesses without hooks. That still holds for any later harness without them.
 - **H (status):** keeps the `roles` and `profile` keys that item M adds to `show --json`.
 - **I (phase prompts):** the phase sections are harness-neutral. The `Stop` reminder works the same in agy since item O. The line after a compaction comes with the next prompt there (§8.3).
 - **M1 §1 and §5:** `task.toml` becomes schema 2 with item M, and per-task overrides are no longer deferred to M3.
@@ -512,10 +512,10 @@ Each probe runs against the installed version on a private tmux server, as in M0
 ## 15. Decisions
 
 Made by the user on 2026-12-21:
-1. **Harnesses are chosen per task,** not by one global switch. This pulls spec §6.3's overrides forward: reviewer, builder and explorer from M3, and the coordinator from v3.3.
+1. **Harnesses are chosen per task,** not by one global switch. This pulls the per-task overrides forward: reviewer, builder and explorer from M3, and the coordinator from v3.3.
 2. **K–N land before M1's wave 2;** agy's state-layer integration (O) comes after M1.
 3. **The hand-run agy trial is part of item L.**
-4. **The second interactive harness is agy** (spec §11, open question 2).
+4. **The second interactive harness is agy.**
 
 Approved with this design:
 
