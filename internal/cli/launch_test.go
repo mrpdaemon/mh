@@ -411,6 +411,56 @@ func TestTaskRunContinueAgy(t *testing.T) {
 	}
 }
 
+// TestTaskRunContinueFx reopens the last fx conversation, or starts a new one and
+// says why if fx would go on with a turn that was cut off.
+func TestTaskRunContinueFx(t *testing.T) {
+	e, tasks := taskSetup(t)
+	dir := filepath.Join(tasks, "t1")
+	var argv []string
+	terminalExec = func(_, _ string, a, _ []string) error {
+		argv = a
+		return nil
+	}
+	t.Cleanup(func() { terminalExec = nil })
+	setTerminal(t, true)
+	testutil.StubAgent(t, "fx")
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run", "--role", "coordinator.harness=fx"); code != ExitOK {
+		t.Fatalf("task new: %s", errOut)
+	}
+	ended := func(id string, active time.Time) {
+		t.Helper()
+		err := session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) {
+			r.Harness, r.Role, r.ActivitySince = config.HarnessFx, session.RoleCoordinator, active
+			r.End("gone", active)
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const why = "mh: warning: a new conversation starts from the task's files, since the last one, "
+	continues := func(want []string, warned bool, flags ...string) {
+		t.Helper()
+		argv = nil
+		code, _, errOut := run(t, append([]string{"task", "run", "--continue", "t1", "--set", "runner.kind=terminal"}, flags...)...)
+		if code != ExitOK || !slices.Equal(argv, want) || (strings.Count(errOut, why) == 1) != warned {
+			t.Errorf("exit %d, argv %q, stderr %q; want %q", code, argv, errOut, want)
+		}
+	}
+	writeFxConversation(t, e, "_f-1", fxConversation+`{"v":1,"kind":"turn_committed","turn":1}`+"\n")
+	ended("_f-1", time.Now().Add(-time.Hour))
+	continues([]string{"fx", "--effort", "high", "--resume", "_f-1"}, false)
+	writeFxConversation(t, e, "f-2", fxConversation)
+	ended("f-2", time.Now())
+	continues([]string{"fx", "--effort", "high", "$mh-new-task"}, true)
+
+	// The check before a role change doesn't take that for a launch that would fail.
+	continues([]string{"fx", "--effort", "low", "$mh-new-task"}, true, "--role", "coordinator.effort=low")
+	if b, err := os.ReadFile(task.FilePath(dir)); err != nil || !strings.Contains(string(b), `effort = "low"`) {
+		t.Errorf("task.toml: %s, %v", b, err)
+	}
+}
+
 // TestTaskRunContinueFails checks that a --continue that can't work writes nothing.
 func TestTaskRunContinueFails(t *testing.T) {
 	for _, harnessName := range config.InteractiveHarnesses() {

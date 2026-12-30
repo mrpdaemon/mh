@@ -17,6 +17,8 @@ type Launch struct {
 	Source        string // the initial source; empty resumes from the task's files
 	Version       string // mh version, for generated files
 	Continue      bool   // reopen the last conversation, with ContinueCommand
+	InHook        bool   // mh hook asks, so the harness's program mustn't run
+	Refresh       bool   // during a session, not for a launch
 }
 
 // Conversation is one session's conversation.
@@ -28,6 +30,9 @@ type Conversation struct {
 // TaskFiles is the outcome of WriteTaskFiles.
 type TaskFiles struct {
 	Warnings []string // for the user
+	Notes    []string // also for the user, about what isn't a problem
+	// LaunchNotes are Notes that only a launch shows, not a refresh during a session.
+	LaunchNotes []string
 	// DefinitionsChanged means that a subagent definition which already existed has new content.
 	DefinitionsChanged bool
 }
@@ -46,7 +51,15 @@ type FileWarning struct {
 	// Unused means that mh would remove the file rather than generate it, since
 	// it's the definition of a role that isn't a subagent any more.
 	Unused bool
+	// Fix is what to do about a file that isn't mh's, if that's special to the file.
+	Fix string
 }
+
+// StartAfresh is ContinueCommand's error for a last conversation that mustn't be
+// reopened. It says why a new one starts instead, for the user.
+type StartAfresh string
+
+func (e StartAfresh) Error() string { return string(e) }
 
 // Interactive is a harness that can run the coordinator in a terminal.
 type Interactive interface {
@@ -76,7 +89,8 @@ type Interactive interface {
 	// ContinueCommand returns the argv that reopens the coordinator's last
 	// conversation. earlier are this harness's coordinator sessions that no longer
 	// run, latest first. live are the IDs of those of any role that do, which it
-	// must not reopen. It runs before Prepare, and writes nothing.
+	// must not reopen. It runs before Prepare, and writes nothing. With a
+	// StartAfresh error, the launch goes on with Command instead.
 	ContinueCommand(l *config.Loaded, in Launch, earlier []Conversation, live []string) ([]string, error)
 	// FirstReplied returns the first of conversations in which the agent has
 	// replied, or nil. The result's Transcript is the file to read.

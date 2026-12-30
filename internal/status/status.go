@@ -34,6 +34,7 @@ type Status struct {
 	RemovableWorktree string     `json:"-"`
 	LastEvent         *LastEvent `json:"last_event"`
 	Warnings          []string   `json:"warnings"` // problems reading any of this
+	NeedsTrust        bool       `json:"-"`        // no coordinator can be seen until the user trusts mh's hooks
 }
 
 // FrontMatter is progress.md's. When it's invalid, the values are the last
@@ -109,8 +110,8 @@ func Describe(ctx context.Context, c *config.Config, e *task.Entry, now time.Tim
 	if s.LandingsErr != nil {
 		s.warn("%v", s.LandingsErr)
 	}
-	in := inputs{unmanaged: !s.Managed, unreported: unreported(e), now: now}
-	in.last = s.readActivity()
+	in := inputs{unmanaged: !s.Managed, now: now, last: s.readActivity()}
+	in.unreported = s.unreported(e)
 
 	ready, blockers, err := readyToArchive(ctx, s.Info, &s.FrontMatter)
 	if err != nil {
@@ -138,7 +139,7 @@ func Activity(e *task.Entry, now time.Time) *Status {
 		s.Error = e.Err.Error()
 	}
 	last := s.readActivity()
-	s.Attention = attention(inputs{unmanaged: !s.Managed, unreported: unreported(e), now: now, last: last,
+	s.Attention = attention(inputs{unmanaged: !s.Managed, unreported: s.unreported(e), now: now, last: last,
 		front: &s.FrontMatter, coordinator: s.Coordinator, runs: s.Runs})
 	return s
 }
@@ -170,19 +171,33 @@ func (s *Status) warn(format string, args ...any) {
 	s.Warnings = append(s.Warnings, fmt.Sprintf(format, args...))
 }
 
+// unreported is unreported for a task without a live coordinator, and "" with one:
+// then it doesn't matter, and telling can take running the harness.
+func (s *Status) unreported(e *task.Entry) (why string) {
+	if s.Coordinator == nil {
+		why, s.NeedsTrust = unreported(e)
+	}
+	return why
+}
+
 // unreported says why having no live session doesn't mean that no coordinator
-// runs, or "" when it does.
-func unreported(e *task.Entry) string {
+// runs, or "" when it does. trust means that the user only has to trust mh's hooks.
+func unreported(e *task.Entry) (why string, trust bool) {
 	if e.Err != nil {
-		return e.Err.Error()
+		return e.Err.Error(), false
 	}
 	if e.File == nil {
-		return ""
+		return "", false
 	}
-	if h := e.File.Roles["coordinator"]["harness"]; !config.ReportsSessions(h) {
-		return h + " doesn't report its sessions to mh"
+	h := e.File.Roles["coordinator"]["harness"]
+	if config.ReportsSessions(h, e.Dir) {
+		return "", false
 	}
-	return ""
+	why = h + " doesn't report its sessions to mh"
+	if config.NeedsTrust(h, e.Dir) {
+		return why + " until you run fx hook trust in the task folder", true
+	}
+	return why, false
 }
 
 // readSessions returns the last active coordinator session, live or not.
@@ -203,8 +218,12 @@ func (s *Status) readSessions() (last *session.Record) {
 		}
 	}
 	for _, r := range recs {
-		s.Sessions = append(s.Sessions, Session{ID: r.ID, Harness: r.Harness, Role: r.Role, Live: r == live || r.Live(),
-			Activity: r.Activity, Since: known(r.ActivitySince), Ended: known(r.Ended), Subagents: r.Subagents, Commands: r.Commands,
+		runs, ended := r == live || r.Live(), known(r.Ended)
+		if runs {
+			ended = nil // the harness has only restarted itself
+		}
+		s.Sessions = append(s.Sessions, Session{ID: r.ID, Harness: r.Harness, Role: r.Role, Live: runs,
+			Activity: r.Activity, Since: known(r.ActivitySince), Ended: ended, Subagents: r.Subagents, Commands: r.Commands,
 			OwnTurn: r.InTurn || r.Activity == session.Working || r.Activity == session.Permission && !r.SubagentPrompt()})
 	}
 	if prev := session.Previous(recs, ""); len(prev) > 0 {

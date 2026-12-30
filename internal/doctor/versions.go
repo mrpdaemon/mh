@@ -16,6 +16,7 @@ type minimum struct {
 	coordinator string // the oldest that can run the coordinator; "" if that's version
 	tested      string // the version an adapter was tested with; "" if none
 	flag        string // prints the version
+	hooksBuild  string // the dev build that its hooks were tested with; "" if none
 }
 
 // minimums is the list in the README's Requirements.
@@ -24,7 +25,7 @@ var minimums = []minimum{
 	{command: "tmux", name: "tmux", version: "3.0", flag: "-V"},
 	{command: "claude", name: "Claude Code", version: "2.1.357", flag: "--version"},
 	{command: "agy", name: "agy", version: "1.6.2", flag: "--version"},
-	{command: "fx", name: "fx", tested: "0.0.21", flag: "--version"},
+	{command: "fx", name: "fx", tested: "0.0.21", flag: "--version", hooksBuild: "0.0.21-3653e26"},
 	{command: "pi", name: "pi", version: "1.1.0", coordinator: "1.8.0", tested: "1.12.0", flag: "--version"},
 }
 

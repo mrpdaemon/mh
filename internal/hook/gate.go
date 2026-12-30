@@ -13,8 +13,8 @@ import (
 )
 
 // gateEvent runs before each shell command, if the harness has a gate. It isn't a pipeline, as it
-// needs no session: its answer is the same for every role, subagent and payload
-// that has a command.
+// needs no session: whether a command is gated is the same for every role, subagent
+// and payload that has one.
 const gateEvent = "pre-tool"
 
 const gateTimeout = 5 * time.Second // of loading the config, well within the hook's 10 s
@@ -39,11 +39,7 @@ func (r *run) gate(d dialect) error {
 	if !active {
 		return nil
 	}
-	answer := d.gate(reason)
-	if answer == nil {
-		return nil
-	}
-	return r.write(answer)
+	return r.write(d.gate(&r.payload, reason))
 }
 
 // judge returns the reason to ask the user, or "" for a command that isn't
@@ -65,7 +61,7 @@ func (r *run) judge(d dialect) (reason string, active bool) {
 			return "", false
 		}
 	}
-	if !r.payload.HasCommand {
+	if !r.payload.HasCommand && !r.payload.NoCommand {
 		r.fail(fmt.Errorf("the payload has no %s", d.commandField))
 		if d.asksUnchecked {
 			return uncheckedCommand, true

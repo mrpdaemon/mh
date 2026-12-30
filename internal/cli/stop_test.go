@@ -6,8 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/procx"
+	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/session/sessiontest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -45,6 +48,19 @@ func TestTaskStop(t *testing.T) {
 	if _, err := procx.Get(pid); err == nil {
 		t.Error("it still runs")
 	}
+	check(ExitOK, none, "", "t1")
+
+	// An fx that has restarted itself for an update.
+	pid = sessiontest.Start(t, sessiontest.Sleep)
+	sessiontest.Put(t, dir, "fx1", "coordinator", pid)
+	err := session.Update(dir, "fx1", func(r *session.Record, _ bool) (bool, error) {
+		r.Harness = config.HarnessFx
+		return r.End("exit", time.Now()), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(ExitOK, fmt.Sprintf("stopped session fx1 (coordinator, process %d)\n", pid), "", "t1")
 	check(ExitOK, none, "", "t1")
 
 	// A broken task.toml doesn't matter.

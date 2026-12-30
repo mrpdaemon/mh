@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -224,6 +225,17 @@ func TestCoordinatorWithoutSessions(t *testing.T) {
 	wantIn(t, run(), "roles", "ok coordinator: silent, its default model; it doesn't report sessions, permission prompts and interrupts, "+
 		"so mh keeps no document history and can't have it ask before a landing or a deletion",
 		"ok builder: silent, the coordinator's model"+asSubagent, "ok explorer: silent, the coordinator's model"+asSubagent, reviewerLine, profileLine)
+}
+
+func TestFxCoordinatorRole(t *testing.T) {
+	setup(t, "", "coordinator.harness=fx", "coordinator.effort=", "builder.model=", "explorer.model=")
+	const role = "ok coordinator: fx, its default model"
+	wantLine(t, "roles", "coordinator", role+"; it doesn't report sessions, permission prompts and interrupts, "+
+		"so mh keeps no document history and can't have it ask before a landing or a deletion")
+	hooked := t.TempDir() // the first fx's answer is remembered
+	t.Setenv("PATH", hooked+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script(t, hooked, "fx", `echo '{"kind":"hook_list","enabled":true,"hooks":[]}'`)
+	wantLine(t, "roles", "coordinator", role)
 }
 
 // Where subagents don't take an effort, one that's set is a warning.

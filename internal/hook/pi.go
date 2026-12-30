@@ -78,7 +78,7 @@ func encodePi(_ *payload, reason, added string) any {
 	return piOutput{Block: reason, Context: added}
 }
 
-func gatePi(reason string) any {
+func gatePi(_ *payload, reason string) any {
 	if reason == "" {
 		return nil
 	}

@@ -31,11 +31,15 @@ type payload struct {
 	BackgroundTasks  taskList // Stop
 	CommandLine      string   // for the gate, which Claude Code doesn't have
 	HasCommand       bool     // CommandLine could be read
+	NoCommand        bool     // the tool call surely has none; only from fx
+	Unattended       bool     // nobody can answer a question in this run; only from fx
 
 	// From agy only.
 	LastInput string // of the last prompt the user typed, which work that wakes the agent repeats
 	Compact   bool   // that prompt was /compact
-	MidTurn   bool   // the model call isn't the first of its turn
+
+	// From agy and fx.
+	MidTurn bool // the model call isn't the first of its turn, as far as the payload tells
 }
 
 // Types of background tasks.
@@ -45,7 +49,9 @@ const (
 )
 
 // taskList is background_tasks, or nil if it's missing or can't be read.
-type taskList []struct {
+type taskList []backgroundTask
+
+type backgroundTask struct {
 	ID      any // a string, but another type doesn't spoil the list
 	Type    string
 	Command any // a shell's, likewise

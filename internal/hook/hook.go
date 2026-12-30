@@ -165,6 +165,9 @@ func (r *run) handle() error {
 		r.noteReplaced(other)
 		return r.print()
 	}
+	if d.complete != nil {
+		r.fail(safely(func() error { return d.complete(r) }))
+	}
 	for _, s := range p.steps {
 		r.fail(safely(func() error { return s(r) }))
 	}
@@ -236,7 +239,7 @@ func (r *run) block(reason string) {
 func (r *run) blocked() bool { return len(r.reasons) > 0 }
 
 // addContext adds a line to the agent's context. Only session-start,
-// prompt-submit and model-call support it.
+// prompt-submit and model-call support it, and in fx post-tool.
 func (r *run) addContext(line string) { r.context = append(r.context, line) }
 
 func (r *run) fail(err error) {
@@ -303,6 +306,9 @@ func (r *run) print() error {
 }
 
 func (r *run) write(answer any) error {
+	if answer == nil {
+		return nil
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

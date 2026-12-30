@@ -108,7 +108,7 @@ type agyMessage struct {
 }
 
 // gateAgy's other answer has no decision, and must never be "allow".
-func gateAgy(reason string) any {
+func gateAgy(_ *payload, reason string) any {
 	if reason == "" {
 		return agyOutput{}
 	}

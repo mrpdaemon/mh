@@ -14,18 +14,25 @@ type dialect struct {
 	read         func(io.Reader) payload
 	// pipeline picks what an event runs, or returns false for an unknown one.
 	pipeline func(event string, p *payload) (pipeline, bool)
-	// encode returns the JSON to print. Either text can be "", but not both.
+	// complete adds what the payload lacks, before an event's steps. It can be slow,
+	// so it only acts on events that aren't on a hot path. nil adds nothing.
+	complete func(*run) error
+	// encode returns the JSON to print, or nil to print nothing. Either text can be
+	// "", but not both.
 	encode func(p *payload, reason, added string) any
-	// gate returns the gate's answer: to ask the user for the reason, or no opinion
-	// if it's "". nil prints nothing. Without the func, the harness has no gate.
-	gate func(reason string) any
+	// gate returns the gate's answer: to ask the user for the reason, to deny a call
+	// that the user wouldn't be asked about, or no opinion if the reason is "". nil
+	// prints nothing. Without the func, the harness has no gate.
+	gate func(p *payload, reason string) any
 	// asksUnchecked has the gate also ask when mh can't check a command, such as a
 	// push if the config can't be loaded.
 	asksUnchecked bool
 }
 
 // dialects has the harnesses that `mh hook` takes as its second argument.
-var dialects = map[string]dialect{config.HarnessClaudeCode: claudeCode, config.HarnessAgy: agy, config.HarnessPi: pi}
+var dialects = map[string]dialect{
+	config.HarnessClaudeCode: claudeCode, config.HarnessAgy: agy, config.HarnessPi: pi, config.HarnessFx: fx,
+}
 
 var claudeCode = dialect{
 	harness: config.HarnessClaudeCode,
@@ -67,7 +74,11 @@ type output struct {
 
 type specificOutput struct {
 	HookEventName     string `json:"hookEventName"`
-	AdditionalContext string `json:"additionalContext"`
+	AdditionalContext string `json:"additionalContext,omitempty"`
+
+	// The gate's, in fx.
+	PermissionDecision       string `json:"permissionDecision,omitempty"`
+	PermissionDecisionReason string `json:"permissionDecisionReason,omitempty"`
 }
 
 func encodeClaudeCode(p *payload, reason, added string) any {
@@ -76,7 +87,7 @@ func encodeClaudeCode(p *payload, reason, added string) any {
 		out.Decision, out.Reason = "block", reason
 	}
 	if added != "" {
-		out.Specific = &specificOutput{p.HookEventName, added}
+		out.Specific = &specificOutput{HookEventName: p.HookEventName, AdditionalContext: added}
 	}
 	return out
 }

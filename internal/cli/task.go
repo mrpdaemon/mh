@@ -1007,9 +1007,7 @@ func findUnrecorded(taskDir, current, id string) (harness.Interactive, *harness.
 		if found, err := h.FindTranscript(taskDir, c); err == nil {
 			return h, found, nil
 		}
-		if !config.HidesSessions(h.Name()) { // mh can't look there
-			others = append(others, h.Name())
-		}
+		others = append(others, h.Name())
 	}
 	if len(others) > 0 {
 		err = fmt.Errorf("%w\nmh also looked in %s", err, strings.Join(others, ", "))
@@ -1024,6 +1022,8 @@ func lastTranscript(cmd *cobra.Command, taskDir, current string) (harness.Intera
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: reading the task's sessions: %v\n", err)
 	}
+	live := session.Coordinator(recs)
+	known := live != nil && live.Harness == current // so its hooks work
 	caller := callingSession(recs)
 	for _, r := range session.Previous(recs, caller) {
 		h, err := launch.Harness(r.Harness)
@@ -1031,7 +1031,7 @@ func lastTranscript(cmd *cobra.Command, taskDir, current string) (harness.Intera
 			continue // from another version of mh
 		}
 		c, err := h.FirstReplied(taskDir, []harness.Conversation{{ID: r.ID, Transcript: r.Transcript}})
-		if c != nil && config.HidesSessions(current) {
+		if c != nil && !known && config.HidesSessions(current, taskDir) {
 			fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s doesn't report its sessions to mh, so mh can't tell whether the coordinator has had a later one in it\n", current)
 		}
 		if err != nil || c != nil {

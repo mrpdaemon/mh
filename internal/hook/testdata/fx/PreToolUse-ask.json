@@ -1,0 +1,1 @@
+{"session_id":"444444444444","transcript_path":null,"cwd":"/home/user/tasks/demo","permission_mode":"auto","hook_event_name":"PreToolUse","fx_surface":"ask","fx_turn_id":1,"tool_name":"shell","tool_input":{"action":"run","command":"make test"},"tool_use_id":"call_01"}

@@ -300,9 +300,9 @@ func TestTranscriptWithoutSessions(t *testing.T) {
 		}
 	}
 
-	// It isn't named as a place that mh looked in.
+	// Its files are a place that mh looks in, all the same.
 	writeTestFile(t, filepath.Join(dir, ".mh", "task.toml"), "schema = 2\nname = \"t1\"\nfull_name = \"t1\"\n[roles.coordinator]\nharness = \"claude-code\"\n")
-	if code, _, errOut := run(t, "task", "transcript", "t1", "--session", "x-1"); code != ExitFailure || !strings.HasSuffix(errOut, "\nmh also looked in agy, pi\n") {
+	if code, _, errOut := run(t, "task", "transcript", "t1", "--session", "x-1"); code != ExitFailure || !strings.HasSuffix(errOut, "\nmh also looked in agy, pi, fx, unseen\n") {
 		t.Errorf("an unknown ID: exit %d, stderr %q", code, errOut)
 	}
 }
@@ -558,5 +558,216 @@ func TestOwnCoordinatorWithSessions(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// fxHooksTask is a task with a coordinator in an fx that has hooks, but no session on record.
+func fxHooksTask(t *testing.T) (dir string) {
+	t.Helper()
+	_, tasks := taskSetup(t)
+	testutil.StubAgent(t, "fx")
+	t.Setenv("STUB_FX_HOOKS", "on")
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run", "--role", "coordinator.harness=fx", "--role", "builder.model=", "--role", "explorer.model="); code != ExitOK {
+		t.Fatalf("task new: %s", errOut)
+	}
+	return filepath.Join(tasks, "t1")
+}
+
+// With hooks, what mh says is about the coordinators that they record. But one can have
+// started before, so mh still recognizes it when it runs a command itself.
+func TestFxHooksWithoutRecord(t *testing.T) {
+	dir := fxHooksTask(t)
+	t.Setenv("MH_SET", "runner.kind=terminal")
+	check := func(wantCode int, wantOut, wantErr string, args ...string) {
+		t.Helper()
+		if code, out, errOut := run(t, args...); code != wantCode || !strings.Contains(out, wantOut) || errOut != wantErr {
+			t.Errorf("%q: exit %d, stdout\n%s\nstderr %q; want %q and %q", args, code, out, errOut, wantOut, wantErr)
+		}
+	}
+	check(ExitOK, "stopped: never started", "", "task", "list")
+	check(ExitOK, "no running session of t1 on record\n", "", "task", "stop", "t1")
+	check(ExitOK, "\nchanges to other roles apply from their next run\n", "", "task", "roles", "t1", "--role", "builder.model=a/b")
+
+	t.Setenv("MH_ROLE", "coordinator")
+	t.Setenv("MH_TASK_DIR", dir)
+	p := startHarness(t)
+	p.Name = "fx"
+	setHarness(t, p)
+	const own = "fx, which runs this command, is the task's coordinator"
+	for _, verb := range []string{"archive", "delete"} {
+		check(ExitFailure, "", "mh: "+own+"\nmh: nothing was changed; end fx, then run this command again\n", "task", verb, "t1")
+	}
+	check(ExitFailure, "", "mh: "+own+", so the coordinator's harness can't change; end it, then run this command again, then mh task run t1 (nothing was changed)\n",
+		"task", "roles", "t1", "--role", "coordinator.harness=agy")
+	check(ExitOK, "\n"+session.RolesNotice+"\n", "", "task", "roles", "t1", "--role", "builder.model=a/c")
+
+	const unchecked, checked = "Nothing checks `progress.md` for you", "- **Front matter check.** mh checks the front matter"
+	check(ExitOK, unchecked, "mh: note: trusted mh's hooks for fx in t1\n", "role", "coordinator", "--task", "t1")
+	putCoordinator(t, dir, "f-1", config.HarnessFx, "", 0, p)
+	check(ExitOK, checked, "", "role", "coordinator", "--task", "t1")
+	if _, out, _ := run(t, "role", "coordinator", "--task", "t1"); strings.Contains(out, unchecked) {
+		t.Error("a recorded session is told that nothing checks progress.md")
+	}
+
+	// Loading the instructions again leaves nothing to remind of, but loading a phase does.
+	reload := func(want bool, args ...string) {
+		t.Helper()
+		err := session.Update(dir, "f-1", func(r *session.Record, _ bool) (bool, error) { r.Reload = true; return true, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(ExitOK, "", "", append([]string{"role", "coordinator", "--task", "t1"}, args...)...)
+		if r, err := session.Load(dir, "f-1"); err != nil || r.Reload != want {
+			t.Errorf("%q: %+v, %v; want Reload %v", args, r, err, want)
+		}
+	}
+	reload(true, "--phase", "design")
+	reload(false)
+}
+
+// If the user has to trust the task's folder, fx runs a coordinator there without mh's
+// hooks. So mh can't see one, whatever holds in other folders.
+func TestFxHooksUntrusted(t *testing.T) {
+	dir := fxHooksTask(t)
+	setTerminal(t, true)
+	execs := countExecs(t)
+	t.Setenv("MH_SET", "runner.kind=terminal")
+	writeTestFile(t, filepath.Join(dir, ".mcp.json"), "{}")
+	const hidden = "mh: note: fx doesn't report its sessions to mh, "
+	noted := func(want string, args ...string) (out string) {
+		t.Helper()
+		code, out, errOut := run(t, args...)
+		if code != ExitOK || !strings.Contains(errOut, want) {
+			t.Errorf("%q: exit %d, stderr %q, want %q", args, code, errOut, want)
+		}
+		return out
+	}
+	noted("until you run fx hook trust in ", "task", "run", "t1")
+	noted(hidden+"and t1 has no open coordinator pane to look at, so mh can't tell whether its coordinator is already running\n", "task", "run", "t1")
+	if *execs != 2 {
+		t.Errorf("%d launches", *execs)
+	}
+	if out := noted("", "task", "list"); !strings.Contains(out, "unknown (hooks not trusted)") {
+		t.Errorf("task list: %s", out)
+	}
+	if out := noted("", "task", "status", "t1"); !strings.Contains(out, "unknown: fx doesn't report its sessions to mh until you run fx hook trust in the task folder\n") {
+		t.Errorf("task status: %s", out)
+	}
+	noted(hidden+"so mh can't end a coordinator that runs in it", "task", "stop", "t1")
+	if out := noted("", "task", "roles", "t1", "--role", "builder.model=a/b"); !strings.Contains(out, "; fx doesn't report its sessions to mh, so if the coordinator is running, tell it") {
+		t.Errorf("task roles: %s", out)
+	}
+	noted(hidden+"and t1 has no open coordinator pane to look at, so mh can't tell whether its coordinator is still running\n", "task", "archive", "t1")
+}
+
+// A hook file of the user's own without mh's hooks hides a coordinator as well.
+func TestFxHooksMissing(t *testing.T) {
+	dir := fxHooksTask(t)
+	setTerminal(t, true)
+	countExecs(t)
+	t.Setenv("MH_SET", "runner.kind=terminal")
+	check := func(wantOut, wantErr string, args ...string) {
+		t.Helper()
+		if code, out, errOut := run(t, args...); code != ExitOK || !strings.Contains(out, wantOut) || !strings.Contains(errOut, wantErr) {
+			t.Errorf("%q: exit %d, stdout\n%s\nstderr %q; want %q and %q", args, code, out, errOut, wantOut, wantErr)
+		}
+	}
+	check("stopped: never started", "", "task", "list")
+	writeTestFile(t, filepath.Join(dir, ".fx", "hooks.json"), `{"hooks": {
+  "Stop": [{"hooks": [{"type": "command", "command": "make lint"}]}]
+}}`)
+	const hidden = "mh: note: fx doesn't report its sessions to mh, "
+	check("", "it lacks some of mh's hooks", "task", "run", "t1")
+	check("", hidden+"and t1 has no open coordinator pane to look at, so mh can't tell whether its coordinator is already running\n", "task", "run", "t1")
+	check("unknown (no hooks)", "", "task", "list")
+	check("unknown: fx doesn't report its sessions to mh\n", "", "task", "status", "t1")
+	check("", hidden+"so mh can't end a coordinator that runs in it", "task", "stop", "t1")
+}
+
+// fx isn't asked about a task whose coordinator mh knows.
+func TestFxNotAskedWithRecord(t *testing.T) {
+	dir := fxHooksTask(t)
+	t.Setenv("MH_SET", "runner.kind=terminal")
+	asked := os.Getenv("STUB_LOG") + ".hooks"
+	pid := sessiontest.Start(t, sessiontest.Sleep)
+	p, err := procx.Get(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putCoordinator(t, dir, "f-1", config.HarnessFx, "", 0, p)
+	for _, args := range [][]string{{"list"}, {"status", "t1"}, {"roles", "t1", "--role", "builder.model=a/b"}, {"stop", "t1"}} {
+		if code, _, errOut := run(t, append([]string{"task"}, args...)...); code != ExitOK || errOut != "" {
+			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
+		}
+	}
+	if b, err := os.ReadFile(asked); !os.IsNotExist(err) {
+		t.Errorf("fx was asked: %s, %v", b, err)
+	}
+	if code, _, errOut := run(t, "task", "list"); code != ExitOK || errOut != "" {
+		t.Errorf("exit %d, stderr %q", code, errOut)
+	}
+	if b, err := os.ReadFile(asked); err != nil || string(b) != dir+": hook list --json\n" {
+		t.Errorf("without a live record, fx was asked: %q, %v", b, err)
+	}
+}
+
+// Whether fx has hooks is the same for every task, so one answer without them is enough.
+// With them, each folder has its own trust.
+func TestFxAskedOnceWithoutHooks(t *testing.T) {
+	for mode, calls := range map[string]int{"": 1, "off": 1, "on": 2} {
+		dir := fxHooksTask(t)
+		if code, _, errOut := run(t, "task", "new", "t2", "--repos", "app", "--no-run", "--role", "coordinator.harness=fx"); code != ExitOK {
+			t.Fatalf("task new: %s", errOut)
+		}
+		t.Setenv("STUB_FX_HOOKS", mode)
+		code, out, errOut := run(t, "task", "list")
+		want := "unknown (no hooks)"
+		if mode == "on" {
+			want = "stopped: never started"
+		}
+		if code != ExitOK || errOut != "" || strings.Count(out, want) != 2 {
+			t.Errorf("%q: exit %d, stdout\n%s\nstderr %q; want %q twice", mode, code, out, errOut, want)
+		}
+		b, err := os.ReadFile(os.Getenv("STUB_LOG") + ".hooks")
+		if err != nil || strings.Count(string(b), ": hook list --json\n") != calls || !strings.HasPrefix(string(b), dir+": ") {
+			t.Errorf("%q: fx was asked %q, %v; want %d calls", mode, b, err, calls)
+		}
+	}
+}
+
+// A coordinator from before the hooks can run in the pane until a record shows otherwise.
+func TestTeardownBusyPaneWithFxHooks(t *testing.T) {
+	dir := fxHooksTask(t)
+	sock := testutil.Tmux(t)
+	t.Setenv("MH_SET", "runner.tmux.socket="+sock)
+	if code, _, errOut := run(t, "task", "run", "t1"); code != ExitOK || strings.Contains(errOut, "can't tell") {
+		t.Fatalf("task run: exit %d, %s", code, errOut)
+	}
+	agent := "=home:t1.1"
+	waitShell(t, sock, agent)
+	tmuxOutput(t, sock, "send-keys", "-t", agent, "sleep 1000", "Enter")
+	waitCommand(t, sock, agent, "sleep")
+	const busy = "mh: sleep is running in the coordinator's pane\nmh: nothing was changed; end sleep, then run this command again\n"
+	for _, verb := range []string{"archive", "delete"} {
+		if code, _, errOut := run(t, "task", verb, "t1"); code != ExitFailure || errOut != busy {
+			t.Errorf("%s: exit %d, stderr %q, want %q", verb, code, errOut, busy)
+		}
+	}
+	pid, _ := testutil.Sleeper(t)
+	p, err := procx.Get(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putCoordinator(t, dir, "f-1", config.HarnessFx, "", 0, p)
+	if code, _, errOut := run(t, "task", "archive", "t1"); code != ExitFailure || strings.Contains(errOut, "sleep is running") || !strings.Contains(errOut, "; use --stop to end it\n") {
+		t.Errorf("with a record: exit %d, stderr %q", code, errOut)
+	}
+	if err := os.Remove(filepath.Join(dir, ".mh", "sessions", "f-1.toml")); err != nil {
+		t.Fatal(err)
+	}
+	tmuxOutput(t, sock, "send-keys", "-t", agent, "C-c")
+	waitShell(t, sock, agent)
+	if code, _, errOut := run(t, "task", "archive", "t1"); code != ExitOK || errOut != "" {
+		t.Errorf("idle pane: exit %d, stderr %q", code, errOut)
 	}
 }

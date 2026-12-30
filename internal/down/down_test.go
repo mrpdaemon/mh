@@ -281,6 +281,26 @@ func TestIdle(t *testing.T) {
 	f.wantMarked("idle", true)
 }
 
+// An fx that has restarted itself for an update waits in a process of its own, here without a pane.
+func TestRestartedFx(t *testing.T) {
+	f := newFixture(t)
+	t.Cleanup(config.RegisterHookProbe(config.HarnessFx, func(string) config.Hooks { return config.HooksApply }))
+	var pids []int
+	for _, name := range []string{"exited", "restarted"} {
+		f.task(name, config.HarnessFx)
+		pids = append(pids, f.session(name, "s1", session.RoleCoordinator, session.Idle, 0))
+		f.set(name, "s1", func(r *session.Record) { r.Harness = config.HarnessFx; r.End("exit", time.Now()) })
+	}
+	gone, stop := testutil.Sleeper(t)
+	f.set("exited", "s1", func(r *session.Record) { r.PID = gone })
+	stop()
+	f.down(forever, "exited: not running", "restarted: stopped")
+	f.wantAlive("the fx of another task", pids[0], true)
+	f.wantAlive("the restarted fx", pids[1], false)
+	f.wantMarked("exited", false)
+	f.wantMarked("restarted", true)
+}
+
 // TestSnapshot has a user who edits task.md after the last snapshot. The next
 // prompt shows that edit, unless mh down had to take a snapshot for the coordinator's turn.
 func TestSnapshot(t *testing.T) {
@@ -708,9 +728,10 @@ func TestNotStopped(t *testing.T) {
 
 func TestHiddenSessions(t *testing.T) {
 	f := newFixture(t)
-	for _, name := range []string{"busy", "elsewhere", "free", "run"} {
+	for _, name := range []string{"busy", "elsewhere", "free", "known", "run"} {
 		f.task(name, config.HarnessFx)
 	}
+	f.session("known", "s1", session.RoleCoordinator, session.Idle, 0) // from when its hooks still ran
 	f.panes = map[string]Pane{"busy": {ID: "%5", Use: "fx is running in the coordinator's pane"}, "free": {ID: "%6"}, "run": {ID: "%7"}}
 	_, finish := f.run("run", "notes/b.md", "builder")
 	wait := f.background(context.Background(), forever)
@@ -718,7 +739,7 @@ func TestHiddenSessions(t *testing.T) {
 	finish()
 	f.want(wait(), "busy: not stopped: fx doesn't report its sessions: quit the coordinator in pane %5",
 		"elsewhere: not stopped: fx doesn't report its sessions, so mh can't tell whether a coordinator runs",
-		"free: not running", "run: stopped")
+		"free: not running", "known: stopped", "run: stopped")
 	f.wantMarked("busy", true)
 	f.wantMarked("elsewhere", true)
 	f.wantMarked("free", false)

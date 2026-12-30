@@ -36,6 +36,12 @@ type InteractiveHarness struct {
 	// What else the hooks record: permission prompts, the end of a session, and
 	// a turn that the user interrupts (harnesses design §8.5).
 	ReportsPermissions, ReportsEnds, ReportsInterrupts bool
+	// HooksOptional means that the four Reports fields hold only if the installed
+	// harness applies mh's hooks, which RegisterHookProbe's func tells for a folder.
+	HooksOptional bool
+	// RestartsInPlace means the harness reports the same end of a session, with the
+	// reason "exit", when it quits and when it restarts itself in its own process.
+	RestartsInPlace bool
 }
 
 var interactive = map[string]InteractiveHarness{
@@ -43,7 +49,40 @@ var interactive = map[string]InteractiveHarness{
 		ReportsSessions: true, ReportsPermissions: true, ReportsEnds: true, ReportsInterrupts: true},
 	HarnessAgy: {Rule: agySubagentModel, Command: "agy", Subagents: true, SubagentChoices: agyTiers, ReportsSessions: true},
 	HarnessPi:  {Command: "pi", ReportsSessions: true, ReportsPermissions: true, ReportsEnds: true, ReportsInterrupts: true},
-	HarnessFx:  {Rule: fxSubagentModel, Command: "fx", Subagents: true, SubagentEffort: true, SameModels: true, NeedsProgress: true},
+	HarnessFx: {Rule: fxSubagentModel, Command: "fx", Subagents: true, SubagentEffort: true, SameModels: true, NeedsProgress: true,
+		ReportsSessions: true, ReportsPermissions: true, ReportsEnds: true, ReportsInterrupts: true, HooksOptional: true, RestartsInPlace: true},
+}
+
+// Hooks is what the installed harness does with mh's hooks in a folder.
+type Hooks int
+
+const (
+	HooksNone      Hooks = iota // it has none, they're off, or mh can't tell
+	HooksUntrusted              // it runs none there until the user trusts the folder
+	HooksMissing                // it runs none there, since the user's own hook file has none of them
+	HooksApply
+)
+
+var hookProbes = map[string]func(dir string) Hooks{}
+
+// RegisterHookProbe sets what tells whether the installed harness applies mh's
+// hooks in a folder, for one with HooksOptional. It's asked each time, but only when
+// that matters. Without a probe, there are none. restore brings back the last one,
+// for tests.
+func RegisterHookProbe(name string, probe func(dir string) Hooks) (restore func()) {
+	before := hookProbes[name]
+	hookProbes[name] = probe
+	return func() { hookProbes[name] = before }
+}
+
+func hooksIn(name, dir string) Hooks {
+	if !interactive[name].HooksOptional {
+		return HooksApply
+	}
+	if probe := hookProbes[name]; probe != nil {
+		return probe(dir)
+	}
+	return HooksNone
 }
 
 // IsInteractive reports whether mh can run the coordinator in the harness.
@@ -59,25 +98,50 @@ func HasSubagents(name string) bool { return interactive[name].Subagents }
 // separate process, so the ones that it lists.
 func SameModels(harness string) bool { return interactive[harness].SameModels }
 
-// ReportsSessions reports whether mh knows the harness's sessions. When it
-// doesn't, having no session records says nothing about the coordinator.
-func ReportsSessions(name string) bool { return interactive[name].ReportsSessions }
+// ReportsSessions reports whether mh knows the harness's sessions in a task's folder,
+// going by the installed harness. When it doesn't, having no session records says
+// nothing about the coordinator.
+func ReportsSessions(name, taskDir string) bool {
+	return interactive[name].ReportsSessions && hooksIn(name, taskDir) == HooksApply
+}
 
-// HidesSessions reports whether mh can run the coordinator in the harness without
-// having a record of its sessions.
-func HidesSessions(name string) bool { return IsInteractive(name) && !ReportsSessions(name) }
+// HidesSessions reports whether mh can run the coordinator in the installed harness
+// without having a record of its sessions in the task's folder.
+func HidesSessions(name, taskDir string) bool {
+	return IsInteractive(name) && !ReportsSessions(name, taskDir)
+}
+
+// NeedsTrust reports whether the harness only hides its sessions in the task's folder
+// until the user trusts mh's hooks there.
+func NeedsTrust(name, taskDir string) bool { return hooksIn(name, taskDir) == HooksUntrusted }
+
+// MayHideSessions is HidesSessions for a coordinator that may already run: it can
+// have started before the harness applied mh's hooks. So it doesn't ask which one
+// is installed. A live record still shows that mh knows the coordinator.
+func MayHideSessions(name string) bool {
+	h, ok := interactive[name]
+	return ok && (!h.ReportsSessions || h.HooksOptional)
+}
+
+// RestartsInPlace reports whether a session of the harness that ended with the reason
+// "exit" may go on in the same process.
+func RestartsInPlace(name string) bool { return interactive[name].RestartsInPlace }
 
 // NeedsProgress reports whether mh agent run prints a line now and then for a
 // coordinator in the harness.
 func NeedsProgress(name string) bool { return interactive[name].NeedsProgress }
 
 // Unreported returns what mh can't know about a coordinator's sessions in the
-// harness, as plural nouns for a message. It's nil when nothing is missing, and
-// for a harness that can't run a coordinator.
+// installed harness, as plural nouns for a message. It's nil when nothing is missing,
+// and for a harness that can't run a coordinator. It's about no task, so hooks that
+// only wait for trust count.
 func Unreported(harness string) []string {
 	h, ok := interactive[harness]
 	if !ok {
 		return nil
+	}
+	if h.HooksOptional && hooksIn(harness, ".") == HooksNone {
+		h.ReportsSessions, h.ReportsPermissions, h.ReportsEnds, h.ReportsInterrupts = false, false, false, false
 	}
 	var missing []string
 	for _, c := range []struct {

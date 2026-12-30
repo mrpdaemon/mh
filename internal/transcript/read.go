@@ -48,11 +48,16 @@ func EachRecord[T any](r io.Reader, fn func(*T) bool) (malformed int, err error)
 // SetTime takes the time of the record being read, which the entries added next get.
 func (t *Transcript) SetTime(timestamp string) {
 	if ts, err := time.Parse(time.RFC3339, timestamp); err == nil {
-		if t.Started.IsZero() {
-			t.Started = ts
-		}
-		t.Ended = ts
+		t.At(ts)
 	}
+}
+
+// At is SetTime for a time that isn't text.
+func (t *Transcript) At(ts time.Time) {
+	if t.Started.IsZero() {
+		t.Started = ts
+	}
+	t.Ended = ts
 }
 
 // Add adds e at the current time, unless there's nothing in it, and reports whether it did.

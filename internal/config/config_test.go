@@ -997,7 +997,7 @@ func TestKnownModel(t *testing.T) {
 
 func TestReportsSessions(t *testing.T) {
 	for name, want := range map[string]bool{"claude-code": true, "agy": true, "pi": true, "fx": false, "nope": false, "": false} {
-		if got := config.ReportsSessions(name); got != want {
+		if got := config.ReportsSessions(name, "/t"); got != want {
 			t.Errorf("ReportsSessions(%q) = %v, want %v", name, got, want)
 		}
 	}
@@ -1006,8 +1006,59 @@ func TestReportsSessions(t *testing.T) {
 func TestHidesSessions(t *testing.T) {
 	t.Cleanup(config.RegisterInteractive("silent", config.InteractiveHarness{}))
 	for name, want := range map[string]bool{"silent": true, "claude-code": false, "agy": false, "pi": false, "fx": true, "nope": false, "": false} {
-		if got := config.HidesSessions(name); got != want {
+		if got := config.HidesSessions(name, "/t"); got != want {
 			t.Errorf("HidesSessions(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// What fx reports depends on what the installed one does in a task's folder. Only
+// fx's own name asks about that.
+func TestHooksOptional(t *testing.T) {
+	var asked []string
+	answer := config.HooksNone
+	t.Cleanup(config.RegisterHookProbe("fx", func(dir string) config.Hooks { asked = append(asked, dir); return answer }))
+	t.Cleanup(config.RegisterInteractive("silent", config.InteractiveHarness{}))
+	for name, want := range map[string]bool{"fx": true, "silent": true, "claude-code": false, "agy": false, "pi": false, "nope": false, "": false} {
+		if got := config.MayHideSessions(name); got != want {
+			t.Errorf("MayHideSessions(%q) = %v, want %v", name, got, want)
+		}
+		if name != "fx" {
+			config.ReportsSessions(name, "/t")
+			config.HidesSessions(name, "/t")
+			config.Unreported(name)
+			if config.NeedsTrust(name, "/t") {
+				t.Errorf("%q needs trust", name)
+			}
+		}
+	}
+	config.NeedsProgress("fx")
+	if len(asked) != 0 {
+		t.Errorf("asked about the installed fx in %q", asked)
+	}
+	for _, tt := range []struct {
+		answer     config.Hooks
+		reports    bool
+		trust      bool
+		unreported []string
+	}{
+		{config.HooksNone, false, false, []string{"sessions", "permission prompts", "interrupts"}},
+		{config.HooksUntrusted, false, true, nil}, // what's unreported is about no task's folder
+		{config.HooksMissing, false, false, nil},
+		{config.HooksApply, true, false, nil},
+	} {
+		answer, asked = tt.answer, nil
+		if reports, hides, trust := config.ReportsSessions("fx", "/t"), config.HidesSessions("fx", "/t"), config.NeedsTrust("fx", "/t"); reports != tt.reports || hides == tt.reports || trust != tt.trust {
+			t.Errorf("%d: reports sessions: %v, hides them: %v, needs trust: %v", answer, reports, hides, trust)
+		}
+		if got := config.Unreported("fx"); !slices.Equal(got, tt.unreported) {
+			t.Errorf("%d: unreported: %q", answer, got)
+		}
+		if want := []string{"/t", "/t", "/t", "."}; !slices.Equal(asked, want) {
+			t.Errorf("%d: asked about %q, want %q", answer, asked, want)
+		}
+		if !config.MayHideSessions("fx") {
+			t.Errorf("%d: a coordinator from before can't be hidden", answer)
 		}
 	}
 }

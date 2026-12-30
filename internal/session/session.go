@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/procx"
 )
 
@@ -35,6 +36,9 @@ const (
 	ReasonStopped = "stopped" // Stop ended it
 )
 
+// reasonExit is the harness's reason that config.RestartsInPlace is about.
+const reasonExit = "exit"
+
 // Record is one session's file.
 type Record struct {
 	ID            string    `toml:"id"`
@@ -43,7 +47,7 @@ type Record struct {
 	MHLaunched    bool      `toml:"mh_launched"`
 	Started       time.Time `toml:"started"`
 	Source        string    `toml:"source"`
-	Ended         time.Time `toml:"ended"` // zero while running
+	Ended         time.Time `toml:"ended"` // zero while running; see also Restarted
 	EndReason     string    `toml:"end_reason"`
 	Transcript    string    `toml:"transcript"`
 	Cwd           string    `toml:"cwd"`
@@ -78,12 +82,25 @@ type Record struct {
 // Live reports whether the session still runs. One with an unknown PID counts
 // as live until it ends.
 func (r *Record) Live() bool {
-	return r.Ended.IsZero() && (r.PID == 0 || procx.Running(r.PID, r.PIDStart))
+	return r.Ended.IsZero() && r.PID == 0 || r.open() && procx.Running(r.PID, r.PIDStart)
 }
 
-// End marks the session ended, and reports false if it already was.
+// open reports whether the session runs if its process does.
+func (r *Record) open() bool { return r.Ended.IsZero() || r.mayRestart() }
+
+// mayRestart reports whether the end on record can have been a restart of the harness.
+func (r *Record) mayRestart() bool {
+	return !r.Ended.IsZero() && r.EndReason == reasonExit && r.PID != 0 && config.RestartsInPlace(r.Harness)
+}
+
+// Restarted reports whether the session has an end on record but goes on, since the
+// harness only restarted itself. Its next turn reopens the record.
+func (r *Record) Restarted() bool { return r.mayRestart() && r.Live() }
+
+// End marks the session ended, and reports false if it already was. Another reason
+// replaces an end that can have been a restart.
 func (r *Record) End(reason string, now time.Time) bool {
-	if !r.Ended.IsZero() {
+	if !r.open() || r.mayRestart() && reason == r.EndReason {
 		return false
 	}
 	r.Ended, r.EndReason, r.InTurn = seconds(now), reason, false
@@ -170,7 +187,7 @@ func Previous(recs []*Record, except string) []*Record {
 func ByProcess(recs []*Record, p procx.Proc) *Record {
 	var last *Record
 	for _, r := range recs {
-		if p.PID != 0 && r.Ended.IsZero() && r.runs(p) && (last == nil || r.ActivitySince.After(last.ActivitySince)) {
+		if p.PID != 0 && r.open() && r.runs(p) && (last == nil || r.ActivitySince.After(last.ActivitySince)) {
 			last = r
 		}
 	}

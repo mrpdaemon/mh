@@ -46,7 +46,7 @@ maintainer's approval.
   binary calls `testutil.Env(t)` first. It points `HOME`, the XDG dirs,
   `MH_CONFIG` and git's global config at temp dirs, fixes the git identity, and
   unsets inherited `MH_*` (except `MH_TEST_*` and `MH_E2E`), `GIT_*`, `TMUX*`,
-  `CLAUDE*`, `PI_*`, `COLUMNS`, `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`
+  `CLAUDE*`, `PI_*`, `FX_*`, `COLUMNS`, `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`
   variables; the last two keep tests off the user's session bus. Since it uses
   `t.Setenv`, those tests can't call `t.Parallel`.
 - **The default profile:** mh doesn't run a task without one, so `testutil.Env` gives

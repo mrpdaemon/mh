@@ -1,6 +1,7 @@
 package up
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -458,6 +459,30 @@ launch_args = ["--settings", '''{"allow": "it's \s+ $HOME"}''']
 	want := `ARGS [--no-server] [--settings] [{"allow": "it's \s+ $HOME"}] [-i] [/mh-new-task] [added]` + "\nPWD " + dir + "\nENV coordinator t1\n"
 	if got := f.read(f.log); got != want {
 		t.Errorf("agy log = %q\nwant %q", got, want)
+	}
+}
+
+// TestRunFxNotes says once that fx's hooks are off, and for each task that they're trusted.
+func TestRunFxNotes(t *testing.T) {
+	f := newFixture(t)
+	f.log = testutil.StubAgent(t, "fx")
+	const off = "fx's hooks are off: fx config set experimental.hooks true turns them on"
+	for i, tt := range []struct {
+		mode string
+		want []string
+	}{
+		{"off", []string{off}},
+		{"on", []string{"trusted mh's hooks for fx in on-1", "trusted mh's hooks for fx in on-2"}},
+		{"", nil},
+	} {
+		t.Setenv("STUB_FX_HOOKS", tt.mode)
+		for n := 1; n <= 2; n++ {
+			f.managed(fmt.Sprintf("%s-%d", cmp.Or(tt.mode, "stable"), n), fmt.Sprintf("%02d", 2*i+n), config.HarnessFx)
+		}
+		res, _ := f.up(f.load(""), Options{})
+		if !slices.Equal(res.Notes, tt.want) || len(res.Warnings) > 0 {
+			t.Errorf("%q: notes %q, warnings %q; want notes %q", tt.mode, res.Notes, res.Warnings, tt.want)
+		}
 	}
 }
 

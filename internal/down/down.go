@@ -94,7 +94,7 @@ type target struct {
 	*downer
 	e      *task.Entry
 	name   string
-	hidden string // the coordinator's harness, if it doesn't report its sessions
+	hidden string // the coordinator's harness, if it doesn't report its sessions and none is on record
 	res    *Task
 	said   string // the last thing it waited for, as printed
 }
@@ -126,7 +126,8 @@ func Run(ctx context.Context, l *config.Loaded, o Options) (*Result, error) {
 			roles = e.File.Roles
 		}
 		t := &target{downer: d, e: e, name: e.FullName(), res: &res.Tasks[i]}
-		if h := l.Harness("coordinator", roles); config.HidesSessions(h) {
+		live, _ := session.Live(e.Dir) // refuseOwn has reported an error
+		if h := l.Harness("coordinator", roles); session.Coordinator(live) == nil && config.HidesSessions(h, e.Dir) {
 			t.hidden = h
 		}
 		t.res.Name, t.res.Outcome = t.name, NotRunning

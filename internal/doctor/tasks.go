@@ -78,6 +78,7 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 	name := "task " + e.FullName()
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
+	in := harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: c.Version}
 	var stale []string
 	var warnings []harness.FileWarning
 	l, err := task.Config(ctx, c.l, e.Dir, e.File)
@@ -85,7 +86,7 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 		for _, role := range config.RoleNames {
 			c.noteModel(l, role, name)
 		}
-		stale, warnings, err = launch.CheckFiles(ctx, l, harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: c.Version})
+		stale, warnings, err = launch.CheckFiles(ctx, l, in)
 	}
 	if ctx.Err() != nil { // then the errors blame the repos
 		return skipped{why: fmt.Sprintf("git didn't answer within %s", gitTimeout), fix: "find out why git hangs in the repos"}, false
@@ -100,12 +101,17 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 		c.fail(name, "correct that; until then, its coordinator can't start", "mh can't generate its files: %s", oneLine(err))
 	}
 	if len(stale) > 0 {
-		c.warn(name, "run "+c.newTaskCommand(e)+" in its coordinator, or start one with mh task run "+e.FullName(),
-			"missing or out of date: %s", list(stale))
+		fix := "run " + c.newTaskCommand(e) + " in its coordinator, or start one with mh task run " + e.FullName()
+		if onlyAtLaunch(ctx, l, in, stale) {
+			fix = "exit its coordinator if one runs, then run mh task run " + e.FullName()
+		}
+		c.warn(name, fix, "missing or out of date: %s", list(stale))
 	}
 	for _, w := range warnings {
 		fix := "move your own settings to settings.local.json next to it, then delete it"
 		switch {
+		case w.Fix != "" && !w.Unreadable:
+			fix = w.Fix
 		case w.Unused:
 			fix = "delete it if nothing else needs it, since its role isn't a subagent any more"
 		case w.Unreadable:
@@ -121,6 +127,17 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 		}
 	}
 	return skip, true
+}
+
+// onlyAtLaunch reports whether a running coordinator would leave one of the stale
+// files alone, as it can with fx's hook file. l has the task's config.
+func onlyAtLaunch(ctx context.Context, l *config.Loaded, in harness.Launch, stale []string) bool {
+	if l.Config.Roles.Coordinator.Harness != config.HarnessFx {
+		return false
+	}
+	in.Refresh = true
+	refreshed, _, err := launch.CheckFiles(ctx, l, in)
+	return err == nil && len(refreshed) < len(stale)
 }
 
 // changeTaskRoles says what to change in the task, or in what else led to errs,

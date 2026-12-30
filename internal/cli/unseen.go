@@ -20,10 +20,11 @@ func inCoordinatorEnv(taskDir string) bool {
 }
 
 // underCoordinator reports whether the task's coordinator, or a subagent of it, runs
-// mh, in a harness that has no record of it. At the shell of the coordinator's pane,
-// the environment is the same, but the harness isn't above mh.
+// mh, in a harness that may have no record of it. The caller has looked for a live
+// one. At the shell of the coordinator's pane, the environment is the same, but the
+// harness isn't above mh.
 func underCoordinator(harness, taskDir string) bool {
-	if !config.HidesSessions(harness) || !inCoordinatorEnv(taskDir) {
+	if !config.MayHideSessions(harness) || !inCoordinatorEnv(taskDir) {
 		return false
 	}
 	p, err := procx.Harness(os.Getpid())
@@ -40,10 +41,11 @@ func coordinatorHarness(l *config.Loaded, e *task.Entry) string {
 	return l.Harness("coordinator", roles)
 }
 
-// possibleCoordinator is agentPaneUse for whether a coordinator may run. If the
-// harness doesn't report sessions, a coordinator that runs mh itself counts too,
-// wherever it is. If neither shows one, it tells the user that a coordinator may
-// still run where mh can't see it.
+// possibleCoordinator is agentPaneUse for whether a coordinator without a live
+// record may run. If the harness may not report sessions, a coordinator that runs mh
+// itself counts too, wherever it is. If neither shows one, and the installed harness
+// doesn't report sessions, it tells the user that a coordinator may still run where
+// mh can't see it.
 func possibleCoordinator(cmd *cobra.Command, c *config.Config, harness, name, taskDir string) paneUse {
 	if underCoordinator(harness, taskDir) {
 		return paneUse{why: harness + ", which runs this command, is the task's coordinator", what: harness}
@@ -53,7 +55,7 @@ func possibleCoordinator(cmd *cobra.Command, c *config.Config, harness, name, ta
 		use = agentPaneUse(cmd, newTmuxRunner(cmd, c), name, taskDir)
 	}
 	switch {
-	case !config.HidesSessions(harness) || use.why != "":
+	case use.why != "" || !config.HidesSessions(harness, taskDir):
 	case use.found:
 		fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: nothing runs in %s's coordinator pane, but %s doesn't report its sessions to mh, so mh can't tell whether the coordinator runs in another terminal\n", name, harness)
 	default:
@@ -76,7 +78,7 @@ func noteStart(cmd *cobra.Command, l *config.Loaded, in harness.Launch) {
 		return // the launch reports it
 	}
 	h := l.Harness("coordinator", f.Roles)
-	if !config.HidesSessions(h) {
+	if !config.HidesSessions(h, in.TaskDir) {
 		return
 	}
 	if !l.Config.Runner.InTerminal() {

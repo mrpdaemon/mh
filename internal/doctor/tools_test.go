@@ -80,6 +80,7 @@ func TestFxTool(t *testing.T) {
 		{"same", "echo 0.0.21", "ok fx: 0.0.21 (the adapter was tested with 0.0.21)"},
 		{"older", "echo 0.0.20", "ok fx: 0.0.20 (the adapter was tested with 0.0.21)"},
 		{"newer", "echo 0.0.23", "ok fx: 0.0.23 (the adapter was tested with 0.0.21)"},
+		{"dev", "echo '0.0.21-3653e26 (dev)'", "ok fx: 0.0.21-3653e26 (dev) (the adapter was tested with 0.0.21; its hooks with the dev build 0.0.21-3653e26)"},
 		{"missing", "", "fail fx: not found on PATH; needed by the reviewer [install fx, or change profiles.test.roles.reviewer.harness]"},
 		{"no version", "echo fx master", `warn fx: can't find a version in what fx --version prints: "fx master" [check that it's fx]`},
 		{"doesn't run", "echo broken >&2; exit 3", "fail fx: fx --version failed: exit status 3: broken; needed by the reviewer [install a working fx, or change profiles.test.roles.reviewer.harness]"},

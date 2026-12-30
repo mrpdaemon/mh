@@ -25,8 +25,9 @@ const (
 	lockName = "lock"
 )
 
-// IDs become file names, so they can't hold separators or start with a dot.
-var idRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+// IDs become file names, so they can't hold separators or start with a dot. fx's
+// can start with - or _.
+var idRE = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 
 // ValidID reports whether id can name a session's record.
 func ValidID(id string) bool { return idRE.MatchString(id) }
@@ -187,7 +188,7 @@ func List(taskDir, task string) ([]*Record, error) { return sweep(taskDir, task,
 // when the harness process is unknown.
 func EndStale(taskDir, task, id string, p procx.Proc) error {
 	_, err := sweep(taskDir, task, func(r *Record) bool {
-		replaced := p.PID != 0 && r.ID != id && r.Ended.IsZero() && r.runs(p)
+		replaced := p.PID != 0 && r.ID != id && r.open() && r.runs(p)
 		return replaced || dead(r)
 	})
 	return err

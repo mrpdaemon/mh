@@ -4,6 +4,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -67,31 +68,41 @@ func Earlier(recs []*registry.Record, name string, skip ...string) []harness.Con
 	return earlier
 }
 
+// Messages are what a launch has to tell the user, a line each.
+type Messages struct{ Warnings, Notes []string }
+
 // Coordinator prepares the coordinator harness that the task's task.toml names
-// and returns the session to open, plus warnings for the user. With submit false
+// and returns the session to open, plus messages for the user. With submit false
 // the command is typed but not run.
-func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submit bool) (runner.SessionSpec, []string, error) {
+func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submit bool) (runner.SessionSpec, Messages, error) {
 	l, spec, err := session(ctx, l, in)
 	if err != nil {
-		return runner.SessionSpec{}, nil, err
+		return runner.SessionSpec{}, Messages{}, err
 	}
 	h, err := Harness(l.Config.Roles.Coordinator.Harness)
 	if err != nil {
-		return runner.SessionSpec{}, nil, err
+		return runner.SessionSpec{}, Messages{}, err
 	}
 	// Before the files are written, so that nothing is written when there's nothing to continue.
-	if spec.AgentCommand, err = command(h, l, in); err != nil {
-		return runner.SessionSpec{}, nil, err
+	argv, afresh, err := command(h, l, in)
+	if err != nil {
+		return runner.SessionSpec{}, Messages{}, err
+	}
+	var msgs Messages
+	if afresh != "" {
+		msgs.Warnings = append(msgs.Warnings, afresh)
 	}
 	if err := h.Prepare(ctx, l, in); err != nil {
-		return runner.SessionSpec{}, nil, err
+		return runner.SessionSpec{}, msgs, err
 	}
 	files, err := writeTaskFiles(ctx, h, l, in)
+	msgs.Warnings = append(msgs.Warnings, files.Warnings...)
+	msgs.Notes = slices.Concat(files.Notes, files.LaunchNotes)
 	if err != nil {
-		return runner.SessionSpec{}, files.Warnings, err
+		return runner.SessionSpec{}, msgs, err
 	}
-	spec.Submit = submit
-	return spec, files.Warnings, nil
+	spec.AgentCommand, spec.Submit = argv, submit
+	return spec, msgs, nil
 }
 
 // WriteTaskFiles updates the generated files in the task folder for a
@@ -105,6 +116,7 @@ func WriteTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (h
 	if err != nil {
 		return harness.TaskFiles{}, err
 	}
+	in.Refresh = true
 	return writeTaskFiles(ctx, h, l, in)
 }
 
@@ -121,9 +133,10 @@ func writeTaskFiles(ctx context.Context, h harness.Interactive, l *config.Loaded
 // unusedFiles returns the files that mh generates in the harness, but not for the
 // task's current roles, such as the definition of a role that became a process.
 // It's only for harnesses that don't report sessions: mh can't tell a running
-// coordinator there about the change, so the definition mustn't stay usable.
+// coordinator there about the change, so the definition mustn't stay usable. `mh
+// hook` leaves them out: it mustn't run the harness to ask whether it reports them.
 func unusedFiles(ctx context.Context, h harness.Interactive, l *config.Loaded, in harness.Launch) map[string][]byte {
-	if config.ReportsSessions(h.Name()) {
+	if in.InHook || config.ReportsSessions(h.Name(), in.TaskDir) {
 		return nil
 	}
 	files, err := h.GeneratedFiles(ctx, l, in)
@@ -139,8 +152,8 @@ func unusedFiles(ctx context.Context, h harness.Interactive, l *config.Loaded, i
 const StaleFilesNote = "**Generated files out of date.** The files that mh generates in the task folder, such as the definitions of your subagents, " +
 	"don't fit this version of mh or its config any more. Run `mh role coordinator`, without `--phase`, before you start a subagent. It updates them."
 
-// CheckTaskFiles returns what WriteTaskFiles would write, remove or leave alone, as
-// harness.Interactive describes. It writes nothing. As for a launch, reading the
+// CheckTaskFiles returns what a launch, or WriteTaskFiles if in.Refresh is set, would
+// write, remove or leave alone, as harness.Interactive describes. It writes nothing. As for a launch, reading the
 // task's config runs git in its repos.
 func CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (stale []string, warnings []harness.FileWarning, err error) {
 	l, _, err = session(ctx, l, in)
@@ -187,14 +200,22 @@ func Command(l *config.Loaded, in harness.Launch) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return command(h, l, in)
+	argv, _, err := command(h, l, in)
+	return argv, err
 }
 
-func command(h harness.Interactive, l *config.Loaded, in harness.Launch) ([]string, error) {
+// command also returns why the command starts a new conversation, if in asks to continue the last one.
+func command(h harness.Interactive, l *config.Loaded, in harness.Launch) (argv []string, afresh string, err error) {
 	if in.Continue {
-		return continueCommand(h, l, in)
+		argv, err = continueCommand(h, l, in)
+		why, ok := errors.AsType[harness.StartAfresh](err)
+		if !ok {
+			return argv, "", err
+		}
+		afresh = string(why)
 	}
-	return h.Command(l, in)
+	argv, err = h.Command(l, in)
+	return argv, afresh, err
 }
 
 func continueCommand(h harness.Interactive, l *config.Loaded, in harness.Launch) ([]string, error) {

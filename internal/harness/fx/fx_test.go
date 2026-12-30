@@ -388,23 +388,3 @@ func TestLeftoverModel(t *testing.T) {
 		t.Errorf("%+v, %v", l, err)
 	}
 }
-
-func TestNoConversations(t *testing.T) {
-	h, in := Harness{}, harness.Launch{Task: "t1", Continue: true}
-	earlier := []harness.Conversation{{ID: "c-1"}}
-	argv, err := h.ContinueCommand(&config.Loaded{Config: &config.Config{}}, in, earlier, nil)
-	if argv != nil || err == nil || !strings.HasPrefix(err.Error(), "nothing to continue: ") || !strings.Contains(err.Error(), "mh task run t1 ") {
-		t.Errorf("ContinueCommand = %q, %v", argv, err)
-	}
-	if c, err := h.FirstReplied("", earlier); c != nil || err != nil {
-		t.Errorf("FirstReplied = %+v, %v", c, err)
-	}
-	for _, c := range []harness.Conversation{{}, earlier[0]} {
-		if found, err := h.FindTranscript("", c); found != nil || err == nil {
-			t.Errorf("FindTranscript(%+v) = %+v, %v", c, found, err)
-		}
-	}
-	if tr, err := h.Condense(strings.NewReader("")); tr != nil || err == nil {
-		t.Errorf("Condense = %+v, %v", tr, err)
-	}
-}

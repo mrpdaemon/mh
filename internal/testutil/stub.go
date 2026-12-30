@@ -13,9 +13,40 @@ import (
 // stderr and exit with 1. For a headless run (-p, or fx ask) it saves stdin to $STUB_LOG.stdin, prints the file $STUB_RESULT, and
 // $STUB_STDERR to stderr if set, and exits with $STUB_EXIT. With $STUB_STAY set, any other call adds its PID and tmux pane to that file and
 // keeps running.
+//
+// As fx, it answers mh's queries about hooks and live sessions as fx's dev build does if
+// $STUB_FX_HOOKS is "on" or "off", and fails like a stable fx otherwise. It logs those calls only
+// to $STUB_LOG.hooks. Hooks need trust, which it keeps in $STUB_LOG.trust: a copy of each
+// trusted file, by folder. $STUB_FX_TRUST_FAIL makes trusting fail, $STUB_FX_OTHER_HOOKS is
+// JSON for more hooks in the list, $STUB_FX_REFUSED its trust_refused, and $STUB_FX_LIVE the JSON
+// list of the live sessions.
 const stubAgent = `#!/bin/sh
-/usr/bin/env > "$STUB_LOG.env"
+path=$PATH
 PATH=$PATH:/usr/bin:/bin # for a test that sets a PATH without them
+case "$1 $2" in
+"hook list" | "hook trust" | "sessions --live")
+	printf '%s: %s\n' "$PWD" "$*" >> "$STUB_LOG.hooks"
+	[ -n "$STUB_FX_HOOKS" ] || { echo "unknown command: $1" >&2; exit 1; }
+	file="$PWD/.fx/hooks.json"
+	trusted="$STUB_LOG.trust/$(printf %s "$PWD" | tr / _)"
+esac
+case "$1 $2" in
+"hook list")
+	enabled=true status=waiting
+	[ "$STUB_FX_HOOKS" = off ] && enabled=false
+	[ -f "$trusted" ] && { status=changed; cmp -s "$file" "$trusted" && status=runs; }
+	hooks=
+	[ -f "$file" ] && hooks=$(sed -n 's/^ *"\([A-Za-z]*\)":.*"command": "\([^"]*\)".*/{"id":"\1","event":"\1","command":"\2","layer":"project","status":"'$status'"}/p' "$file" | paste -sd , -)
+	[ -n "$STUB_FX_OTHER_HOOKS" ] && hooks="${hooks:+$hooks,}$STUB_FX_OTHER_HOOKS"
+	printf '{"kind":"hook_list","enabled":%s,"workspace":"%s","trust_refused":%s,"hooks":[%s],"problems":[]}\n' $enabled "$PWD" "${STUB_FX_REFUSED:-false}" "$hooks"
+	exit ;;
+"hook trust")
+	[ -z "$STUB_FX_TRUST_FAIL" ] || { echo "can't write hooks-trust.json" >&2; exit 1; }
+	mkdir -p "$STUB_LOG.trust" && cp "$file" "$trusted"
+	exit ;;
+"sessions --live") printf '{"kind":"live_sessions","sessions":%s}\n' "${STUB_FX_LIVE:-[]}"; exit ;;
+esac
+PATH=$path /usr/bin/env > "$STUB_LOG.env"
 models() {
 	f=${STUB_MODELS:-/nonexistent}/${0##*/}
 	[ -f "$f.fail" ] && { cat "$f.fail" >&2; exit 1; }

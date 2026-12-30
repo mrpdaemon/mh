@@ -102,6 +102,7 @@ role can run that way.`,
 					return err
 				}
 			}
+			d.Recorded = self != nil
 			if err := prompt.Render(cmd.OutOrStdout(), d); err != nil {
 				return err
 			}
@@ -111,9 +112,9 @@ role can run that way.`,
 					fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: recording the loaded phase: %v\n", err)
 				}
 				if !cmd.Flags().Changed("phase") {
-					if self.RolesChanged {
-						if err := clearRolesChanged(d.Task.Dir, self.ID); err != nil {
-							fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: recording that the changed roles are loaded: %v\n", err)
+					if self.RolesChanged || self.Reload {
+						if err := clearReminders(d.Task.Dir, self.ID); err != nil {
+							fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: recording that the instructions are loaded: %v\n", err)
 						}
 					}
 					return updateTaskFiles(cmd, l, d, warnings)
@@ -122,7 +123,7 @@ role can run that way.`,
 			}
 			// No record can say that this is the coordinator, or one of its subagents, so
 			// this goes by the environment.
-			if self == nil && role == prompt.RoleCoordinator && d.Task != nil && config.HidesSessions(d.Harness) && inCoordinatorEnv(d.Task.Dir) {
+			if self == nil && role == prompt.RoleCoordinator && d.Task != nil && config.MayHideSessions(d.Harness) && inCoordinatorEnv(d.Task.Dir) {
 				if cmd.Flags().Changed("phase") {
 					return checkTaskFiles(cmd, l, d)
 				}
@@ -140,11 +141,11 @@ role can run that way.`,
 	return cmd
 }
 
-// clearRolesChanged keeps the hooks from telling a session that the task's roles
-// changed, now that it has loaded its instructions again.
-func clearRolesChanged(taskDir, id string) error {
+// clearReminders keeps the hooks from telling a session to load its instructions
+// again, after a change of roles or a compaction, now that it has.
+func clearReminders(taskDir, id string) error {
 	return session.Update(taskDir, id, func(r *session.Record, exists bool) (bool, error) {
-		r.RolesChanged = false
+		r.RolesChanged, r.Reload = false, false
 		return exists, nil
 	})
 }
@@ -160,6 +161,9 @@ func updateTaskFiles(cmd *cobra.Command, l *config.Loaded, d *prompt.Data, warne
 			fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 		}
 	}
+	for _, n := range files.Notes {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s\n", n)
+	}
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err)
 	}
@@ -173,7 +177,7 @@ func updateTaskFiles(cmd *cobra.Command, l *config.Loaded, d *prompt.Data, warne
 // checkTaskFiles tells the coordinator if updateTaskFiles has something to write.
 // A failure is only a warning, since the prompt has been printed.
 func checkTaskFiles(cmd *cobra.Command, l *config.Loaded, d *prompt.Data) error {
-	stale, _, err := launch.CheckTaskFiles(cmd.Context(), l, harness.Launch{Task: d.Task.FullName, TaskDir: d.Task.Dir, Version: d.Version})
+	stale, _, err := launch.CheckTaskFiles(cmd.Context(), l, harness.Launch{Task: d.Task.FullName, TaskDir: d.Task.Dir, Version: d.Version, Refresh: true})
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: checking the generated files: %v\n", err)
 	}

@@ -114,7 +114,7 @@ func (r *run) start(rec *session.Record, source string) error {
 	if err != nil {
 		return err
 	}
-	hadRole := running(rec) && rec.Role == role
+	hadRole := goesOn(rec) && rec.Role == role
 	if rec.Started.IsZero() {
 		rec.Started = r.now()
 	}
@@ -244,8 +244,8 @@ func startsNoTurn(r *run) bool {
 	return r.payload.Compact && !noted
 }
 
-// noteCompaction leaves the reminder to the next turn: agy reports a compaction
-// when it's done, and as a turn of its own.
+// noteCompaction leaves the reminder to a later turn: agy and fx report a
+// compaction when it's done, agy as a turn of its own.
 func noteCompaction(r *run) error {
 	r.change(func(rec *session.Record) error {
 		if !running(rec) {
@@ -339,7 +339,7 @@ func (r *run) takeWindDown(calledOff, repeat bool) (notice string, err error) {
 	}
 	var since, told time.Time
 	// A session that becomes the coordinator in this call lifts the mark after the commit.
-	if mark != nil && r.record != nil && running(r.record) {
+	if mark != nil && r.record != nil && goesOn(r.record) {
 		since = mark.Since
 	}
 	if r.record != nil {
@@ -368,7 +368,10 @@ func surfaceEdits(r *run) error {
 	// in-progress edits aren't attributed to the user; when the coordinator is
 	// idle (even if a subagent's permission prompt left Activity == permission),
 	// surface edits before the notification turn's Stop commits them.
-	if _, ok := r.payload.sender(); (ok || r.payload.MidTurn) && !coordinatorIdle(r.record) {
+	_, ok := r.payload.sender()
+	// A user's prompt is no sign of an open turn in a session whose start mh missed.
+	missedStart := r.in.Event == "prompt-submit" && !ok && (r.record == nil || !running(r.record))
+	if (ok || r.payload.MidTurn) && !missedStart && !coordinatorIdle(r.record) {
 		return nil
 	}
 	// A conversation replaced meanwhile leaves the edits to the new one. That
@@ -659,7 +662,7 @@ func (r *run) instructions(phase string) (string, error) {
 		return "", err
 	}
 	text := strings.TrimSpace(b.String())
-	stale, _, err := launch.CheckTaskFiles(ctx, l, harness.Launch{Task: d.Task.FullName, TaskDir: r.taskDir, Version: r.in.Version})
+	stale, _, err := launch.CheckTaskFiles(ctx, l, harness.Launch{Task: d.Task.FullName, TaskDir: r.taskDir, Version: r.in.Version, InHook: true})
 	if err != nil {
 		r.fail(fmt.Errorf("checking the generated files: %w", err))
 	}
@@ -698,7 +701,7 @@ func endTurn(r *run) error {
 // once requestPermission runs, since most are answered before that.
 func rememberPrompt(r *run) error {
 	r.change(func(rec *session.Record) error {
-		if running(rec) {
+		if goesOn(rec) {
 			rec.PromptAgent, rec.PromptAgentType, rec.PromptTool = r.payload.AgentID, r.payload.AgentType, r.payload.ToolName
 		}
 		return nil
@@ -739,7 +742,7 @@ func (r *run) resume(rec *session.Record) {
 		asker = rec.PromptAgent
 	}
 	caller := r.payload.AgentID
-	if !running(rec) || rec.Activity == session.Working || caller != "" && caller != asker {
+	if !goesOn(rec) || rec.Activity == session.Working || caller != "" && caller != asker {
 		return
 	}
 	if caller == "" {
@@ -775,12 +778,15 @@ func notRunning(r *run) bool { return r.record == nil || !running(r.record) }
 
 func running(rec *session.Record) bool { return !rec.Started.IsZero() && rec.Ended.IsZero() }
 
+// goesOn is running, but also counts a session whose harness has only restarted itself.
+func goesOn(rec *session.Record) bool { return running(rec) || rec.Restarted() }
+
 // abortTurn is for turns that the user interrupted, or that ended in an error.
 // Claude Code sends no Stop for them. agy does, according to its docs, and pi
 // does for an error.
 func abortTurn(r *run) error {
 	r.change(func(rec *session.Record) error {
-		if running(rec) {
+		if goesOn(rec) {
 			rec.SetActivity(session.Idle, r.now())
 			rec.InTurn = false
 			rec.ForgetSubagents()

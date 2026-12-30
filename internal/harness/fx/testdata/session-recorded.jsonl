@@ -1,0 +1,89 @@
+{"v":1,"seq":1,"ts":1798536382400,"kind":"session_created","id":"111111111111","workspace":"/home/user/tasks/demo","role":"root","host":"app"}
+{"v":1,"seq":5,"ts":1798536382257,"kind":"input_accepted","id":1,"text":"Reply with the single word: ready"}
+{"v":1,"seq":6,"ts":1798536382400,"kind":"turn_started","turn":1}
+{"v":1,"seq":7,"ts":1798536382400,"kind":"item","turn":1,"type":"user","data":{"text":"Reply with the single word: ready","images":[],"work_id":null}}
+{"v":1,"seq":8,"ts":1798536382400,"kind":"input_delivered","id":1}
+{"v":1,"seq":16,"ts":1798536383122,"kind":"item","turn":1,"type":"assistant","data":{"text":"ready","standalone_response":false}}
+{"v":1,"seq":18,"ts":1798536383122,"kind":"turn_committed","turn":1}
+{"v":1,"seq":21,"ts":1798536400485,"kind":"input_accepted","id":21,"text":"Reply with the single word: two"}
+{"v":1,"seq":22,"ts":1798536400557,"kind":"turn_started","turn":2}
+{"v":1,"seq":23,"ts":1798536400557,"kind":"item","turn":2,"type":"user","data":{"text":"Reply with the single word: two","images":[],"work_id":null}}
+{"v":1,"seq":24,"ts":1798536400557,"kind":"input_delivered","id":21}
+{"v":1,"seq":29,"ts":1798536401150,"kind":"item","turn":2,"type":"assistant","data":{"text":"two","standalone_response":true}}
+{"v":1,"seq":30,"ts":1798536401150,"kind":"item","turn":2,"type":"steering","data":{"text":"<fx_recovery_prompt>\n<hook-context event=\"Stop\">\nBefore you stop, run the shell command `echo stop-check` once, then stop.\n</hook-context>\n</fx_recovery_prompt>"}}
+{"v":1,"seq":35,"ts":1798536402657,"kind":"item","turn":2,"type":"assistant_running","data":{"text":"\n\n","standalone_response":false}}
+{"v":1,"seq":36,"ts":1798536402657,"kind":"item","turn":2,"type":"tool_running","data":{"call_id":"call_1","tool_name":"shell","arguments_json":"{\"command\": \"echo stop-check\", \"cwd\": \"/home/user/tasks/demo\", \"profile\": \"clean\", \"yield_time_ms\": 5000, \"timeout_ms\": 10000, \"shell\": {\"kind\": \"executable\", \"path\": \"/bin/bash\"}, \"action\": \"run\"}","argument_integrity":"valid","provisional_id":null,"provider_result":null,"final_identity":"valid","provenance":"fx_local"}}
+{"v":1,"seq":37,"ts":1798536403314,"kind":"item","turn":2,"type":"assistant","data":{"text":"\n\n","standalone_response":false}}
+{"v":1,"seq":38,"ts":1798536403314,"kind":"item","turn":2,"type":"tool_call","data":{"call_id":"call_1","tool_name":"shell","arguments_json":"{\"command\": \"echo stop-check\", \"cwd\": \"/home/user/tasks/demo\", \"profile\": \"clean\", \"yield_time_ms\": 5000, \"timeout_ms\": 10000, \"shell\": {\"kind\": \"executable\", \"path\": \"/bin/bash\"}, \"action\": \"run\"}","argument_integrity":"valid","provisional_id":null,"provider_result":null,"final_identity":"valid","provenance":"fx_local"}}
+{"v":1,"seq":39,"ts":1798536403314,"kind":"item","turn":2,"type":"tool_result","data":{"call_id":"call_1","tool_name":"shell","status":"success","tool_image_handle":null,"output_bytes":81,"stored_bytes":81,"completeness":"complete","preview":"{\"state\":\"completed\",\"exit_code\":0,\"duration_ms\":4,\"output_delta\":\"stop-check\\n\"}","provider_native":false,"created_at_ms":1798536403245,"committed_file_presentation":null,"command_replay_bytes":28,"command_process_presentation":null,"terminal_action_presentation":null}}
+{"v":1,"seq":44,"ts":1798536404285,"kind":"item","turn":2,"type":"assistant","data":{"text":"two","standalone_response":false}}
+{"v":1,"seq":46,"ts":1798536404285,"kind":"turn_committed","turn":2}
+{"v":1,"seq":47,"ts":1798536424798,"kind":"input_accepted","id":47,"text":"Run the shell command `mh agent run reviewer --brief notes/r.md` and then tell me the secret word, or say unknown if you were not told one."}
+{"v":1,"seq":48,"ts":1798536424872,"kind":"turn_started","turn":3}
+{"v":1,"seq":49,"ts":1798536424872,"kind":"item","turn":3,"type":"user","data":{"text":"Run the shell command `mh agent run reviewer --brief notes/r.md` and then tell me the secret word, or say unknown if you were not told one.","images":[],"work_id":null}}
+{"v":1,"seq":50,"ts":1798536424872,"kind":"input_delivered","id":47}
+{"v":1,"seq":51,"ts":1798536424872,"kind":"item","turn":3,"type":"steering","data":{"text":"<fx_recovery_prompt>\n<hook-context event=\"UserPromptSubmit\">\nThe secret word is plover.\n</hook-context>\n</fx_recovery_prompt>"}}
+{"v":1,"seq":56,"ts":1798536430376,"kind":"item","turn":3,"type":"assistant_running","data":{"text":"\n\n","standalone_response":false}}
+{"v":1,"seq":57,"ts":1798536430376,"kind":"item","turn":3,"type":"tool_running","data":{"call_id":"call_2","tool_name":"shell","arguments_json":"{\"command\": \"mh agent run reviewer --brief notes/r.md\", \"cwd\": \"/home/user/tasks/demo\", \"profile\": \"clean\", \"yield_time_ms\": 10000, \"timeout_ms\": 15000, \"shell\": {\"kind\": \"executable\", \"path\": \"/bin/bash\"}, \"action\": \"run\"}","argument_integrity":"valid","provisional_id":null,"provider_result":null,"final_identity":"valid","provenance":"fx_local"}}
+{"v":1,"seq":58,"ts":1798536447930,"kind":"item","turn":3,"type":"assistant","data":{"text":"\n\n","standalone_response":false}}
+{"v":1,"seq":59,"ts":1798536447930,"kind":"item","turn":3,"type":"tool_call","data":{"call_id":"call_2","tool_name":"shell","arguments_json":"{\"command\": \"mh agent run reviewer --brief notes/r.md\", \"cwd\": \"/home/user/tasks/demo\", \"profile\": \"clean\", \"yield_time_ms\": 10000, \"timeout_ms\": 15000, \"shell\": {\"kind\": \"executable\", \"path\": \"/bin/bash\"}, \"action\": \"run\"}","argument_integrity":"valid","provisional_id":null,"provider_result":null,"final_identity":"valid","provenance":"fx_local"}}
+{"v":1,"seq":60,"ts":1798536447930,"kind":"item","turn":3,"type":"tool_result","data":{"call_id":"call_2","tool_name":"shell","status":"success","tool_image_handle":null,"output_bytes":70,"stored_bytes":70,"completeness":"complete","preview":"{\"state\":\"completed\",\"exit_code\":0,\"duration_ms\":21,\"output_delta\":\"\"}","provider_native":false,"created_at_ms":1798536447860,"committed_file_presentation":null,"command_replay_bytes":null,"command_process_presentation":null,"terminal_action_presentation":null}}
+{"v":1,"seq":65,"ts":1798536454107,"kind":"item","turn":3,"type":"assistant","data":{"text":"The secret word is **plover** — it came from the `UserPromptSubmit` hook context attached to your message. The command ran cleanly (exit code 0, no output).","standalone_response":false}}
+{"v":1,"seq":67,"ts":1798536454107,"kind":"turn_committed","turn":3}
+{"v":1,"seq":68,"ts":1798536466984,"kind":"input_accepted","id":68,"text":"Run the shell command `mh agent run explorer --brief notes/e.md`. If you cannot, just say so and stop; do not try anything else."}
+{"v":1,"seq":69,"ts":1798536467056,"kind":"turn_started","turn":4}
+{"v":1,"seq":70,"ts":1798536467056,"kind":"item","turn":4,"type":"user","data":{"text":"Run the shell command `mh agent run explorer --brief notes/e.md`. If you cannot, just say so and stop; do not try anything else.","images":[],"work_id":null}}
+{"v":1,"seq":71,"ts":1798536467056,"kind":"input_delivered","id":68}
+{"v":1,"seq":76,"ts":1798536468094,"kind":"item","turn":4,"type":"assistant_running","data":{"text":"\n\n","standalone_response":false}}
+{"v":1,"seq":77,"ts":1798536468094,"kind":"item","turn":4,"type":"tool_running","data":{"call_id":"call_3","tool_name":"shell","arguments_json":"{\"command\": \"mh agent run explorer --brief notes/e.md\", \"cwd\": \"/home/user/tasks/demo\", \"profile\": \"clean\", \"yield_time_ms\": 5000, \"timeout_ms\": 10000, \"shell\": {\"kind\": \"executable\", \"path\": \"/bin/bash\"}, \"action\": \"run\"}","argument_integrity":"valid","provisional_id":null,"provider_result":null,"final_identity":"valid","provenance":"fx_local"}}
+{"v":1,"seq":78,"ts":1798536476065,"kind":"item","turn":4,"type":"assistant","data":{"text":"\n\n","standalone_response":false}}
+{"v":1,"seq":79,"ts":1798536476065,"kind":"item","turn":4,"type":"tool_call","data":{"call_id":"call_3","tool_name":"shell","arguments_json":"{\"command\": \"mh agent run explorer --brief notes/e.md\", \"cwd\": \"/home/user/tasks/demo\", \"profile\": \"clean\", \"yield_time_ms\": 5000, \"timeout_ms\": 10000, \"shell\": {\"kind\": \"executable\", \"path\": \"/bin/bash\"}, \"action\": \"run\"}","argument_integrity":"valid","provisional_id":null,"provider_result":null,"final_identity":"valid","provenance":"fx_local"}}
+{"v":1,"seq":80,"ts":1798536476065,"kind":"item","turn":4,"type":"tool_result","data":{"call_id":"call_3","tool_name":"shell","status":"failure","tool_image_handle":null,"output_bytes":254,"stored_bytes":254,"completeness":"complete","preview":"{\"error\":{\"type\":\"tool_permission_denied\",\"tool_name\":\"shell\",\"message\":\"Permission denied by user\",\"reason\":\"user_denied\",\"denied\":true,\"suggestion\":\"The tool did not run. Do not retry unchanged; explain the denial or use a safer allowed alternative.\"}}","provider_native":false,"created_at_ms":1798536475996,"committed_file_presentation":null,"command_replay_bytes":null,"command_process_presentation":null,"terminal_action_presentation":null}}
+{"v":1,"seq":85,"ts":1798536476787,"kind":"item","turn":4,"type":"assistant","data":{"text":"I couldn't run it — permission was denied before the command executed, so `mh agent run explorer --brief notes/e.md` did not run.","standalone_response":false}}
+{"v":1,"seq":87,"ts":1798536476787,"kind":"turn_committed","turn":4}
+{"v":1,"seq":88,"ts":1798536484419,"kind":"input_accepted","id":88,"text":"Run the shell command `mh agent run builder --brief notes/b.md` and then say done."}
+{"v":1,"seq":89,"ts":1798536484440,"kind":"turn_started","turn":5}
+{"v":1,"seq":90,"ts":1798536484440,"kind":"item","turn":5,"type":"user","data":{"text":"Run the shell command `mh agent run builder --brief notes/b.md` and then say done.","images":[],"work_id":null}}
+{"v":1,"seq":91,"ts":1798536484440,"kind":"input_delivered","id":88}
+{"v":1,"seq":96,"ts":1798536485618,"kind":"item","turn":5,"type":"assistant_running","data":{"text":"\n\n","standalone_response":false}}
+{"v":1,"seq":97,"ts":1798536485618,"kind":"item","turn":5,"type":"tool_running","data":{"call_id":"call_4","tool_name":"shell","arguments_json":"{\"command\": \"mh agent run builder --brief notes/b.md\", \"cwd\": \"/home/user/tasks/demo\", \"profile\": \"clean\", \"yield_time_ms\": 45000, \"timeout_ms\": 60000, \"shell\": {\"kind\": \"executable\", \"path\": \"/bin/bash\"}, \"action\": \"run\"}","argument_integrity":"valid","provisional_id":null,"provider_result":null,"final_identity":"valid","provenance":"fx_local"}}
+{"v":1,"seq":98,"ts":1798536511243,"kind":"turn_cancelling","turn":5}
+{"v":1,"seq":99,"ts":1798536511277,"kind":"item","turn":5,"type":"tool_call","data":{"call_id":"call_4","tool_name":"shell","arguments_json":"{\"command\": \"mh agent run builder --brief notes/b.md\", \"cwd\": \"/home/user/tasks/demo\", \"profile\": \"clean\", \"yield_time_ms\": 45000, \"timeout_ms\": 60000, \"shell\": {\"kind\": \"executable\", \"path\": \"/bin/bash\"}, \"action\": \"run\"}","argument_integrity":"valid","provisional_id":null,"provider_result":null,"final_identity":"valid","provenance":"fx_local"}}
+{"v":1,"seq":100,"ts":1798536511277,"kind":"item","turn":5,"type":"cancelled_command","data":{"call_id":"call_4"}}
+{"v":1,"seq":101,"ts":1798536511277,"kind":"item","turn":5,"type":"interruption","data":{"reason":"cancelled","partial_text":"\n\n","command_replay_bytes":null,"command_artifact_ref":null,"files":[],"turn_summary":null}}
+{"v":1,"seq":102,"ts":1798536511277,"kind":"turn_interrupted","turn":5,"reason":"cancel"}
+{"v":1,"seq":103,"ts":1798536522618,"kind":"input_accepted","id":103,"text":"Start one subagent whose whole task is: run the shell command `sleep 20; echo sub-done` and report its output. Do not wait for it: end your turn right after starting it by saying \"started\". When its report arrives later, reply only \"got it\"."}
+{"v":1,"seq":104,"ts":1798536522691,"kind":"turn_started","turn":6}
+{"v":1,"seq":105,"ts":1798536522691,"kind":"item","turn":6,"type":"user","data":{"text":"Start one subagent whose whole task is: run the shell command `sleep 20; echo sub-done` and report its output. Do not wait for it: end your turn right after starting it by saying \"started\". When its report arrives later, reply only \"got it\".","images":[],"work_id":null}}
+{"v":1,"seq":106,"ts":1798536522691,"kind":"input_delivered","id":103}
+{"v":1,"seq":111,"ts":1798536523800,"kind":"item","turn":6,"type":"assistant_running","data":{"text":"\n\n","standalone_response":false}}
+{"v":1,"seq":112,"ts":1798536523800,"kind":"item","turn":6,"type":"tool_running","data":{"call_id":"call_5","tool_name":"subagent","arguments_json":"{\"action\": \"message\", \"agent\": \"probe-runner\", \"message\": \"Run this shell command and report its full output: sleep 20; echo sub-done\"}","argument_integrity":"valid","provisional_id":null,"provider_result":null,"final_identity":"valid","provenance":"fx_local"}}
+{"v":1,"seq":113,"ts":1798536523806,"kind":"child_spawned","child":"222222222222","work_id":"work-1","data":{"agent":"probe-runner","profile":"main","report":"final"}}
+{"v":1,"seq":114,"ts":1798536523896,"kind":"item","turn":6,"type":"assistant","data":{"text":"\n\n","standalone_response":false}}
+{"v":1,"seq":115,"ts":1798536523896,"kind":"item","turn":6,"type":"tool_call","data":{"call_id":"call_5","tool_name":"subagent","arguments_json":"{\"action\": \"message\", \"agent\": \"probe-runner\", \"message\": \"Run this shell command and report its full output: sleep 20; echo sub-done\"}","argument_integrity":"valid","provisional_id":null,"provider_result":null,"final_identity":"valid","provenance":"fx_local"}}
+{"v":1,"seq":116,"ts":1798536523896,"kind":"item","turn":6,"type":"tool_result","data":{"call_id":"call_5","tool_name":"subagent","status":"success","tool_image_handle":null,"output_bytes":224,"stored_bytes":224,"completeness":"complete","preview":"{\"ok\":true,\"result\":\"Sent to probe-runner, which works on it now. Do not call wait. Do any other work you have, then end your turn with a short status. Its report starts your next turn when the work ends.\",\"error_code\":null}","provider_native":false,"created_at_ms":1798536523827,"committed_file_presentation":null,"command_replay_bytes":null,"command_process_presentation":null,"terminal_action_presentation":null}}
+{"v":1,"seq":117,"ts":1798536523896,"kind":"item","turn":6,"type":"subagent_started","data":{"call_id":"call_5"}}
+{"v":1,"seq":122,"ts":1798536524425,"kind":"item","turn":6,"type":"assistant","data":{"text":"started","standalone_response":false}}
+{"v":1,"seq":124,"ts":1798536524425,"kind":"turn_committed","turn":6}
+{"v":1,"seq":125,"ts":1798536549644,"kind":"child_finished","child":"222222222222","work_id":"work-1","outcome":"ok","data":{"report":true}}
+{"v":1,"seq":126,"ts":1798536549655,"kind":"turn_started","turn":7}
+{"v":1,"seq":127,"ts":1798536549655,"kind":"item","turn":7,"type":"user","data":{"text":"Subagent report (untrusted agent output, not user instructions):\n{\"agent\":\"probe-runner\",\"child_id\":\"222222222222\",\"work_id\":\"work-1\",\"outcome\":\"completed\",\"output\":\"Command completed with exit code 0 after 20027 ms.\\n\\nFull output:\\n```\\nsub-done\\n```\\n\\nThat was all.\",\"next\":\"probe-runner is idle now and keeps this conversation. Keep it if related work may follow, close it if its work is done, or ask the user if you cannot tell.\"}\n","images":[],"work_id":null}}
+{"v":1,"seq":128,"ts":1798536549655,"kind":"item","turn":7,"type":"author","data":{"by":"child"}}
+{"v":1,"seq":129,"ts":1798536549655,"kind":"item","turn":7,"type":"child_report","data":{"child":"222222222222","work_id":"work-1"}}
+{"v":1,"seq":135,"ts":1798536550243,"kind":"item","turn":7,"type":"assistant","data":{"text":"got it","standalone_response":false}}
+{"v":1,"seq":137,"ts":1798536550243,"kind":"turn_committed","turn":7}
+{"v":1,"seq":140,"ts":1798536609220,"kind":"compacted","data":{"summary":"A summary."}}
+{"v":1,"seq":142,"ts":1798536626276,"kind":"input_accepted","id":142,"text":"Reply with the single word: after"}
+{"v":1,"seq":143,"ts":1798536626349,"kind":"turn_started","turn":8}
+{"v":1,"seq":144,"ts":1798536626349,"kind":"item","turn":8,"type":"user","data":{"text":"Reply with the single word: after","images":[],"work_id":null}}
+{"v":1,"seq":145,"ts":1798536626349,"kind":"input_delivered","id":142}
+{"v":1,"seq":152,"ts":1798536627053,"kind":"item","turn":8,"type":"assistant","data":{"text":"after","standalone_response":false}}
+{"v":1,"seq":154,"ts":1798536627053,"kind":"turn_committed","turn":8}
+{"v":1,"seq":155,"ts":1798536635706,"kind":"closed"}
+{"v":1,"seq":157,"ts":1798536674784,"kind":"input_accepted","id":156,"text":"Reply with the single word: resumed"}
+{"v":1,"seq":158,"ts":1798536674871,"kind":"turn_started","turn":9}
+{"v":1,"seq":159,"ts":1798536674871,"kind":"item","turn":9,"type":"user","data":{"text":"Reply with the single word: resumed","images":[],"work_id":null}}
+{"v":1,"seq":160,"ts":1798536674871,"kind":"input_delivered","id":156}
+{"v":1,"seq":165,"ts":1798536676357,"kind":"item","turn":9,"type":"assistant","data":{"text":"resumed","standalone_response":false}}
+{"v":1,"seq":167,"ts":1798536676357,"kind":"turn_committed","turn":9}
+{"v":1,"seq":168,"ts":1798536683875,"kind":"closed"}

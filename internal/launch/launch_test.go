@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,9 +26,11 @@ import (
 type stubHarness struct {
 	harness.Interactive    // nil: for the methods no test calls
 	prepareErr, commandErr error
+	continueErr            error
 	calls                  []string
 	model                  string // the coordinator model Command saw
 	files                  harness.TaskFiles
+	refresh                bool // what WriteTaskFiles was last told
 	filesErr               error
 	stale                  []string
 	generated              map[string][]byte
@@ -43,7 +46,7 @@ func (h *stubHarness) Prepare(context.Context, *config.Loaded, harness.Launch) e
 
 func (h *stubHarness) WriteTaskFiles(_ context.Context, l *config.Loaded, in harness.Launch) (harness.TaskFiles, error) {
 	h.model = l.Config.Roles.Coordinator.Model
-	h.calls = append(h.calls, "files "+in.Version)
+	h.calls, h.refresh = append(h.calls, "files "+in.Version), in.Refresh
 	return h.files, h.filesErr
 }
 
@@ -65,7 +68,7 @@ func (h *stubHarness) Command(l *config.Loaded, in harness.Launch) ([]string, er
 
 func (h *stubHarness) ContinueCommand(_ *config.Loaded, in harness.Launch, earlier []harness.Conversation, live []string) ([]string, error) {
 	h.calls = append(h.calls, "continue")
-	return []string{"stub", in.Task, fmt.Sprint(earlier), strings.Join(live, " ")}, h.commandErr
+	return []string{"stub", in.Task, fmt.Sprint(earlier), strings.Join(live, " ")}, cmp.Or(h.continueErr, h.commandErr)
 }
 
 func writeTask(t *testing.T, dir, content string) {
@@ -96,9 +99,11 @@ func TestCoordinator(t *testing.T) {
 	dir := t.TempDir()
 	writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\nmodel = \"stub-model\"\n")
 	in := harness.Launch{Task: "ABC-1-x", TaskDir: dir, Source: "ABC-1", Version: "1.2.3"}
+	h.files.Notes, h.files.LaunchNotes = []string{"done"}, []string{"off"}
+	wantMsgs := Messages{Warnings: h.files.Warnings, Notes: []string{"done", "off"}}
 	for _, submit := range []bool{true, false} {
 		h.calls = nil
-		got, warnings, err := Coordinator(ctx, l, in, submit)
+		got, msgs, err := Coordinator(ctx, l, in, submit)
 		want := runner.SessionSpec{
 			Task: "ABC-1-x", TaskDir: dir, Session: "home",
 			Env:          map[string]string{"MH_TASK": "ABC-1-x", "MH_TASK_DIR": dir},
@@ -106,14 +111,17 @@ func TestCoordinator(t *testing.T) {
 			AgentCommand: []string{"stub", "ABC-1", "1.2.3"},
 			Submit:       submit,
 		}
-		if err != nil || !reflect.DeepEqual(got, want) || !slices.Equal(warnings, h.files.Warnings) {
-			t.Errorf("submit %v: %+v, %q, %v\nwant %+v", submit, got, warnings, err, want)
+		if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(msgs, wantMsgs) {
+			t.Errorf("submit %v: %+v, %q, %v\nwant %+v, %q", submit, got, msgs, err, want, wantMsgs)
 		}
 		if !slices.Equal(h.calls, []string{"command", "prepare", "files 1.2.3"}) {
 			t.Errorf("submit %v: calls = %v", submit, h.calls)
 		}
 		if h.model != "stub-model" {
 			t.Errorf("submit %v: model %q", submit, h.model)
+		}
+		if h.refresh {
+			t.Errorf("submit %v: a launch counts as a refresh", submit)
 		}
 	}
 
@@ -204,6 +212,14 @@ func TestCoordinator(t *testing.T) {
 		t.Errorf("Continue: %+v, %v, calls %v; want command %q", got, err, h.calls, want)
 	}
 
+	h.continueErr, h.calls = harness.StartAfresh("it was cut off"), nil
+	got, msgs, err := Coordinator(ctx, l, cont, true)
+	if want := []string{"stub", "ABC-1", "1.2.3"}; err != nil || !slices.Equal(got.AgentCommand, want) || !got.Submit ||
+		!slices.Equal(msgs.Warnings, []string{"it was cut off", "careful"}) || !slices.Equal(h.calls, []string{"continue", "command", "prepare", "files 1.2.3"}) {
+		t.Errorf("StartAfresh: %+v, %q, %v, calls %v; want command %q", got, msgs.Warnings, err, h.calls, want)
+	}
+	h.continueErr = nil
+
 	h.commandErr = errors.New("no command")
 	h.calls = nil
 	if _, _, err := Coordinator(ctx, l, cont, true); !errors.Is(err, h.commandErr) || !slices.Equal(h.calls, []string{"continue"}) {
@@ -217,14 +233,17 @@ func TestCoordinator(t *testing.T) {
 		t.Errorf("failing Prepare: %v, calls %v", err, h.calls)
 	}
 	h.prepareErr, h.filesErr = nil, errors.New("not written")
-	if _, warnings, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.filesErr) || !slices.Equal(warnings, h.files.Warnings) {
-		t.Errorf("failing WriteTaskFiles: %v, warnings %q", err, warnings)
+	if _, msgs, err := Coordinator(ctx, l, in, true); !errors.Is(err, h.filesErr) || !slices.Equal(msgs.Warnings, h.files.Warnings) {
+		t.Errorf("failing WriteTaskFiles: %v, messages %q", err, msgs)
 	}
 
 	h.filesErr, h.files.DefinitionsChanged, h.model, h.calls = nil, true, "", nil
 	files, err := WriteTaskFiles(ctx, l, in)
 	if err != nil || !reflect.DeepEqual(files, h.files) || h.model != "stub-model" || !slices.Equal(h.calls, []string{"files 1.2.3"}) {
 		t.Errorf("WriteTaskFiles: %+v, %v, model %q, calls %v", files, err, h.model, h.calls)
+	}
+	if !h.refresh {
+		t.Error("WriteTaskFiles isn't a refresh")
 	}
 
 	h.filesErr, h.stale, h.model, h.calls = errors.New("not checked"), []string{"a"}, "", nil
@@ -699,7 +718,7 @@ func TestRemoveLeftoverDefinition(t *testing.T) {
 		dir := t.TempDir()
 		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
 		var old *config.Loaded
-		definition, stays := definitionFile(name, harness.BuilderAgent), config.ReportsSessions(name)
+		definition, stays := definitionFile(name, harness.BuilderAgent), config.ReportsSessions(name, dir)
 		for _, builder := range []string{"", "[roles.builder]\nharness = \"fake\"\n"} {
 			writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \""+name+"\"\n"+builder)
 			if _, err := WriteTaskFiles(ctx, l, in); err != nil {
@@ -723,6 +742,32 @@ func TestRemoveLeftoverDefinition(t *testing.T) {
 		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 			t.Errorf("%s: left %v, %v", name, entries, err)
 		}
+	}
+}
+
+// With hooks, fx's coordinator is told that a role became a process, so the definition stays.
+func TestLeftoverDefinitionWithFxHooks(t *testing.T) {
+	testutil.Env(t)
+	testutil.StubAgent(t, "fx")
+	t.Setenv("STUB_FX_HOOKS", "on")
+	ctx := context.Background()
+	l, err := config.Load(ctx, config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
+	for _, builder := range []string{"", "[roles.builder]\nharness = \"fake\"\n"} {
+		writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"fx\"\n"+builder)
+		if _, err := WriteTaskFiles(ctx, l, in); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, definitionFile("fx", harness.BuilderAgent))); err != nil {
+			t.Errorf("with %q: %v", builder, err)
+		}
+	}
+	if stale, _, err := CheckTaskFiles(ctx, l, in); err != nil || len(stale) > 0 {
+		t.Errorf("stale: %q, %v", stale, err)
 	}
 }
 
@@ -806,11 +851,11 @@ func TestUnusedDefinition(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTask(t, dir, coordinator+processes)
-	_, warnings, err := Coordinator(ctx, l, in, true)
-	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], builder+" isn't as mh last wrote it") {
-		t.Errorf("an edited definition: warnings %q, %v", warnings, err)
+	_, msgs, err := Coordinator(ctx, l, in, true)
+	if err != nil || len(msgs.Warnings) != 1 || !strings.Contains(msgs.Warnings[0], builder+" isn't as mh last wrote it") {
+		t.Errorf("an edited definition: %q, %v", msgs, err)
 	}
-	left = warnings
+	left = msgs.Warnings
 	check("edited", nil, builder)
 
 	// Other tasks may share a linked folder.
@@ -878,9 +923,9 @@ func TestTaskFilesWithoutRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
-		_, warnings, err := Coordinator(ctx, l, in, true)
-		if err != nil || len(warnings) != 1 || !strings.HasPrefix(warnings[0], "mh couldn't record the files it generated in ") {
-			t.Errorf("%s: warnings %q, %v", name, warnings, err)
+		_, msgs, err := Coordinator(ctx, l, in, true)
+		if err != nil || len(msgs.Warnings) != 1 || !strings.HasPrefix(msgs.Warnings[0], "mh couldn't record the files it generated in ") {
+			t.Errorf("%s: %q, %v", name, msgs, err)
 		}
 		if stale, _, err := CheckTaskFiles(ctx, l, in); err != nil || len(stale) > 0 {
 			t.Errorf("%s: not written: %q, %v", name, stale, err)
@@ -903,8 +948,8 @@ func TestPiHasNoTaskFiles(t *testing.T) {
 	if stale, warnings, err := CheckTaskFiles(ctx, l, in); len(stale)+len(warnings) > 0 || err != nil {
 		t.Errorf("CheckTaskFiles: %q, %+v, %v", stale, warnings, err)
 	}
-	if _, warnings, err := Coordinator(ctx, l, in, true); len(warnings) > 0 || err != nil {
-		t.Errorf("Coordinator: %q, %v", warnings, err)
+	if _, msgs, err := Coordinator(ctx, l, in, true); len(msgs.Warnings)+len(msgs.Notes) > 0 || err != nil {
+		t.Errorf("Coordinator: %q, %v", msgs, err)
 	}
 	if removed, warnings := RemoveTaskFiles(ctx, l, in, config.HarnessPi); len(removed)+len(warnings) > 0 {
 		t.Errorf("RemoveTaskFiles: %q, %q", removed, warnings)

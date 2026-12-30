@@ -80,7 +80,7 @@ func runTeardown(cmd *cobra.Command, verb, hint, absorbedBy string, o task.Teard
 	inside := cwd != "" && task.Within(e.Dir, cwd)
 
 	var pane paneUse
-	if harness := coordinatorHarness(l, e); e.Managed() && config.HidesSessions(harness) {
+	if harness := coordinatorHarness(l, e); e.Managed() && config.MayHideSessions(harness) {
 		o.PaneProgram = func() string {
 			pane = possibleCoordinator(cmd, c, harness, e.FullName(), e.Dir)
 			harness = "" // so that a second check, after --stop, doesn't repeat the note

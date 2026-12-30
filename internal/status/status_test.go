@@ -495,6 +495,71 @@ func TestDescribeUnreported(t *testing.T) {
 	wantAttention(t, f.describe("t1"), Idle, "ask about retries")
 }
 
+// Without a session on record, fx's coordinator is stopped only if fx runs mh's hooks
+// in the task's folder. With one, fx isn't asked.
+func TestDescribeFx(t *testing.T) {
+	var asked []string
+	answer := config.HooksApply
+	t.Cleanup(config.RegisterHookProbe(config.HarnessFx, func(dir string) config.Hooks { asked = append(asked, dir); return answer }))
+	f := newFixture(t)
+	dir := f.new("t1")
+	useHarness(t, dir, config.HarnessFx)
+	progress(t, dir, "phase: design\nnext: ask about retries")
+	wantAttention(t, f.describe("t1"), Stopped, "never started")
+	if !slices.Equal(asked, []string{dir}) {
+		t.Errorf("fx was asked about %q, want the task's folder", asked)
+	}
+	const hidden = "fx doesn't report its sessions to mh"
+	answer = config.HooksNone
+	s := f.describe("t1")
+	wantAttention(t, s, Unknown, hidden)
+	if s.NeedsTrust {
+		t.Error("an fx without hooks needs trust")
+	}
+	answer = config.HooksUntrusted
+	s = f.describe("t1")
+	wantAttention(t, s, Unknown, hidden+" until you run fx hook trust in the task folder")
+	if !s.NeedsTrust {
+		t.Error("an untrusted folder doesn't need trust")
+	}
+
+	asked = nil
+	put(t, dir, "s-1", session.RoleCoordinator, sessiontest.Start(t, sessiontest.Sleep), session.Idle)
+	wantAttention(t, f.describe("t1"), Idle, "ask about retries")
+	if len(asked) > 0 {
+		t.Errorf("with a live record, fx was asked about %q", asked)
+	}
+}
+
+// An fx that has restarted itself for an update counts as running until its process is gone.
+func TestDescribeRestartedFx(t *testing.T) {
+	t.Cleanup(config.RegisterHookProbe(config.HarnessFx, func(string) config.Hooks { return config.HooksApply }))
+	f := newFixture(t)
+	dir := f.new("t1")
+	useHarness(t, dir, config.HarnessFx)
+	progress(t, dir, "phase: design\nnext: ask about retries")
+	pid, stop := testutil.Sleeper(t)
+	put(t, dir, "s-1", session.RoleCoordinator, pid, session.Idle)
+	err := session.Update(dir, "s-1", func(r *session.Record, _ bool) (bool, error) {
+		r.Harness = config.HarnessFx
+		return r.End("exit", t0.Add(time.Hour)), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f.describe("t1")
+	wantAttention(t, s, Idle, "ask about retries")
+	if s.Coordinator == nil || s.Coordinator.PID != pid || !s.Sessions[0].Live || s.Sessions[0].Ended != nil {
+		t.Errorf("coordinator %+v, sessions %+v", s.Coordinator, s.Sessions)
+	}
+	stop()
+	s = f.describe("t1")
+	wantAttention(t, s, Stopped, "")
+	if s.Coordinator != nil || s.Sessions[0].Live || s.Sessions[0].Ended == nil || !s.Sessions[0].Ended.Equal(t0.Add(time.Hour)) {
+		t.Errorf("once it's gone: coordinator %+v, sessions %+v", s.Coordinator, s.Sessions)
+	}
+}
+
 func TestDescribeAgy(t *testing.T) {
 	f := newFixture(t)
 	dir := f.new("t1")

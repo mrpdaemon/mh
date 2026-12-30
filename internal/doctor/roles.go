@@ -229,7 +229,7 @@ func describeRole(l *config.Loaded, role string) string {
 	h := l.Config.RoleHarness(role)
 	if missing := config.Unreported(h); len(missing) > 0 {
 		text += "; it doesn't report " + list(missing)
-		if !config.ReportsSessions(h) {
+		if slices.Contains(missing, "sessions") {
 			text += ", so mh keeps no document history and can't have it ask before a landing or a deletion"
 		}
 	}

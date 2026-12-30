@@ -146,6 +146,10 @@ func checkTool(ctx context.Context, t tool) Finding {
 		notes = append(notes, "the adapter was tested with "+t.min.tested)
 	}
 	message := version
+	if line := firstLine(out); t.min.hooksBuild != "" && strings.HasSuffix(line, "(dev)") {
+		message = line
+		notes = append(notes, "its hooks with the dev build "+t.min.hooksBuild)
+	}
 	if len(notes) > 0 {
 		message += " (" + strings.Join(notes, "; ") + ")"
 	}

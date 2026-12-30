@@ -1,0 +1,1 @@
+{"session_id":"111111111111","transcript_path":null,"cwd":"/home/user/tasks/demo","permission_mode":"auto","hook_event_name":"PreToolUse","fx_surface":"interactive","fx_turn_id":6,"tool_name":"subagent","tool_input":{"action":"message","agent":"worker","message":"Run make test and report its output."},"tool_use_id":"call_01"}

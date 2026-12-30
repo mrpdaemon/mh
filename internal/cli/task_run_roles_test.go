@@ -238,7 +238,7 @@ func TestRunRolesRunning(t *testing.T) {
 		{[]string{"--profile", "quick"}, []string{`profile = "quick"`, `model = "sonnet"`}},
 		{[]string{"--profile", "quick", "--role", "builder.model=haiku", "--role", "coordinator.effort=low"}, []string{`profile = "quick"`, `model = "sonnet"`, `model = "haiku"`}},
 	} {
-		if err := clearRolesChanged(r.dir, "coord"); err != nil {
+		if err := clearReminders(r.dir, "coord"); err != nil {
 			t.Fatal(err)
 		}
 		out, _ := r.saved(ExitOK, tt.want, tt.args...)

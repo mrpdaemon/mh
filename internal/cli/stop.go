@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -42,7 +43,8 @@ func newTaskStopCmd() *cobra.Command {
 				return err
 			}
 			printStop(cmd, e.FullName(), res, err, force)
-			if h := coordinatorHarness(l, e); config.HidesSessions(h) {
+			known := slices.ContainsFunc(res.Stopped, func(r *session.Record) bool { return r.Role == session.RoleCoordinator })
+			if h := coordinatorHarness(l, e); !known && config.HidesSessions(h, e.Dir) {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s doesn't report its sessions to mh, so mh can't end a coordinator that runs in it; if one is running, end it yourself\n", h)
 			}
 			if !res.Done() {

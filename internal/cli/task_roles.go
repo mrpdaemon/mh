@@ -182,10 +182,10 @@ func saveRoles(cmd *cobra.Command, version string, l *config.Loaded, e *task.Ent
 		}
 		change.told, change.self = err == nil && coordinator != nil && !self, self
 		// A coordinator from before a change of its harness has nothing to load.
-		if h := res.New.Config.Roles.Coordinator.Harness; err == nil && coordinator == nil && res.OldHarness == "" && config.HidesSessions(h) {
+		if h := res.New.Config.Roles.Coordinator.Harness; err == nil && coordinator == nil && res.OldHarness == "" {
 			if underCoordinator(h, e.Dir) {
 				change.self = true
-			} else {
+			} else if config.HidesSessions(h, e.Dir) {
 				change.untold = h
 			}
 		}

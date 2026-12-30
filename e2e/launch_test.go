@@ -300,6 +300,124 @@ func TestTaskNewLaunchFx(t *testing.T) {
 	if exists(filepath.Join(e.DataHome, "mh", "claude-code")) {
 		t.Error("the Claude Code plugin was generated")
 	}
+	// It has all of the task's files above, so none for hooks: this fx has none.
+	if exists(filepath.Join(dir, ".fx", "hooks.json")) {
+		t.Error("the hook file was written")
+	}
+}
+
+// TestTaskNewLaunchFxHooks opens an fx coordinator with a stub of an fx that has
+// hooks, and follows the task's state while the hooks run.
+func TestTaskNewLaunchFxHooks(t *testing.T) {
+	e := testutil.Env(t)
+	sock := testutil.Tmux(t)
+	log := testutil.StubAgent(t, "fx")
+	t.Setenv("STUB_FX_HOOKS", "on")
+	tasks := terminalSetup(t, e, "tmux.socket = \""+sock+"\"\n"+
+		"[profiles.fx.roles]\ncoordinator.harness = \"fx\"\nbuilder.model = \"some-vendor/some-model\"\nreviewer.harness = \"claude-code\"")
+	dir := filepath.Join(tasks, "t1")
+	r := mh(t, e.Root, nil, "task", "new", "t1", "--repos", "app", "--profile", "fx")
+	if r.code != 0 || r.stderr != "mh: note: trusted mh's hooks for fx in t1\n" {
+		t.Fatalf("task new: %+v", r)
+	}
+	waitFile(t, log, "ENV coordinator t1\n")
+	list := dir + ": hook list --json\n"
+	if got, want := waitFile(t, log+".hooks", ""), list+list+dir+": hook trust\n"+list; got != want {
+		t.Errorf("fx was asked %q, want %q", got, want)
+	}
+
+	b, err := os.ReadFile(filepath.Join(dir, ".fx", "hooks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Matcher string
+			Hooks   []struct{ Type, Command string }
+		}
+	}
+	if err := json.Unmarshal(b, &file); err != nil {
+		t.Fatal(err)
+	}
+	frontMatter := func(waiting string) {
+		t.Helper()
+		writeFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\n"+waiting+"---\n")
+	}
+	frontMatter("")
+	gated := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"mh asks the user before every ` + "`git push`" + `."}}` + "\n"
+	// fire runs the file's command for an event through sh, as fx does.
+	fire := func(name, want string) {
+		t.Helper()
+		payload, err := os.ReadFile(filepath.Join("..", "internal", "hook", "testdata", "fx", name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, _, _ := strings.Cut(name, "-")
+		groups := file.Hooks[event]
+		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
+			t.Fatalf("hooks for %s: %+v", event, groups)
+		}
+		if event == "PreToolUse" && groups[0].Matcher != "shell" {
+			t.Errorf("matcher for %s: %q", event, groups[0].Matcher)
+		}
+		cmd := exec.Command("sh", "-c", groups[0].Hooks[0].Command)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "MH_ROLE=coordinator", "MH_TASK_DIR="+dir)
+		cmd.Stdin = strings.NewReader(strings.NewReplacer("/home/user/tasks/demo", dir, "make test", "cd app && git push", "333333333333", "111111111111").Replace(string(payload)))
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+			t.Errorf("%s: %v, printed %s, want %s", name, err, out, want)
+		}
+	}
+	state := func(want string) {
+		t.Helper()
+		var list []struct {
+			Name      string
+			Attention struct{ State, Summary string }
+		}
+		out := mustMH(t, dir, "task", "list", "--json").stdout
+		if err := json.Unmarshal([]byte(out), &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 1 || strings.TrimSpace(list[0].Attention.State+" "+list[0].Attention.Summary) != want {
+			t.Errorf("list, want %s:\n%s", want, out)
+		}
+	}
+
+	state("stopped never started")
+	fire("SessionStart-startup", "")
+	state("idle")
+	fire("UserPromptSubmit", "")
+	fire("PreModelRequest", "")
+	fire("PreToolUse", gated)
+	state("working")
+	fire("PermissionRequest", "")
+	state("needs-you permission prompt: shell")
+	fire("PostToolUse", "")
+	fire("PostToolBatch", "")
+	state("working")
+	t.Setenv("STUB_FX_LIVE", `[{"id":"111111111111","state":"working","agents":[{"id":"222222222222","state":"working"}]}]`)
+	fire("Stop", "")
+	state("waiting-on-agents 1 subagent")
+	fire("PreModelRequest-subagent-report", "")
+	state("working")
+	t.Setenv("STUB_FX_LIVE", `[{"id":"111111111111","state":"idle"}]`)
+	fire("Stop", "")
+	state("idle")
+	fire("UserPromptSubmit", "")
+	frontMatter("waiting: {kind: decision, summary: retries}\n")
+	fire("Stop", "")
+	state("needs-you decision: retries")
+	// fx restarts itself for an update: the process that ran the hooks, here the test, goes on.
+	frontMatter("")
+	fire("SessionEnd-exit", "")
+	state("idle")
+	fire("SessionStart-resume", "")
+	fire("UserPromptSubmit", "")
+	state("working")
+	if log := filepath.Join(dir, ".mh", "hooks.log"); exists(log) {
+		b, _ := os.ReadFile(log)
+		t.Errorf("hooks.log was written: %s", b)
+	}
 }
 
 // runAgyHooks runs the commands in the task's hooks.json through sh, as agy

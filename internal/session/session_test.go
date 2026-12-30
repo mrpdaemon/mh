@@ -222,7 +222,7 @@ func TestLive(t *testing.T) {
 
 func TestBadIDs(t *testing.T) {
 	dir := newTask(t)
-	for _, id := range []string{"", ".", "..", ".hidden", "-x", "a/b", "../x", `a\b`, "a b", "a\n", "é"} {
+	for _, id := range []string{"", ".", "..", ".hidden", "a/b", "../x", `a\b`, "a b", "a\n", "é"} {
 		if _, err := Load(dir, id); err == nil || errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("Load(%q): %v", id, err)
 		}
@@ -232,6 +232,19 @@ func TestBadIDs(t *testing.T) {
 	}
 	if _, err := os.Stat(folder(dir)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("sessions/ was created: %v", err)
+	}
+}
+
+func TestIDsLikeFlags(t *testing.T) {
+	dir := newTask(t)
+	for _, id := range []string{"-x", "_x", "--"} {
+		put(t, dir, id, t0, self(t))
+		if r, err := Load(dir, id); err != nil || r.ID != id {
+			t.Errorf("Load(%q): %+v, %v", id, r, err)
+		}
+	}
+	if recs, err := All(dir); err != nil || len(recs) != 3 {
+		t.Errorf("All: %d records, %v", len(recs), err)
 	}
 }
 

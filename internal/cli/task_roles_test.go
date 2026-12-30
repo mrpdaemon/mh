@@ -412,7 +412,7 @@ func TestTaskRolesTellsCoordinator(t *testing.T) {
 	}
 
 	// The roles are saved by then, so this is only a warning.
-	if err := clearRolesChanged(dir, "coord"); err != nil {
+	if err := clearReminders(dir, "coord"); err != nil {
 		t.Fatal(err)
 	}
 	sessions := filepath.Join(dir, ".mh", "sessions")

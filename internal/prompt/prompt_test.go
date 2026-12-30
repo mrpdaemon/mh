@@ -240,6 +240,8 @@ func TestGolden(t *testing.T) {
 	warned := phaseData(PhaseAll, false)
 	warned.PhaseWarning = "`progress.md` has no front matter"
 	golden["coordinator-phase-unknown"] = warned
+	golden["coordinator-recorded-fx"] = fxSampleData(RoleCoordinator)
+	golden["coordinator-recorded-fx"].Recorded = true
 	for name, d := range golden {
 		t.Run(name, func(t *testing.T) {
 			out := render(t, d)

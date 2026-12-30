@@ -132,6 +132,88 @@ func TestPlugin(t *testing.T) {
 	}
 }
 
+func TestFxHooks(t *testing.T) {
+	testutil.RequireGit(t)
+	const (
+		name = "fx hooks"
+		list = `{"kind":"hook_list","enabled":%v,"hooks":[{"command":"mh hook stop fx","layer":"project","status":"%s"}]}`
+		on   = "ok fx hooks: this fx has hooks, and they're on"
+	)
+	for _, tt := range []struct{ name, answer, want, task string }{
+		{"none", "echo unknown command >&2; exit 1", "ok fx hooks: this fx has no hooks; its dev channel has them, as an experiment", ""},
+		{"off", "echo '" + fmt.Sprintf(list, false, "waiting") + "'",
+			"warn fx hooks: fx's hooks are off, so mh can't see or guard a coordinator there [fx config set experimental.hooks true]", ""},
+		{"no answer", "kill -9 $$", "warn fx hooks: fx didn't say whether it has hooks [run fx hook list --json, and see what's wrong]", ""},
+		{"trusted", "echo '" + fmt.Sprintf(list, true, "runs") + "'", on, ""},
+		{"untrusted", "echo '" + fmt.Sprintf(list, true, "waiting") + "'", on,
+			"warn task fix: fx doesn't run mh's hooks there, and may refuse prompts, until you trust the folder [run fx hook trust in ~/Code/tasks/fix]"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e, bin := setup(t, "")
+			script(t, bin, "fx", `case "$*" in "hook list --json") `+tt.answer+" ;; *) echo '0.0.21-3653e26 (dev)' ;; esac")
+			t.Chdir(t.TempDir()) // fx's answer for a folder is remembered
+			for _, f := range run() {
+				if f.Name == name {
+					t.Errorf("without an fx coordinator: %+v", f)
+				}
+			}
+			newTask(t, e, "other", task.File{})
+			newTask(t, e, "fix", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "fx"}}})
+			findings := run()
+			if got := line(t, findings, "hooks", name); got != tt.want {
+				t.Errorf("got  %s\nwant %s", got, tt.want)
+			}
+			var tasks []string
+			for _, l := range in(findings, "hooks") {
+				if strings.Contains(l, " task ") {
+					tasks = append(tasks, l)
+				}
+			}
+			if got := strings.Join(tasks, "\n"); got != tt.task {
+				t.Errorf("tasks: %s\nwant %s", got, tt.task)
+			}
+		})
+	}
+}
+
+func TestFxForeignHooks(t *testing.T) {
+	testutil.RequireGit(t)
+	e, bin := setup(t, "")
+	script(t, bin, "fx", `echo '{"kind":"hook_list","enabled":true,"hooks":[]}'`)
+	t.Chdir(t.TempDir())
+	dir := newTask(t, e, "fix", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "fx"}, "builder": {"model": ""}, "explorer": {"model": ""}}})
+	path := filepath.Join(dir, ".fx", "hooks.json")
+	write(t, path, `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "make lint"}]}]}}`)
+	generate(t, "fix", dir, testVersion)
+	const fix = "move your own hooks to ~/.fx/hooks.json, then delete the file"
+	wantLine(t, "tasks", "task fix", "warn task fix: "+path+" isn't only mh's, so mh left it alone, and it lacks some of mh's hooks. To get mh's version, "+fix+" ["+fix+"]")
+}
+
+// A running coordinator keeps a trusted hook file if the user would have to trust the new one.
+func TestFxHooksOnlyAtLaunch(t *testing.T) {
+	testutil.RequireGit(t)
+	e, bin := setup(t, "")
+	script(t, bin, "fx", `echo '{"kind":"hook_list","enabled":true,"hooks":[{"command":"mh hook stop fx","layer":"project","status":"runs"}]}'`)
+	t.Chdir(t.TempDir())
+	dir := newTask(t, e, "fix", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "fx"}, "builder": {"model": ""}, "explorer": {"model": ""}}})
+	generate(t, "fix", dir, testVersion)
+	write(t, filepath.Join(dir, ".fx", "hooks.json"), `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mh hook stop fx"}]}]}}`)
+	const stale = "warn task fix: missing or out of date: .fx/hooks.json "
+	wantLine(t, "tasks", "task fix", stale+"[run $mh-new-task in its coordinator, or start one with mh task run fix]")
+	write(t, filepath.Join(dir, ".mcp.json"), "{}")
+	wantLine(t, "tasks", "task fix", stale+"[exit its coordinator if one runs, then run mh task run fix]")
+}
+
+// A profile's coordinator is enough for the line, but not one in a missing fx.
+func TestFxHooksInProfile(t *testing.T) {
+	_, bin := setup(t, "[profiles.p.roles.coordinator]\nharness = \"fx\"\n")
+	wantLine(t, "hooks", "fx hooks", "ok fx hooks: this fx has no hooks; its dev channel has them, as an experiment")
+	remove(t, filepath.Join(bin, "fx"))
+	if got := in(run(), "hooks"); slices.ContainsFunc(got, func(l string) bool { return strings.Contains(l, "fx hooks") }) {
+		t.Errorf("without fx: %q", got)
+	}
+}
+
 func TestPiExtension(t *testing.T) {
 	e, _ := setup(t, "", "coordinator.harness=pi")
 	const (
@@ -301,6 +383,16 @@ func TestSessions(t *testing.T) {
 	check("agy", "warn task fix: agy runs in the coordinator's pane, but mh has no record of a running session; agy reports none before the first prompt "+
 		"[type a prompt if it's a new session, or else exit it, then run mh task run fix]")
 
+	newTask(t, e, "fix", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "fx"}}})
+	panes(t, bin, "fix", "fx")
+	check("fx without hooks", "")
+	hooked := t.TempDir() // the first fx's answer for the folder is remembered
+	script(t, hooked, "fx", `echo '{"kind":"hook_list","enabled":true,"hooks":[]}'`)
+	t.Setenv("PATH", hooked+string(os.PathListSeparator)+os.Getenv("PATH"))
+	check("fx with hooks", "warn task fix: fx runs in the coordinator's pane, but mh has no record of a running session; fx reports none before the first prompt "+
+		"[type a prompt if it's a new session, or else exit it, then run mh task run fix]")
+
+	newTask(t, e, "fix", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "agy"}}})
 	script(t, bin, "tmux", "echo boom >&2; exit 1")
 	check("tmux fails", "warn sessions: not checked, since tmux doesn't work: tmux list-windows: boom [fix tmux first]")
 	setFor(t, &tmuxTimeout, 300*time.Millisecond)

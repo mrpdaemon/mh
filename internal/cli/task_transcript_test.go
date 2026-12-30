@@ -103,8 +103,10 @@ func TestTaskTranscript(t *testing.T) {
 			t.Errorf("%q: exit %d, %q", args, code, errOut)
 		}
 	}
-	if code, out, errOut := run(t, "task", "transcript", "t1", "--session", "s-2"); code != ExitFailure || out != "" || !strings.Contains(errOut, "  s-1  ") {
-		t.Errorf("unknown session: exit %d, %q, %q", code, out, errOut)
+	for _, id := range []string{"s-2", "-s2"} { // fx's IDs can look like a flag
+		if code, out, errOut := run(t, "task", "transcript", "t1", "--session", id); code != ExitFailure || out != "" || !strings.Contains(errOut, "  s-1  ") {
+			t.Errorf("unknown session: exit %d, %q, %q", code, out, errOut)
+		}
 	}
 
 	// Only the folder matters, so a broken or missing task.toml is fine.
@@ -185,6 +187,19 @@ func writePiConversation(t *testing.T, e *testutil.Environment, taskDir, id stri
 	folder := "--" + strings.ReplaceAll(taskDir[1:], "/", "-") + "--"
 	path := filepath.Join(e.Home, ".pi", "agent", "sessions", folder, "2026-12-20T18-00-00-000Z_"+id+".jsonl")
 	writeTestFile(t, path, piConversation)
+	return path
+}
+
+const fxConversation = `{"v":1,"ts":1798536382400,"kind":"turn_started","turn":1}
+{"v":1,"ts":1798536382400,"kind":"item","turn":1,"type":"user","data":{"text":"build it"}}
+{"v":1,"ts":1798536383122,"kind":"item","turn":1,"type":"assistant","data":{"text":"Built."}}
+`
+
+func writeFxConversation(t *testing.T, e *testutil.Environment, id, content string) string {
+	t.Helper()
+	testutil.Unsetenv(t, "FX_HOME")
+	path := filepath.Join(e.Home, ".fx", "sessions", "v2", id, "log.jsonl")
+	writeTestFile(t, path, content)
 	return path
 }
 
@@ -305,9 +320,16 @@ func TestTaskTranscriptAgy(t *testing.T) {
 // in the harness it ran in, whichever one the task uses now.
 func TestTaskTranscriptAcrossHarnesses(t *testing.T) {
 	self := startHarness(t)
-	for _, current := range config.InteractiveHarnesses() {
-		t.Run(current, func(t *testing.T) {
+	const withHooks = "fx with hooks"
+	for _, name := range append(config.InteractiveHarnesses(), withHooks) {
+		t.Run(name, func(t *testing.T) {
 			e, tasks := taskSetup(t)
+			current := name
+			if name == withHooks {
+				current = config.HarnessFx
+				testutil.StubAgent(t, "fx")
+				t.Setenv("STUB_FX_HOOKS", "on")
+			}
 			dir := filepath.Join(tasks, "t1")
 			writeTestFile(t, filepath.Join(dir, ".mh", "task.toml"),
 				"schema = 2\nname = \"t1\"\nfull_name = \"t1\"\n[roles.coordinator]\nharness = \""+current+"\"\n")
@@ -330,7 +352,7 @@ func TestTaskTranscriptAcrossHarnesses(t *testing.T) {
 				}
 			}
 			note := ""
-			if config.HidesSessions(current) {
+			if name == config.HarnessFx {
 				note = "mh: note: " + current + " doesn't report its sessions to mh, so mh can't tell whether the coordinator has had a later one in it\n"
 			}
 			// picks checks the session, and that its own harness read it.
@@ -356,6 +378,15 @@ func TestTaskTranscriptAcrossHarnesses(t *testing.T) {
 			putCoordinator(t, dir, "p-1", config.HarnessPi, writePiConversation(t, e, dir, "p-1"), 20*time.Minute, procx.Proc{})
 			picks("pi last", "p-1", "Done.")
 			forget("p-1")
+			writeFxConversation(t, e, "_f-1", fxConversation)
+			putCoordinator(t, dir, "_f-1", config.HarnessFx, "", 10*time.Minute, procx.Proc{})
+			unseen := note
+			if current == config.HarnessFx {
+				note = "" // a live record shows that the hooks work
+			}
+			picks("fx last", "_f-1", "Built.")
+			note = unseen
+			forget("_f-1")
 
 			claude("s-caller", claudeConversation, 0, self)
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "s-caller")
@@ -391,10 +422,7 @@ func TestTaskTranscriptAcrossHarnesses(t *testing.T) {
 				}
 			}
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-			none := "no record of an earlier coordinator conversation"
-			if current == config.HarnessFx {
-				none = "mh can't read fx's conversations"
-			}
+			const none = "no record of an earlier coordinator conversation"
 			if current == config.HarnessClaudeCode {
 				picks("fallback", "s-2", "ok")
 			} else if code, _, errOut := run(t, "task", "transcript", "t1"); code != ExitFailure || !strings.Contains(errOut, none) {
@@ -443,16 +471,18 @@ func TestTaskTranscriptSession(t *testing.T) {
 
 			fails("x-1", map[string]string{
 				config.HarnessClaudeCode: "mh: no session x-1: there are no Claude Code transcripts in " +
-					filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(dir)) + "\nmh also looked in agy, pi\n",
-				config.HarnessAgy: notInAgy("x-1") + "mh also looked in claude-code, pi\n",
+					filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(dir)) + "\nmh also looked in agy, pi, fx\n",
+				config.HarnessAgy: notInAgy("x-1") + "mh also looked in claude-code, pi, fx\n",
 				config.HarnessPi: "mh: no pi session x-1: there's no *_x-1.jsonl in " +
-					filepath.Dir(writePiConversation(t, e, dir, "p-1")) + "\nmh also looked in claude-code, agy\n",
-				config.HarnessFx: "mh: mh can't read fx's conversations; `fx sessions` lists them in the folder they ran in\nmh also looked in claude-code, agy, pi\n",
-				"gone":           "mh: mh can't run a coordinator in harness \"gone\"\nmh also looked in claude-code, agy, pi\n",
+					filepath.Dir(writePiConversation(t, e, dir, "p-1")) + "\nmh also looked in claude-code, agy, fx\n",
+				config.HarnessFx: "mh: no fx conversation x-1: there's no " + filepath.Join(e.Home, ".fx", "sessions", "v2", "x-1", "log.jsonl") + "\nmh also looked in claude-code, agy, pi\n",
+				"gone":           "mh: mh can't run a coordinator in harness \"gone\"\nmh also looked in claude-code, agy, pi, fx\n",
 			}[current])
 
 			claude("s-1")
 			writeAgyConversation(t, e, "c-1", agyPrompt+agyReply)
+			writeFxConversation(t, e, "-f-1", fxConversation)
+			reads("-f-1", config.HarnessFx, "Built.")
 			reads("s-1", config.HarnessClaudeCode, "ok")
 			reads("c-1", config.HarnessAgy, "Fixed.")
 			reads("p-1", config.HarnessPi, "Done.")

@@ -222,7 +222,8 @@ func endStopped(taskDir, task string, r *Record) (*Record, error) {
 			return err
 		}
 		cur = saved
-		if !cur.Ended.IsZero() || !cur.runs(r.proc()) {
+		ended := !cur.Ended.IsZero() && !cur.Ended.Equal(r.Ended) // r can have been restarted
+		if ended || !cur.runs(r.proc()) {
 			return nil
 		}
 		return end(taskDir, task, cur, ReasonStopped)

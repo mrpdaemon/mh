@@ -49,11 +49,21 @@ func gateInPi(t testing.TB) gateFixture {
 	}
 }
 
+// gateInFx leaves out a subagent's calls, which get another answer: see TestFxGate.
+func gateInFx(t testing.TB) gateFixture {
+	return gateFixture{
+		harnessFixture: setupFx(t).harnessFixture, payloads: []string{"PreToolUse"},
+		answer:  `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"%s"}}`,
+		session: fxMain, idField: "session_id", command: "tool_input.command",
+	}
+}
+
 // eachGate runs a test in every harness with a gate.
 func eachGate(t *testing.T, test func(t *testing.T, f gateFixture)) {
 	t.Helper()
 	t.Run("agy", func(t *testing.T) { test(t, gateInAgy(t)) })
 	t.Run("pi", func(t *testing.T) { test(t, gateInPi(t)) })
+	t.Run("fx", func(t *testing.T) { test(t, gateInFx(t)) })
 }
 
 // asks is the answer for a gated command, or for "" the one for any other.
@@ -226,10 +236,12 @@ func TestGateBrokenTask(t *testing.T) {
 func TestGateBrokenPayload(t *testing.T) {
 	wrong := map[string][]string{
 		"agy": {`{"toolCall":5}`, `{"toolCall":{"args":[]}}`, `{"toolCall":{"args":{"CommandLine":5}}}`},
+		"fx":  {`{}`, `{"tool_input":5}`, `{"tool_name":"shell","tool_input":5}`, `{"tool_name":"shell","tool_input":{"command":5}}`, `{"tool_name":"shell","tool_input":{"command":"mh task land`},
 		"pi":  {`{}`, `{"command":null}`, `{"command":5}`, `{"command":["mh task land"]}`, `{"command":"mh task land`},
 	}
 	cut := map[string]string{
 		"agy": `{"toolCall":{"args":{"CommandLine":"mh task land"}},"x`,
+		"fx":  `{"hook_event_name":"PreToolUse","tool_name":"shell","tool_input":{"command":"mh task land"},"x`,
 		"pi":  `{"command":"mh task land","x`,
 	}
 	eachGate(t, func(t *testing.T, f gateFixture) {

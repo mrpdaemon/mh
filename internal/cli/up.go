@@ -71,6 +71,9 @@ func printUpNotes(cmd *cobra.Command, res *up.Result, dryRun bool) {
 	for _, w := range res.Warnings {
 		fmt.Fprintf(errOut, "mh: warning: %s\n", w)
 	}
+	for _, n := range res.Notes {
+		fmt.Fprintf(errOut, "mh: note: %s\n", n)
+	}
 	for _, name := range res.Lifted {
 		note := noLongerWindingDown(table.Printable(name))
 		if dryRun {

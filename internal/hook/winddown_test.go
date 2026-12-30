@@ -394,3 +394,63 @@ func TestPiWindDownAfterCompact(t *testing.T) {
 	f.wantOut("session-start-compact", `{"context":"`+jsonText(reload+"\n"+session.WindDownNotice)+`"}`)
 	f.quiet("stop-continued")
 }
+
+func TestFxWindDown(t *testing.T) {
+	f := setupFx(t)
+	f.quiet("SessionStart-startup")
+	f.windDown()
+	if out := f.call("UserPromptSubmit"); out != fxContext("UserPromptSubmit", jsonText(session.WindDownNotice)) {
+		t.Errorf("a prompt printed %s", out)
+	}
+	f.quiet("Stop")
+
+	f.liftWindDown()
+	if out := f.call("UserPromptSubmit"); out != fxContext("UserPromptSubmit", session.WindDownLiftedNotice) {
+		t.Errorf("after the call-off: %s", out)
+	}
+	f.now = t0.Add(time.Minute)
+	f.windDown()
+	if out, want := f.call("Stop"), `{"decision":"block","reason":"`+jsonText(session.WindDownNotice)+`"}`+"\n"; out != want {
+		t.Errorf("stop printed %s", out)
+	}
+	f.quiet("Stop-after-block")
+
+	// In a turn that a subagent's report starts after /compact, a tool call repeats it.
+	f.quiet("PreModelRequest-subagent-report")
+	f.quiet("PostToolUse")
+	f.quiet("Stop")
+	f.quiet("PostCompact")
+	f.quiet("PreModelRequest-subagent-report")
+	if out := f.call("PostToolUse"); out != fxContext("PostToolUse", reload+`\n`+jsonText(session.WindDownNotice)) {
+		t.Errorf("after /compact, a tool call printed %s", out)
+	}
+	f.quiet("PostToolUse")
+}
+
+// A restart for an update isn't a new coordinator, so it doesn't call the wind-down off.
+func TestFxRestartInWindDown(t *testing.T) {
+	for _, first := range []string{"SessionStart-resume", "UserPromptSubmit", "PreModelRequest-subagent-report"} {
+		f := setupFx(t)
+		f.quiet("SessionStart-startup")
+		f.quiet("UserPromptSubmit")
+		f.windDown()
+		if out := f.call("Stop"); !strings.Contains(out, jsonText(session.WindDownNotice)) {
+			t.Errorf("stop printed %s", out)
+		}
+		f.quiet("Stop-after-block")
+		f.quiet("SessionEnd-exit", fxNext, fxMain)
+		f.quiet(first)
+		f.wantWindDown("after a restart and "+first, true)
+		if r := f.load(fxMain); !running(r) || !r.WindDown.Equal(f.now) {
+			t.Errorf("%s: %+v", first, r)
+		}
+		f.quiet("SessionEnd-exit", fxNext, fxMain)
+
+		// The same conversation in a new process is a new start.
+		old := f.h
+		f.h = startHarness(t)
+		old.stop()
+		f.call("SessionStart-resume")
+		f.wantWindDown("after "+first+" and a new process", false)
+	}
+}

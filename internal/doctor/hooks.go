@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
+	"github.com/mrpdaemon/mh/internal/harness/fx"
 	"github.com/mrpdaemon/mh/internal/harness/pi"
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/procx"
@@ -35,6 +37,7 @@ func (c *checker) checkHooks(ctx context.Context) {
 	if configured, dirs := c.coordinators(config.HarnessPi); configured || len(dirs) > 0 {
 		c.checkExtension()
 	}
+	c.checkFxHooks(ctx)
 	c.checkGlobalPlugin()
 	if configured || len(dirs) > 0 {
 		c.checkSettings(configured, dirs)
@@ -107,6 +110,41 @@ func (c *checker) checkExtension() {
 	}
 }
 
+// checkFxHooks says whether the installed fx has hooks, if a role, a task or a
+// profile has a coordinator there, and which tasks' folders it doesn't trust.
+func (c *checker) checkFxHooks(ctx context.Context) {
+	configured, dirs := c.coordinators(config.HarnessFx)
+	used := configured || len(dirs) > 0 || slices.ContainsFunc(c.otherProfiles(), func(name string) bool {
+		return c.l.Harness("coordinator", c.l.Config.Profiles[name].Roles) == config.HarnessFx
+	})
+	if !used {
+		return
+	}
+	if _, err := exec.LookPath(config.InteractiveCommand(config.HarnessFx)); err != nil {
+		return // checkTools reports it
+	}
+	const name = "fx hooks"
+	state := fx.HookState(ctx, ".") // whether they're on doesn't depend on the folder
+	switch {
+	case state == fx.Unsupported:
+		c.ok(name, "this fx has no hooks; its dev channel has them, as an experiment")
+		return
+	case state == fx.Off:
+		c.warn(name, fx.EnableHooks, "fx's hooks are off, so mh can't see or guard a coordinator there")
+		return
+	case !state.Applies():
+		c.warn(name, "run fx hook list --json, and see what's wrong", "fx didn't say whether it has hooks")
+		return
+	}
+	c.ok(name, "this fx has hooks, and they're on")
+	for _, e := range c.tasks {
+		if slices.Contains(dirs, e.Dir) && fx.HookState(ctx, e.Dir) == fx.Untrusted {
+			c.warn("task "+e.FullName(), "run fx hook trust in "+xdg.ShortenHome(e.Dir),
+				"fx doesn't run mh's hooks there, and may refuse prompts, until you trust the folder")
+		}
+	}
+}
+
 func (c *checker) checkGlobalPlugin() {
 	const name, fix = "global plugin", "mh install claude-code --global"
 	path, version, found, err := claudecode.GlobalPlugin()
@@ -176,7 +214,7 @@ func (c *checker) checkSessions(ctx context.Context) {
 			continue
 		}
 		task, harness := e.FullName(), c.l.Harness("coordinator", e.File.Roles)
-		if !config.ReportsSessions(harness) {
+		if !config.ReportsSessions(harness, e.Dir) { // what's wrong in this folder alone has a warning of its own
 			continue
 		}
 		command, _, ok, err := windows.AgentCommand(ctx, task, e.Dir)
@@ -200,8 +238,8 @@ func (c *checker) checkSessions(ctx context.Context) {
 		clean = false
 		message := fmt.Sprintf("%s runs in the coordinator's pane, but mh has no record of a running session", command)
 		fix := "exit it, then run mh task run " + task
-		if harness == config.HarnessAgy {
-			message += "; agy reports none before the first prompt"
+		if harness == config.HarnessAgy || harness == config.HarnessFx {
+			message += "; " + harness + " reports none before the first prompt"
 			fix = "type a prompt if it's a new session, or else " + fix
 		}
 		c.warn("task "+task, fix, "%s", message)

@@ -75,6 +75,8 @@ type Result struct {
 	Windows []Window
 	// Warnings are problems that kept no window from opening.
 	Warnings []string
+	// Notes are what the launches had to say that isn't a problem.
+	Notes []string
 	// CommandTyped is set when a coordinator command was typed into a window.
 	CommandTyped bool
 	// Lifted are the tasks whose wind-down ended, or would without DryRun, and Kept
@@ -408,19 +410,26 @@ func (u *upper) launch(e *task.Entry) harness.Launch {
 
 // coordinator prepares the task's coordinator session.
 func (u *upper) coordinator(ctx context.Context, e *task.Entry) (runner.SessionSpec, error) {
-	spec, warnings, err := launch.Coordinator(ctx, u.l, u.launch(e), u.o.Resume)
-	for _, w := range warnings {
-		// The same customizations apply to every task.
-		if !slices.Contains(u.res.Warnings, w) {
-			u.res.Warnings = append(u.res.Warnings, w)
+	spec, msgs, err := launch.Coordinator(ctx, u.l, u.launch(e), u.o.Resume)
+	// The same customizations and harness settings apply to every task.
+	u.res.Warnings = appendNew(u.res.Warnings, msgs.Warnings)
+	u.res.Notes = appendNew(u.res.Notes, msgs.Notes)
+	return spec, err
+}
+
+// appendNew adds the items that list lacks.
+func appendNew(list, items []string) []string {
+	for _, item := range items {
+		if !slices.Contains(list, item) {
+			list = append(list, item)
 		}
 	}
-	return spec, err
+	return list
 }
 
 // hiddenIn returns the coordinator's harness if it doesn't report its sessions, else "".
 func (u *upper) hiddenIn(e *task.Entry) string {
-	if h := u.l.Harness("coordinator", e.File.Roles); config.HidesSessions(h) {
+	if h := u.l.Harness("coordinator", e.File.Roles); config.HidesSessions(h, e.Dir) {
 		return h
 	}
 	return ""

@@ -2,8 +2,8 @@
 
 Every managed task has an append-only event log, `<task>/.mh/events.jsonl`. mh
 appends a line whenever it does something to the task, and when its hooks in
-Claude Code, agy or pi see something happen in a session (fx has none). So it can
-tell what happened and when without asking the task's agent. This document is the
+Claude Code, agy, pi or fx see something happen in a session (a stable fx has none). So
+it can tell what happened and when without asking the task's agent. This document is the
 reference for the log's format. The format is versioned, and the rules below say
 what may change without a new version.
 
@@ -178,11 +178,13 @@ release; they're listed so readers can rely on their names and fields.
   continues in, as given with `--absorbed-by`.
 
 The types below come from hooks. They run in Claude Code sessions that have mh's
-plugin, in agy sessions in the folder of a task with an agy coordinator, and in
-pi sessions that have mh's extension. A coordinator in fx has none, so it logs none
+plugin, in agy sessions in the folder of a task with an agy coordinator, in
+pi sessions that have mh's extension, and in fx sessions in the folder of a task with an
+fx coordinator, if fx has hooks and they're on. A coordinator in another fx logs none
 of these types: no `session.*`, `turn.ended`, `permission.requested` or
 `docs.edited`, and no changes of the front matter. Subagents' turns and tool calls
-aren't logged, but their permission prompts are. agy reports less than Claude Code
+aren't logged, but their permission prompts are, except in fx, where the user isn't
+asked. fx's `permission.requested` has an empty `message`. agy reports less than Claude Code
 and pi:
 
 - a session logs nothing before its first prompt;
@@ -206,9 +208,10 @@ and pi:
   `/mh:new-task` (`/mh-new-task` in agy and pi). None of these work while
   another coordinator is live.
 - **`session.ended`:** `reason` is the harness's or one of mh's own. Claude Code's
-  are such as `prompt_input_exit`, `clear`, `resume` or `other`, and pi's are
-  `quit`, `new`, `resume` or `fork`. Events with mh's own carry the ended
-  session's ID, though another session or command logged them.
+  are such as `prompt_input_exit`, `clear`, `resume` or `other`, pi's are
+  `quit`, `new`, `resume` or `fork`, and fx's are `exit` or `other`. Events with
+  mh's own carry the ended session's ID, though another session or command
+  logged them.
   - `gone`: the process no longer runs, or has moved on to another session. `ts`
     is when mh noticed, not when the process died. In agy, every session that
     `mh task stop` didn't end gets this reason. After `/clear` or `/resume`, it's
@@ -217,6 +220,12 @@ and pi:
     ended the session. If the harness reports the end first, its reason stands.
     `mh task stop --force` also logs it for a session whose process mh can't
     identify, which may still run.
+  - `exit`, in fx: also logged when fx only restarts itself for an update. The
+    session goes on in the same process, and its next turn logs `session.started`,
+    but not `session.claimed`. If `/clear`, `mh task stop` or another conversation
+    in that process ends it before that, `session.ended` is logged again, with
+    another reason. After `/exit`, or if the process just dies, nothing more is
+    logged, and the `exit` from the restart stands.
 - **`turn.ended`:** left out when the turn is interrupted, fails with an API
   error, or goes on because the front matter is invalid, the coordinator hasn't
   loaded the current phase's instructions, or it has to load them all again after

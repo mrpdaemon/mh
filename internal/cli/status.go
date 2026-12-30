@@ -158,6 +158,9 @@ func listAttention(s *status.Status, now time.Time) string {
 		if s.Error != "" {
 			return "unknown" // the error is on stderr
 		}
+		if s.NeedsTrust {
+			return "unknown (hooks not trusted)"
+		}
 		return "unknown (no hooks)"
 	}
 	if r := []rune(a.Summary); len(r) > maxSummary {

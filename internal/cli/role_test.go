@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -611,6 +612,71 @@ func TestRoleRegistryErrors(t *testing.T) {
 		if l, err := prompt.LoadLoaded(dir); l != nil || err != nil {
 			t.Errorf("holder %q: a failed claim recorded %+v, %v", tt.holder, l, err)
 		}
+	}
+}
+
+// A refresh during a session trusts fx's changed hooks, but only a launch says that they're off.
+func TestRoleTrustsFxHooks(t *testing.T) {
+	for mode, want := range map[string]string{"on": "mh: note: trusted mh's hooks for fx in one\n", "off": "", "": ""} {
+		e := testutil.Env(t)
+		testutil.StubAgent(t, "fx")
+		t.Setenv("STUB_FX_HOOKS", mode)
+		tasks := filepath.Join(e.Root, "tasks")
+		dir := filepath.Join(tasks, "one")
+		writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
+		writeTestFile(t, task.FilePath(dir), "schema = 2\nname = \"one\"\n[roles.coordinator]\nharness = \"fx\"\n[roles.builder]\nmodel = \"\"\n[roles.explorer]\nmodel = \"\"\n")
+		startHarness(t)
+		t.Setenv("MH_ROLE", "coordinator")
+		t.Setenv("MH_TASK_DIR", dir)
+		code, _, errOut := run(t, "role", "coordinator", "--task", "one")
+		if code != ExitOK || errOut != want {
+			t.Errorf("%q: exit %d, stderr %q, want %q", mode, code, errOut, want)
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".fx", "hooks.json")); os.IsNotExist(err) != (mode == "") {
+			t.Errorf("%q: the hook file: %v", mode, err)
+		}
+		t.Setenv("MH_ROLE", "")
+		code, _, errOut = run(t, "task", "roles", "one", "--role", "coordinator.harness=claude-code")
+		if code != ExitOK || strings.Contains(errOut, "warning") {
+			t.Errorf("%q: another harness: exit %d, stderr %q", mode, code, errOut)
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".fx")); !os.IsNotExist(err) {
+			t.Errorf("%q: another harness left .fx: %v", mode, err)
+		}
+	}
+}
+
+// A refresh leaves a trusted hook file alone if the user would have to trust the new
+// one, and --phase doesn't ask for a refresh because of it.
+func TestRoleKeepsFxHooks(t *testing.T) {
+	e := testutil.Env(t)
+	testutil.StubAgent(t, "fx")
+	t.Setenv("STUB_FX_HOOKS", "on")
+	tasks := filepath.Join(e.Root, "tasks")
+	dir := filepath.Join(tasks, "one")
+	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
+	writeTestFile(t, task.FilePath(dir), "schema = 2\nname = \"one\"\n[roles.coordinator]\nharness = \"fx\"\n[roles.builder]\nmodel = \"\"\n[roles.explorer]\nmodel = \"\"\n")
+	hooks := filepath.Join(dir, ".fx", "hooks.json")
+	const older = "{\n\"hooks\": {\n\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"mh hook stop fx\"}]}]\n}}\n"
+	writeTestFile(t, hooks, older)
+	writeTestFile(t, filepath.Join(dir, ".mcp.json"), "{}")
+	trust := exec.Command("fx", "hook", "trust")
+	trust.Dir = dir
+	if out, err := trust.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	startHarness(t)
+	t.Setenv("MH_ROLE", "coordinator")
+	t.Setenv("MH_TASK_DIR", dir)
+	code, _, errOut := run(t, "role", "coordinator", "--task", "one")
+	if code != ExitOK || strings.Count(errOut, "\n") != 1 || !strings.HasPrefix(errOut, "mh: warning: "+hooks+" is out of date, but mh kept it for this session: ") {
+		t.Errorf("exit %d, stderr %q", code, errOut)
+	}
+	if b, err := os.ReadFile(hooks); err != nil || string(b) != older {
+		t.Errorf("the hook file: %q, %v", b, err)
+	}
+	if code, out, errOut := run(t, "role", "coordinator", "--task", "one", "--phase", "design"); code != ExitOK || errOut != "" || strings.Contains(out, launch.StaleFilesNote) {
+		t.Errorf("--phase: exit %d, stderr %q, stale: %v", code, errOut, strings.Contains(out, launch.StaleFilesNote))
 	}
 }
 

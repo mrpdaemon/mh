@@ -128,19 +128,25 @@ func repeatRoleFlags(cmd *cobra.Command) []string {
 func startCoordinator(cmd *cobra.Command, l *config.Loaded, in harness.Launch, flags runFlags) error {
 	// The mark goes once nothing is in the way any more, so that a start that fails keeps it.
 	lift := func(byAgent bool) { liftWindDown(cmd, l, in, byAgent) }
-	var warned []string // a launch that waits for services builds twice
+	var said launch.Messages // a launch that waits for services builds twice
 	noted := flags.created
 	build := func() (runner.SessionSpec, error) {
 		if err := refuseAgentStart(l, in); err != nil {
 			return runner.SessionSpec{}, err
 		}
-		spec, warnings, err := launch.Coordinator(cmd.Context(), l, in, true)
-		for _, w := range warnings {
-			if !slices.Contains(warned, w) {
+		spec, msgs, err := launch.Coordinator(cmd.Context(), l, in, true)
+		for _, w := range msgs.Warnings {
+			if !slices.Contains(said.Warnings, w) {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}
 		}
-		warned = append(warned, warnings...)
+		for _, n := range msgs.Notes {
+			if !slices.Contains(said.Notes, n) {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: note: %s\n", n)
+			}
+		}
+		said.Warnings = append(said.Warnings, msgs.Warnings...)
+		said.Notes = append(said.Notes, msgs.Notes...)
 		if err == nil && !noted {
 			noteStart(cmd, l, in)
 			noted = true
