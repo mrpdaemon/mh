@@ -1768,7 +1768,9 @@ commands bring up a prompt, whether the coordinator or a subagent runs them ([fx
 differs, as described below):
 
 - `mh task land`, `mh task archive`, `mh task delete` and `mh cleanup delete`;
-- `gh issue close` and `gh issue comment`, also in a task without a GitHub issue;
+- `gh issue create` and its alias `gh issue new`, `gh issue edit`, `gh issue comment`,
+  `gh issue close`, `gh issue reopen`, `gh issue delete`, `gh issue transfer` and
+  `gh issue artifact delete`, also in a task without a GitHub issue;
 - `git push` and `git -C <dir> push`, unless one of the task's repos has `pr`
   delivery, where every follow-up push would ask.
 
@@ -2559,8 +2561,13 @@ The tracker decides what the task's [prompts](#prompts) say:
   full `'owner/repo#12'`. In the issues, pull requests and commits of another repo, `#12`
   is that repo's. Without a `default_repo`, it asks you if nothing says which repo is
   meant. With `none`, it asks you to paste an issue that it can't read.
-- **The offer to create an issue** for a task that has none, with the tracker's
-  `default_team` as the suggestion. Only the kind `linear` has it.
+- **The offer to create an issue** for a task that has none. With `linear`, the
+  coordinator suggests the tracker's `default_team`. With `github`, it suggests the
+  `default_repo`, or asks which repo if there's none, and looks for duplicates there. You
+  approve the draft together with the repo and whether that's public, before the
+  coordinator runs `gh issue create`. The issue is assigned to you if your permission in
+  the repo allows it. If you decline the offer, that's noted in `progress.md`, and it
+  isn't made again. With `none`, there's no offer.
 
 It only sets these defaults. A task can have issues of other trackers too: the prompts list
 the config's other trackers, except those of kind `none`, and have the agent read an issue
@@ -3274,7 +3281,7 @@ without it, after agy asked for permission. That was one harmless command, not
 **What the settings don't do:**
 
 - **They block nothing.** mh's [gate rules](#gate-rules) have agy ask you before a
-  landing, a deletion, a push, or closing or commenting on a GitHub issue. Any other
+  landing, a deletion, a push, or one of the `gh issue` commands listed there. Any other
   command, such as a review with `--set`, a redirect or a second command added, goes to
   agy's safety review, and that may approve it without asking you. It did approve
   harmless uses of `--set`. One that replaces the reviewer's command hasn't been tried.
@@ -3535,8 +3542,8 @@ conversation's first prompt, also after `/clear` or `/resume`.
 #### What isn't guarded in fx
 
 **With [hooks](#hooks-in-fx),** the [gate rules](#gate-rules) have fx ask you before the
-coordinator lands or deletes anything, or closes or comments on a GitHub issue, and
-refuse it to a subagent. They have gaps of their own in fx:
+coordinator lands or deletes anything, or runs one of the `gh issue` commands listed
+there, and refuse it to a subagent. They have gaps of their own in fx:
 
 - fx's prompt shows the command, but not mh's reason for asking.
 - If the hook fails or takes longer than 10 seconds, the command runs.

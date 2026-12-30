@@ -83,4 +83,15 @@ func TestPromptsFollowTheTracker(t *testing.T) {
 	mustMH(t, e.Root, "task", "tracker", "in-both", "--use", "github")
 	check("in-both with a choice", coordinator("in-both"),
 		[]string{gh, noTracker, "The task has the config's tracker `github`, chosen for it."}, []string{"Linear", offer})
+
+	// Each task gets the offer of its own tracker.
+	writeFile(t, e.ConfigFile, base+"tracker = \"github\"\n[trackers.github]\nkind = \"github\"\ndefault_repo = \"acme/app\"\n")
+	const (
+		linearOffer = "1. Ask which team, suggesting `ABC`."
+		githubOffer = "1. Ask which repo, suggesting `acme/app`."
+	)
+	check("in-app next to a github tracker", coordinator("in-app"),
+		[]string{linear, offer, linearOffer}, []string{githubOffer, "gh issue create"})
+	check("in-lib with a github tracker", coordinator("in-lib"),
+		[]string{offer, githubOffer, "gh issue create"}, []string{"Linear", linearOffer})
 }

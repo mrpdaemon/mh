@@ -158,6 +158,18 @@ If any source can't be read, tell the user and ask. Don't guess its content. Eve
 
 The task's issue list is what `mh task resolve` uses to find a task by issue reference. Register every issue this task addresses that isn't on it yet with `mh task add-issue <issue>…`. An issue a source only mentions for context isn't one this task addresses.
 
+### Offer to create an issue
+
+Only when no source is an issue or links to one, and `progress.md` doesn't say that the user declined. Ask the user whether they want one. If they don't, note that under Sources in `progress.md` and don't offer again. If they do, create it after `task.md` is written:
+1. Ask which repo, suggesting `acme/app`. Read `gh repo view <owner>/<repo> --json visibility,viewerPermission,hasIssuesEnabled`. If issues are off there, ask for another repo.
+2. Search for duplicates first, open and closed: `gh issue list -R <owner>/<repo> --state all --search '<words>'`. If one covers the task, offer to use it instead.
+3. Draft a human-readable title and description that link the sources, with the text in `notes/issue-draft.md`. Follow the repo's issue template, if `.github/ISSUE_TEMPLATE` has one that fits. Put agent-specific detail in a collapsible "Agent notes" section (`<details>`) at the end. If the repo is public, keep internal names, customers, metrics and links out of all of it, the agent notes too.
+4. Show the user the repo, whether it's public, whether the issue will be assigned to them, the title and the full text, and get their yes. No labels, milestones or projects unless they ask.
+5. Create it with `gh issue create -R <owner>/<repo> --title '<title>' --body-file notes/issue-draft.md`, which prints the issue's URL. Add `--assignee @me` only if the permission is `ADMIN`, `MAINTAIN`, `WRITE` or `TRIAGE`, and the user didn't say otherwise. If it fails, check with `gh issue list -R <owner>/<repo> --state all`, without `--search`, that no issue was created before you run it again. If `gh` is missing or can't create it, say so and give the user the draft.
+6. Record the ID and link in `task.md` and `progress.md`, and register it with the task as above.
+
+Never rename the task or its branches for an issue: branch names are fixed when the task is created.
+
 ## Write `task.md`
 
 Once you understand the ask, write `task.md` and create `progress.md` (see "State in `progress.md`"). `task.md` starts with a **Sources:** line, then covers:

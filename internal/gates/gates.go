@@ -26,11 +26,19 @@ var Always = []Command{
 	{"mh", "cleanup", "delete"},
 }
 
-// Issues change GitHub issues. They're gated in every task too, but aren't in
-// Always, whose commands mh itself refuses to other roles than the coordinator.
+// Issues change GitHub issues in a way that notifies people or can't be undone.
+// They're gated in every task too, but aren't in Always, whose commands mh itself
+// refuses to other roles than the coordinator.
 var Issues = []Command{
 	{"gh", "issue", "close"},
 	{"gh", "issue", "comment"},
+	{"gh", "issue", "create"},
+	{"gh", "issue", "new"}, // gh's alias of create
+	{"gh", "issue", "edit"},
+	{"gh", "issue", "reopen"},
+	{"gh", "issue", "delete"},
+	{"gh", "issue", "transfer"},
+	{"gh", "issue", "artifact", "delete"},
 }
 
 // Pushes are gated only in tasks for which GatesPushes holds.

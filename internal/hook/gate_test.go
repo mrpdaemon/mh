@@ -20,6 +20,8 @@ const (
 	pushC   = "git -C * push"
 	closes  = "gh issue close"
 	comment = "gh issue comment"
+	create  = "gh issue create"
+	edit    = "gh issue edit"
 )
 
 // gateFixture is a harness with a gate.
@@ -119,6 +121,10 @@ func TestGate(t *testing.T) {
 			`echo \"git push\"`:       f.pass,
 			`gh issue close 12 -R owner/repo --comment \"Landed.\"`: f.asks(closes),
 			"cd app && gh issue comment 12 -F notes/c.md":           f.asks(comment),
+			"gh issue create -R owner/repo -t Fix -F notes/i.md":    f.asks(create),
+			"gh issue edit 12 --title 'Fix it'":                     f.asks(edit),
+			"gh issue artifact delete 12 2 --yes":                   f.asks("gh issue artifact delete"),
+			"gh issue artifact view 12 2":                           f.pass,
 			"gh issue view 12 -R owner/repo --comments":             f.pass,
 		} {
 			f.wantAnswer(command, want)

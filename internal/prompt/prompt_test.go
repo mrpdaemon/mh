@@ -292,6 +292,10 @@ func TestGolden(t *testing.T) {
 	noRepo := sampleData(RoleFindTaskRepos, false, config.TrackerGitHub)
 	noRepo.Tracker.DefaultRepo, noRepo.OtherTrackers = "", []Tracker{other}
 	golden["find-task-repos-github-no-default-repo"] = noRepo
+	freeText := sampleData(RoleCoordinator, true, config.TrackerGitHub)
+	freeText.Tracker.DefaultRepo = ""
+	freeText.Task.Issues, freeText.Task.GitHubIssues, freeText.Task.Source = nil, nil, "Export photos as PNG"
+	golden["coordinator-task-github-no-default-repo"] = freeText
 	for name, d := range golden {
 		t.Run(name, func(t *testing.T) {
 			out := render(t, d)
@@ -644,7 +648,7 @@ func TestGitHubTracker(t *testing.T) {
 			d.Tracker.DefaultRepo, d.Tracker.DefaultTeam, d.Tracker.URLTemplate = repo, "ABC", "https://linear.app/ws/issue/{id}"
 			out := render(t, d)
 			want := []string{"- **Tracker:** `github`, no default repo."}
-			unwanted := []string{"ABC", "[A-Z]", "linear", "Linear", "whatever the tracker is", "No issue tracker", "Offer to create an issue"}
+			unwanted := []string{"ABC", "[A-Z]", "linear", "Linear", "whatever the tracker is", "No issue tracker"}
 			if repo != "" {
 				want = []string{"- **Tracker:** `github`, default repo `acme/app`."}
 			}
@@ -686,6 +690,95 @@ func TestGitHubTracker(t *testing.T) {
 				t.Errorf("%s, tracker %s: a default repo changes the prompt", role, kind)
 			}
 		}
+	}
+}
+
+const offerHeading = "### Offer to create an issue\n"
+
+// linearOffer is the whole section with a linear tracker, which the GitHub offer mustn't change.
+const linearOffer = offerHeading + "\n" +
+	"Only when no source is an issue or links to one. Ask the user whether they want one. If they do, create it after `task.md` is written:\n" +
+	"1. Ask which team, suggesting TEAM. Assign it to the user unless they say otherwise.\n" +
+	"2. Search for duplicates first.\n" +
+	"3. Draft a human-readable title and description that link the sources. Put agent-specific detail in a collapsible \"Agent notes\" section at the end, if the tracker supports one. Get the user's OK on the draft.\n" +
+	"4. Record the ID and link in `task.md` and `progress.md`, and register it with the task as above.\n\n" +
+	"Never rename the task or its branches for an issue: branch names are fixed when the task is created.\n"
+
+// offerIn returns the section that offers to create an issue, or "" if out has none.
+func offerIn(out string) string {
+	_, section, found := strings.Cut(out, offerHeading)
+	if !found {
+		return ""
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	return offerHeading + section
+}
+
+func TestLinearOffer(t *testing.T) {
+	for team, suggested := range map[string]string{"ABC": "`ABC`", "": "the one other tasks use"} {
+		d := sampleData(RoleCoordinator, true, "linear")
+		d.Tracker.DefaultTeam = team
+		want := strings.Replace(linearOffer, "TEAM", suggested, 1)
+		if got := offerIn(render(t, d)); got != want {
+			t.Errorf("default team %q: the offer is\n%s\nwant\n%s", team, got, want)
+		}
+		d.OtherTrackers = []Tracker{{Name: "github", Kind: config.TrackerGitHub, DefaultRepo: "acme/app"}}
+		if got := offerIn(render(t, d)); got != want {
+			t.Errorf("default team %q, another tracker of kind github: the offer is\n%s\nwant\n%s", team, got, want)
+		}
+	}
+}
+
+func TestGitHubOffer(t *testing.T) {
+	rules := []string{
+		"Only when no source is an issue or links to one, and `progress.md` doesn't say that the user declined.",
+		"If they don't, note that under Sources in `progress.md` and don't offer again.",
+		"create it after `task.md` is written",
+		"`gh repo view <owner>/<repo> --json visibility,viewerPermission,hasIssuesEnabled`",
+		"If issues are off there, ask for another repo.",
+		"`gh issue list -R <owner>/<repo> --state all --search '<words>'`",
+		"If one covers the task, offer to use it instead.",
+		"that link the sources, with the text in `notes/issue-draft.md`",
+		"Follow the repo's issue template, if `.github/ISSUE_TEMPLATE` has one that fits.",
+		"\"Agent notes\" section (`<details>`)",
+		"If the repo is public, keep internal names, customers, metrics and links out of all of it, the agent notes too.",
+		"Show the user the repo, whether it's public, whether the issue will be assigned to them, the title and the full text, and get their yes.",
+		"No labels, milestones or projects unless they ask.",
+		"`gh issue create -R <owner>/<repo> --title '<title>' --body-file notes/issue-draft.md`",
+		"Add `--assignee @me` only if the permission is `ADMIN`, `MAINTAIN`, `WRITE` or `TRIAGE`, and the user didn't say otherwise.",
+		"If it fails, check with `gh issue list -R <owner>/<repo> --state all`, without `--search`, that no issue was created before you run it again.",
+		"If `gh` is missing or can't create it, say so and give the user the draft.",
+		"Record the ID and link in `task.md` and `progress.md`, and register it with the task as above.",
+		"Never rename the task or its branches for an issue",
+	}
+	for repo, ask := range map[string]string{
+		"acme/app": "1. Ask which repo, suggesting `acme/app`. Read",
+		"":         "1. Ask which repo it goes in. Read",
+	} {
+		for _, withTask := range []bool{true, false} {
+			d := sampleData(RoleCoordinator, withTask, config.TrackerGitHub)
+			d.Tracker.DefaultRepo = repo
+			got := offerIn(render(t, d))
+			for _, rule := range append([]string{ask}, rules...) {
+				if !strings.Contains(got, rule) {
+					t.Errorf("default repo %q, task %v: the offer lacks %q", repo, withTask, rule)
+				}
+			}
+			for _, unwanted := range []string{"team", "if the tracker supports one"} {
+				if strings.Contains(got, unwanted) {
+					t.Errorf("default repo %q, task %v: the offer has Linear's %q", repo, withTask, unwanted)
+				}
+			}
+		}
+	}
+
+	none := sampleData(RoleCoordinator, true, "none")
+	if got := offerIn(render(t, none)); got != "" {
+		t.Errorf("tracker none: offers an issue:\n%s", got)
+	}
+	none.OtherTrackers = []Tracker{{Name: "github", Kind: config.TrackerGitHub, DefaultRepo: "acme/app"}}
+	if got := offerIn(render(t, none)); got != "" {
+		t.Errorf("tracker none, another of kind github: offers an issue:\n%s", got)
 	}
 }
 

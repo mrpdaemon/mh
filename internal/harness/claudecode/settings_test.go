@@ -29,7 +29,14 @@ const (
       "Bash(mh task delete *)",
       "Bash(mh cleanup delete *)",
       "Bash(gh issue close *)",
-      "Bash(gh issue comment *)"` + pushRules + `
+      "Bash(gh issue comment *)",
+      "Bash(gh issue create *)",
+      "Bash(gh issue new *)",
+      "Bash(gh issue edit *)",
+      "Bash(gh issue reopen *)",
+      "Bash(gh issue delete *)",
+      "Bash(gh issue transfer *)",
+      "Bash(gh issue artifact delete *)"` + pushRules + `
     ]
   }
 }
