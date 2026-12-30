@@ -347,6 +347,34 @@ func TestGh(t *testing.T) {
 	}
 }
 
+// Trackers of kind github need gh too, and it's still checked once.
+func TestGhForTrackers(t *testing.T) {
+	_, bin := setup(t, "[trackers.lib]\nkind = \"github\"\n[trackers.work]\nkind = \"linear\"\n[trackers.old]\n")
+	const own, pr = "tracker.kind=github", "repos.web.delivery=pr"
+	for _, tc := range []struct {
+		neededBy string
+		sets     []string
+	}{
+		{"the issues of tracker lib", nil},
+		{"the issues of [tracker] and tracker lib", []string{own}},
+		{"the pull requests of repo web and the issues of tracker lib", []string{pr}},
+		{"the issues of [tracker]", []string{own, "trackers.lib.kind=none"}},
+	} {
+		if got, want := toolLine(t, "gh", tc.sets...), "warn gh: not found on PATH; needed by "+tc.neededBy+" [install gh]"; got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	}
+	if got := toolLine(t, "gh", "trackers.lib.kind=none"); got != "" {
+		t.Errorf("no tracker of kind github: %s", got)
+	}
+	script(t, bin, "gh", "exit 1") // it isn't run
+	for _, sets := range [][]string{nil, {own, pr}} {
+		if got := toolLine(t, "gh", sets...); got != "ok gh: found at "+filepath.Join(bin, "gh") {
+			t.Errorf("%q: %s", sets, got)
+		}
+	}
+}
+
 func setFor[T any](t *testing.T, v *T, value T) {
 	old := *v
 	*v = value

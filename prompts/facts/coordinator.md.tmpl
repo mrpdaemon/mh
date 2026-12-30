@@ -23,7 +23,7 @@ From mh {{.Version}} and the user's mh config. The sections above refer to these
 {{- range .Agents}}
   - {{.Role}}: `{{.Harness}}` harness, {{if .Model}}model `{{.Model}}`{{else if .IsProcess}}the harness's default model{{else}}your model{{end}}; {{if .IsProcess}}a separate process, limited to `{{.Timeout}}` per run{{else}}a subagent{{end}}
 {{- end}}
-- **Tracker:** {{if eq .Tracker.Kind "none"}}none.{{else}}`{{.Tracker.Kind}}`{{with .Tracker.DefaultTeam}}, default team `{{.}}`{{end}}; issue IDs match `{{.Tracker.IDPattern}}`{{with .Tracker.URLTemplate}}; issue URLs look like `{{.}}`{{end}}.{{end}}{{template "shared/tracker-facts.md" .}}
+- **Tracker:** {{if eq .Tracker.Kind "none"}}none.{{else if eq .Tracker.Kind "github"}}`github`, {{with .Tracker.DefaultRepo}}default repo `{{.}}`{{else}}no default repo{{end}}.{{else}}`{{.Tracker.Kind}}`{{with .Tracker.DefaultTeam}}, default team `{{.}}`{{end}}; issue IDs match `{{.Tracker.IDPattern}}`{{with .Tracker.URLTemplate}}; issue URLs look like `{{.}}`{{end}}.{{end}}{{template "shared/tracker-facts.md" .}}
 {{- with .Identity}}{{if or .DisplayName .GithubOwner .ReviewMarker}}
 - **User:**{{with .DisplayName}} {{.}}.{{end}}{{with .GithubOwner}} GitHub owner `{{.}}`.{{end}}{{with .ReviewMarker}} Review marker, which starts any review comment you post on the user's behalf: `{{.}}`.{{end}}
 {{- end}}{{end}}

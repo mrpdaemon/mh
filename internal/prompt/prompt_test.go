@@ -77,6 +77,9 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 		d.Tracker.DefaultTeam = "ABC"
 		d.Tracker.URLTemplate = "https://linear.app/ws/issue/{id}"
 	}
+	if trackerKind == config.TrackerGitHub {
+		d.Tracker.DefaultRepo = "acme/app"
+	}
 	if withTask {
 		d.Resolution = Resolution{Status: "found", Cwd: "/code/tasks/fix-foo", Matches: []string{"fix-foo"}}
 		d.Task = &Task{
@@ -91,6 +94,10 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 		}
 		if role == RoleBuilder {
 			d.Step = 2
+		}
+		if trackerKind == config.TrackerGitHub {
+			// As mh records --from '#12'.
+			d.Task.Issues, d.Task.GitHubIssues, d.Task.Source = []string{"acme/app#12"}, []string{"acme/app#12"}, "#12"
 		}
 	}
 	return d
@@ -183,7 +190,7 @@ func variants() []variant {
 	for _, role := range Roles {
 		trackers := []string{"none"}
 		if role == RoleCoordinator || role == RoleTaskSummary || role == RoleFindTaskRepos {
-			trackers = []string{"none", "linear"}
+			trackers = []string{"none", "linear", config.TrackerGitHub}
 		}
 		tasks := []bool{false, true}
 		if role == RoleFindTaskRepos {
@@ -277,6 +284,14 @@ func TestGolden(t *testing.T) {
 	noDefault := sampleData(RoleFindTaskRepos, false, "none")
 	noDefault.Tracker.Name, noDefault.Tracker.From, noDefault.OtherTrackers = "default", task.TrackerFromDefault, []Tracker{other}
 	golden["find-task-repos-no-default-tracker"] = noDefault
+	github := sampleData(RoleCoordinator, true, config.TrackerGitHub).Tracker
+	github.Name = "github"
+	otherGitHub := sampleData(RoleCoordinator, true, "linear")
+	otherGitHub.OtherTrackers = []Tracker{github, {Name: "more", Kind: config.TrackerGitHub}}
+	golden["coordinator-tracker-other-github"] = otherGitHub
+	noRepo := sampleData(RoleFindTaskRepos, false, config.TrackerGitHub)
+	noRepo.Tracker.DefaultRepo, noRepo.OtherTrackers = "", []Tracker{other}
+	golden["find-task-repos-github-no-default-repo"] = noRepo
 	for name, d := range golden {
 		t.Run(name, func(t *testing.T) {
 			out := render(t, d)
@@ -619,6 +634,61 @@ func TestGitHubIssueReading(t *testing.T) {
 	}
 }
 
+// With a github tracker, the text says what a bare #12 means, and mh gets the full form.
+func TestGitHubTracker(t *testing.T) {
+	const github = config.TrackerGitHub
+	for _, role := range []string{RoleCoordinator, RoleFindTaskRepos, RoleTaskSummary} {
+		for _, repo := range []string{"acme/app", ""} {
+			d := sampleData(role, role != RoleFindTaskRepos, github)
+			// Keys that the kind ignores.
+			d.Tracker.DefaultRepo, d.Tracker.DefaultTeam, d.Tracker.URLTemplate = repo, "ABC", "https://linear.app/ws/issue/{id}"
+			out := render(t, d)
+			want := []string{"- **Tracker:** `github`, no default repo."}
+			unwanted := []string{"ABC", "[A-Z]", "linear", "Linear", "whatever the tracker is", "No issue tracker", "Offer to create an issue"}
+			if repo != "" {
+				want = []string{"- **Tracker:** `github`, default repo `acme/app`."}
+			}
+			if role != RoleTaskSummary {
+				want = append(want, "Read an issue and its comments with `gh`, and what it links.", "If `gh` is missing or can't read it, say so")
+				if repo == "" {
+					want = append(want, "Issues live on GitHub. ", "if nothing says which repo it means, ask the user")
+					unwanted = append(unwanted, "to pass on as")
+				} else {
+					want = append(want, "Issues live on GitHub, in `acme/app` unless", "A bare `#12` means `acme/app#12`")
+				}
+			}
+			if role == RoleCoordinator {
+				want = append(want, "Register it with `mh task add-issue 'owner/repo#12'`: always in full and quoted")
+			}
+			for _, w := range want {
+				if !strings.Contains(out, w) {
+					t.Errorf("%s, default repo %q: lacks %q", role, repo, w)
+				}
+			}
+			for _, u := range unwanted {
+				if strings.Contains(out, u) {
+					t.Errorf("%s, default repo %q: has %q", role, repo, u)
+				}
+			}
+		}
+	}
+	for _, withTask := range []bool{true, false} {
+		if want := "or a bare `#12`, to pass on as `'acme/app#12'`"; !strings.Contains(render(t, sampleData(RoleCoordinator, withTask, github)), want) {
+			t.Errorf("coordinator, task %v: lacks %q", withTask, want)
+		}
+	}
+	for _, role := range []string{RoleCoordinator, RoleFindTaskRepos, RoleTaskSummary} {
+		for _, kind := range []string{"none", "linear"} {
+			d := sampleData(role, role != RoleFindTaskRepos, kind)
+			without := render(t, d)
+			d.Tracker.DefaultRepo = "acme/app"
+			if render(t, d) != without {
+				t.Errorf("%s, tracker %s: a default repo changes the prompt", role, kind)
+			}
+		}
+	}
+}
+
 // The rules for closing GitHub issues are only for a task that has one, whatever the tracker is.
 func TestGitHubIssueClosing(t *testing.T) {
 	texts := []string{"\n### GitHub issues\n", "gh issue close", "Closing keywords follow", "for each GitHub issue, its verdict", "**After each landing,**", "Don't set `phase` to `done` while"}
@@ -659,7 +729,7 @@ func TestFileSet(t *testing.T) {
 		"roles/find-task-repos/10-role.md",
 		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
 		"roles/task-summary/10-role.md",
-		"shared/close-issues.md", "shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/github-issues.md", "shared/other-trackers.md", "shared/phase.md", "shared/principles.md", "shared/process.md", "shared/stop-and-report.md", "shared/tracker-facts.md",
+		"shared/close-issues.md", "shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/github-issues.md", "shared/github-tracker.md", "shared/other-trackers.md", "shared/phase.md", "shared/principles.md", "shared/process.md", "shared/stop-and-report.md", "shared/tracker-facts.md",
 	}
 	_, got, err := templates()
 	if err != nil {

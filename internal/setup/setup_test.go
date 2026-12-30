@@ -278,11 +278,13 @@ func TestYes(t *testing.T) {
 // --yes writes what follows from the tracker in config.d.
 func TestYesTrackerInDropIn(t *testing.T) {
 	for dropIn, want := range map[string]string{
-		"kind = \"none\"\n":                             "",
-		"kind = \"linear\"\n":                           "\n[tracker]\ndefault_team = \"\"\nid_pattern = \"[A-Z][A-Z0-9]+-[0-9]+\"\n",
-		"kind = \"linear\"\ndefault_team = \"XY\"\n":    "\n[tracker]\nid_pattern = \"XY-[0-9]+\"\n",
-		"default_team = \"XY\"\n":                       "\n[tracker]\nkind = \"none\"\n",
-		"kind = \"linear\"\nid_pattern = \"X-[0-9]\"\n": "\n[tracker]\ndefault_team = \"\"\n",
+		"kind = \"none\"\n":                                "",
+		"kind = \"linear\"\n":                              "\n[tracker]\ndefault_team = \"\"\nid_pattern = \"[A-Z][A-Z0-9]+-[0-9]+\"\n",
+		"kind = \"linear\"\ndefault_team = \"XY\"\n":       "\n[tracker]\nid_pattern = \"XY-[0-9]+\"\n",
+		"default_team = \"XY\"\n":                          "\n[tracker]\nkind = \"none\"\n",
+		"kind = \"linear\"\nid_pattern = \"X-[0-9]\"\n":    "\n[tracker]\ndefault_team = \"\"\n",
+		"kind = \"github\"\n":                              "",
+		"kind = \"github\"\ndefault_repo = \"acme/app\"\n": "",
 	} {
 		t.Run(dropIn, func(t *testing.T) {
 			f := newFixture(t)
@@ -291,6 +293,20 @@ func TestYesTrackerInDropIn(t *testing.T) {
 			check(t, f.ConfigFile, strings.Replace(defaultConfig, "\n[tracker]\nkind = \"none\"\n", want, 1))
 		})
 	}
+}
+
+// --yes names the keys of a GitHub tracker that config.d sets.
+func TestYesNotesGitHubTracker(t *testing.T) {
+	const kind, repo = "tracker.kind is already set in ", "tracker.default_repo is already set in "
+	f := newFixture(t)
+	mine := f.dropIn(t, "[tracker]\nkind = \"github\"\ndefault_repo = \"acme/app\"\n")
+	contains(t, f.mustRun(t, true), "  "+kind+mine+"\n  "+repo+mine+"\n")
+
+	f = newFixture(t)
+	mine = f.dropIn(t, "[tracker]\nkind = \"github\"\n")
+	out := f.mustRun(t, true)
+	contains(t, out, "  "+kind+mine+"\n")
+	lacks(t, out, repo)
 }
 
 func TestRepos(t *testing.T) {

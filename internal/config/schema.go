@@ -161,7 +161,12 @@ type Tracker struct {
 	DefaultTeam string `toml:"default_team"`
 	IDPattern   string `toml:"id_pattern"`
 	URLTemplate string `toml:"url_template"`
+	DefaultRepo string `toml:"default_repo"` // owner/repo, for the kind TrackerGitHub
 }
+
+// TrackerGitHub is the Tracker.Kind for GitHub Issues. Its id_pattern, url_template
+// and default_team are ignored.
+const TrackerGitHub = "github"
 
 // DefaultTracker names [tracker] wherever a tracker is named.
 const DefaultTracker = "default"

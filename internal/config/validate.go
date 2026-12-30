@@ -19,6 +19,7 @@ import (
 var (
 	repoName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	serviceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`) // names a folder and a tmux window
+	issueRepo   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
 	envName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	templateVar = regexp.MustCompile(`\{([^{}]*)\}`)
 	// argVar matches engine placeholders plus near-misses like {Model}; other braces, e.g. JSON, are literal.
@@ -224,13 +225,22 @@ func (v *validator) trackers() {
 // tracker checks the tracker in the table at path.
 func (v *validator) tracker(t Tracker, path ...string) {
 	key := func(k string) string { return KeyPath(append(slices.Clone(path), k)...) }
-	v.oneOf(key("kind"), t.Kind, "none", "linear")
+	v.oneOf(key("kind"), t.Kind, "none", "linear", TrackerGitHub)
 	if _, err := regexp.Compile(t.IDPattern); err != nil || t.IDPattern == "" {
 		v.errorf(key("id_pattern"), "invalid regular expression %q", t.IDPattern)
 	}
 	if u := t.URLTemplate; u != "" && v.vars(key("url_template"), u, "id") && !strings.Contains(u, "{id}") {
 		v.errorf(key("url_template"), "must contain {id}")
 	}
+	if t.DefaultRepo != "" && !ValidIssueRepo(t.DefaultRepo) {
+		v.errorf(key("default_repo"), "%q is not a GitHub repo as owner/repo", t.DefaultRepo)
+	}
+}
+
+// ValidIssueRepo reports whether s names a repo on GitHub, as owner/repo.
+func ValidIssueRepo(s string) bool {
+	_, repo, _ := strings.Cut(s, "/")
+	return issueRepo.MatchString(s) && repo != "." && repo != ".."
 }
 
 func (v *validator) runner() {

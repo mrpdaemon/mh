@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/task"
 )
 
 const (
@@ -19,14 +20,14 @@ const (
 
 var (
 	errNotIssueURL = errors.New("that isn't the URL of an issue in a tracker that mh knows. It takes one such as " +
-		"https://linear.app/<workspace>/issue/ABC-123")
+		"https://github.com/<owner>/<repo>/issues/12 or https://linear.app/<workspace>/issue/ABC-123")
 
 	linearPath = regexp.MustCompile(`^/([A-Za-z0-9_-]+)/issue/([A-Za-z0-9]+)(-[0-9]+)(?:/|$)`)
 	teamKey    = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)
 )
 
 // issueURLs has a recognizer for each tracker, which returns the settings and the issue's ID.
-var issueURLs = []func(*url.URL) (t config.Tracker, id string, ok bool){linearIssue}
+var issueURLs = []func(*url.URL) (t config.Tracker, id string, ok bool){linearIssue, githubIssue}
 
 // parseIssueURL returns the tracker settings that follow from an issue's URL, whose
 // scheme may be missing, and the issue's ID.
@@ -64,11 +65,27 @@ func linearIssue(u *url.URL) (config.Tracker, string, bool) {
 	}, team + number, true
 }
 
+func githubIssue(u *url.URL) (config.Tracker, string, bool) {
+	// With only a tracker of this kind, no ID or URL of another one counts as an issue.
+	id, ok := task.ParseIssue(&config.Config{Tracker: config.Tracker{Kind: config.TrackerGitHub}}, u.String())
+	if !ok {
+		return config.Tracker{}, "", false
+	}
+	repo, _, _ := strings.Cut(id, "#")
+	return config.Tracker{Kind: config.TrackerGitHub, DefaultRepo: repo}, id, true
+}
+
 // teamPattern matches the IDs of a team's issues.
 func teamPattern(team string) string { return regexp.QuoteMeta(team) + "-[0-9]+" }
 
-// trackerSettings has the keys in the order in which they're written.
+// trackerSettings has the keys that t's kind uses, in the order in which they're written.
 func trackerSettings(t config.Tracker) []setting {
+	if t.Kind == config.TrackerGitHub {
+		return []setting{
+			{tracker, "kind", t.Kind},
+			{tracker, "default_repo", t.DefaultRepo},
+		}
+	}
 	return []setting{
 		{tracker, "kind", t.Kind},
 		{tracker, "default_team", t.DefaultTeam},
@@ -82,8 +99,13 @@ func (w *wizard) asksTracker(context.Context) (bool, error) {
 	if !w.elsewhere(tracker, "kind") {
 		return true, nil
 	}
-	settled := w.base.Config.Tracker.Kind == none || w.elsewhere(tracker, "default_team") && w.elsewhere(tracker, "url_template")
-	return !settled, nil
+	switch w.base.Config.Tracker.Kind {
+	case none:
+		return false, nil
+	case config.TrackerGitHub:
+		return !w.elsewhere(tracker, "default_repo"), nil
+	}
+	return !w.elsewhere(tracker, "default_team") || !w.elsewhere(tracker, "url_template"), nil
 }
 
 // askTracker reads the tracker from an issue's URL.
@@ -127,8 +149,18 @@ func (w *wizard) askTracker(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("%w; %s", err, enter)
 		}
+		if kind := w.base.Config.Tracker.Kind; t.Kind != kind && w.elsewhere(tracker, "kind") {
+			return fmt.Errorf("that's a %s issue, but tracker.kind is %q in %s; %s", kindTitle(t.Kind), kind, w.source(tracker, "kind"), enter)
+		}
 		parsed := trackerSettings(t)
-		if err := w.set(ctx, slices.DeleteFunc(slices.Clone(parsed), func(s setting) bool { return w.elsewhere(s.table, s.key) })...); err != nil {
+		// An earlier answer can have set keys that this kind doesn't use.
+		settings := slices.DeleteFunc(slices.Clone(w.settings), func(s setting) bool { return s.table == tracker })
+		for _, s := range parsed {
+			if !w.elsewhere(s.table, s.key) {
+				settings = append(settings, s)
+			}
+		}
+		if err := w.apply(ctx, settings, w.repos); err != nil {
 			return err
 		}
 		w.issue = id
@@ -164,7 +196,12 @@ func (w *wizard) defaultTracker(ctx context.Context) error {
 	if !w.noteElsewhere(tracker, "kind", "") {
 		return w.set(ctx, setting{tracker, "kind", none})
 	}
-	if w.base.Config.Tracker.Kind != linear {
+	switch w.base.Config.Tracker.Kind {
+	case linear:
+	case config.TrackerGitHub:
+		w.noteElsewhere(tracker, "default_repo", "")
+		return nil
+	default:
 		return nil
 	}
 	for _, s := range []setting{{tracker, "default_team", ""}, {tracker, "id_pattern", w.defaultPattern()}} {
@@ -182,15 +219,26 @@ func (w *wizard) defaultTracker(ctx context.Context) error {
 // describeTracker says what t is in a few words, with id in the example of a link.
 func describeTracker(t config.Tracker, id string) string {
 	text := trackerName(t)
-	if t.URLTemplate != "" {
+	if t.Kind != config.TrackerGitHub && t.URLTemplate != "" {
 		text += ", issue links like " + strings.ReplaceAll(t.URLTemplate, "{id}", id)
 	}
 	return text
 }
 
 func trackerName(t config.Tracker) string {
-	if t.DefaultTeam == "" {
-		return title(t.Kind)
+	name := kindTitle(t.Kind)
+	switch {
+	case t.Kind == config.TrackerGitHub && t.DefaultRepo != "":
+		return name + ", issues in " + t.DefaultRepo
+	case t.Kind != config.TrackerGitHub && t.DefaultTeam != "":
+		return name + ", team " + t.DefaultTeam
 	}
-	return title(t.Kind) + ", team " + t.DefaultTeam
+	return name
+}
+
+func kindTitle(kind string) string {
+	if kind == config.TrackerGitHub {
+		return "GitHub"
+	}
+	return title(kind)
 }

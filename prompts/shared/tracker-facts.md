@@ -5,6 +5,6 @@
 {{- with .OtherTrackers}}
 - **Other trackers** in the config:
 {{- range .}}
-  - `{{.Name}}`: `{{.Kind}}`{{with .DefaultTeam}}, default team `{{.}}`{{end}}; issue IDs match `{{.IDPattern}}`{{with .URLTemplate}}; issue URLs look like `{{.}}`{{end}}
+  - `{{.Name}}`: `{{.Kind}}`{{if eq .Kind "github"}}, {{with .DefaultRepo}}default repo `{{.}}`{{else}}no default repo{{end}}{{else}}{{with .DefaultTeam}}, default team `{{.}}`{{end}}; issue IDs match `{{.IDPattern}}`{{with .URLTemplate}}; issue URLs look like `{{.}}`{{end}}{{end}}
 {{- end}}
 {{- end -}}

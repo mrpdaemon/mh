@@ -70,3 +70,42 @@ func TestInit(t *testing.T) {
 		t.Errorf("task.toml: %v\n%s", err, b)
 	}
 }
+
+// TestInitWithGitHub sets up GitHub as the tracker, from an issue's URL.
+func TestInitWithGitHub(t *testing.T) {
+	e := testutil.Env(t)
+	testutil.Unsetenv(t, "MH_CONFIG")
+	if err := os.RemoveAll(e.ConfigHome); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(e.Home, "Code"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// agy runs every role, since testutil's claude doesn't work, and nor does its tmux without a socket.
+	bin := filepath.Join(e.Root, "bin")
+	for name, body := range map[string]string{
+		"agy":  "case $1 in --version) echo 1.6.4;; models) echo stub-model;; esac",
+		"gh":   "exit 1", // doctor doesn't run it
+		"tmux": "echo tmux 3.4",
+	} {
+		writeFile(t, filepath.Join(bin, name), "#!/bin/sh\n"+body+"\n")
+		if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", strings.Join([]string{bin, filepath.Dir(mhBin), os.Getenv("PATH")}, string(os.PathListSeparator)))
+
+	// Folders, the coordinator and reviewer, tracker, branch prefix, and a yes.
+	r := mhInput(t, e.Root, nil, "\n\ncoordinator\nagy\n\nreviewer\nagy\n\n\nhttps://github.com/acme/app/issues/12\n\ny\n", "init")
+	if r.code != 0 || r.stderr != "" || !strings.Contains(r.stdout, "\n  Tracker   GitHub, issues in acme/app\n") {
+		t.Fatalf("mh init: %+v", r)
+	}
+	b, err := os.ReadFile(filepath.Join(e.ConfigHome, "mh", "config.toml"))
+	if err != nil || !strings.Contains(string(b), "\n[tracker]\nkind = \"github\"\ndefault_repo = \"acme/app\"\n\n") {
+		t.Errorf("config.toml: %v\n%s", err, b)
+	}
+	r = mh(t, e.Root, nil, "doctor")
+	if r.code != 0 || r.stderr != "" || !strings.Contains(r.stdout, "\n  ok    gh ") || !strings.Contains(r.stdout, "\n0 failures, 0 warnings, ") {
+		t.Errorf("mh doctor: %+v", r)
+	}
+}

@@ -15,6 +15,13 @@ const (
 
 var acme = config.Tracker{Kind: "linear", DefaultTeam: "ABC", IDPattern: "ABC-[0-9]+", URLTemplate: "https://linear.app/acme/issue/{id}"}
 
+var acmeApp = config.Tracker{Kind: "github", DefaultRepo: "acme/app"}
+
+const (
+	githubIssueURL = "https://github.com/acme/app/issues/12"
+	githubTable    = "\n[tracker]\nkind = \"github\"\ndefault_repo = \"acme/app\"\n"
+)
+
 func TestParseIssueURL(t *testing.T) {
 	for _, text := range []string{
 		"https://linear.app/acme/issue/ABC-12",
@@ -32,8 +39,31 @@ func TestParseIssueURL(t *testing.T) {
 		}
 	}
 	for _, text := range []string{
-		"", "ABC-12", "fix the login", "%", "://",
 		"https://github.com/acme/app/issues/12",
+		"https://github.com/acme/app/issues/12/",
+		"https://github.com/acme/app/issues/12?x=1#issuecomment-2",
+		"http://www.GitHub.com/acme/app/issues/12",
+		"github.com/acme/app/issues/12",
+		"  www.github.com/acme/app/issues/12#issuecomment-2\t",
+	} {
+		if got, id, err := parseIssueURL(text); err != nil || got != acmeApp || id != "acme/app#12" {
+			t.Errorf("%q: %+v, %q, %v", text, got, id, err)
+		}
+	}
+	for _, text := range []string{
+		"", "ABC-12", "fix the login", "%", "://",
+		"acme/app#12", "#12",
+		"https://github.com/acme/app",
+		"https://github.com/acme/app/issues",
+		"https://github.com/acme/app/issues/new",
+		"https://github.com/acme/app/issues/0",
+		"https://github.com/acme/app/issues/12/more",
+		"https://github.com/acme/app/pull/12",
+		"https://github.com/-acme/app/issues/12",
+		"https://github.com/acme/../issues/12",
+		"https://github.com/<owner>/<repo>/issues/12",
+		"https://github.example.com/acme/app/issues/12",
+		"ftp://github.com/acme/app/issues/12",
 		"https://linear.app/acme",
 		"https://linear.app/issue/ABC-12",
 		"https://linear.app/acme/project/ABC-12",
@@ -53,7 +83,7 @@ func TestParseIssueURL(t *testing.T) {
 
 func TestTracker(t *testing.T) {
 	const (
-		expected = "https://linear.app/<workspace>/issue/ABC-123; Enter goes on without a tracker"
+		expected = "such as https://github.com/<owner>/<repo>/issues/12 or https://linear.app/<workspace>/issue/ABC-123; Enter goes on without a tracker"
 		arrow    = "  → Linear, team ABC, issue links like https://linear.app/acme/issue/ABC-12\n"
 	)
 	for name, tc := range map[string]struct {
@@ -62,7 +92,7 @@ func TestTracker(t *testing.T) {
 		withLink bool
 	}{
 		"URL":                {[]string{"https://linear.app/acme/issue/ABC-12/fix-login"}, 0, true},
-		"on the third try":   {[]string{"https://github.com/acme/app/issues/12", "fix the login", "linear.app/acme/issue/abc-12"}, 2, true},
+		"on the third try":   {[]string{"https://github.com/acme/app/pull/12", "fix the login", "linear.app/acme/issue/abc-12"}, 2, true},
 		"Enter":              {[]string{""}, 0, false},
 		"none":               {[]string{"none"}, 0, false},
 		"Enter after a typo": {[]string{"ABC-12", ""}, 1, false},
@@ -91,6 +121,59 @@ url_template = "https://linear.app/acme/issue/{id}"
 			if got := load(t).Tracker; got != acme {
 				t.Errorf("tracker %+v", got)
 			}
+		})
+	}
+}
+
+func TestGitHubTracker(t *testing.T) {
+	f := newFixture(t)
+	out := f.mustAnswer(t, answers{trackerQ: {"github.com/acme/app/issues/12#issuecomment-2"}})
+	contains(t, out, "  → GitHub, issues in acme/app\n")
+	contains(t, lastSummary(t, out), "\n  Tracker   GitHub, issues in acme/app\n  Branches ")
+	check(t, f.ConfigFile, strings.Replace(enterConfig, defaultPaths, defaultPaths+githubTable, 1))
+	if got := load(t).Tracker; got.Kind != "github" || got.DefaultRepo != "acme/app" {
+		t.Errorf("tracker %+v", got)
+	}
+}
+
+func TestGitHubTrackerInDropIn(t *testing.T) {
+	const (
+		mine   = "config.d/mine.toml"
+		linear = "https://linear.app/acme/issue/ABC-12"
+	)
+	for name, tc := range map[string]struct {
+		dropIn  string
+		answers []string // nil if there's no question
+		wrote   string
+		wants   []string
+	}{
+		"all that's asked": {"kind = \"github\"\ndefault_repo = \"acme/lib\"\n", nil, "",
+			[]string{"  Tracker   GitHub, issues in acme/lib\n            set in ~/.config/mh/" + mine + ": tracker.kind, tracker.default_repo\n"}},
+		"only the kind": {"kind = \"github\"\n", []string{githubIssueURL}, "\n[tracker]\ndefault_repo = \"acme/app\"\n",
+			[]string{trackerQ + ", or Enter to go on without one: ", "  → GitHub, issues in acme/app\n"}},
+		"only the kind, and Enter": {"kind = \"github\"\n", []string{""}, "", []string{"  Tracker   GitHub\n"}},
+		"another repo": {"default_repo = \"acme/lib\"\n", []string{githubIssueURL}, "\n[tracker]\nkind = \"github\"\n",
+			[]string{"  → GitHub, issues in acme/lib\n", `tracker.default_repo stays "acme/lib", as `, `and not "acme/app"`}},
+		"a Linear team": {"default_team = \"XY\"\n", []string{githubIssueURL}, githubTable, []string{"  → GitHub, issues in acme/app\n"}},
+		"a Linear issue for the kind github": {"kind = \"github\"\n", []string{linear, ""}, "",
+			[]string{`that's a Linear issue, but tracker.kind is "github" in `, mine + "; Enter goes on without one\n"}},
+		"a GitHub issue for the kind linear": {"kind = \"linear\"\n", []string{githubIssueURL, ""}, "",
+			[]string{`that's a GitHub issue, but tracker.kind is "linear" in `, mine + "; Enter goes on without one\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.dropIn(t, "[tracker]\n"+tc.dropIn)
+			a := answers{}
+			if tc.answers != nil {
+				a[trackerQ] = tc.answers
+			}
+			out := f.mustAnswer(t, a)
+			if strings.Contains(out, trackerQ) != (tc.answers != nil) {
+				t.Errorf("want the question: %v\n%s", tc.answers != nil, out)
+			}
+			contains(t, out, tc.wants...)
+			check(t, f.ConfigFile, strings.Replace(enterConfig, defaultPaths, defaultPaths+tc.wrote, 1))
+			load(t)
 		})
 	}
 }
@@ -145,7 +228,7 @@ func TestTrackerInDropIn(t *testing.T) {
 	t.Run("Enter keeps it", func(t *testing.T) {
 		f := newFixture(t)
 		f.dropIn(t, "[tracker]\nkind = \"linear\"\n")
-		out := f.mustAnswer(t, answers{trackerQ: {"https://github.com/acme/app/issues/12", ""}})
+		out := f.mustAnswer(t, answers{trackerQ: {"https://github.com/acme/app/pull/12", ""}})
 		contains(t, out, trackerQ+", or Enter to go on without one: ", "/issue/ABC-123; Enter goes on without one\n")
 		lacks(t, out, "without a tracker")
 		check(t, f.ConfigFile, enterConfig)

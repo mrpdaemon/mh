@@ -13,9 +13,8 @@ import (
 
 var (
 	nameRE       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
-	shortIssueRE = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+)#([1-9][0-9]*)$`)
-	issueOwnerRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
-	issueRepoRE  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	fullIssueRE  = regexp.MustCompile(`^([^/#]+/[^/#]+)#[1-9][0-9]*$`)
+	shortIssueRE = regexp.MustCompile(`^#[1-9][0-9]*$`)
 	issueNumRE   = regexp.MustCompile(`^[1-9][0-9]*$`)
 )
 
@@ -41,9 +40,9 @@ func BranchName(c *config.Config, repo string, f *File) string {
 
 // ParseIssue returns the recorded form of s when it is an issue reference:
 // an ID matching the id_pattern of one of the issueTrackers, a GitHub issue as
-// owner/repo#12 or its URL, or a URL made by one of their url_templates, tried in
-// that order. Tracker IDs are uppercased; a GitHub issue keeps owner and repo as
-// typed.
+// owner/repo#12, its URL or #12 in the default repo, or a URL made by one of their
+// url_templates, tried in that order. Tracker IDs are uppercased; a GitHub issue
+// keeps owner and repo as typed.
 func ParseIssue(c *config.Config, s string) (string, bool) {
 	ref, _, ok := parseIssue(c, s)
 	return ref, ok
@@ -63,6 +62,11 @@ func parseIssue(c *config.Config, s string) (ref string, github, ok bool) {
 	if ref, ok := parseGitHubIssue(s); ok {
 		return ref, true, true
 	}
+	if IsShortIssue(s) {
+		if repo, err := issueRepo(c, s); err == nil {
+			return repo + s, true, true
+		}
+	}
 	for _, t := range trackers {
 		if ref, ok := trackerURLIssue(t.Tracker, s); ok {
 			return ref, false, true
@@ -77,48 +81,90 @@ func IsGitHubIssue(ref string) bool {
 	return ok && got == ref
 }
 
-type namedTracker struct {
-	config.Tracker
-	table []string // the path of its table in the config
+// IsShortIssue reports whether s has the form #12, whether or not the config has a
+// default repo for it.
+func IsShortIssue(s string) bool { return shortIssueRE.MatchString(s) }
+
+// DefaultRepo is a repo that the short form #12 can stand for, with the config key
+// that names it.
+type DefaultRepo struct{ Repo, Key string }
+
+// DefaultRepos returns the default repos of the trackers of kind github, each once.
+// The short form only works if there's exactly one.
+func DefaultRepos(c *config.Config) []DefaultRepo {
+	var repos []DefaultRepo
+	for _, t := range namedTrackers(c) {
+		if t.Kind != config.TrackerGitHub || t.DefaultRepo == "" ||
+			slices.ContainsFunc(repos, func(have DefaultRepo) bool { return strings.EqualFold(have.Repo, t.DefaultRepo) }) {
+			continue
+		}
+		repos = append(repos, DefaultRepo{t.DefaultRepo, t.key("default_repo")})
+	}
+	return repos
 }
 
-// issueTrackers returns the trackers whose IDs and URLs are issues: [tracker] of
-// any kind, then by name the named trackers whose kind isn't none.
-func issueTrackers(c *config.Config) []namedTracker {
+// issueRepo returns the repo that the short form id, such as #12, is an issue of:
+// the default_repo that the trackers of kind github agree on.
+func issueRepo(c *config.Config, id string) (string, error) {
+	repos := DefaultRepos(c)
+	switch len(repos) {
+	case 0:
+		return "", fmt.Errorf("%q needs a default repo: write the issue in full, as 'owner/repo%s', or set default_repo in a tracker of kind %q",
+			id, id, config.TrackerGitHub)
+	case 1:
+		return repos[0].Repo, nil
+	}
+	var options []string
+	for _, r := range repos {
+		options = append(options, fmt.Sprintf("%s%s (%s)", r.Repo, id, r.Key))
+	}
+	return "", fmt.Errorf("%q could be %s: write the issue in full", id, strings.Join(options, " or "))
+}
+
+type namedTracker struct {
+	config.Tracker
+	name string
+}
+
+// namedTrackers returns all trackers: [tracker], then the named ones by name.
+func namedTrackers(c *config.Config) []namedTracker {
 	var out []namedTracker
 	for _, name := range c.TrackerNames() {
 		t, _ := c.TrackerNamed(name)
-		table := []string{"trackers", name}
-		if name == config.DefaultTracker {
-			table = []string{"tracker"}
-		} else if t.Kind == "none" {
-			continue
-		}
-		out = append(out, namedTracker{t, table})
+		out = append(out, namedTracker{t, name})
 	}
 	return out
 }
 
-func (t namedTracker) idPatternKey() string {
-	return config.KeyPath(append(slices.Clone(t.table), "id_pattern")...)
+// issueTrackers returns the trackers whose id_pattern and url_template make issues:
+// all but those of kind github, and named ones of kind none.
+func issueTrackers(c *config.Config) []namedTracker {
+	return slices.DeleteFunc(namedTrackers(c), func(t namedTracker) bool {
+		return t.Kind == config.TrackerGitHub || t.Kind == "none" && t.name != config.DefaultTracker
+	})
+}
+
+// key returns the full name of the tracker's config key k.
+func (t namedTracker) key(k string) string {
+	if t.name == config.DefaultTracker {
+		return config.KeyPath("tracker", k)
+	}
+	return config.KeyPath("trackers", t.name, k)
 }
 
 // checkIDPatterns returns an error that names the key of an invalid id_pattern.
 func checkIDPatterns(c *config.Config) error {
 	for _, t := range issueTrackers(c) {
 		if _, err := IDPattern(t.IDPattern); err != nil {
-			return fmt.Errorf("%s: %w", t.idPatternKey(), err)
+			return fmt.Errorf("%s: %w", t.key("id_pattern"), err)
 		}
 	}
 	return nil
 }
 
 func parseGitHubIssue(s string) (string, bool) {
-	if m := shortIssueRE.FindStringSubmatch(s); m != nil {
-		if m[2] == "." || m[2] == ".." {
-			return "", false
-		}
-		return m[1] + "/" + m[2] + "#" + m[3], true
+	if m := fullIssueRE.FindStringSubmatch(s); m != nil && config.ValidIssueRepo(m[1]) {
+		return s, true
 	}
 	if strings.IndexFunc(s, unicode.IsSpace) >= 0 {
 		return "", false
@@ -138,11 +184,11 @@ func parseGitHubIssue(s string) (string, bool) {
 	if len(segs) != 5 || segs[0] != "" || segs[3] != "issues" {
 		return "", false
 	}
-	owner, repo, num := segs[1], segs[2], segs[4]
-	if !issueOwnerRE.MatchString(owner) || !issueRepoRE.MatchString(repo) || repo == "." || repo == ".." || !issueNumRE.MatchString(num) {
+	repo, num := segs[1]+"/"+segs[2], segs[4]
+	if !config.ValidIssueRepo(repo) || !issueNumRE.MatchString(num) {
 		return "", false
 	}
-	return owner + "/" + repo + "#" + num, true
+	return repo + "#" + num, true
 }
 
 // trackerURLIssue matches a URL made by t's url_template. Such a URL may carry
@@ -179,7 +225,7 @@ func NormalizeIssues(c *config.Config, ids []string) ([]string, error) {
 	for _, id := range ids {
 		ref, ok := ParseIssue(c, id)
 		if !ok {
-			return nil, fmt.Errorf("%q is not an issue: use %s, or a GitHub issue as owner/repo#12 or its URL", id, trackerForms(c))
+			return nil, notAnIssue(c, id)
 		}
 		if !slices.ContainsFunc(out, func(have string) bool { return strings.EqualFold(have, ref) }) {
 			out = append(out, ref)
@@ -188,19 +234,38 @@ func NormalizeIssues(c *config.Config, ids []string) ([]string, error) {
 	return out, nil
 }
 
-// trackerForms says which issue references the trackers have. A pattern that
-// several trackers share is listed once.
+// notAnIssue returns the error for an id that ParseIssue doesn't take.
+func notAnIssue(c *config.Config, id string) error {
+	if IsShortIssue(id) {
+		_, err := issueRepo(c, id)
+		return err
+	}
+	github := "a GitHub issue as owner/repo#12 or its URL"
+	if _, err := issueRepo(c, "#12"); err == nil {
+		github = "a GitHub issue as owner/repo#12, #12 or its URL"
+	}
+	if forms := trackerForms(c); forms != "" {
+		github = forms + ", or " + github
+	}
+	return fmt.Errorf("%q is not an issue: use %s", id, github)
+}
+
+// trackerForms says which issue references the trackers have, or nothing if they
+// have none. A pattern that several trackers share is listed once.
 func trackerForms(c *config.Config) string {
 	var patterns, seen []string
 	urls := ""
 	for _, t := range issueTrackers(c) {
 		if !slices.Contains(seen, t.IDPattern) {
 			seen = append(seen, t.IDPattern)
-			patterns = append(patterns, fmt.Sprintf("%s (%q)", t.idPatternKey(), t.IDPattern))
+			patterns = append(patterns, fmt.Sprintf("%s (%q)", t.key("id_pattern"), t.IDPattern))
 		}
 		if t.URLTemplate != "" {
 			urls = ", a tracker issue URL"
 		}
+	}
+	if len(patterns) == 0 {
+		return ""
 	}
 	return "an ID matching " + strings.Join(patterns, " or ") + urls
 }

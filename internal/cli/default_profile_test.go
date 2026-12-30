@@ -227,7 +227,7 @@ func TestTaskWithBrokenDefaultProfile(t *testing.T) {
 	dropIn := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "default.toml")
 	var (
 		missing    = "profiles.main.roles.coordinator.harness (from " + dropIn + "): must be set, since main is the default profile (roles.profile)\n"
-		tracker    = "tracker.kind (from --set): \"jira\" must be one of none, linear\n"
+		tracker    = "tracker.kind (from --set): \"jira\" must be one of none, linear, github\n"
 		inTask     = "invalid config with the roles in " + taskFile + ":\n"
 		gone       = "roles.reviewer.harness (from task t1): no harness named \"gone\"\n"
 		jira       = []string{"--set", "tracker.kind=jira"}

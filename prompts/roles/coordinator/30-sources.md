@@ -13,6 +13,9 @@ Issues live in Linear{{with .Tracker.DefaultTeam}}, default team `{{.}}`{{end}}.
 
 {{template "shared/github-issues.md" . -}}
 Register it with `mh task add-issue 'owner/repo#12'`. It counts as an issue, so a task whose source is a GitHub issue gets no offer to create a tracker issue.
+{{else if eq .Tracker.Kind "github"}}
+{{template "shared/github-tracker.md" . -}}
+Register it with `mh task add-issue 'owner/repo#12'`: always in full and quoted, also if the source only says `#12`.
 {{else}}
 {{if .OtherTrackers}}This task has no issue tracker of its own.{{else}}No issue tracker is configured.{{end}} If a source refers to an issue you can't read, ask the user to paste it.
 

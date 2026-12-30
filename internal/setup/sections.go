@@ -142,7 +142,7 @@ func (w *wizard) showSummary(paths []string, texts map[string]string) {
 	w.roles.Show(roles) // at the margin, as it needs the width
 	w.showRunModes(roles)
 
-	w.row("Tracker", append(w.trackerSummary(), w.setIn(tracker, "kind", "default_team", "id_pattern", "url_template")...)...)
+	w.row("Tracker", append(w.trackerSummary(), w.setIn(tracker, "kind", "default_team", "id_pattern", "url_template", "default_repo")...)...)
 	branch := strings.NewReplacer("{task}", "<task>", "{name}", "<name>").Replace(c.Branch.StandaloneTemplate)
 	w.row("Branches", append([]string{fmt.Sprintf("%s, such as %s", branch, exampleBranch(c))}, w.setIn("branch", "standalone_template")...)...)
 	if c.Runner.Kind == config.RunnerTerminal {
@@ -198,6 +198,9 @@ func (w *wizard) trackerSummary() []string {
 	t := w.cur.Config.Tracker
 	if t.Kind == none {
 		return []string{none}
+	}
+	if t.Kind == config.TrackerGitHub {
+		return []string{describeTracker(t, "")}
 	}
 	lines := []string{describeTracker(t, cmp.Or(w.issue, cmp.Or(t.DefaultTeam, "ABC")+"-123")), "issue IDs match " + t.IDPattern}
 	if t.IDPattern == teamPattern(t.DefaultTeam) {

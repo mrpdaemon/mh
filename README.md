@@ -35,6 +35,9 @@ changes. The design is in
   coordinator's: Claude Code, `agy`, [fx](#roles-in-fx), tested with 0.0.21, or
   [pi](#pi), tested with 1.12.0, where mh needs pi 1.1.0 or later. If every role runs
   in the coordinator's harness, no other CLI is needed
+- `gh`, logged in, if you have [issues on GitHub](#configuration) or repos with `pr`
+  delivery. Only the agents run it. mh works without it, but they then can't read or
+  close those issues, or open pull requests
 
 ## Building
 
@@ -145,6 +148,11 @@ If you answer no, you can go back to one of the sections or stop without writing
 anything. `mh init --yes` takes all the defaults and registers no repos.
 [Usage](#usage) has the details of each question.
 
+If your issues are on GitHub, paste the URL of one of those, such as
+`https://github.com/acme/app/issues/12`. A task for that issue then starts with
+`--from '#12'`, always [quoted](#tasks), and one for an issue in another repo with
+`--from 'acme/lib#3'`.
+
 The roles become your [default profile](#the-default-profile). mh has no roles of its
 own, so without one most commands fail, and name `mh init`. At the end, `mh init` checks
 the setup, as [`mh doctor`](#checking-the-setup) does at any time. Later, `mh profile set
@@ -244,12 +252,19 @@ mh doctor [--json]                           # check the setup, and say how to f
   - **Efforts:** it proposes none here too. It only asks if the harness lists efforts, or
     the chosen model has its own, as in agy and fx. A model that agy only lists with an
     effort needs one.
-  - **Issue tracker:** it asks for the URL of any issue in Linear, such as
-    `https://linear.app/<workspace>/issue/ABC-12`, and sets `tracker.kind`,
-    `default_team`, `id_pattern` and `url_template` from it. Only that team's issue IDs
-    match then; for more teams, change `tracker.id_pattern`. Enter leaves the tracker
-    out. If a file in `config.d/` sets a Linear team but no `id_pattern`, Enter sets the
-    pattern to that team's issue IDs.
+  - **Issue tracker:** it asks for the URL of any issue in Linear or on GitHub, and sets
+    `[tracker]` from it. Enter leaves the tracker out. It doesn't set up [named
+    trackers](#configuration).
+    - **Linear,** such as `https://linear.app/<workspace>/issue/ABC-12`: it sets
+      `tracker.kind`, `default_team`, `id_pattern` and `url_template`. Only that team's
+      issue IDs match then; for more teams, change `tracker.id_pattern`. If a file in
+      `config.d/` sets a Linear team but no `id_pattern`, Enter sets the pattern to that
+      team's issue IDs.
+    - **GitHub,** such as `https://github.com/acme/app/issues/12`: it sets `tracker.kind`
+      to `github` and `default_repo` to `acme/app`, so that [`'#12'`](#tasks) is an issue
+      in that repo. The summary says `GitHub, issues in acme/app`.
+    - If a file in `config.d/` sets `tracker.kind`, `init` only takes the URL of an issue
+      in that tracker. For one in the other, it says why not and asks again.
   - **Branch names:** a task's branch is named after the task. With a prefix such as
     `<you>`, `init` sets `branch.standalone_template` to `<you>/{task}`.
   - If tmux isn't installed, it first recommends installing it, and only goes on
@@ -399,15 +414,20 @@ and `-`, starting with a letter or digit.
     and tracker issue URLs. The IDs and URLs can be of any configured tracker,
     whatever the task's repos are: an ID matches the `id_pattern`, and a URL the
     `url_template`, of `[tracker]` or of a [named tracker](#configuration) whose
-    `kind` isn't `none`. A GitHub issue URL can carry a query or fragment (a
-    link to a comment), and a tracker URL a trailing title slug, query or
-    fragment; the extra parts are dropped. The same forms are accepted by
-    `task add-issue`, `task resolve` and `--from`. Tracker IDs are stored
-    uppercase. A GitHub issue is recorded
-    as `owner/repo#12`, with owner and repo as typed, and compared ignoring
-    letter case, so the same issue given twice in either form or case is
-    recorded once. Quote it in zsh: `--issue 'owner/repo#12'`.
-    `--from` is recorded as the task's source the first time. If the whole
+    `kind` isn't `none`. A tracker of kind `github` has neither. A GitHub issue URL can
+    carry a query or fragment (a link to a comment), and a tracker URL a trailing
+    title slug, query or fragment; the extra parts are dropped. The same forms are
+    accepted by `task add-issue`, `task resolve` and `--from`. Tracker IDs are stored
+    uppercase. A GitHub issue is recorded as `owner/repo#12`, with owner and repo as
+    typed, and compared ignoring letter case, so the same issue given twice in either
+    form or case is recorded once. Quote it in zsh: `--issue 'owner/repo#12'`.
+  - **`'#12'`** is short for `owner/repo#12` in all of these places if a tracker of kind
+    `github` has a [`default_repo`](#configuration), and it's recorded in full. Always
+    quote it, as in `--issue '#12'`: a shell takes an unquoted `#12` for a comment, so
+    mh never sees it. Without a default repo, or if such trackers have different ones,
+    mh refuses it and says how to write the issue in full; only `--from` then takes it
+    as free text.
+  - `--from` is recorded as the task's source the first time. If the whole
     `--from` is one issue reference (any of the forms above), it's recorded in
     `issues` as well.
   - `--profile`, `--role` and the flags per role, such as `--reviewer agy,,high`,
@@ -520,9 +540,9 @@ and `-`, starting with a letter or digit.
   has the task's `tracker`, as in `task status --json`.
 - `task add-issue` records issues the task addresses: IDs and URLs of any configured
   tracker, and GitHub issues as `owner/repo#12` (quote it in zsh: `'owner/repo#12'`)
-  or their URLs. If the first argument is an issue, all arguments are issues;
-  otherwise the first one names the task. Its `--json` output has `task`,
-  `added`, `already_recorded` and `warnings`.
+  or their URLs, or as [`'#12'`](#tasks) in the default repo. If the first argument is
+  an issue, all arguments are issues; otherwise the first one names the task. Its
+  `--json` output has `task`, `added`, `already_recorded` and `warnings`.
 - `task list` prints one line per active task: its phase, the steps done, when
   something last happened, and what it needs.
 
@@ -630,11 +650,13 @@ and `-`, starting with a letter or digit.
   `worktrees[].landing` is the worktree's last recorded landing (`sha` and
   `landed`, the time), or `null`; without `--json`, it's the `landed:` line.
 - `task resolve` finds a task by name, issue reference (an ID or URL of any configured
-  tracker, or a GitHub issue as `owner/repo#12` or its URL), or the current directory,
+  tracker, or a GitHub issue as `owner/repo#12`, its URL or, in the default repo,
+  [`'#12'`](#tasks)), or the current directory,
   and prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
   directory point at different tasks). A tracker issue, whether an ID or URL, also
   matches a task folder starting with `<id>-`; a GitHub issue only matches the
-  recorded `issues`. It exits 0 only for `found`.
+  recorded `issues`. It exits 0 only for `found`. A `'#12'` that no default repo
+  settles is an error, not `none`.
 - `task roles` shows or changes what each role of the task runs on (see
   [Profiles and per-task roles](#profiles-and-per-task-roles)). Without `--profile`,
   `--reset`, `--role` and the flags per role, it changes nothing, and prints a table with
@@ -687,7 +709,7 @@ and `-`, starting with a letter or digit.
     have `run_as` (`subagent` or `process`) and `why`. A change prints the same
     object, with the new values.
 - `task tracker` shows which [tracker](#the-tracker-of-a-task) the task has and why, as in
-  `task fix-login: tracker github (kind none), from its repos`. `--use <name>` chooses
+  `task fix-login: tracker github (kind github), from its repos`. `--use <name>` chooses
   another one, by its name in the config or `default` for `[tracker]`, and `--unset` drops
   that choice, so that the task follows its repos again. A running coordinator sees the
   change the next time it loads its instructions. `--json` prints `task` and `tracker`, the
@@ -888,7 +910,8 @@ and `-`, starting with a letter or digit.
 Where `<task>` is optional, it defaults to the task containing the current
 directory, else to `$MH_TASK`, which mh sets in the panes it opens. A given
 `<task>` may be a name or an issue reference (an ID or URL of any configured
-tracker, or a GitHub issue as `owner/repo#12` or its URL), and wins over both.
+tracker, or a GitHub issue as `owner/repo#12`, its URL or, in the default repo,
+[`'#12'`](#tasks)), and wins over both.
 
 Each managed task has an append-only event log, `<task>/.mh/events.jsonl`: mh
 adds a line, numbered by a per-task `seq`, whenever it does something to the
@@ -1112,6 +1135,10 @@ or `--step`. It doesn't make the session the task's coordinator.
 - **Upgrading to closing GitHub issues:** `deliver` and `delivered` now have the rules for
   [closing a task's GitHub issues](#closing-github-issues), in a task that has any. If you
   replaced one, compare it with the built-in text.
+- **Upgrading to GitHub as the tracker:** `locate`, `sources` and find-task-repos' `role`
+  now also have a version for a [tracker of kind `github`](#the-tracker-of-a-task). If you
+  use one and replaced such a section, compare it with the built-in text. What changes in
+  the config is [there](#configuration).
 - **A file that can't be read is an error:** `mh role` prints no prompt, and
   `mh agent run` doesn't start, since skipping the file could drop a rule you rely
   on. A coordinator doesn't start either if the file is for its subagents. That
@@ -2122,8 +2149,8 @@ tools
 
 | Group | Checks |
 |---|---|
-| `config` | the config files, `MH_SET` and `--set` are valid; no unknown or renamed keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered |
-| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery, are on `PATH`. fx's version is shown next to the one its adapter was tested with, and for a dev build the one its [hooks](#hooks-in-fx) were tested with, and any version is ok. [pi's](#pi) must be 1.1.0 or later, or 1.8.0 or later if it runs a [coordinator](#coordinators-in-pi), and its version is shown next to the one its adapter was tested with |
+| `config` | the config files, `MH_SET` and `--set` are valid; no unknown or renamed keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered. It warns about keys that a [tracker's kind ignores](#configuration), if they're set, and about trackers of kind `github` with different default repos, since mh then refuses `'#12'` |
+| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery or a tracker is of kind `github`, are on `PATH`. A missing `gh` is only a warning, and mh doesn't check its version or login. fx's version is shown next to the one its adapter was tested with, and for a dev build the one its [hooks](#hooks-in-fx) were tested with, and any version is ok. [pi's](#pi) must be 1.1.0 or later, or 1.8.0 or later if it runs a [coordinator](#coordinators-in-pi), and its version is shown next to the one its adapter was tested with |
 | `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks) or, in an [fx without hooks](#what-mh-cant-see-in-fx), its sessions. It also warns about `permissions` or a `timeout` set for a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's. The [default profile](#the-default-profile) has a short line, `profile <name> (default)`, since the roles are its own |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; so is mh's extension for pi, if the config or an active task has a pi coordinator; whether fx has [hooks](#hooks-in-fx) and they're on, if a role, a profile or an active task has an fx coordinator, and whether fx trusts those tasks' folders; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
@@ -2264,13 +2291,15 @@ permissions = ""                     # auto | full; processes only; empty (defau
 harness = "agy"                      # in the coordinator's harness, it's a subagent, except in pi
 
 [tracker]
-kind         = "none"                # none | linear
-default_team = ""
+kind         = "none"                # none | linear | github
+default_team = ""                    # not for github, like the next two
 id_pattern   = "[A-Z][A-Z0-9]+-[0-9]+"
 url_template = ""                    # e.g. "https://linear.app/<ws>/issue/{id}"
+default_repo = ""                    # only for github: the repo of '#12', as owner/repo
 
 [trackers.github]                    # a named tracker with the keys of [tracker]; none by default
-kind = "none"
+kind         = "github"
+default_repo = "acme/app"
 
 [down]
 wait = "10m"                         # default; how long mh down waits for running agents; "0": not at all
@@ -2322,6 +2351,33 @@ it, but only agy has a default, for [its login](#agys-login-and-ssh). Your list
 replaces the built-in one, and `[]` removes nothing. Names that start with `MH_`
 aren't allowed.
 
+**GitHub Issues** as the tracker is `kind = "github"`, in `[tracker]` or in a named
+tracker. mh takes GitHub issues as `owner/repo#12` or their URLs with any tracker; this
+kind adds the short form `'#12'`, and the [prompts](#the-tracker-of-a-task) then say that
+issues live on GitHub. [`mh init`](#usage) sets up `[tracker]` for a new config. In one
+that exists, run `mh config set tracker.kind github` and
+`mh config set tracker.default_repo <owner>/<repo>`.
+
+- **`default_repo`** is optional. With it, [`'#12'`](#tasks) is that repo's issue in every
+  task, whatever the task's tracker is. So it has no meaning if several trackers of this
+  kind have different default repos: mh doesn't guess, and refuses it.
+- **`default_team`, `id_pattern` and `url_template` are ignored,** so with `[tracker]` of
+  this kind, `ABC-12` isn't an issue unless a named tracker has such IDs. A tracker of
+  another kind ignores `default_repo`.
+- **[`mh doctor`](#checking-the-setup) warns** about an ignored key that's set, about
+  different default repos, and if `gh`, with which the agents read the issues, is missing.
+
+**Upgrading:** earlier versions had no kind for GitHub Issues.
+
+- If your repos refer to a tracker of kind `none` for their GitHub issues, change its
+  `kind` to `github`, and add a `default_repo` if you want the short form. Nothing else
+  that counts as an issue changes. You can change `[tracker]` in the same way, but its
+  `id_pattern` then no longer counts.
+- `mh task resolve '#12'`, and `'#12'` as a `<task>`, now fails with a message that asks
+  for a default repo or the full form, where mh found no task before. That's so with any
+  tracker.
+- [Prompt sections that you replaced](#customizing-prompts) don't get the new text.
+
 **Named trackers** are for repos whose issues aren't in `[tracker]`: each
 `[trackers.<name>]` is one more tracker, and `repos.<name>.tracker` refers to it by
 name. [A task's tracker](#the-tracker-of-a-task) follows from its repos.
@@ -2330,7 +2386,7 @@ name. [A task's tracker](#the-tracker-of-a-task) follows from its repos.
   `[tracker]`, not the value that your `[tracker]` sets.
 - mh takes the issue IDs and URLs of `[tracker]` and of every named tracker, in every
   task. A named tracker of kind `none`, the default, adds none, whatever its `id_pattern`
-  and `url_template` are.
+  and `url_template` are. Any tracker of kind `github`, `[tracker]` too, adds only `'#12'`.
 - Names can have letters, digits, `.`, `_` and `-`. `default` stands for `[tracker]`, so
   `[trackers.default]` is an error.
 - A repo that names an unknown tracker is an error. To set one up with
@@ -2380,16 +2436,19 @@ was chosen for them. A chosen one that's no longer in the config is ignored, and
 The tracker decides what the task's [prompts](#prompts) say:
 
 - **Where issues live:** with the kind `linear`, the coordinator is told to use its Linear
-  tools, with the tracker's team and `id_pattern`. With `none`, it asks you to paste an
-  issue that it can't read.
+  tools, with the tracker's team and `id_pattern`. With `github`, it reads issues with
+  `gh`, takes a bare `#12` for an issue of the `default_repo`, and always gives mh the
+  full `'owner/repo#12'`. In the issues, pull requests and commits of another repo, `#12`
+  is that repo's. Without a `default_repo`, it asks you if nothing says which repo is
+  meant. With `none`, it asks you to paste an issue that it can't read.
 - **The offer to create an issue** for a task that has none, with the tracker's
-  `default_team` as the suggestion. With `none`, there's no such offer.
+  `default_team` as the suggestion. Only the kind `linear` has it.
 
 It only sets these defaults. A task can have issues of other trackers too: the prompts list
 the config's other trackers, except those of kind `none`, and have the agent read an issue
 of one with that tracker's tools. GitHub issues are read with `gh`, whatever the tracker is.
-So for a repo whose issues are on GitHub, name a tracker of kind `none`, as in the example
-above.
+For a repo whose issues are on GitHub, set `repos.<name>.tracker` to a tracker of kind
+`github`, such as `[trackers.github]` in the [example](#configuration).
 
 A session without a task, and `mh role find-task-repos`, get `[tracker]`. A running
 coordinator sees a change of the tracker the next time it loads its instructions.

@@ -461,7 +461,7 @@ func TestProfileInvalid(t *testing.T) {
 		{"the roles", "[roles.builder]\nrun_as = \"x\"\n" + defaultProfiles, nil, " quick ",
 			"invalid config:\nroles.builder.run_as (from " + dropIn + "): \"x\" must be one of subagent, process\n" + noDefault},
 		{"something else", mainIsDefault + defaultProfiles, []string{"--set", "tracker.kind=jira"}, " ",
-			"invalid config:\ntracker.kind (from --set): \"jira\" must be one of none, linear\n"},
+			"invalid config:\ntracker.kind (from --set): \"jira\" must be one of none, linear, github\n"},
 		{"repaired only for the roles", badQuick, []string{"--set", "roles.reviewer.harness=agy"}, " quick ", "invalid config:\n" + gone},
 		{"only with --set", mainIsDefault + defaultProfiles + "builder = { harness = \"claude-code\", run_as = \"subagent\" }\n",
 			[]string{"--set", "roles.coordinator.harness=agy", "--set", "roles.explorer.run_as=process", "--set", "roles.explorer.harness=agy", "--set", "roles.builder.model=", "--set", "roles.coordinator.model="}, " quick ",

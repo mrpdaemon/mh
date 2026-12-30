@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/xdg"
 )
 
@@ -23,6 +24,7 @@ func (c *checker) checkConfig(context.Context) {
 		return
 	}
 	c.checkFiles()
+	c.checkTrackers()
 	c.checkAliases()
 	c.checkTaskRepos()
 }
@@ -105,6 +107,57 @@ func (c *checker) where(source string) string {
 		return "in " + xdg.ShortenHome(source)
 	}
 	return "in the config files" // a default for a profile's harness
+}
+
+// checkTrackers looks for keys that a tracker's kind doesn't use, and for default repos
+// that leave open which one #12 means.
+func (c *checker) checkTrackers() {
+	for _, name := range c.l.Config.TrackerNames() {
+		t, _ := c.l.Config.TrackerNamed(name)
+		table := "tracker"
+		if name != config.DefaultTracker {
+			table = config.KeyPath("trackers", name)
+		}
+		if c.keyError(table+".kind") != nil {
+			continue // reported already
+		}
+		unused := []string{"default_repo"}
+		if t.Kind == config.TrackerGitHub {
+			unused = []string{"default_team", "id_pattern", "url_template"}
+		}
+		var set, places []string
+		keys := map[string][]string{} // by where they're set
+		for _, key := range unused {
+			source := c.l.Sources[table+"."+key]
+			if config.IsDefault(source) {
+				continue
+			}
+			set = append(set, key)
+			place := c.where(source)
+			if keys[place] == nil {
+				places = append(places, place)
+			}
+			keys[place] = append(keys[place], table+"."+key)
+		}
+		if len(set) == 0 {
+			continue
+		}
+		for i, place := range places {
+			places[i] = enumerate(keys[place]) + " " + place
+		}
+		c.warn(table, "remove "+strings.Join(places, "; "), "a tracker of kind %q ignores %s", t.Kind, enumerate(set))
+	}
+
+	repos := slices.DeleteFunc(task.DefaultRepos(c.l.Config), func(r task.DefaultRepo) bool { return c.keyError(r.Key) != nil })
+	if len(repos) < 2 {
+		return
+	}
+	var options []string
+	for _, r := range repos {
+		options = append(options, fmt.Sprintf("%s#12 (%s)", r.Repo, r.Key))
+	}
+	c.warn("default_repo", "keep only one of these default repos, or write such issues in full, as 'owner/repo#12'",
+		"mh refuses '#12', since it could be %s", strings.Join(options, " or "))
 }
 
 // checkAliases looks for aliases of aliases, since ResolveModel and Needs resolve

@@ -199,6 +199,23 @@ func TestGoBack(t *testing.T) {
 			summary: []string{"Linear, team XY, issue links like https://linear.app/other/issue/XY-3\n", "XY-[0-9]+\n"},
 		},
 		{
+			name: "from Linear to GitHub", answers: []string{"3", githubIssueURL, "y"}, config: defaultPaths + githubTable + prefix, repos: app,
+			wants:   []string{"  → GitHub, issues in acme/app\n"},
+			summary: []string{"  Tracker   GitHub, issues in acme/app\n  Branches "},
+		},
+		{
+			name: "to GitHub and back", answers: []string{"3", githubIssueURL, "n", "3", issue, "y"}, config: all, repos: app,
+			wants: []string{"Paste the URL of any issue, none for no tracker, or Enter to keep GitHub, issues in acme/app: "},
+		},
+		{
+			name: "Enter keeps GitHub", answers: []string{"3", githubIssueURL, "n", "3", "ABC-12", "", "y"}, config: defaultPaths + githubTable + prefix, repos: app,
+			wants: []string{"/issue/ABC-123; Enter keeps GitHub, issues in acme/app\n"},
+		},
+		{
+			name: "from GitHub to no tracker", answers: []string{"3", githubIssueURL, "n", "3", "none", "y"}, config: defaultPaths + prefix, repos: app,
+			summary: []string{"  Tracker   none\n"},
+		},
+		{
 			name: "no tracker, then one again", answers: []string{"3", "none", "n", "3", issue, "y"}, config: all, repos: app,
 			wants: []string{"  → no tracker\n", "  Tracker   none\n", "Paste the URL of any issue, or Enter for no tracker: "},
 		},
@@ -257,6 +274,12 @@ func TestGoBackTrackerInDropIn(t *testing.T) {
 	f.dropIn(t, "[tracker]\nkind = \"linear\"\n")
 	out := f.mustRun(t, false, "", "", "", "https://linear.app/acme/issue/ABC-12", "", "n", "3", "none", "y")
 	contains(t, out, "Paste the URL of any issue, none to go without one, or Enter to keep Linear, team ABC: ", "  → Linear, as config.d sets it\n")
+	check(t, f.ConfigFile, enterConfig)
+
+	f = newFixture(t)
+	f.dropIn(t, "[tracker]\nkind = \"github\"\n")
+	out = f.mustRun(t, false, "", "", "", githubIssueURL, "", "n", "3", "none", "y")
+	contains(t, out, "or Enter to keep GitHub, issues in acme/app: ", "  → GitHub, as config.d sets it\n")
 	check(t, f.ConfigFile, enterConfig)
 }
 

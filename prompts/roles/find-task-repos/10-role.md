@@ -17,6 +17,8 @@ The input comes from the arguments this prompt was given: an issue reference, a 
 Issues live in Linear{{with .Tracker.DefaultTeam}}, default team `{{.}}`{{end}}. Issue IDs match `{{.Tracker.IDPattern}}`. Read issues with whatever Linear tools you have. If you have none, say so and ask the user to paste the content.
 
 {{template "shared/github-issues.md" . -}}
+{{else if eq .Tracker.Kind "github"}}
+{{template "shared/github-tracker.md" . -}}
 {{else}}
 {{if .OtherTrackers}}There is no default issue tracker.{{else}}No issue tracker is configured.{{end}} If the input names an issue you can't read, ask the user to paste it.
 
@@ -45,7 +47,7 @@ Keep the report concise and structured:
 4. **Ship order:** the order to land or deploy the repos, noting any cross-repo dependencies (or say single repo / independent).
 5. **Uncertain:** what you couldn't confirm from the local checkouts or input, and what would settle it.
 6. **Start the task:** end with the `mh task new` command for the user to run, without running it yourself:
-   - for a tracker issue: `mh task new <id>-<slug> --repos <r1,r2> --from <ID>` (use a lowercase task name, matching `mh`'s naming rules: lowercase letters, digits, `.`, `_` and `-`);
+   - for a tracker issue{{if eq .Tracker.Kind "github"}} that isn't on GitHub{{end}}: `mh task new <id>-<slug> --repos <r1,r2> --from <ID>` (use a lowercase task name, matching `mh`'s naming rules: lowercase letters, digits, `.`, `_` and `-`);
    - for a GitHub issue: `mh task new <repo>-<number>-<slug> --repos <r1,r2> --from 'owner/repo#12'` (use a lowercase task name, as above);
    - without an issue reference: `mh task new <slug> --repos <r1,r2> --from '<url or one-line summary>'` (shell-quote the `--from` value).
    If no inspected repo needs a change, say so instead of giving a command; if the work seems to belong to a skipped or unregistered repo, name it and what the user should check first.

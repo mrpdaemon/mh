@@ -127,13 +127,15 @@ func TestSetTrackers(t *testing.T) {
 		Tracker: config.Tracker{Kind: "linear", DefaultTeam: "ABC", IDPattern: "ABC-[0-9]+", URLTemplate: "https://linear.app/acme/issue/{id}"},
 		Trackers: map[string]*config.Tracker{
 			"github": {Kind: "none", IDPattern: "GH-[0-9]+"},
+			"issues": {Kind: "github", DefaultRepo: "acme/app"},
 			"other":  {Kind: "linear", IDPattern: "XY-[0-9]+"},
 			"more":   {Kind: "linear", IDPattern: "Z-[0-9]+"},
 		},
-		Repos: map[string]*config.Repo{"app": {}, "lib": {Tracker: "github"}, "web": {Tracker: "other"}},
+		Repos: map[string]*config.Repo{"app": {}, "lib": {Tracker: "github"}, "docs": {Tracker: "issues"}, "web": {Tracker: "other"}},
 	}
 	byDefault := Tracker{Name: "default", Kind: "linear", DefaultTeam: "ABC", IDPattern: "ABC-[0-9]+", URLTemplate: "https://linear.app/acme/issue/{id}"}
 	github := Tracker{Name: "github", Kind: "none", IDPattern: "GH-[0-9]+"}
+	issues := Tracker{Name: "issues", Kind: "github", DefaultRepo: "acme/app"}
 	other := Tracker{Name: "other", Kind: "linear", IDPattern: "XY-[0-9]+"}
 	more := Tracker{Name: "more", Kind: "linear", IDPattern: "Z-[0-9]+"}
 	from := func(tr Tracker, from string, mixed ...string) Tracker {
@@ -155,11 +157,12 @@ func TestSetTrackers(t *testing.T) {
 		want   Tracker
 		others []Tracker
 	}{
-		{"no task", nil, from(byDefault, task.TrackerFromDefault), []Tracker{more, other}},
-		{"a repo without a tracker", worktrees("app"), from(byDefault, task.TrackerFromDefault), []Tracker{more, other}},
-		{"a repo on kind none", worktrees("lib"), from(github, task.TrackerFromRepos), []Tracker{byDefault, more, other}},
-		{"repos that differ", worktrees("web", "lib"), from(byDefault, task.TrackerFromDefault, "github", "other"), []Tracker{more, other}},
-		{"chosen", chosen, from(other, task.TrackerFromTask), []Tracker{byDefault, more}},
+		{"no task", nil, from(byDefault, task.TrackerFromDefault), []Tracker{issues, more, other}},
+		{"a repo without a tracker", worktrees("app"), from(byDefault, task.TrackerFromDefault), []Tracker{issues, more, other}},
+		{"a repo on kind none", worktrees("lib"), from(github, task.TrackerFromRepos), []Tracker{byDefault, issues, more, other}},
+		{"a repo on kind github", worktrees("docs"), from(issues, task.TrackerFromRepos), []Tracker{byDefault, more, other}},
+		{"repos that differ", worktrees("web", "lib"), from(byDefault, task.TrackerFromDefault, "github", "other"), []Tracker{issues, more, other}},
+		{"chosen", chosen, from(other, task.TrackerFromTask), []Tracker{byDefault, issues, more}},
 	} {
 		d := &Data{}
 		d.setTrackers(c, nil) // as NewData does before it has the task

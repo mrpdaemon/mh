@@ -30,16 +30,17 @@ tracker = "github"
 `,
 		"config.d/more.toml": "[trackers.work]\ndefault_team = \"XYZ\"\n[repos.lib]\ntracker = \"default\"\n",
 	})
-	l := mustLoad(t, "trackers.a.kind=linear")
+	l := mustLoad(t, "trackers.a.kind=linear", "trackers.gh.kind=github", "trackers.gh.default_repo=acme/app", "tracker.default_repo=acme/lib")
 	c := l.Config
-	if got, want := c.TrackerNames(), []string{"default", "a", "github", "work"}; !slices.Equal(got, want) {
+	if got, want := c.TrackerNames(), []string{"default", "a", "gh", "github", "work"}; !slices.Equal(got, want) {
 		t.Errorf("names = %q, want %q", got, want)
 	}
-	own := config.Tracker{Kind: "linear", DefaultTeam: "ABC", IDPattern: "ABC-[0-9]+", URLTemplate: "https://linear.app/<ws>/issue/{id}"}
+	own := config.Tracker{Kind: "linear", DefaultTeam: "ABC", IDPattern: "ABC-[0-9]+", URLTemplate: "https://linear.app/<ws>/issue/{id}", DefaultRepo: "acme/lib"}
 	for name, want := range map[string]config.Tracker{
 		"":        own,
 		"default": own,
 		"a":       {Kind: "linear", IDPattern: builtinPattern},
+		"gh":      {Kind: config.TrackerGitHub, IDPattern: builtinPattern, DefaultRepo: "acme/app"},
 		"github":  {Kind: "none", IDPattern: builtinPattern},
 		"work":    {Kind: "linear", DefaultTeam: "XYZ", IDPattern: "XYZ-[0-9]+"},
 	} {
@@ -58,6 +59,8 @@ tracker = "github"
 		"trackers.work.default_team": strings.TrimSuffix(l.ReposFile, "repos.toml") + "more.toml",
 		"trackers.work.url_template": config.SourceDefault,
 		"trackers.github.id_pattern": config.SourceDefault,
+		"trackers.work.default_repo": config.SourceDefault,
+		"trackers.gh.default_repo":   config.SourceFlag,
 		"trackers.a.kind":            config.SourceFlag,
 	} {
 		if got := l.Sources[key]; got != want {
@@ -88,11 +91,13 @@ func TestShowWithoutTrackers(t *testing.T) {
 func TestTrackerErrors(t *testing.T) {
 	setup(t, map[string]string{"config.toml": "[tracker]\nkind = \"linear\"\n[repos.app]\npath = \"/nonexistent/app\"\n"})
 	for _, tt := range []struct{ set, want string }{
-		{"trackers.x.kind=jira", `trackers.x.kind (from --set): "jira" must be one of none, linear`},
+		{"trackers.x.kind=jira", `trackers.x.kind (from --set): "jira" must be one of none, linear, github`},
 		{"trackers.x.id_pattern=[A-", `trackers.x.id_pattern (from --set): invalid regular expression "[A-"`},
 		{"trackers.x.id_pattern=", `trackers.x.id_pattern (from --set): invalid regular expression ""`},
 		{"trackers.x.url_template=https://x/{issue}", "trackers.x.url_template (from --set): unknown variable {issue}; allowed: {id}"},
 		{"trackers.x.url_template=https://x/issues", "trackers.x.url_template (from --set): must contain {id}"},
+		{"tracker.default_repo=app", `tracker.default_repo (from --set): "app" is not a GitHub repo as owner/repo`},
+		{"trackers.x.default_repo=https://github.com/acme/app", `trackers.x.default_repo (from --set): "https://github.com/acme/app" is not a GitHub repo as owner/repo`},
 		{`trackers."my.x".kind=jira`, `trackers."my.x".kind (from --set): "jira"`},
 		{"trackers.-x.kind=none", "trackers.-x (from --set): invalid tracker name; use letters, digits, '.', '_' and '-'"},
 		{`trackers."".kind=none`, `trackers."" (from --set): invalid tracker name`},
@@ -110,4 +115,29 @@ func TestTrackerErrors(t *testing.T) {
 		}
 	}
 	loadErr(t, `no tracker named "z"; the config has default, x, y`, "trackers.y.kind=none", "trackers.x.kind=none", "repos.app.tracker=z")
+}
+
+func TestValidIssueRepo(t *testing.T) {
+	for in, want := range map[string]bool{
+		"acme/app":              true,
+		"Acme-1/My_app.Service": true,
+		"acme/.github":          true,
+		"":                      false,
+		"acme":                  false,
+		"acme/":                 false,
+		"/app":                  false,
+		"acme/.":                false,
+		"acme/..":               false,
+		"-acme/app":             false,
+		"ac_me/app":             false,
+		"acme/app/lib":          false,
+		"acme/app#12":           false,
+		"acme/app\n":            false,
+		" acme/app":             false,
+		"github.com/acme/app":   false,
+	} {
+		if got := config.ValidIssueRepo(in); got != want {
+			t.Errorf("ValidIssueRepo(%q) = %v, want %v", in, got, want)
+		}
+	}
 }

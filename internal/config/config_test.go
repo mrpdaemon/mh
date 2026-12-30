@@ -712,7 +712,7 @@ func TestValidation(t *testing.T) {
 		{[]string{"roles.reviewer.timeout=-1m"}, "roles.reviewer.timeout"},
 		{[]string{"down.wait=soon"}, `down.wait (from --set): "soon" is not a duration such as 10m, or 0`},
 		{[]string{"down.wait=-1m"}, "down.wait"},
-		{[]string{"tracker.kind=jira"}, `"jira" must be one of none, linear`},
+		{[]string{"tracker.kind=jira"}, `"jira" must be one of none, linear, github`},
 		{[]string{"tracker.id_pattern=[A-"}, "invalid regular expression"},
 		{[]string{"tracker.url_template=https://x/{issue}"}, "unknown variable {issue}"},
 		{[]string{"tracker.url_template=https://x/issues"}, "must contain {id}"},

@@ -450,7 +450,7 @@ func TestConfigSetTrackers(t *testing.T) {
 	c.refuses(t, ExitFailure, `repos.app.tracker (from `+c.path("config.d/repos.toml")+`): no tracker named "github"; the config has default`,
 		"repos.app.tracker", "github")
 	c.refuses(t, ExitFailure, `trackers.default (from `+c.path("config.toml")+`): the name is reserved`, "trackers.default.kind", "none")
-	c.refuses(t, ExitFailure, `trackers.x.kind (from `+c.path("config.toml")+`): "jira" must be one of none, linear`, "trackers.x.kind", "jira")
+	c.refuses(t, ExitFailure, `trackers.x.kind (from `+c.path("config.toml")+`): "jira" must be one of none, linear, github`, "trackers.x.kind", "jira")
 	c.refuses(t, ExitFailure, "trackers.github is a table; set its keys instead", "trackers.github", "none")
 	c.refuses(t, ExitFailure, "unknown key trackers.github.team", "trackers.github.team", "ABC")
 
@@ -472,6 +472,7 @@ func TestConfigSetTrackers(t *testing.T) {
 default_team = ""  # default
 id_pattern = "[A-Z][A-Z0-9]+-[0-9]+"  # default
 url_template = ""  # default
+default_repo = ""  # default
 `
 	if code != ExitOK || !strings.Contains(out, want) || !strings.Contains(out, "\ntracker = \"default\"  # "+c.path("config.d/repos.toml")+"\n") {
 		t.Errorf("show: exit %d, stderr %q\n%s", code, errOut, out)
@@ -481,6 +482,7 @@ url_template = ""  # default
 trackers.github.default_team = ""  # default
 trackers.github.id_pattern = "[A-Z][A-Z0-9]+-[0-9]+"  # default
 trackers.github.url_template = ""  # default
+trackers.github.default_repo = ""  # default
 `
 	if code != ExitOK || out != want {
 		t.Errorf("list: exit %d, stderr %q\n%s", code, errOut, out)

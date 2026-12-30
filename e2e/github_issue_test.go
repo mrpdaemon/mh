@@ -85,3 +85,62 @@ func TestIssuesOfTwoTrackers(t *testing.T) {
 		t.Errorf("an ID of no tracker: exit %d, stderr %q", r.code, r.stderr)
 	}
 }
+
+func TestShortGitHubIssues(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	app := testutil.Clone(t, testutil.Origin(t))
+	write := func(trackers string) {
+		writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n"+trackers+"[repos.app]\npath = \""+app+"\"\n")
+	}
+	refuses := func(code int, want string, args ...string) {
+		t.Helper()
+		if r := mh(t, e.Root, nil, args...); r.code != code || !strings.Contains(r.stderr, want) {
+			t.Errorf("mh %q: exit %d, stderr %q; want exit %d and %q", args, r.code, r.stderr, code, want)
+		}
+	}
+	hasIssues := func(name, want string) {
+		t.Helper()
+		if status := mustMH(t, e.Root, "task", "status", name).stdout; !strings.Contains(status, "issues:       "+want+"\n") {
+			t.Errorf("status of %s, want issues %s:\n%s", name, want, status)
+		}
+	}
+
+	const github = "[tracker]\nkind = \"github\"\ndefault_repo = \"acme/app\"\n"
+	write(github)
+	mustMH(t, e.Root, "task", "new", "fix-login", "--repos", "app", "--no-run", "--issue", "#12")
+	mustMH(t, e.Root, "task", "new", "other", "--repos", "app", "--no-run", "--from", "#13")
+	mustMH(t, e.Root, "task", "add-issue", "other", "#14")
+	// Without a task's name, the first argument has to count as an issue.
+	mustMH(t, filepath.Join(tasks, "other"), "task", "add-issue", "#15", "acme/lib#1")
+	hasIssues("fix-login", "acme/app#12")
+	hasIssues("other", "acme/app#13, acme/app#14, acme/app#15, acme/lib#1")
+	for hint, name := range map[string]string{"#12": "fix-login", "#15": "other"} {
+		if out := mustMH(t, e.Root, "task", "resolve", hint).stdout; !strings.HasPrefix(out, "found\n") || !strings.Contains(out, name+"\t"+filepath.Join(tasks, name)) {
+			t.Errorf("resolve %q, want %s:\n%s", hint, name, out)
+		}
+	}
+	refuses(2, `"ABC-1" is not an issue: use a GitHub issue as owner/repo#12, #12 or its URL`, "task", "add-issue", "other", "ABC-1")
+
+	write(github + "[trackers.lib]\nkind = \"github\"\ndefault_repo = \"acme/lib\"\n")
+	const both = `"#12" could be acme/app#12 (tracker.default_repo) or acme/lib#12 (trackers.lib.default_repo): write the issue in full`
+	refuses(1, both, "task", "resolve", "#12")
+	refuses(2, both, "task", "add-issue", "other", "#12")
+
+	for _, trackers := range []string{"", "[tracker]\nkind = \"github\"\n"} {
+		write(trackers)
+		const full = `"#12" needs a default repo: write the issue in full, as 'owner/repo#12', or set default_repo`
+		refuses(2, full, "task", "new", "refused", "--repos", "app", "--no-run", "--issue", "#12")
+		refuses(1, full, "task", "resolve", "#12")
+		refuses(1, full, "task", "status", "#12")
+		refuses(2, full, "task", "add-issue", "#12")
+		refuses(2, full, "task", "add-issue", "other", "#12")
+	}
+	if exists(filepath.Join(tasks, "refused")) {
+		t.Error("a refused mh task new left a task folder")
+	}
+	mustMH(t, e.Root, "task", "new", "free-text", "--repos", "app", "--no-run", "--from", "#12")
+	if status := mustMH(t, e.Root, "task", "status", "free-text").stdout; strings.Contains(status, "issues:") {
+		t.Errorf("--from without a default repo recorded an issue:\n%s", status)
+	}
+}

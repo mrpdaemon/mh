@@ -97,14 +97,30 @@ func (c *checker) checkTools(ctx context.Context) {
 	for _, t := range c.harnessTools() {
 		c.add(checkTool(ctx, t))
 	}
-	var byPR []string
+	var byPR, byTracker, gh []string
 	for _, name := range c.repoNames() {
 		if c.l.Config.Repos[name].Delivery == repo.DeliveryPR {
 			byPR = append(byPR, "repo "+name)
 		}
 	}
+	for _, name := range c.l.Config.TrackerNames() {
+		if t, _ := c.l.Config.TrackerNamed(name); t.Kind != config.TrackerGitHub {
+			continue
+		}
+		if name == config.DefaultTracker {
+			byTracker = append(byTracker, "[tracker]")
+		} else {
+			byTracker = append(byTracker, "tracker "+name)
+		}
+	}
 	if len(byPR) > 0 {
-		c.add(checkTool(ctx, tool{command: "gh", neededBy: "the pull requests of " + list(byPR), optional: true}))
+		gh = append(gh, "the pull requests of "+list(byPR))
+	}
+	if len(byTracker) > 0 {
+		gh = append(gh, "the issues of "+list(byTracker))
+	}
+	if len(gh) > 0 {
+		c.add(checkTool(ctx, tool{command: "gh", neededBy: enumerate(gh), optional: true}))
 	}
 }
 

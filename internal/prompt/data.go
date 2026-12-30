@@ -79,9 +79,9 @@ func (a Agent) IsProcess() bool { return a.RunAs == config.RunProcess }
 // Tracker is a tracker of the config. From and Mixed are as in task.TrackerChoice,
 // and empty for one of the OtherTrackers.
 type Tracker struct {
-	Name, Kind, DefaultTeam, IDPattern, URLTemplate string
-	From                                            string
-	Mixed                                           []string
+	Name, Kind, DefaultTeam, DefaultRepo, IDPattern, URLTemplate string
+	From                                                         string
+	Mixed                                                        []string
 }
 
 type Repo struct {
@@ -202,7 +202,7 @@ func (d *Data) setTrackers(c *config.Config, f *task.File) {
 }
 
 func newTracker(name string, t config.Tracker) Tracker {
-	return Tracker{Name: name, Kind: t.Kind, DefaultTeam: t.DefaultTeam, IDPattern: t.IDPattern, URLTemplate: t.URLTemplate}
+	return Tracker{Name: name, Kind: t.Kind, DefaultTeam: t.DefaultTeam, DefaultRepo: t.DefaultRepo, IDPattern: t.IDPattern, URLTemplate: t.URLTemplate}
 }
 
 func newAgent(l *config.Loaded, role string) Agent {

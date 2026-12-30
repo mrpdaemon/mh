@@ -216,12 +216,16 @@ func Resolve(ctx context.Context, c *config.Config, hint, cwd string) (*Resoluti
 
 // byIssue matches tasks whose issues include the hint's recorded form, or
 // whose folder name starts with "<hint>-" for a tracker issue, not a GitHub
-// issue.
+// issue. A short form such as #12 that has no repo is an error.
 func byIssue(c *config.Config, entries []*Entry, hint string) ([]*Entry, error) {
 	if err := checkIDPatterns(c); err != nil {
 		return nil, err
 	}
 	ref, github, ok := parseIssue(c, hint)
+	if !ok && IsShortIssue(hint) {
+		_, err := issueRepo(c, hint)
+		return nil, err
+	}
 	if !ok {
 		return nil, nil
 	}

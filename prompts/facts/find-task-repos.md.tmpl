@@ -10,5 +10,5 @@ From mh {{.Version}} and the user's mh config.
 {{- with .SkippedRepos}}
 - **Skipped repos** (`scoping = false`): {{range $i, $r := .}}{{if $i}}, {{end}}`{{$r.Name}}`{{if ne $r.Label $r.Name}} ({{$r.Label}}){{end}}{{end}}.
 {{- end}}
-- **Tracker:** {{if eq .Tracker.Kind "none"}}none.{{else}}`{{.Tracker.Kind}}`{{with .Tracker.DefaultTeam}}, default team `{{.}}`{{end}}; issue IDs match `{{.Tracker.IDPattern}}`{{with .Tracker.URLTemplate}}; issue URLs look like `{{.}}`{{end}}.{{end}}{{template "shared/tracker-facts.md" .}}
+- **Tracker:** {{if eq .Tracker.Kind "none"}}none.{{else if eq .Tracker.Kind "github"}}`github`, {{with .Tracker.DefaultRepo}}default repo `{{.}}`{{else}}no default repo{{end}}.{{else}}`{{.Tracker.Kind}}`{{with .Tracker.DefaultTeam}}, default team `{{.}}`{{end}}; issue IDs match `{{.Tracker.IDPattern}}`{{with .Tracker.URLTemplate}}; issue URLs look like `{{.}}`{{end}}.{{end}}{{template "shared/tracker-facts.md" .}}
 - **Folders:** code `{{.Paths.CodeDir}}`, tasks `{{.Paths.TasksDir}}`.

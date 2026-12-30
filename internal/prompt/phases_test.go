@@ -122,6 +122,15 @@ func TestCoordinatorLength(t *testing.T) {
 			}
 		}
 	}
+	github := largeData(frontmatter.PhaseOutline)
+	github.Tracker = sampleData(RoleCoordinator, true, config.TrackerGitHub).Tracker
+	lines := strings.Count(render(t, github), "\n")
+	github.PhaseOnly = true
+	size := len(render(t, github))
+	if lines >= 400 || size >= 8500 {
+		t.Errorf("outline with a github tracker renders to %d lines, and alone to %d bytes, want under 400 and 8500", lines, size)
+	}
+	t.Logf("outline with a github tracker: %d lines, alone %d bytes", lines, size)
 	t.Logf("the longest is %d lines; the largest phase alone, by how the reviewer runs: %v bytes", longest, largest)
 }
 

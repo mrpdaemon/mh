@@ -93,7 +93,7 @@ kind = "screen"
 	findings := run("branch.standalone_template=")
 	wantIn(t, findings, "config",
 		"fail branch.standalone_template: must not be empty (from --set) [correct it in --set]",
-		`fail tracker.kind: "jira" must be one of none, linear (from `+more+`) [correct it in ~/.config/mh/config.d/more.toml]`,
+		`fail tracker.kind: "jira" must be one of none, linear, github (from `+more+`) [correct it in ~/.config/mh/config.d/more.toml]`,
 		`fail runner.kind: "screen" must be one of tmux, terminal (from `+e.ConfigFile+`) [correct it with mh config edit]`,
 		`fail profiles.test.roles.reviewer.harness: no harness named "nope" (from `+testutil.ProfileFile(e)+`) [correct it`+inProfile+`]`,
 		"warn bogus: "+e.ConfigFile+": unknown key bogus [correct or remove it]",
@@ -126,12 +126,76 @@ tracker = "nope"
 		"fail trackers.-x: invalid tracker name; use letters, digits, '.', '_' and '-'"+inSet,
 		`fail trackers."a b": invalid tracker name; use letters, digits, '.', '_' and '-' (from `+more+")"+inMore,
 		`fail trackers.default: the name is reserved: "default" stands for [tracker] (from `+more+")"+inMore,
-		`fail trackers.work.kind: "jira" must be one of none, linear`+mine,
+		`fail trackers.work.kind: "jira" must be one of none, linear, github`+mine,
 		`fail trackers.work.id_pattern: invalid regular expression "["`+mine,
 		"fail trackers.work.url_template: must contain {id}"+mine,
 		`fail repos.app.tracker: no tracker named "nope"; the config has default, -x, a b, work`+mine,
 		"ok aliases: none names another alias",
 		"ok task repos: no active tasks")
+}
+
+// A key that the tracker's kind doesn't use is only a warning, and only if it's set.
+func TestIgnoredTrackerKeys(t *testing.T) {
+	e, _ := setup(t, `
+[tracker]
+kind = "github"
+default_team = "ABC"
+id_pattern = "ABC-[0-9]+"
+default_repo = "acme/app"
+[trackers.gh]
+kind = "github"
+[trackers.old]
+default_repo = "acme/app"
+[trackers.work]
+kind = "linear"
+default_team = "XYZ"
+url_template = "https://linear.app/<ws>/issue/{id}"
+`)
+	more := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "more.toml")
+	write(t, more, "[tracker]\nurl_template = \"https://linear.app/<ws>/issue/{id}\"\n")
+	rest := []string{"ok aliases: none names another alias", "ok task repos: no active tasks"}
+	const valid = "ok files: ~/.config/mh/config.toml and config.d/ are valid"
+	wantIn(t, run("trackers.work.default_repo=acme/lib"), "config", append([]string{valid,
+		`warn tracker: a tracker of kind "github" ignores default_team, id_pattern and url_template ` +
+			"[remove tracker.default_team and tracker.id_pattern with mh config edit; tracker.url_template in ~/.config/mh/config.d/more.toml]",
+		`warn trackers.old: a tracker of kind "none" ignores default_repo [remove trackers.old.default_repo with mh config edit]`,
+		`warn trackers.work: a tracker of kind "linear" ignores default_repo [remove trackers.work.default_repo in --set]`,
+	}, rest...)...)
+
+	remove(t, more)
+	write(t, e.ConfigFile, "[tracker]\nkind = \"jira\"\ndefault_repo = \"acme/app\"\n")
+	for _, line := range in(run(), "config") {
+		if strings.Contains(line, "ignores") {
+			t.Errorf("an unknown kind: %s", line)
+		}
+	}
+}
+
+func TestSeveralDefaultRepos(t *testing.T) {
+	setup(t, `
+[tracker]
+kind = "github"
+default_repo = "acme/app"
+[trackers.lib]
+kind = "github"
+default_repo = "Acme/App"
+[trackers.site]
+kind = "github"
+`)
+	warnings := func(sets ...string) []string {
+		return slices.DeleteFunc(in(run(sets...), "config"), func(line string) bool { return !strings.HasPrefix(line, "warn ") })
+	}
+	if got := warnings(); len(got) != 0 {
+		t.Errorf("one repo: %q", got)
+	}
+	const want = "warn default_repo: mh refuses '#12', since it could be acme/app#12 (tracker.default_repo) or acme/site#12 (trackers.site.default_repo) " +
+		"[keep only one of these default repos, or write such issues in full, as 'owner/repo#12']"
+	if got := warnings("trackers.site.default_repo=acme/site"); !slices.Equal(got, []string{want}) {
+		t.Errorf("two repos: %q", got)
+	}
+	if got := warnings("trackers.site.default_repo=nope"); len(got) != 0 {
+		t.Errorf("one of them invalid: %q", got)
+	}
 }
 
 func TestOldRunnerName(t *testing.T) {
