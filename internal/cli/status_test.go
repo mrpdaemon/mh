@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/fakegh"
+	"github.com/mrpdaemon/mh/internal/github"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/status"
 	"github.com/mrpdaemon/mh/internal/task"
@@ -282,6 +284,104 @@ zz (broken)  -             -      -     unknown
 	if err := json.Unmarshal([]byte(plain), &list); err != nil || len(list) != 6 || list[3].Name != "t1" || list[3].Attention.State != "idle" ||
 		plain != verbose || errOut != "" {
 		t.Errorf("--json: %v, stderr %q\n%s", err, errOut, plain)
+	}
+}
+
+func TestTaskStatusPRs(t *testing.T) {
+	for _, command := range []string{"status", "list"} {
+		if code, _, errOut := run(t, "task", command, "--refresh", "--cached"); code != ExitUsage || !strings.Contains(errOut, "can't be used together") {
+			t.Errorf("task %s with both flags: exit %d, stderr %q", command, code, errOut)
+		}
+	}
+
+	e := testutil.Env(t)
+	hub, tasks := testutil.FakeGH(t), filepath.Join(e.Root, "tasks")
+	app, lib := testutil.OriginFor(t, "acme", "app"), testutil.OriginFor(t, "acme", "lib")
+	config := "[paths]\ntasks_dir = \"" + tasks + "\"\n"
+	for _, origin := range []string{app, lib} {
+		clone := testutil.Clone(t, origin)
+		config += "[repos." + filepath.Base(clone) + "]\npath = \"" + clone + "\"\nkind = \"github\"\n"
+	}
+	writeTestFile(t, e.ConfigFile, config)
+	t.Chdir(e.Root)
+	for _, args := range [][]string{{"new", "t1", "--repos", "app,lib", "--no-run"}, {"add-worktree", "t1", "app", "--name", "low"}} {
+		if code, _, errOut := run(t, append([]string{"task"}, args...)...); code != ExitOK {
+			t.Fatalf("task %v: %s", args, errOut)
+		}
+	}
+	push := func(worktree, branch, title string) {
+		t.Helper()
+		testutil.Commit(t, filepath.Join(tasks, "t1", worktree), worktree+".txt", "one\n", title)
+		hub.Push(filepath.Join(tasks, "t1", worktree), branch)
+	}
+	push("app", "t1", "Use\tthe event log for everything that a person may want to know later on")
+	push("app-low", "t1-low", "Add an event log")
+	upper, lower := hub.Open(app, "t1", "t1-low"), hub.Open(app, "t1-low", "main")
+	hub.Stack(lower, upper)
+	hub.SetReview(lower, "APPROVED")
+	hub.SetChecks(lower, "SUCCESS")
+	hub.SetReview(upper, "CHANGES_REQUESTED")
+	hub.SetChecks(upper, "PENDING")
+	hub.Edit(upper, func(pr *fakegh.PR) { pr.Draft = true })
+
+	block := func(args ...string) string {
+		t.Helper()
+		code, out, errOut := run(t, append([]string{"task", "status", "t1"}, args...)...)
+		if code != ExitOK || errOut != "" {
+			t.Errorf("%v: exit %d, stderr %q", args, code, errOut)
+		}
+		if i := strings.Index(out, "pull requests"); i >= 0 {
+			return out[i:strings.Index(out, "worktrees:")]
+		}
+		return ""
+	}
+	if got := block("--cached"); got != "" {
+		t.Errorf("--cached at first: %s", got)
+	}
+	want := `pull requests:
+  #2  open   approved           checks passing  t1-low -> main  Add an event log
+  #1  draft  changes requested  checks pending  t1 -> t1-low    Use the event log for everything that a person may want to …
+`
+	if got := block(); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+
+	push("lib", "t1", "Add a parser")
+	other := hub.Open(lib, "t1", "main")
+	hub.SetReview(other, "REVIEW_REQUIRED")
+	hub.Edit(lower, func(pr *fakegh.PR) { pr.Mergeable = "CONFLICTING" })
+	want = `pull requests:
+  app  #2  open   approved           checks passing  conflicts  t1-low -> main  Add an event log
+  app  #1  draft  changes requested  checks pending             t1 -> t1-low    Use the event log for everything that a person may want to …
+  lib  #4  open   review required    no checks                  t1 -> main      Add a parser
+`
+	if got := block("--refresh"); got != want {
+		t.Errorf("--refresh, got:\n%s\nwant:\n%s", got, want)
+	}
+
+	hub.Edit(lower, func(pr *fakegh.PR) { pr.Mergeable = "MERGEABLE" })
+	hub.Edit(upper, func(pr *fakegh.PR) { pr.State = "CLOSED" })
+	hub.SetReview(lower, "REVIEW_REQUIRED")
+	writeTestFile(t, filepath.Join(tasks, "t1", "progress.md"), "---\nphase: delivering\napproved: 2026-12-18\n---\n")
+	const inReview = "in review, <1m: app PR #2: waiting for review\n"
+	if code, out, _ := run(t, "task", "status", "t1", "--refresh"); code != ExitOK || !strings.Contains(out, "attention:    "+inReview) {
+		t.Errorf("status in review: exit %d\n%s", code, out)
+	}
+	if code, out, _ := run(t, "task", "list", "--cached"); code != ExitOK || !strings.HasSuffix(out, "  "+inReview) {
+		t.Errorf("list in review: exit %d\n%s", code, out)
+	}
+	if code, out, _ := run(t, "task", "status", "t1", "--cached", "--json"); code != ExitOK || !strings.Contains(out, `"state": "in-review"`) {
+		t.Errorf("--json in review: exit %d\n%s", code, out)
+	}
+
+	cache := filepath.Join(tasks, "t1", ".mh", "cache", "prs.json")
+	c := github.LoadCache(cache)
+	c.AsOf = c.AsOf.Add(-3 * time.Minute)
+	if err := github.SaveCache(cache, c); err != nil {
+		t.Fatal(err)
+	}
+	if got := block("--cached"); !strings.HasPrefix(got, "pull requests (as of 3m ago):\n") {
+		t.Errorf("old facts:\n%s", got)
 	}
 }
 

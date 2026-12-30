@@ -46,9 +46,10 @@ maintainer's approval.
   binary calls `testutil.Env(t)` first. It points `HOME`, the XDG dirs,
   `MH_CONFIG` and git's global config at temp dirs, fixes the git identity, and
   unsets inherited `MH_*` (except `MH_TEST_*` and `MH_E2E`), `GIT_*`, `TMUX*`,
-  `CLAUDE*`, `PI_*`, `FX_*`, `COLUMNS`, `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`
-  variables; the last two keep tests off the user's session bus. Since it uses
-  `t.Setenv`, those tests can't call `t.Parallel`.
+  `CLAUDE*`, `PI_*`, `FX_*`, `GH_*`, `GITHUB_TOKEN`, `COLUMNS`,
+  `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` variables; the last two keep
+  tests off the user's session bus. Since it uses `t.Setenv`, those tests can't
+  call `t.Parallel`.
 - **The default profile:** mh doesn't run a task without one, so `testutil.Env` gives
   every test one, named `test`, in `config.d/00-test-profile.toml`. Change its roles
   and aliases with `testutil.SetProfile`, not with keys in the test's `config.toml`,
@@ -69,6 +70,10 @@ maintainer's approval.
 - **Agents** are exercised with the fake headless adapter (`mh internal
   fake-agent`), never a real, paid harness. `scripts/pi-check` runs the installed
   pi with a fake model, to check mh's extension for pi by hand. No test calls it.
+- **GitHub** is a `fakegh.Hub`. `testutil.FakeGH(t)` puts its `gh` on `PATH`, over PRs
+  that the test opens for bare repos from `testutil.OriginFor`. Without it, running
+  `gh` fails. The fake answers only the queries of `internal/github`: change both
+  together.
 - **Prompt output** is covered by golden files. Regenerate with `make golden`
   and review the diff.
 - **e2e** tests live in `e2e/`, build the binary once, and only run under

@@ -25,7 +25,7 @@ const (
 	metaDir = ".mh"
 )
 
-// Type names (v1). pr.changed is reserved and has no constant yet.
+// Type names (v1).
 const (
 	TaskCreated         = "task.created"
 	WorktreeAdded       = "worktree.added"
@@ -53,6 +53,7 @@ const (
 	WindDownLifted      = "winddown.lifted"
 	TaskFrozen          = "task.frozen"
 	TaskUnfrozen        = "task.unfrozen"
+	PRChanged           = "pr.changed"
 	Landed              = "landed"
 	Archived            = "archived"
 )

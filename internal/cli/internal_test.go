@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mrpdaemon/mh/internal/fakegh"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -43,5 +44,25 @@ func TestRunService(t *testing.T) {
 	}
 	if cmd, out, _ := run(); cmd.ProcessState.ExitCode() != ExitFailure || !strings.Contains(out, "use mh service start llama") {
 		t.Errorf("second run = %q", out)
+	}
+}
+
+func TestFakeGh(t *testing.T) {
+	testutil.Env(t)
+	t.Setenv("MH_TEST_AS_MH", "1")
+	state := t.TempDir()
+	t.Setenv(fakegh.EnvDir, state)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(self, "internal", "fake-gh", "--version").Output(); err != nil || !strings.HasPrefix(string(out), "gh version ") {
+		t.Errorf("--version: %q, %v", out, err)
+	}
+	fakegh.NewHub(t, state).LoggedOut()
+	cmd := exec.Command(self, "internal", "fake-gh", "api", "graphql", "--input", "-")
+	cmd.Stdin = strings.NewReader("{}")
+	if out, err := cmd.CombinedOutput(); cmd.ProcessState.ExitCode() != 4 || !strings.Contains(string(out), "gh auth login") {
+		t.Errorf("without a login: %q, %v", out, err)
 	}
 }

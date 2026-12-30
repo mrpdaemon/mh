@@ -10,6 +10,9 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/gates"
+	"github.com/mrpdaemon/mh/internal/github"
+	"github.com/mrpdaemon/mh/internal/landing"
+	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
 	"github.com/mrpdaemon/mh/internal/task"
@@ -82,6 +85,7 @@ func runTeardown(cmd *cobra.Command, verb, hint, absorbedBy string, o task.Teard
 		}
 	}
 
+	o.PRs = findPRs(c)
 	teardown := task.Delete
 	if verb == "archive" {
 		teardown = task.Archive
@@ -183,6 +187,16 @@ func (w taskWindow) close(cmd *cobra.Command) {
 		}
 	case w.open:
 		fmt.Fprintf(cmd.OutOrStdout(), "note: left tmux window %s in session %s open, since mh didn't record it for this task\n", w.name, w.handle.Session)
+	}
+}
+
+// findPRs looks up the merged pull requests of repos on GitHub, whatever their delivery.
+func findPRs(c *config.Config) task.FindPRs {
+	return func(q task.PRQuery) landing.PRs {
+		if name, ok := repo.ByPath(c, q.Main); !ok || c.Repos[name].Kind != repo.KindGitHub {
+			return nil
+		}
+		return github.Evidence(github.Run, github.Offer{Main: q.Main, Branches: q.Branches, Warn: q.Warn})
 	}
 }
 

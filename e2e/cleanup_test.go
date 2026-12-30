@@ -173,12 +173,12 @@ func TestCleanup(t *testing.T) {
   ROOT/scratch/old-try                    elsewhere  old       uncommitted changes, 2 ignored paths
   ROOT/scratch/squashed                   prunable   squashed  locked, only git's record is left
   ROOT/tasks/.archived-tasks/old/late     archived   late      in task old
-  BRANCH    OWNER           VERDICT             IN USE
-  late      -               pushed              ROOT/tasks/.archived-tasks/old/late
-  old       old (archived)  unique (2 commits)  ROOT/scratch/old-try
-  ready     ready (active)  landed              run mh task archive ready
-  squashed  -               contained           ROOT/scratch/squashed
-  stale     -               unique (1 commit)   -
+  BRANCH    OWNER           VERDICT             PR  IN USE
+  late      -               pushed              -   ROOT/tasks/.archived-tasks/old/late
+  old       old (archived)  unique (2 commits)  -   ROOT/scratch/old-try
+  ready     ready (active)  landed              -   run mh task archive ready
+  squashed  -               contained           -   ROOT/scratch/squashed
+  stale     -               unique (1 commit)   -   -
   ignored files that go with ROOT/scratch/old-try:
     a.log
     out/

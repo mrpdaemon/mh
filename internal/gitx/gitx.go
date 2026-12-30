@@ -211,9 +211,21 @@ func Fetch(ctx context.Context, repo, ref string) error {
 // a stale origin/<b> may be all that keeps some commits. Failures are returned
 // as *FetchError.
 func FetchAll(ctx context.Context, repo string) error {
+	return fetchOnly(ctx, repo, "origin", "+refs/heads/*:refs/remotes/origin/*")
+}
+
+// FetchCommit fetches ref, a full ref name or a commit ID, from remote without
+// writing any ref, so git may prune what it fetched later. Failures are returned
+// as *FetchError.
+func FetchCommit(ctx context.Context, repo, remote, ref string) error {
+	return fetchOnly(ctx, repo, remote, ref)
+}
+
+// fetchOnly changes nothing that refspec doesn't name.
+func fetchOnly(ctx context.Context, repo, remote, refspec string) error {
 	// Automatic maintenance would prune worktree records and loose objects.
 	if _, err := run(ctx, repo, "fetch", "--quiet", "--no-prune", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance",
-		"--no-write-fetch-head", "--refmap=", "origin", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+		"--no-write-fetch-head", "--refmap=", "--", remote, refspec); err != nil {
 		return &FetchError{Err: err}
 	}
 	return nil

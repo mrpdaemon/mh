@@ -55,6 +55,8 @@ type Repo struct {
 	Warnings        []string   `json:"warnings"`
 
 	remoteHeads map[string]bool // nil when the remote couldn't be reached
+	target      string          // the ref of origin/<default>, or "" if there's none
+	prs         *pullRequests   // set once every repo has been classified
 	unknownUse  []Problem       // worktrees that may have more branches in use than mh could find
 }
 
@@ -94,13 +96,19 @@ type Branch struct {
 	Worktrees      []string `json:"worktrees"` // where it's in use, which can be the main checkout
 	ReadyToArchive bool     `json:"ready_to_archive"`
 
+	// PR is nil if there's none, and for a branch that's landed or contained, mostly
+	// because nobody asked.
+	PR *PullRequest `json:"pr"`
+
+	unchecked bool // the check failed
+
 	// removable is the worktree that the active owner recorded it for, if
 	// mh task rm-worktree takes that, or "".
 	removable string
 }
 
 // Inspect reports on the named repos, or on all of them. It fetches every branch
-// of each, and changes nothing else.
+// of each and asks GitHub about their PRs, and changes nothing else.
 func Inspect(ctx context.Context, c *config.Config, repos []string) (*Report, error) {
 	rep, _, err := scan(ctx, c, repos, nil)
 	if err != nil {
@@ -115,7 +123,8 @@ func Inspect(ctx context.Context, c *config.Config, repos []string) (*Report, er
 
 // scan is Inspect with everything that active tasks own. Those worktrees have no
 // state, and those branches no verdict unless their task is ready to archive.
-// Repos in fetched, from an earlier scan, aren't fetched again.
+// Repos in fetched, from an earlier scan, aren't fetched again, nor is GitHub asked
+// about them.
 func scan(ctx context.Context, c *config.Config, names []string, fetched map[string]*Repo) (*Report, *inventory, error) {
 	if len(names) == 0 {
 		names = slices.Sorted(maps.Keys(c.Repos))
@@ -144,11 +153,21 @@ func scan(ctx context.Context, c *config.Config, names []string, fetched map[str
 			return nil, nil, fmt.Errorf("%s: %w", r.Repo, err)
 		}
 	}
+	inv.askGitHub(ctx, fetched)
+	if err := inv.readyWithPRs(ctx); err != nil {
+		return nil, nil, err
+	}
+	for _, r := range rep.Repos {
+		inv.applyPRs(ctx, r)
+	}
 	return rep, inv, ctx.Err()
 }
 
+// warn adds a warning, once: a PR's head can be needed for more than one reason.
 func (r *Repo) warn(format string, args ...any) {
-	r.Warnings = append(r.Warnings, fmt.Sprintf(format, args...))
+	if w := fmt.Sprintf(format, args...); !slices.Contains(r.Warnings, w) {
+		r.Warnings = append(r.Warnings, w)
+	}
 }
 
 // openRepo finds the repo's main checkout, and fetches unless an earlier scan did.
@@ -188,10 +207,11 @@ type inventory struct {
 	landings   []landing.Record
 	landedFrom map[string]bool // the paths of the worktrees that they name
 	ready      map[*task.Entry]bool
+	wantsPRs   map[*task.Entry]bool // tasks that a merged PR could make ready
 }
 
 func takeInventory(c *config.Config, rep *Report) (*inventory, error) {
-	inv := &inventory{c: c, report: rep, landedFrom: map[string]bool{}, ready: map[*task.Entry]bool{}}
+	inv := &inventory{c: c, report: rep, landedFrom: map[string]bool{}, ready: map[*task.Entry]bool{}, wantsPRs: map[*task.Entry]bool{}}
 	var err error
 	if inv.active, err = task.List(c.Paths.TasksDir); err != nil {
 		return nil, err
@@ -229,8 +249,10 @@ func (inv *inventory) readyToArchive(ctx context.Context, e *task.Entry) bool {
 	ready, known := inv.ready[e]
 	if !known {
 		var err error
-		if ready, err = status.Ready(ctx, inv.c, e); err != nil {
-			inv.report.Warnings = append(inv.report.Warnings, fmt.Sprintf("task %s: checking whether it has landed: %v", e.FullName(), err))
+		if ready, err = status.Ready(ctx, inv.c, e, inv.mergedPRs(e)); err != nil {
+			if w := fmt.Sprintf("task %s: checking whether it has landed: %v", e.FullName(), err); !slices.Contains(inv.report.Warnings, w) {
+				inv.report.Warnings = append(inv.report.Warnings, w)
+			}
 		}
 		inv.ready[e] = ready
 	}
@@ -251,19 +273,12 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 		r.warn("%v", err)
 		unknownUse(r.Path, err)
 	}
-	target := "refs/remotes/origin/" + r.DefaultBranch
 	if _, known, err := gitx.BranchExists(ctx, r.Path, r.DefaultBranch); err != nil {
 		return err
 	} else if !known {
 		r.warn("there's no origin/%s, so nothing counts as landed or pushed", r.DefaultBranch)
-		target = ""
-	}
-	landings := landing.ForRepo(inv.landings, r.Repo)
-	safe := func(rev, pushed string) (landing.Verdict, error) {
-		if target == "" {
-			return landing.Unique, nil
-		}
-		return landing.Safe(ctx, r.Path, rev, pushed, target, landings)
+	} else {
+		r.target = "refs/remotes/origin/" + r.DefaultBranch
 	}
 
 	inUse := map[string][]string{}      // paths by branch
@@ -344,7 +359,7 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 			w.Error = errMissing
 		}
 		if g.Detached {
-			v, err := safe(g.Head, "")
+			v, err := inv.safe(ctx, r, g.Head, "", nil)
 			if err != nil && w.Error == "" {
 				w.Error = err.Error()
 			}
@@ -379,32 +394,49 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 			b.Owner, b.OwnerState = e.FullName(), OwnerArchived
 		}
 
-		pushed := ""
-		if r.remoteHeads == nil || r.remoteHeads[g.Name] {
-			_, tracked, err := gitx.BranchExists(ctx, r.Path, g.Name)
-			if err != nil {
-				return err
-			}
-			if tracked {
-				pushed = "refs/remotes/origin/" + g.Name
-			}
+		if err := inv.check(ctx, r, &b); err != nil {
+			return err
 		}
-		// By SHA, so that the verdict is about the commit in the report.
-		v, err := safe(g.SHA, pushed)
-		if err != nil {
-			r.warn("checking branch %s: %v", g.Name, err)
-		} else if v == landing.Unique && target != "" {
-			refs := []string{target}
-			if pushed != "" {
-				refs = append(refs, pushed)
-			}
-			if b.Commits, err = gitx.CountMissing(ctx, r.Path, g.SHA, refs...); err != nil {
-				return err
-			}
-		}
-		b.Verdict = string(v)
 		r.Branches = append(r.Branches, b)
 	}
+	return nil
+}
+
+// safe is landing.Safe for a commit of the repo.
+func (inv *inventory) safe(ctx context.Context, r *Repo, rev, pushed string, prs landing.PRs) (landing.Verdict, error) {
+	if r.target == "" {
+		return landing.Unique, nil
+	}
+	return landing.Safe(ctx, r.Path, rev, pushed, r.target, landing.ForRepo(inv.landings, r.Repo), prs)
+}
+
+// check fills in b's verdict.
+func (inv *inventory) check(ctx context.Context, r *Repo, b *Branch) error {
+	pushed := ""
+	if r.remoteHeads == nil || r.remoteHeads[b.Branch] {
+		_, tracked, err := gitx.BranchExists(ctx, r.Path, b.Branch)
+		if err != nil {
+			return err
+		}
+		if tracked {
+			pushed = "refs/remotes/origin/" + b.Branch
+		}
+	}
+	// By SHA, so that the verdict is about the commit in the report.
+	v, err := inv.safe(ctx, r, b.SHA, pushed, nil)
+	if err != nil {
+		b.unchecked = true
+		r.warn("checking branch %s: %v", b.Branch, err)
+	} else if v == landing.Unique && r.target != "" {
+		refs := []string{r.target}
+		if pushed != "" {
+			refs = append(refs, pushed)
+		}
+		if b.Commits, err = gitx.CountMissing(ctx, r.Path, b.SHA, refs...); err != nil {
+			return err
+		}
+	}
+	b.Verdict = string(v)
 	return nil
 }
 

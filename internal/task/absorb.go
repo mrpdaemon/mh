@@ -60,7 +60,7 @@ func (s *survivor) has(ctx context.Context, main, repo, rev, target string, leav
 	if len(landed) == 0 {
 		return false, nil
 	}
-	v, err := landing.Safe(ctx, main, rev, "", target, landed)
+	v, err := landing.Safe(ctx, main, rev, "", target, landed, nil)
 	return err == nil && v != landing.Unique, err
 }
 

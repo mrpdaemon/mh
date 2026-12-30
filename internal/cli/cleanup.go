@@ -22,8 +22,9 @@ func newCleanupCmd() *cobra.Command {
 		Use:   "cleanup",
 		Short: "List the worktrees and local branches that no active task owns",
 		Long: "List the worktrees and local branches of the registered repos that no active task owns,\n" +
-			"and whether deleting each branch would lose work. It fetches every branch of each repo\n" +
-			"and changes nothing else, and it exits 0 whatever it finds.\n\n" +
+			"and whether deleting each branch would lose work. It fetches every branch of each repo,\n" +
+			"asks GitHub about the pull requests of repos there, and changes nothing else. It exits 0\n" +
+			"whatever it finds.\n\n" +
 			"mh cleanup delete deletes those that you name.",
 		// Also what makes a mistyped subcommand a usage error, since this isn't a plain group.
 		Args: cobra.NoArgs,
@@ -101,7 +102,7 @@ func printLeftovers(out io.Writer, r *cleanup.Repo) {
 			verdicts = append(verdicts, b.Verdict)
 		}
 		totals = append(totals, count(len(r.Branches), "branch")+": "+tally(verdicts,
-			string(landing.Landed), string(landing.Pushed), string(landing.Contained), string(landing.Unique)))
+			string(landing.Landed), string(landing.Pushed), string(landing.Contained), string(landing.Merged), string(landing.Unique)))
 	}
 	if len(r.Worktrees) > 0 {
 		var classes []string
@@ -148,7 +149,7 @@ func ignoredFiles(out io.Writer, worktrees []cleanup.Worktree) {
 
 func leftoverBranches(out io.Writer, branches []cleanup.Branch) {
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "  BRANCH\tOWNER\tVERDICT\tIN USE")
+	fmt.Fprintln(tw, "  BRANCH\tOWNER\tVERDICT\tPR\tIN USE")
 	for _, b := range branches {
 		owner := "-"
 		if b.Owner != "" {
@@ -166,7 +167,11 @@ func leftoverBranches(out io.Writer, branches []cleanup.Branch) {
 		if b.ReadyToArchive {
 			use = "run mh task archive " + b.Owner
 		}
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", table.Printable(b.Branch), table.Printable(owner), verdict, table.Printable(use))
+		pr := "-"
+		if b.PR != nil {
+			pr = fmt.Sprintf("#%d %s", b.PR.Number, prState(b.PR.State, b.PR.Draft))
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\n", table.Printable(b.Branch), table.Printable(owner), verdict, pr, table.Printable(use))
 	}
 	_ = tw.Flush()
 }

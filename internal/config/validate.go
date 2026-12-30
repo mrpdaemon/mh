@@ -180,6 +180,9 @@ func (l *Loaded) validate(ctx context.Context, missing bool) []error {
 
 	v.trackers()
 
+	if d, err := time.ParseDuration(c.GitHub.MaxAge); err != nil || d < 0 {
+		v.errorf("github.max_age", "%q is not a duration such as 1m, or 0", c.GitHub.MaxAge)
+	}
 	if d, err := time.ParseDuration(c.Down.Wait); err != nil || d < 0 {
 		v.errorf("down.wait", "%q is not a duration such as 10m, or 0", c.Down.Wait)
 	}

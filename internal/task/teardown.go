@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,6 +38,18 @@ type ArchiveFile struct {
 	AbsorbedBy string `toml:"absorbed_by,omitempty"`
 }
 
+// PRQuery says which PRs a check of branches needs.
+type PRQuery struct {
+	Main     string       // the repo's main checkout
+	Branches []string     // all of the task's in the repo, also those that are gone
+	Warn     func(string) // called with what couldn't be looked up
+}
+
+// FindPRs returns the merged PRs that landing.Safe may count, or nil if the repo has
+// none. A check may call the result several times, so it has to remember its answer.
+// The task package can't look any up itself: hooks use it, and they stay offline.
+type FindPRs func(PRQuery) landing.PRs
+
 // TeardownOptions are the settings of Archive and Delete.
 type TeardownOptions struct {
 	Force bool // go ahead despite problems; live sessions still stop the teardown
@@ -50,6 +63,7 @@ type TeardownOptions struct {
 	// AbsorbedBy is the active task this one continues in: work that it has is
 	// safe to lose here. Archive only.
 	AbsorbedBy *Entry
+	PRs        FindPRs // nil: pull requests don't count
 }
 
 // TeardownResult is the outcome of Archive or Delete.
@@ -117,6 +131,7 @@ type tearWorktree struct {
 
 func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, archive bool) (*TeardownResult, error) {
 	res := &TeardownResult{Name: e.FullName(), Dir: e.Dir}
+	prs := &foundPRs{find: o.PRs, repos: map[string]*repoPRs{}}
 	run := func() error {
 		stamp := now()
 		var dest string
@@ -126,7 +141,7 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions
 				return err
 			}
 		}
-		wts, err := check(ctx, c, e, o, res)
+		wts, err := check(ctx, c, e, o, prs, res)
 		if err != nil {
 			return err
 		}
@@ -140,7 +155,7 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions
 				return nil
 			}
 			// The agents may have edited or committed since the first check.
-			if wts, err = check(ctx, c, e, o, res); err != nil {
+			if wts, err = check(ctx, c, e, o, prs, res); err != nil {
 				return err
 			}
 		}
@@ -173,7 +188,7 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions
 
 // check finds the task's worktrees, problems and live sessions, replacing those
 // of an earlier check in res. It changes nothing except fetching.
-func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, res *TeardownResult) ([]*tearWorktree, error) {
+func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, prs *foundPRs, res *TeardownResult) ([]*tearWorktree, error) {
 	res.Problems, res.Warnings, res.Notes = nil, nil, nil
 	var s *survivor
 	if o.AbsorbedBy != nil {
@@ -199,7 +214,7 @@ func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, r
 		f = nil
 	}
 	wts := discover(ctx, c, e.Dir, f, res)
-	preflight(ctx, c, e.Dir, wts, s, res)
+	preflight(ctx, c, e.Dir, wts, s, prs, res)
 	res.Refused = len(res.Problems) > 0 && !o.Force
 	var err error
 	if res.Sessions, err = session.Live(e.Dir); err != nil {
@@ -286,7 +301,7 @@ func notAFolder(dir string) string {
 // preflight checks each worktree for uncommitted changes and lists the
 // branches to delete, checking each is safe to lose. With a survivor, work that
 // it has is safe too. It changes nothing except fetching.
-func preflight(ctx context.Context, c *config.Config, taskDir string, wts []*tearWorktree, s *survivor, res *TeardownResult) {
+func preflight(ctx context.Context, c *config.Config, taskDir string, wts []*tearWorktree, s *survivor, prs *foundPRs, res *TeardownResult) {
 	landings, err := landing.Load(taskDir)
 	if err != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("%v; checking without the recorded landings", err))
@@ -313,10 +328,82 @@ func preflight(ctx context.Context, c *config.Config, taskDir string, wts []*tea
 	// Only now, since the survivor can't vouch with a branch that any worktree lists.
 	for _, w := range wts {
 		if w.main != "" {
-			checkSafe(ctx, w, wts, "origin/"+defaults[w.main], landing.ForRepo(landings, w.repo), s)
+			checkSafe(ctx, w, wts, "origin/"+defaults[w.main], landing.ForRepo(landings, w.repo), s, prs.in(w, branchesIn(wts, w.main)))
 		}
 		res.Problems = append(res.Problems, w.problems...)
 	}
+	res.Warnings = append(res.Warnings, prs.warnings()...)
+}
+
+// foundPRs keeps what was looked up for the second check of a teardown that stops
+// sessions, which could otherwise fail to ask GitHub, and refuse after stopping them.
+type foundPRs struct {
+	find  FindPRs // may be nil
+	repos map[string]*repoPRs
+}
+
+type repoPRs struct {
+	branches []string
+	prs      landing.PRs
+	warnings []string
+}
+
+// in returns the PRs for branches of w's repo.
+func (f *foundPRs) in(w *tearWorktree, branches []string) landing.PRs {
+	if f.find == nil {
+		return nil
+	}
+	r := f.repos[w.main]
+	if r == nil || !slices.Equal(r.branches, branches) {
+		r = &repoPRs{branches: branches}
+		r.prs = f.find(PRQuery{Main: w.main, Branches: branches,
+			Warn: func(msg string) { r.warnings = append(r.warnings, w.repo+": "+msg) }})
+		f.repos[w.main] = r
+	}
+	return r.prs
+}
+
+func (f *foundPRs) warnings() (all []string) {
+	for _, main := range slices.Sorted(maps.Keys(f.repos)) {
+		all = append(all, f.repos[main].warnings...)
+	}
+	return all
+}
+
+// mergedWithout names the merged PR of branch b for a problem with rev, its tip, which
+// that PR doesn't cover. It only informs, so errors don't matter.
+func mergedWithout(ctx context.Context, main, b, rev, target string, prs landing.PRs) string {
+	if prs == nil {
+		return ""
+	}
+	list, _ := prs(ctx) // looked up already
+	i := slices.IndexFunc(list, func(pr landing.MergedPR) bool { return pr.Branch == b })
+	if i < 0 {
+		return ""
+	}
+	in, err := gitx.IsAncestor(ctx, main, rev, list[i].Head)
+	switch {
+	case err != nil:
+		return ""
+	case in: // it went elsewhere, or target is out of date
+		return fmt.Sprintf("; pull request #%d was merged, but its merge commit isn't in %s", list[i].Number, target)
+	}
+	return fmt.Sprintf("; pull request #%d was merged without some of them", list[i].Number)
+}
+
+// branchesIn lists the recorded and checked-out branches of the repo at main.
+func branchesIn(wts []*tearWorktree, main string) (names []string) {
+	for _, w := range wts {
+		if w.main == "" || !samePath(w.main, main) {
+			continue
+		}
+		for _, b := range []string{w.recorded, w.current} {
+			if b != "" && !slices.Contains(names, b) {
+				names = append(names, b)
+			}
+		}
+	}
+	return names
 }
 
 func (w *tearWorktree) problem(format string, a ...any) {
@@ -379,7 +466,7 @@ func listLeaving(ctx context.Context, w *tearWorktree, wts []*tearWorktree, def 
 
 // checkSafe checks that a detached HEAD and the branches that would be deleted
 // are safe to lose, and sets w.branches.
-func checkSafe(ctx context.Context, w *tearWorktree, wts []*tearWorktree, target string, landed []landing.Record, s *survivor) {
+func checkSafe(ctx context.Context, w *tearWorktree, wts []*tearWorktree, target string, landed []landing.Record, s *survivor, prs landing.PRs) {
 	targetRef := "refs/remotes/" + target
 	var leaving []string
 	for _, o := range wts {
@@ -387,20 +474,27 @@ func checkSafe(ctx context.Context, w *tearWorktree, wts []*tearWorktree, target
 			leaving = append(leaving, o.leaving...)
 		}
 	}
-	safe := func(rev, pushed string) (bool, error) {
-		v, err := landing.Safe(ctx, w.main, rev, pushed, targetRef, landed)
-		if err != nil || v != landing.Unique {
-			return err == nil, err
+	safe := func(rev, pushed string, prs landing.PRs) (bool, error) {
+		with := func(prs landing.PRs) (bool, error) {
+			v, err := landing.Safe(ctx, w.main, rev, pushed, targetRef, landed, prs)
+			return err == nil && v != landing.Unique, err
 		}
 		if s == nil {
-			return false, nil
+			return with(prs)
 		}
-		return s.has(ctx, w.main, w.repo, rev, targetRef, leaving)
+		// GitHub is asked last, so not if the survivor has everything.
+		if ok, err := with(nil); err != nil || ok {
+			return ok, err
+		}
+		if ok, err := s.has(ctx, w.main, w.repo, rev, targetRef, leaving); err != nil || ok || prs == nil {
+			return ok, err
+		}
+		return with(prs)
 	}
 	if w.isTree && w.current == "" {
 		// A detached HEAD's commits are lost with the worktree too.
 		if head, err := gitx.Head(ctx, w.path); err == nil {
-			if ok, err := safe(head, ""); err != nil {
+			if ok, err := safe(head, "", nil); err != nil {
 				w.problem("checking detached HEAD: %v", err)
 			} else if !ok && s != nil {
 				w.problem("detached HEAD has commits that aren't in %s or in task %s", target, s.name)
@@ -419,12 +513,12 @@ func checkSafe(ctx context.Context, w *tearWorktree, wts []*tearWorktree, target
 		if remote {
 			pushed = "refs/remotes/origin/" + b
 		}
-		if ok, err := safe("refs/heads/"+b, pushed); err != nil {
+		if ok, err := safe("refs/heads/"+b, pushed, prs); err != nil {
 			w.problem("checking branch %s: %v", b, err)
 		} else if !ok && s != nil {
-			w.problem("branch %s has commits that aren't in %s, pushed to origin/%s, or in task %s", b, target, b, s.name)
+			w.problem("branch %s has commits that aren't in %s, pushed to origin/%s, or in task %s%s", b, target, b, s.name, mergedWithout(ctx, w.main, b, "refs/heads/"+b, target, prs))
 		} else if !ok {
-			w.problem("branch %s has commits that aren't in %s or pushed to origin/%s", b, target, b)
+			w.problem("branch %s has commits that aren't in %s or pushed to origin/%s%s", b, target, b, mergedWithout(ctx, w.main, b, "refs/heads/"+b, target, prs))
 		}
 		w.branches = append(w.branches, b)
 	}

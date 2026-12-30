@@ -1,0 +1,197 @@
+{
+ "data": {
+  "r0": {
+   "b0": {
+    "nodes": [
+     {
+      "number": 1,
+      "url": "https://github.com/acme/app/pull/1",
+      "title": "Bottom",
+      "state": "MERGED",
+      "isDraft": false,
+      "mergeable": "UNKNOWN",
+      "isCrossRepository": false,
+      "baseRefName": "main",
+      "headRefName": "bottom",
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reviewDecision": null,
+      "statusCheckRollup": null,
+      "reviewThreads": {
+       "nodes": []
+      },
+      "stack": {
+       "number": 3,
+       "size": 2
+      },
+      "stackEntry": {
+       "position": 1
+      },
+      "mergeCommit": {
+       "oid": "1111111111111111111111111111111111111111"
+      },
+      "mergedAt": "2026-01-02T03:04:05Z"
+     }
+    ]
+   },
+   "b1": {
+    "nodes": [
+     {
+      "number": 2,
+      "url": "https://github.com/acme/app/pull/2",
+      "title": "Top",
+      "state": "OPEN",
+      "isDraft": true,
+      "mergeable": "MERGEABLE",
+      "isCrossRepository": false,
+      "baseRefName": "main",
+      "headRefName": "top",
+      "headRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "reviewDecision": null,
+      "statusCheckRollup": null,
+      "reviewThreads": {
+       "nodes": []
+      },
+      "stack": {
+       "number": 3,
+       "size": 2
+      },
+      "stackEntry": {
+       "position": 2
+      },
+      "mergeCommit": null,
+      "mergedAt": null
+     }
+    ]
+   },
+   "b2": {
+    "nodes": [
+     {
+      "number": 5,
+      "url": "https://github.com/acme/app/pull/5",
+      "title": "Whole stack",
+      "state": "MERGED",
+      "isDraft": false,
+      "mergeable": "UNKNOWN",
+      "isCrossRepository": false,
+      "baseRefName": "whole-bottom",
+      "headRefName": "whole",
+      "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+      "reviewDecision": null,
+      "statusCheckRollup": null,
+      "reviewThreads": {
+       "nodes": []
+      },
+      "stack": {
+       "number": 6,
+       "size": 2
+      },
+      "stackEntry": {
+       "position": 2
+      },
+      "mergeCommit": {
+       "oid": "2222222222222222222222222222222222222222"
+      },
+      "mergedAt": "2026-01-02T04:00:00Z"
+     }
+    ]
+   },
+   "b3": {
+    "nodes": [
+     {
+      "number": 8,
+      "url": "https://github.com/acme/app/pull/8",
+      "title": "Into the branch below",
+      "state": "MERGED",
+      "isDraft": false,
+      "mergeable": "UNKNOWN",
+      "isCrossRepository": false,
+      "baseRefName": "lower",
+      "headRefName": "upper",
+      "headRefOid": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "reviewDecision": null,
+      "statusCheckRollup": null,
+      "reviewThreads": {
+       "nodes": []
+      },
+      "stack": null,
+      "stackEntry": null,
+      "mergeCommit": {
+       "oid": "3333333333333333333333333333333333333333"
+      },
+      "mergedAt": "2026-01-02T05:00:00Z"
+     }
+    ]
+   },
+   "b4": {
+    "nodes": [
+     {
+      "number": 12,
+      "url": "https://github.com/acme/app/pull/12",
+      "title": "A fork's",
+      "state": "OPEN",
+      "isDraft": false,
+      "mergeable": "UNKNOWN",
+      "isCrossRepository": true,
+      "baseRefName": "main",
+      "headRefName": "again",
+      "headRefOid": "9999999999999999999999999999999999999999",
+      "reviewDecision": null,
+      "statusCheckRollup": null,
+      "reviewThreads": {
+       "nodes": []
+      },
+      "stack": null,
+      "stackEntry": null,
+      "mergeCommit": null,
+      "mergedAt": null
+     },
+     {
+      "number": 11,
+      "url": "https://github.com/acme/app/pull/11",
+      "title": "Given up",
+      "state": "CLOSED",
+      "isDraft": false,
+      "mergeable": "UNKNOWN",
+      "isCrossRepository": false,
+      "baseRefName": "main",
+      "headRefName": "again",
+      "headRefOid": "8888888888888888888888888888888888888888",
+      "reviewDecision": null,
+      "statusCheckRollup": null,
+      "reviewThreads": {
+       "nodes": []
+      },
+      "stack": null,
+      "stackEntry": null,
+      "mergeCommit": null,
+      "mergedAt": null
+     },
+     {
+      "number": 10,
+      "url": "https://github.com/acme/app/pull/10",
+      "title": "Still open",
+      "state": "OPEN",
+      "isDraft": false,
+      "mergeable": "CONFLICTING",
+      "isCrossRepository": false,
+      "baseRefName": "main",
+      "headRefName": "again",
+      "headRefOid": "7777777777777777777777777777777777777777",
+      "reviewDecision": null,
+      "statusCheckRollup": null,
+      "reviewThreads": {
+       "nodes": []
+      },
+      "stack": null,
+      "stackEntry": null,
+      "mergeCommit": null,
+      "mergedAt": null
+     }
+    ]
+   },
+   "b5": {
+    "nodes": []
+   }
+  }
+ }
+}

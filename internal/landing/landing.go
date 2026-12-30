@@ -111,16 +111,18 @@ type Verdict string
 
 const (
 	Landed    Verdict = "landed"    // in the default branch, or in the history of a recorded landing
-	Pushed    Verdict = "pushed"    // in its own pushed branch
+	Pushed    Verdict = "pushed"    // in its own pushed branch, or the PR that it was made for
 	Contained Verdict = "contained" // merging it into the default branch would change nothing
+	Merged    Verdict = "merged"    // in a PR that was merged into the default branch
 	Unique    Verdict = "unique"    // not safe
 )
 
-// Safe checks whether losing rev loses no work (design M2 §5.6). pushed is the
-// ref of its pushed branch, or "" to leave that out, and landings are those of
-// this repo. Callers pass full ref names, since a tag or a local branch named
-// origin/<b> would shadow a short one.
-func Safe(ctx context.Context, main, rev, pushed, target string, landings []Record) (Verdict, error) {
+// Safe checks whether losing rev loses no work (design M2 §5.6, M3 §5.5). pushed
+// is the ref of its pushed branch, or the head of a PR that stands for one, or "" to
+// leave that out, landings are those of this repo, and prs may be nil. Callers pass
+// commit IDs or full ref names, since a tag or a local branch named origin/<b> would
+// shadow a short one.
+func Safe(ctx context.Context, main, rev, pushed, target string, landings []Record, prs PRs) (Verdict, error) {
 	if ok, err := gitx.IsAncestor(ctx, main, rev, target); err != nil {
 		return Unique, err
 	} else if ok {
@@ -151,6 +153,18 @@ func Safe(ctx context.Context, main, rev, pushed, target string, landings []Reco
 		} else if ok {
 			return Landed, nil
 		}
+	}
+	if prs == nil {
+		return Unique, nil
+	}
+	list, err := prs(ctx)
+	if err != nil {
+		return Unique, err
+	}
+	if ok, err := inMergedPRs(ctx, main, rev, target, list); err != nil {
+		return Unique, err
+	} else if ok {
+		return Merged, nil
 	}
 	return Unique, nil
 }

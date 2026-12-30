@@ -31,16 +31,17 @@ type Environment struct {
 }
 
 // keepVar reports whether an inherited variable may reach tests. Other MH_*,
-// GIT_*, Claude Code, Anthropic API, pi and fx variables would leak the caller's session, overrides or
-// real config into tests, and COLUMNS would leak the caller's terminal width into
-// tests that assert on command output. DBUS_SESSION_BUS_ADDRESS and
-// XDG_RUNTIME_DIR would let tests' tmux servers reach the user's systemd session.
+// GIT_*, Claude Code, Anthropic API, pi, fx and gh variables would leak the
+// caller's session, overrides, GitHub token or real config into tests, and COLUMNS
+// would leak the caller's terminal width into tests that assert on command output.
+// DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR would let tests' tmux servers reach
+// the user's systemd session.
 func keepVar(name string) bool {
 	switch {
 	case strings.HasPrefix(name, "MH_TEST_"), name == "MH_E2E":
 		return true
-	case name == "COLUMNS", name == "DBUS_SESSION_BUS_ADDRESS", name == "XDG_RUNTIME_DIR",
-		strings.HasPrefix(name, "MH_"), strings.HasPrefix(name, "GIT_"),
+	case name == "COLUMNS", name == "DBUS_SESSION_BUS_ADDRESS", name == "XDG_RUNTIME_DIR", name == "GITHUB_TOKEN",
+		strings.HasPrefix(name, "MH_"), strings.HasPrefix(name, "GH_"), strings.HasPrefix(name, "GIT_"),
 		strings.HasPrefix(name, "CLAUDE"), strings.HasPrefix(name, "ANTHROPIC_"), strings.HasPrefix(name, "PI_"), strings.HasPrefix(name, "FX_"), strings.HasPrefix(name, "TMUX"):
 		return false
 	}
@@ -108,8 +109,9 @@ func Env(t testing.TB) *Environment {
 }
 
 // installGuards puts scripts first on PATH that keep tests off the user's tmux
-// server and away from real, paid agent CLIs. tmux ignores an unusable
-// TMUX_TMPDIR and falls back to the default socket, so only a PATH guard works.
+// server and away from real, paid agent CLIs and from GitHub. tmux ignores an
+// unusable TMUX_TMPDIR and falls back to the default socket, so only a PATH guard
+// works.
 func installGuards(t testing.TB, dir string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -122,10 +124,10 @@ func installGuards(t testing.TB, dir string) {
 		tmux = `[ "$1" = -L ] && case "$2" in mh-test-*) cmd=$3; [ "$3" = -u ] && cmd=$4; case "$cmd" in -V | [!-]*) exec ` + real + ` "$@" ;; esac ;; esac` + "\n" + tmux
 	}
 	writeFile(t, filepath.Join(dir, "tmux"), "#!/bin/sh\n"+tmux)
-	for _, name := range []string{"claude", "agy", "fx", "pi"} {
+	for _, name := range []string{"claude", "agy", "fx", "pi", "gh"} {
 		writeFile(t, filepath.Join(dir, name), "#!/bin/sh\necho 'testutil: the real "+name+" is disabled in tests' >&2\nexit 1\n")
 	}
-	for _, name := range []string{"tmux", "claude", "agy", "fx", "pi"} {
+	for _, name := range []string{"tmux", "claude", "agy", "fx", "pi", "gh"} {
 		if err := os.Chmod(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatal(err)
 		}

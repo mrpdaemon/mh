@@ -22,8 +22,9 @@ import (
 
 // RemoveWorktreeOptions are the settings of RemoveWorktree.
 type RemoveWorktreeOptions struct {
-	Force bool   // go ahead even if commits would be lost, but not despite any other problem
-	Cwd   string // the command's working directory, which mustn't be in the worktree
+	Force bool    // go ahead even if commits would be lost, but not despite any other problem
+	Cwd   string  // the command's working directory, which mustn't be in the worktree
+	PRs   FindPRs // nil: pull requests don't count
 }
 
 // RemovedWorktree is what RemoveWorktree did.
@@ -116,6 +117,10 @@ func removeWorktree(ctx context.Context, c *config.Config, taskDir string, f *Fi
 	if err := r.findTips(ctx, c, f); err != nil {
 		return nil, fmt.Errorf("%s: %w %s", dir, err, nothingChanged)
 	}
+	if o.PRs != nil {
+		r.prs = o.PRs(PRQuery{Main: r.w.main, Branches: r.branches,
+			Warn: func(msg string) { r.res.Warnings = append(r.res.Warnings, r.w.repo+": "+msg) }})
+	}
 	if err := r.checkKept(ctx, landings, o.Force); err != nil {
 		return nil, err
 	}
@@ -170,13 +175,15 @@ func lockUnused(taskDir, dir, cwd string) (unlock func(), err error) {
 
 // removal is one worktree on its way out.
 type removal struct {
-	w       *tearWorktree
-	inGit   bool         // git has a record of it
-	def     string       // the repo's default branch
-	others  []string     // the task's other branches in the repo
-	tips    []leavingTip // go with the worktree
-	fetched bool
-	res     *RemovedWorktree
+	w        *tearWorktree
+	inGit    bool         // git has a record of it
+	def      string       // the repo's default branch
+	branches []string     // the task's branches in the repo, also those that are gone
+	others   []string     // those of other worktrees that exist
+	tips     []leavingTip // go with the worktree
+	fetched  bool
+	prs      landing.PRs // may be nil
+	res      *RemovedWorktree
 }
 
 // leavingTip is a commit that only the worktree or a branch leaving with it may have.
@@ -310,6 +317,7 @@ func (r *removal) findTips(ctx context.Context, c *config.Config, f *File) error
 		return errors.New(strings.TrimPrefix(w.problems[0], w.dir+": "))
 	}
 	r.res.Notes = notes.Notes
+	r.branches = branchesIn([]*tearWorktree{w}, w.main)
 
 	for _, o := range f.Worktrees {
 		cfg := c.Repos[o.Repo]
@@ -319,6 +327,9 @@ func (r *removal) findTips(ctx context.Context, c *config.Config, f *File) error
 		}
 		if o.Dir == w.dir || o.Branch == "" || !sameRepo {
 			continue
+		}
+		if !slices.Contains(r.branches, o.Branch) {
+			r.branches = append(r.branches, o.Branch)
 		}
 		local, _, err := gitx.BranchExists(ctx, w.main, o.Branch)
 		if err != nil {
@@ -331,6 +342,17 @@ func (r *removal) findTips(ctx context.Context, c *config.Config, f *File) error
 		if i := slices.Index(w.leaving, o.Branch); i >= 0 {
 			w.leaving = slices.Delete(w.leaving, i, i+1)
 			r.res.Notes = append(r.res.Notes, fmt.Sprintf("%s: keeping branch %s, which the task records for %s", w.dir, o.Branch, o.Dir))
+		}
+	}
+
+	// A branch that's only checked out in the task can be the one with the PR.
+	list, err := gitx.WorktreeList(ctx, w.main)
+	if err != nil {
+		return err
+	}
+	for _, o := range list {
+		if o.Branch != "" && samePath(filepath.Dir(o.Path), filepath.Dir(w.path)) && !slices.Contains(r.branches, o.Branch) {
+			r.branches = append(r.branches, o.Branch)
 		}
 	}
 
@@ -424,7 +446,11 @@ func (r *removal) lost(ctx context.Context, t leavingTip, landed []landing.Recor
 			refs = append(refs, pushed)
 		}
 	}
-	if v, err := landing.Safe(ctx, main, t.sha, pushed, target, landed); err != nil || v != landing.Unique {
+	prs := r.prs
+	if t.branch == "" {
+		prs = nil
+	}
+	if v, err := landing.Safe(ctx, main, t.sha, pushed, target, landed, prs); err != nil || v != landing.Unique {
 		return "", err
 	}
 	n, err := gitx.CountMissing(ctx, main, t.sha, refs...)
@@ -436,6 +462,9 @@ func (r *removal) lost(ctx context.Context, t leavingTip, landed []landing.Recor
 		commits, they = "1 commit that isn't", "it was"
 	}
 	why := fmt.Sprintf("%s has %s in another branch of the task, landed or pushed", t, commits)
+	if t.branch != "" {
+		why += mergedWithout(ctx, main, t.branch, t.sha, "origin/"+r.def, prs)
+	}
 	if b := r.onceIn(ctx, t.sha); b != "" {
 		why += fmt.Sprintf("\n%s in %s before it was rewritten", they, b)
 	}

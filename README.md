@@ -35,9 +35,11 @@ changes. The design is in
   coordinator's: Claude Code, `agy`, [fx](#roles-in-fx), tested with 0.0.21, or
   [pi](#pi), tested with 1.12.0, where mh needs pi 1.1.0 or later. If every role runs
   in the coordinator's harness, no other CLI is needed
-- `gh`, logged in, if you have [issues on GitHub](#configuration) or repos with `pr`
-  delivery. Only the agents run it. mh works without it, but they then can't read or
-  close those issues, or open pull requests
+- [`gh`](https://cli.github.com) 2.103 or later, logged in, if you have repos with
+  `kind = "github"`: mh asks GitHub about their pull requests with it. The agents need it
+  too, also if you only have [issues on GitHub](#configuration). mh works without it, but
+  then can't look up pull requests, and the agents can't read or close those issues, or
+  open pull requests
 
 ## Building
 
@@ -376,8 +378,8 @@ mh task add-repo <task> <repo>
 mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
 mh task rm-worktree [<task>] <dir> [--force] [--json]
 mh task add-issue [<task>] <issue>... [--json]
-mh task list [--frozen | --all] [--verbose] [--json]
-mh task status [<task>] [--json]             # also: mh task show
+mh task list [--frozen | --all] [--verbose] [--refresh | --cached] [--json]
+mh task status [<task>] [--refresh | --cached] [--json]     # also: mh task show
 mh task resolve [hint] [--json]
 mh task roles [<task>] [--profile <name>] [--reset <role>]... [--<role> <harness>[,<model>[,<effort>]]]...
               [--role <role>.<key>=<value>]... [--verbose] [--json]
@@ -554,6 +556,7 @@ and `-`, starting with a letter or digit.
   TASK      PHASE         STEPS  LAST  ATTENTION
   add-bar   design        -      2m    working, 2m
   fix-foo   implementing  1/3    3h    needs you, 3h: decision: retry policy (open decision 2)
+  new-baz   delivering    2/2    1h    in review, 1h: PR #12: waiting for review, 3 open threads
   old-one   unstructured  -      -     unstructured
   port-baz  implementing  0/2    1d    stopped, 1d
   try-qux   implementing  1/2    20m   out of usage: agy until 23:09
@@ -579,24 +582,31 @@ and `-`, starting with a letter or digit.
   - When the width is known — a terminal, or `COLUMNS` under `watch` — the
     table's last column is shortened with `…` to fit. `mh task status` shows
     the full text.
+  - It looks up [pull requests](#pull-requests) as `task status` does, for all tasks in
+    one request, but for [frozen](#setting-a-task-aside) ones only with `--refresh`. If
+    that fails, there's one warning for the whole list.
   - `--json` prints an array of the objects that `task status --json` prints. A frozen
     task is in it only with `--frozen` or `--all`, and has its mark in `frozen`. The number
     of frozen tasks isn't, so scripts should read this and not the table.
 - `task status` (or `task show`) prints one task in full: what it needs, its phase
   and steps, its coordinator, the last run for each output file (under `runs:`,
   covering `mh agent run` and [reviews by subagents](#headless-agents), which are
-  marked `(subagent)`), and its worktrees. It also has the profile, the [default
+  marked `(subagent)`), its [pull requests](#pull-requests), and its worktrees. It also has the profile, the [default
   profile](#the-default-profile) and the roles that `task.toml` records, as in
   `profile: quick, default profile main`. A `tracker:` line says which
   [tracker](#the-tracker-of-a-task) the task has and why, in the same cases as in
   `task new`.
-  Git state comes from local refs; nothing is fetched. What a task needs is the
-  first of these that applies:
+  Git state comes from local refs; nothing is fetched from git remotes, and GitHub is
+  asked at most once per `github.max_age`. What a task needs is the first of these that
+  applies:
   - `ready to archive`: the phase is `done`, and everything is clean and has
     landed, by the same rules as for `task archive`, except that a pushed branch
     isn't enough. A recorded worktree whose folder is gone only counts by its
     branch, if that still exists and `task archive` would delete it. Without a
-    phase, the task must have had commits;
+    phase, the task must have had commits. For a merged pull request whose commits you
+    don't have, it takes GitHub's word that your branch went into it. `task archive`
+    fetches them and looks, so it can still refuse. Unlike `task archive`, it only knows the
+    pull requests of repos with `delivery = "pr"`;
   - `unstructured`: as above, or an unmanaged folder;
   - `needs you`: the coordinator is at a permission prompt; or `progress.md` says
     that the task waits for your approval, decision or answer, and the
@@ -608,6 +618,9 @@ and `-`, starting with a letter or digit.
     or one of its subagents runs, or a run waits for a [service](#services). If
     mh doesn't know about the subagents, as after an interrupted turn, a step
     being implemented, reviewed or fixed counts as one;
+  - `needs you` or `in review`: in the phases `delivering` and `rollout`, the task
+    has an open [pull request](#pull-requests), and [its state](#what-an-open-pull-request-needs)
+    says which of the two;
   - `out of usage`: an `mh agent run` of this task failed because its harness is
     out of usage, and the task would be `idle` or `stopped` otherwise. It names
     each such harness, and until when, as in `out of usage: agy until 23:09`, in
@@ -647,7 +660,7 @@ and `-`, starting with a letter or digit.
   `needs you` either. agy tells mh about none of this.
 
   `--json` has the same and more: `front_matter`, `coordinator`, `sessions`,
-  `runs`, `attention` (`state`, such as `needs-you` or `out-of-usage`, with
+  `runs`, `prs`, `attention` (`state`, such as `needs-you` or `in-review`, with
   `summary` and `since`, which can be `null`), `wind_down` (`since` when the task is
   winding down, or `null`), `frozen` (`since` and `note` when the task is frozen, or
   `null`), `ready_to_archive`, `archive_blockers`, `last_event` and `warnings`.
@@ -892,7 +905,20 @@ and `-`, starting with a letter or digit.
       a `git cherry-pick`. It needs git's reflog of the landed branch, which goes
       away with the branch, and by default drops such tips after 30 days;
     - merging it into `origin/<default>` would change nothing, as after a squash
-      or rebase landed by hand.
+      or rebase landed by hand;
+    - in a repo with `kind = "github"`, it's in the head of a pull request that was
+      merged into `origin/<default>`, its own or that of another of the task's branches.
+      This covers squash merges, even if the same lines have changed since.
+  - That last rule looks for the commits themselves in the
+    [pull request](#pull-requests), so it doesn't cover a local branch from before a
+    rebase, by you or by GitHub, which rebases the rest of a stack once the bottom is
+    merged. Nor does it cover commits that were amended or squashed in the pull request.
+    The problem then names the branch's pull request. If your branch has nothing that it
+    lacks, reset the branch to its head: run `git fetch origin pull/<n>/head` in the
+    worktree, and then `git reset --hard FETCH_HEAD`.
+  - It doesn't cover a pull request that was merged into another one's branch either, and
+    a reset to its head doesn't change that. Once you've checked that the other one was
+    merged, use `--force`.
   - A detached `HEAD` with commits that aren't safe by the same rules, and an
     unreadable `task.toml`, are problems too. With any problem they print it,
     change nothing and exit 1; `--force` goes ahead anyway.
@@ -937,6 +963,82 @@ adds a line, numbered by a per-task `seq`, whenever it does something to the
 task, or a [hook](#hooks) sees something happen in a session. Read it
 with `mh task events`; agents use `--since <seq>` to see only what's new.
 [docs/events.md](docs/events.md) describes the format and every event type.
+
+#### Pull requests
+
+`mh task status` and `mh task list` show the pull requests of a task's branches in repos
+with `kind = "github"` and `delivery = "pr"`. mh finds them by branch name, with
+[`gh`](#requirements), so nobody has to record them:
+
+```
+pull requests:
+  #12  open   approved         checks passing             fix-foo-log -> main     Add an event log
+  #13  draft  review required  checks pending  conflicts  fix-foo -> fix-foo-log  Use the event log
+```
+
+- **Which ones:** for each branch that `task.toml` records or that's checked out in one of
+  the task's worktrees, the open pull request, or else the newest one. Those from forks
+  are left out, but only from the twenty newest that mh asks for per branch name. So if
+  twenty from forks are newer than the branch's own, mh doesn't find that one, and it
+  doesn't count as merged either. The repo's owner and name come from the URL of
+  `origin`, whatever its host is, since that can be an ssh alias. v2-style folders without
+  `.mh/` have none.
+- **The order** is by repo, with the bottom of a stack first. If they're in more than one
+  repo, each line starts with the repo's name.
+- **When mh asks GitHub:** if the last answer is older than `github.max_age` in the
+  [config](#configuration), a minute by default, or was about other branches. `--refresh`
+  always asks, and `--cached` never does. Hooks never ask. For a
+  [frozen](#setting-a-task-aside) task, `mh task list --frozen` and `--all` only ask with
+  `--refresh`, and otherwise have what was last known.
+- **If that fails,** as without `gh`, a login or a network, a warning says why, and how old
+  the pull requests are that you see. The exit code stays the same. mh asks again after
+  `github.max_age`, or with `--refresh`. Facts older than `github.max_age` also have
+  their age in the heading, as in `pull requests (as of 2h ago):`. If GitHub refuses a
+  single detail of a pull request, such as its checks to a token that can't read them,
+  that fails the whole request, also for the other repos in it.
+- **`mh task archive`, `delete` and `rm-worktree`** also ask, in every repo with
+  `kind = "github"`, whatever its `delivery`. They do so only if nothing else shows that
+  a branch's work is safe, for the merged pull requests of all the task's branches in the
+  repo, and fetch the heads that you don't have. If that fails, there's a warning, and
+  the pull requests don't count.
+- **[`mh cleanup`](#cleanup)** asks about leftover branches in every repo with
+  `kind = "github"`, and shows their pull requests.
+- **A repo that `gh` can't see,** such as a private one of another account, has a warning
+  of its own. Its pull requests stay as they were last known.
+- **Changes** in the state, draft, review, checks, base or head go to the event log as
+  [`pr.changed`](docs/events.md), once each. If another command is changing the task, such
+  as a landing, the next lookup logs them.
+
+In `--json`, each of `prs` has `repo`, `branch`, `number`, `url`, `title`, `state` (`open`,
+`merged` or `closed`), `draft`, `conflicts`, `base`, `head` (a commit), `review` (`none`,
+`required`, `approved` or `changes-requested`), `checks` (`none`, `pending`, `passing` or
+`failing`), `open_threads` (unresolved ones, among the first 100), `stack` (`number`,
+`position` from 1 at the bottom, and `size`, or `null`), `merge_commit` and `merged_at` (`""`
+and `null` until it's merged), and `as_of`, when GitHub was asked. `review` is `none` if
+GitHub doesn't require one.
+
+##### What an open pull request needs
+
+In the phases `delivering` and `rollout`, the open pull requests decide what the task needs,
+unless the coordinator is working, waits for you or waits for agents. That holds without a
+running coordinator too, and also if a harness is out of usage. The first of these that
+applies to one of them wins:
+
+| When | Attention |
+|---|---|
+| its checks fail, changes are requested, or it has conflicts | `needs you: PR #12: checks failing` |
+| it's approved or needs no review, its checks passed or it has none, it isn't a draft, and no open one is below it in a stack | `needs you: PR #12 can be merged` |
+| it's a draft whose checks passed or that has none | `needs you: PR #12 is a draft; mark it ready?` |
+| anything else | `in review: PR #12: waiting for review, 3 open threads` |
+
+- **A stack** is GitHub's. A pull request that isn't in one counts as stacked on another
+  one of the task if its base is that one's branch.
+- **Open threads** only show in the text. They often stay unresolved after an answer, so
+  they never make a task need you.
+- **The time,** as in `in review, 1h`, is since mh last logged a
+  [change](docs/events.md) of that pull request.
+- If the task's pull requests are in more than one repo, the text names the repo, as in
+  `app PR #12 can be merged`.
 
 #### Closing GitHub issues
 
@@ -1667,7 +1769,8 @@ mh starts nothing in a frozen task:
 
 These leave frozen tasks out:
 
-- `mh task list` only has their number, in its last line. `--frozen` and `--all` list them.
+- `mh task list` only has their number, in its last line. `--frozen` and `--all` list them,
+  and only ask GitHub about their [pull requests](#pull-requests) with `--refresh`.
 - `mh up`, also with `--resume`, opens no window for them, and doesn't mention them.
 - `mh down` leaves them alone, also if you name one. If you reopened a conversation in one
   by hand, `mh task stop` ends it.
@@ -1678,7 +1781,8 @@ Everything else works as before, `mh task archive` and `mh task delete` included
 `mh cleanup`, `mh doctor` and `mh profile`, a frozen task is an active one: its branches and
 worktrees are in use, its roles and repos are checked, and its profile counts. Only its
 generated files aren't checked, since mh writes them again when the task next runs.
-`mh task status` shows since when the task is frozen, and the note.
+`mh task status` shows since when the task is frozen, and the note, and looks up its pull
+requests as for any other task.
 
 #### The current terminal
 
@@ -1785,9 +1889,11 @@ Claude Code process also reads them; without a terminal, `ask` rules mean
 are refused there (a push inside a test suite still works).
 
 These commands run without a prompt: `mh role`, `mh task status`,
-`mh task preview`, `mh task diff` and `mh task transcript`, which only read, and
+`mh task preview`, `mh task diff` and `mh task transcript`, which only report, and
 `mh agent begin` and `mh agent finish`, with which a reviewer that's a subagent
-[records its review](#headless-agents). mh allows them on the [command
+[records its review](#headless-agents). Of those that report, `preview` also fetches the
+default branches, and `status` asks GitHub about [pull requests](#pull-requests) and
+records the answer in the task's `.mh/`. mh allows them on the [command
 line](#running-the-coordinator) of each launch, not in the file, because Claude Code
 would then ask whether you trust every new task folder, even below one
 you already trust. So a session that you start by hand in a task folder has the
@@ -2103,20 +2209,21 @@ mh cleanup delete <repo>:<branch>... [--worktree <path>]... [--force]
 lists what's left over from anything else, in all registered repos or in those
 given with `--repo`: the worktrees and local branches that no active task owns.
 It fetches every branch of each repo into `refs/remotes/origin/`, without pruning,
-and changes nothing else. It exits 0 whatever it finds.
+asks GitHub about the [pull requests](#pull-requests) of repos there, and changes
+nothing else. It exits 0 whatever it finds.
 
 ```
 app (main): 1 active worktree
   WORKTREE           CLASS      BRANCH     STATE
   ~/scratch/app-try  elsewhere  try-cache  2 ignored paths
-  BRANCH     OWNER               VERDICT             IN USE
-  new-thing  new-thing (active)  landed              run mh task archive new-thing
-  old-fix    fix-old (archived)  landed              -
-  try-cache  -                   unique (3 commits)  ~/scratch/app-try
+  BRANCH     OWNER               VERDICT             PR          IN USE
+  new-thing  new-thing (active)  landed              -           run mh task archive new-thing
+  old-fix    fix-old (archived)  merged              #12 merged  -
+  try-cache  -                   unique (3 commits)  -           ~/scratch/app-try
   ignored files that go with ~/scratch/app-try:
     .env
     build/
-  3 branches: 2 landed, 1 unique; 1 worktree: 1 elsewhere
+  3 branches: 1 landed, 1 merged, 1 unique; 1 worktree: 1 elsewhere
 nothing to clean up: lib, tools
 missing checkouts: old-repo (~/code/old-repo)
 ```
@@ -2145,10 +2252,17 @@ and there may be work in the folder: for example, if the folder can't be read, i
 - The owner is the active task that recorded the branch in its `task.toml` or has
   it checked out in its folder, or else the last archived task that recorded it.
   mh doesn't guess from names.
-- An active task's branches are listed only if the task is ready to archive.
+- An active task's branches are listed only if the task is ready to archive. For a merged
+  pull request, mh goes by the rules of `task archive`, so `mh task status`, which
+  fetches nothing, can say something else.
 - `IN USE` is where a branch is checked out, or is being rebased or bisected. That
   includes a worktree whose folder or `.git` file is gone, since git still refuses to
   delete the branch then.
+- `PR` is the branch's open pull request, or else the newest one. mh looks it up in
+  repos with `kind = "github"`, for the branches that are `pushed`, or `unique` without
+  it, and for those of a task that isn't ready to archive without it. For the others, it
+  doesn't matter to the verdict. A branch named `pr-<n>` that has none of its own shows
+  pull request `<n>`, also one from a fork.
 
 The verdict says whether deleting the branch would lose work, by the rules of
 `task archive`:
@@ -2156,16 +2270,21 @@ The verdict says whether deleting the branch would lose work, by the rules of
 | Verdict | Meaning |
 |---|---|
 | `landed` | in `origin/<default>`, or in the history of what a recorded landing of any task was made from, including tips that a squash replaced |
-| `pushed` | in `origin/<branch>`, and the remote still has that branch |
+| `pushed` | in `origin/<branch>`, and the remote still has that branch; or for a branch named `pr-<n>`, in the head of pull request `<n>`, whoever wrote it |
 | `contained` | merging it into `origin/<default>` would change nothing |
+| `merged` | in the head of a pull request that was merged into `origin/<default>`: that of any branch in the repo that mh looks one up for |
 | `unique` | none of these, with the number of commits that are in neither `origin/<default>` nor `origin/<branch>` |
 
 If a remote can't be reached, mh warns and uses the refs it has, so `pushed` may
 then be out of date. It also warns about a task whose `task.toml` can't be read,
-since that task's branches may show up without an owner.
+since that task's branches may show up without an owner. If GitHub can't be asked, or
+`gh` can't see a repo there, a warning says so, no pull requests are shown, and nothing
+is `merged`. Branches named `pr-<n>` take a request of their own per repo. If only that
+one fails, the warning names them, and the other branches aren't affected.
 
 `--json` has the same and more: `warnings`, and for each of `repos` its
-`worktrees`, `branches` and `warnings`.
+`worktrees`, `branches` and `warnings`. Each branch's `pr` has `number`, `url`, `state`
+(`open`, `merged` or `closed`) and `draft`, or is `null`.
 
 **`mh cleanup delete`** deletes the branches and worktrees that you name, or only
 worktrees if you name no branch. It deletes only on your machine, and never changes
@@ -2176,8 +2295,8 @@ $ mh cleanup delete app:try-cache --worktree ~/scratch/app-try --force
 to delete in app:
   WORKTREE           CLASS      BRANCH     STATE
   ~/scratch/app-try  elsewhere  try-cache  2 ignored paths
-  BRANCH     OWNER  VERDICT             IN USE
-  try-cache  -      unique (3 commits)  ~/scratch/app-try
+  BRANCH     OWNER  VERDICT             PR  IN USE
+  try-cache  -      unique (3 commits)  -   ~/scratch/app-try
   ignored files that go with ~/scratch/app-try:
     .env
     build/
@@ -2189,9 +2308,9 @@ to restore:
   git -C /home/<you>/code/app branch try-cache 4f1c0c9d7be24ef0a3c1f7d92c5b0a6e8d3f1b72
 ```
 
-It fetches like `mh cleanup`, and checks everything you named. If there's any
-problem, it lists them all, deletes nothing and exits 1. Otherwise it shows what
-will go, with up to five of the ignored paths in each worktree. On a terminal it
+It fetches and asks GitHub like `mh cleanup`, and checks everything you named. If
+there's any problem, it lists them all, deletes nothing and exits 1. Otherwise it shows
+what will go, with up to five of the ignored paths in each worktree. On a terminal it
 then asks, and anywhere else it goes ahead. It refuses, also with `--force`:
 
 - a default branch, or a main checkout;
@@ -2268,7 +2387,7 @@ tools
 | Group | Checks |
 |---|---|
 | `config` | the config files, `MH_SET` and `--set` are valid; no unknown or renamed keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered. It warns about keys that a [tracker's kind ignores](#configuration), if they're set, and about trackers of kind `github` with different default repos, since mh then refuses `'#12'` |
-| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs, and `gh` if a repo has `pr` delivery or a tracker is of kind `github`, are on `PATH`. A missing `gh` is only a warning, and mh doesn't check its version or login. fx's version is shown next to the one its adapter was tested with, and for a dev build the one its [hooks](#hooks-in-fx) were tested with, and any version is ok. [pi's](#pi) must be 1.1.0 or later, or 1.8.0 or later if it runs a [coordinator](#coordinators-in-pi), and its version is shown next to the one its adapter was tested with |
+| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs are on `PATH`. If a repo has `kind = "github"`, so is `gh`, which must be 2.103 or later and logged in. If only a [tracker](#configuration) is of kind `github`, `gh` just has to be on `PATH`, since then only the agents run it. fx's version is shown next to the one its adapter was tested with, and for a dev build the one its [hooks](#hooks-in-fx) were tested with, and any version is ok. [pi's](#pi) must be 1.1.0 or later, or 1.8.0 or later if it runs a [coordinator](#coordinators-in-pi), and its version is shown next to the one its adapter was tested with |
 | `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks) or, in an [fx without hooks](#what-mh-cant-see-in-fx), its sessions. It also warns about `permissions` or a `timeout` set for a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's. The [default profile](#the-default-profile) has a short line, `profile <name> (default)`, since the roles are its own |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; so is mh's extension for pi, if the config or an active task has a pi coordinator; whether fx has [hooks](#hooks-in-fx) and they're on, if a role, a profile or an active task has an fx coordinator, and whether fx trusts those tasks' folders; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
@@ -2282,6 +2401,11 @@ tools
   profile other than the [default one](#the-default-profile) uses one, a problem with
   it is a warning. If only such a profile has a coordinator in pi, so is a pi that's too
   old just for that, even if other roles run in pi too.
+- **Problems with `gh`** are only warnings. The login check looks for `GH_TOKEN`,
+  `GITHUB_TOKEN` or a login that `gh` has stored, and never shows the token. It doesn't
+  ask GitHub, so it can't tell whether the login still works, or which repos it can see.
+  It's left out if `gh` is missing, too old or doesn't say its version, and if no repo has
+  `kind = "github"`.
 - **A model that isn't listed** is only a warning, since a harness can take one that it
   doesn't list, such as a private one in fx. For agy, whose IDs can end in the effort,
   both `gemini-4-neon-high` and `gemini-4-neon` with the effort `high` are listed, and
@@ -2420,6 +2544,9 @@ default_repo = ""                    # only for github: the repo of '#12', as ow
 [trackers.github]                    # a named tracker with the keys of [tracker]; none by default
 kind         = "github"
 default_repo = "acme/app"
+
+[github]
+max_age = "1m"                       # default; how old pull requests may be before mh asks GitHub again; "0": always ask
 
 [down]
 wait = "10m"                         # default; how long mh down waits for running agents; "0": not at all
@@ -3250,9 +3377,10 @@ coordinator and its subagents:
 - `mh task status [<task>] [--json]` and
   `mh task preview [<task>] [--repo <repo>]... [--json]`, with the arguments in that
   order. These two rules are optional. Both commands only report, except that `preview`
-  also fetches the default branches. The coordinator checks the status after each
-  review by a subagent, and without the rules agy's safety review took 13 to 17 seconds
-  each time;
+  also fetches the default branches, and `status` asks GitHub about
+  [pull requests](#pull-requests) and records the answer in the task's `.mh/`. The
+  coordinator checks the status after each review by a subagent, and without the rules
+  agy's safety review took 13 to 17 seconds each time;
 - `mh role` for the coordinator, builder and explorer, with or without `--task`,
   `--step` and `--phase`, in that order.
 
@@ -3412,7 +3540,7 @@ What mh sees and guards depends on fx's channel:
 
 | | Stable | Dev, with its [hooks turned on](#hooks-in-fx) |
 |---|---|---|
-| `mh task status` | `unknown`, or `needs you` from `progress.md` | working, idle, waiting on agents, permission prompts |
+| `mh task status` | `unknown`, or what `progress.md` or a [pull request](#what-an-open-pull-request-needs) needs | working, idle, waiting on agents, permission prompts |
 | Document history, your edits, the front matter check | no | yes |
 | [Gate rules](#gate-rules) | only its prompt, or a rule of your own | the coordinator's command asks you, a subagent's is refused |
 | `mh task stop`, `--continue`, `mh task transcript` | no; a transcript with `--session` | yes |
@@ -3503,7 +3631,9 @@ record of fx's sessions:
 
 - `mh task status` and `mh task list` show the task as `unknown` instead of `working`,
   `waiting on agents`, `idle` or `stopped`, and also instead of `out of usage`.
-  `needs you` only comes from `progress.md`. The runs and reviews are listed as usual.
+  `needs you` only comes from `progress.md` and from
+  [pull requests](#what-an-open-pull-request-needs), and `in review` shows as usual. So do
+  the runs and reviews.
 - mh takes no snapshots of the documents, so `mh task diff` has nothing to compare
   with. In a task that moved to fx from another harness, `mh task diff` compares with
   the snapshots from before the move, also with `--since approval`, and doesn't say so.

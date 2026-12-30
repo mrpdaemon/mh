@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -114,6 +115,9 @@ func TestDefaults(t *testing.T) {
 	}
 	if c.Runner.Kind != "tmux" || c.Tracker.Kind != "none" || c.Branch.StandaloneTemplate != "{task}" {
 		t.Errorf("config = %+v", c)
+	}
+	if got := c.GitHub.Limit(); got != time.Minute {
+		t.Errorf("github.max_age = %v", got)
 	}
 	if len(l.Warnings) != 0 {
 		t.Errorf("warnings: %v", l.Warnings)
@@ -712,6 +716,8 @@ func TestValidation(t *testing.T) {
 		{[]string{"roles.reviewer.timeout=-1m"}, "roles.reviewer.timeout"},
 		{[]string{"down.wait=soon"}, `down.wait (from --set): "soon" is not a duration such as 10m, or 0`},
 		{[]string{"down.wait=-1m"}, "down.wait"},
+		{[]string{"github.max_age=soon"}, `github.max_age (from --set): "soon" is not a duration such as 1m, or 0`},
+		{[]string{"github.max_age=-1m"}, "github.max_age"},
 		{[]string{"tracker.kind=jira"}, `"jira" must be one of none, linear, github`},
 		{[]string{"tracker.id_pattern=[A-"}, "invalid regular expression"},
 		{[]string{"tracker.url_template=https://x/{issue}"}, "unknown variable {issue}"},

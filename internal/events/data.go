@@ -304,3 +304,26 @@ func nonNil[T any](s []T) []T {
 	}
 	return s
 }
+
+// PRChangedData is pr.changed's data: what changed about a pull request since mh last
+// asked GitHub.
+type PRChangedData struct {
+	Repo    string     `json:"repo"`
+	Branch  string     `json:"branch"`
+	Number  int        `json:"number"`
+	URL     string     `json:"url"`
+	Changes []PRChange `json:"changes"`
+}
+
+func (d PRChangedData) MarshalJSON() ([]byte, error) {
+	type plain PRChangedData
+	d.Changes = nonNil(d.Changes)
+	return marshal(plain(d))
+}
+
+// PRChange is one changed field. From is "" when mh first sees the pull request.
+type PRChange struct {
+	Field string `json:"field"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+}

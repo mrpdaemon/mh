@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +16,6 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/harness/headless"
-	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -30,6 +30,7 @@ var (
 type tool struct {
 	command  string
 	args     []string // come before the version flag
+	env      []string // on top of mh's own
 	min      *minimum // nil if its version isn't checked
 	neededBy string
 	instead  string // what to change to do without it
@@ -97,31 +98,7 @@ func (c *checker) checkTools(ctx context.Context) {
 	for _, t := range c.harnessTools() {
 		c.add(checkTool(ctx, t))
 	}
-	var byPR, byTracker, gh []string
-	for _, name := range c.repoNames() {
-		if c.l.Config.Repos[name].Delivery == repo.DeliveryPR {
-			byPR = append(byPR, "repo "+name)
-		}
-	}
-	for _, name := range c.l.Config.TrackerNames() {
-		if t, _ := c.l.Config.TrackerNamed(name); t.Kind != config.TrackerGitHub {
-			continue
-		}
-		if name == config.DefaultTracker {
-			byTracker = append(byTracker, "[tracker]")
-		} else {
-			byTracker = append(byTracker, "tracker "+name)
-		}
-	}
-	if len(byPR) > 0 {
-		gh = append(gh, "the pull requests of "+list(byPR))
-	}
-	if len(byTracker) > 0 {
-		gh = append(gh, "the issues of "+list(byTracker))
-	}
-	if len(gh) > 0 {
-		c.add(checkTool(ctx, tool{command: "gh", neededBy: enumerate(gh), optional: true}))
-	}
+	c.checkGh(ctx)
 }
 
 // checkTool looks for t on PATH, and compares its version with the entry in
@@ -138,7 +115,7 @@ func checkTool(ctx context.Context, t tool) Finding {
 	}
 	args := append(slices.Clone(t.args), t.min.flag)
 	commandLine := strings.Join(append([]string{t.command}, args...), " ")
-	out, err := versionOutput(ctx, t.command, args)
+	out, err := versionOutput(ctx, t, args)
 	if err != nil {
 		return t.problem("install a working", "%s failed: %v", commandLine, err)
 	}
@@ -173,27 +150,35 @@ func checkTool(ctx context.Context, t tool) Finding {
 }
 
 // versionOutput runs a command that prints its version, and returns its stdout.
-func versionOutput(ctx context.Context, command string, args []string) (string, error) {
+func versionOutput(ctx context.Context, t tool, args []string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	err := runTool(ctx, t, args, &stdout, &stderr)
+	var exit *exec.ExitError
+	if line := firstLine(stderr.String()); errors.As(err, &exit) && line != "" {
+		err = fmt.Errorf("%w: %s", err, line)
+	}
+	return stdout.String(), err
+}
+
+// runTool runs t with args in place of its own, for at most versionTimeout.
+func runTool(ctx context.Context, t tool, args []string, stdout, stderr io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
 	defer cancel()
 	if os.Getenv("MH_DEBUG") == "1" {
-		fmt.Fprintln(gitx.DebugOut, "+ "+strings.Join(append([]string{command}, args...), " "))
+		fmt.Fprintln(gitx.DebugOut, "+ "+strings.Join(append([]string{t.command}, args...), " "))
 	}
-	cmd := exec.CommandContext(ctx, command, args...)
+	cmd := exec.CommandContext(ctx, t.command, args...)
+	cmd.Env = append(os.Environ(), t.env...)
 	cmd.WaitDelay = versionWait
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
 	switch {
 	case err == nil, errors.Is(err, exec.ErrWaitDelay): // it succeeded, but left a child behind
-		return stdout.String(), nil
+		return nil
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return "", fmt.Errorf("it didn't finish within %s", versionTimeout)
+		return fmt.Errorf("it didn't finish within %s", versionTimeout)
 	}
-	if line := firstLine(stderr.String()); line != "" {
-		err = fmt.Errorf("%w: %s", err, line)
-	}
-	return "", err
+	return err
 }
 
 func firstLine(s string) string {

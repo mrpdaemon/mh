@@ -752,6 +752,39 @@ func TestFetchAll(t *testing.T) {
 	}
 }
 
+func TestFetchCommit(t *testing.T) {
+	origin, clone := setup(t)
+	other := testutil.Clone(t, origin)
+	replaced := testutil.Commit(t, other, "a.txt", "a\n", "A")
+	testutil.Git(t, other, "push", "--quiet", "origin", "HEAD:work")
+	testutil.Git(t, other, "commit", "--quiet", "--amend", "-m", "B")
+	head := testutil.Git(t, other, "rev-parse", "HEAD")
+	testutil.Git(t, other, "push", "--quiet", "--force", "origin", "HEAD:work", "HEAD:refs/pull/1/head", "HEAD:refs/tags/v1")
+	testutil.Git(t, clone, "config", "remote.origin.tagOpt", "--tags")
+
+	refs := testutil.Git(t, clone, "for-each-ref")
+	for ref, id := range map[string]string{replaced: replaced, "refs/pull/1/head": head} {
+		if ok, err := gitx.CommitExists(ctx, clone, id); err != nil || ok {
+			t.Fatalf("test setup: %s before the fetch: %v, %v", id, ok, err)
+		}
+		if err := gitx.FetchCommit(ctx, clone, "origin", ref); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := gitx.CommitExists(ctx, clone, id); err != nil || !ok {
+			t.Errorf("%s after fetching %s: %v, %v", id, ref, ok, err)
+		}
+	}
+	if now := testutil.Git(t, clone, "for-each-ref"); now != refs {
+		t.Errorf("refs were\n%s\nand are\n%s", refs, now)
+	}
+	if _, err := os.Stat(filepath.Join(clone, ".git", "FETCH_HEAD")); !os.IsNotExist(err) {
+		t.Errorf("FETCH_HEAD: %v", err)
+	}
+	if err := gitx.FetchCommit(ctx, clone, "origin", strings.Repeat("1", 40)); !gitx.IsWarning(err) {
+		t.Errorf("a commit that the origin lacks: %v", err)
+	}
+}
+
 func TestBranches(t *testing.T) {
 	_, clone := setup(t)
 	testutil.Git(t, clone, "branch", "a/b", "main~1")

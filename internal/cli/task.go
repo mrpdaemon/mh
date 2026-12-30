@@ -742,7 +742,7 @@ func newTaskRmWorktreeCmd() *cobra.Command {
 			}
 			dir := strings.TrimSuffix(args[len(args)-1], "/")
 			cwd, _ := os.Getwd()
-			res, err := task.RemoveWorktree(cmd.Context(), l.Config, e, dir, task.RemoveWorktreeOptions{Force: force, Cwd: cwd})
+			res, err := task.RemoveWorktree(cmd.Context(), l.Config, e, dir, task.RemoveWorktreeOptions{Force: force, Cwd: cwd, PRs: findPRs(l.Config)})
 			out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 			if err != nil {
 				if res != nil {

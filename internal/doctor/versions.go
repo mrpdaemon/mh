@@ -26,6 +26,7 @@ var minimums = []minimum{
 	{command: "claude", name: "Claude Code", version: "2.1.357", flag: "--version"},
 	{command: "agy", name: "agy", version: "1.6.2", flag: "--version"},
 	{command: "fx", name: "fx", tested: "0.0.21", flag: "--version", hooksBuild: "0.0.21-3653e26"},
+	{command: "gh", name: "gh", version: "2.103", flag: "--version"},
 	{command: "pi", name: "pi", version: "1.1.0", coordinator: "1.8.0", tested: "1.12.0", flag: "--version"},
 }
 

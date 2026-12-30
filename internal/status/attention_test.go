@@ -1,12 +1,14 @@
 package status
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/agentrun"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/github"
 	"github.com/mrpdaemon/mh/internal/session"
 )
 
@@ -165,6 +167,151 @@ func TestAttention(t *testing.T) {
 				t.Errorf("since %v, want %v", got.Since, tc.since)
 			}
 		})
+	}
+}
+
+func TestPRAttention(t *testing.T) {
+	type change func(*github.PR)
+	pr := func(number int, changes ...change) github.PR {
+		p := github.PR{Repo: "app", Number: number, Branch: "b" + strconv.Itoa(number), Base: "main",
+			State: github.Open, Review: github.ReviewNone, Checks: github.ChecksNone}
+		for _, c := range changes {
+			c(&p)
+		}
+		return p
+	}
+	state := func(v string) change { return func(p *github.PR) { p.State = v } }
+	review := func(v string) change { return func(p *github.PR) { p.Review = v } }
+	checks := func(v string) change { return func(p *github.PR) { p.Checks = v } }
+	base := func(v string) change { return func(p *github.PR) { p.Base = v } }
+	inRepo := func(v string) change { return func(p *github.PR) { p.Repo = v } }
+	threads := func(n int) change { return func(p *github.PR) { p.OpenThreads = n } }
+	stack := func(number, position int) change {
+		return func(p *github.PR) { p.Stack = &github.Stack{Number: number, Position: position, Size: 3} }
+	}
+	draft := func(p *github.PR) { p.Draft = true }
+	conflicts := func(p *github.PR) { p.Conflicts = true }
+	approved, required, changesRequested := review(github.Approved), review(github.ReviewRequired), review(github.ChangesRequested)
+	passing, pending, failing := checks(github.ChecksPassing), checks(github.ChecksPending), checks(github.ChecksFailing)
+	merged, closed := state(github.Merged), state(github.Closed)
+
+	for _, tc := range []struct {
+		name           string
+		prs            []github.PR
+		state, summary string // "" if no rule applies
+	}{
+		{"none", nil, "", ""},
+		{"merged and closed", []github.PR{pr(1, merged, failing), pr(2, closed, conflicts)}, "", ""},
+		// Problems
+		{"checks failing", []github.PR{pr(12, approved, failing)}, NeedsYou, "PR #12: checks failing"},
+		{"changes requested", []github.PR{pr(12, changesRequested, passing)}, NeedsYou, "PR #12: changes requested"},
+		{"conflicts", []github.PR{pr(12, approved, passing, conflicts)}, NeedsYou, "PR #12: conflicts"},
+		{"all three", []github.PR{pr(12, failing, changesRequested, conflicts)}, NeedsYou, "PR #12: checks failing, changes requested, conflicts"},
+		{"a draft with a problem", []github.PR{pr(12, draft, failing)}, NeedsYou, "PR #12: checks failing"},
+		{"a problem beats one that can be merged", []github.PR{pr(1, approved), pr(2, conflicts)}, NeedsYou, "PR #2: conflicts"},
+		{"a problem higher in the stack", []github.PR{pr(1, stack(9, 1), approved), pr(2, stack(9, 2), failing)}, NeedsYou, "PR #2: checks failing"},
+		// Can be merged
+		{"approved", []github.PR{pr(12, approved, passing)}, NeedsYou, "PR #12 can be merged"},
+		{"approved, no checks", []github.PR{pr(12, approved)}, NeedsYou, "PR #12 can be merged"},
+		{"no review needed", []github.PR{pr(12, passing)}, NeedsYou, "PR #12 can be merged"},
+		{"threads don't matter", []github.PR{pr(12, approved, threads(3))}, NeedsYou, "PR #12 can be merged"},
+		{"one that can be merged beats a draft", []github.PR{pr(1, draft), pr(2)}, NeedsYou, "PR #2 can be merged"},
+		// Drafts
+		{"draft", []github.PR{pr(12, draft, passing)}, NeedsYou, "PR #12 is a draft; mark it ready?"},
+		{"draft, no checks, review required", []github.PR{pr(12, draft, required)}, NeedsYou, "PR #12 is a draft; mark it ready?"},
+		{"a draft beats one in review", []github.PR{pr(1, required), pr(2, draft)}, NeedsYou, "PR #2 is a draft; mark it ready?"},
+		{"a draft higher in the stack", []github.PR{pr(1, stack(9, 1), required), pr(2, stack(9, 2), draft)}, NeedsYou, "PR #2 is a draft; mark it ready?"},
+		// In review
+		{"review required", []github.PR{pr(12, required, passing)}, InReview, "PR #12: waiting for review"},
+		{"one thread", []github.PR{pr(12, required, threads(1))}, InReview, "PR #12: waiting for review, 1 open thread"},
+		{"threads", []github.PR{pr(12, required, threads(3))}, InReview, "PR #12: waiting for review, 3 open threads"},
+		{"approved, checks pending", []github.PR{pr(12, approved, pending)}, InReview, "PR #12: checks pending"},
+		{"review and checks", []github.PR{pr(12, required, pending)}, InReview, "PR #12: waiting for review, checks pending"},
+		{"draft, checks pending", []github.PR{pr(12, draft, required, pending)}, InReview, "PR #12: draft, checks pending"},
+		// Stacks
+		{"only the lowest can be merged", []github.PR{pr(2, stack(9, 1), approved), pr(1, stack(9, 2), approved)}, NeedsYou, "PR #2 can be merged"},
+		{"the lowest can't be merged", []github.PR{pr(2, stack(9, 1), required), pr(1, stack(9, 2), approved)}, InReview, "PR #2: waiting for review"},
+		{"the lowest is a draft", []github.PR{pr(2, stack(9, 1), draft, pending), pr(1, stack(9, 2), approved)}, InReview, "PR #2: draft, checks pending"},
+		{"the lowest is merged", []github.PR{pr(2, stack(9, 1), merged), pr(1, stack(9, 2), approved), pr(3, stack(9, 3), approved)}, NeedsYou, "PR #1 can be merged"},
+		{"two stacks", []github.PR{pr(1, stack(8, 1), required), pr(2, stack(9, 2), approved)}, NeedsYou, "PR #2 can be merged"},
+		{"a stack and one without", []github.PR{pr(3, approved), pr(1, stack(9, 1), required), pr(2, stack(9, 2), approved)}, NeedsYou, "PR #3 can be merged"},
+		{"by base", []github.PR{pr(1, base("b2"), approved), pr(2, required)}, InReview, "PR #2: waiting for review"},
+		{"by base, the lowest", []github.PR{pr(1, base("b2"), approved), pr(2, approved)}, NeedsYou, "PR #2 can be merged"},
+		{"by base, the lowest is merged", []github.PR{pr(1, base("b2"), approved), pr(2, merged)}, NeedsYou, "PR #1 can be merged"},
+		{"each other's base", []github.PR{pr(1, base("b2")), pr(2, base("b1"))}, InReview, "PR #1"},
+		// Several repos
+		{"another repo", []github.PR{pr(1, required), pr(2, inRepo("lib"), failing)}, NeedsYou, "lib PR #2: checks failing"},
+		{"another repo's PR is merged", []github.PR{pr(1, required), pr(2, inRepo("lib"), merged)}, InReview, "app PR #1: waiting for review"},
+		{"the same names in another repo", []github.PR{pr(1, stack(9, 1), required), pr(2, inRepo("lib"), stack(9, 2), approved)}, NeedsYou, "lib PR #2 can be merged"},
+		{"the same branch in another repo", []github.PR{pr(1, required), pr(2, inRepo("lib"), base("b1"), approved)}, NeedsYou, "lib PR #2 can be merged"},
+	} {
+		for _, phase := range []string{frontmatter.PhaseDelivering, frontmatter.PhaseRollout} {
+			in := inputs{front: &FrontMatter{FrontMatter: frontmatter.FrontMatter{Phase: phase}}, prs: tc.prs}
+			got, ok := in.prAttention()
+			if ok != (tc.state != "") || got.State != tc.state || got.Summary != tc.summary {
+				t.Errorf("%s, in %s: %v %s %q, want %s %q", tc.name, phase, ok, got.State, got.Summary, tc.state, tc.summary)
+			}
+		}
+	}
+}
+
+// TestPRAttentionOrder places the PR rules among the others.
+func TestPRAttentionOrder(t *testing.T) {
+	now := time.Date(2026, 12, 20, 22, 32, 0, 0, time.UTC)
+	since, changed := now.Add(-time.Hour), now.Add(-2*time.Hour)
+	coord := func(activity string, subagents int) *Coordinator {
+		return &Coordinator{Activity: activity, Since: &since, Subagents: &subagents}
+	}
+	idle := coord(session.Idle, 0)
+	last := &session.Record{Role: session.RoleCoordinator, Ended: since}
+	limited := []agentrun.RunStatus{{Harness: "agy", State: agentrun.StateFailed, Limit: &events.Limit{}}}
+	running := []agentrun.RunStatus{{Out: "notes/a.md", State: agentrun.StateRunning}}
+	const summary = "PR #12: waiting for review"
+
+	for _, tc := range []struct {
+		name    string
+		in      inputs
+		waiting bool
+		state   string // in the phases of the PR rules
+		without string // in any other phase
+	}{
+		{"ready", inputs{ready: true}, false, ReadyToArchive, ReadyToArchive},
+		{"prompt", inputs{coordinator: coord(session.Permission, 0)}, false, NeedsYou, NeedsYou},
+		{"waiting", inputs{coordinator: idle}, true, NeedsYou, NeedsYou},
+		{"waiting, stopped", inputs{last: last}, true, NeedsYou, NeedsYou},
+		{"working", inputs{coordinator: coord(session.Working, 0)}, false, Working, Working},
+		{"subagent", inputs{coordinator: coord(session.Idle, 1)}, false, WaitingOnAgents, WaitingOnAgents},
+		{"run", inputs{coordinator: idle, runs: running}, false, WaitingOnAgents, WaitingOnAgents},
+		{"out of usage, idle", inputs{coordinator: idle, runs: limited}, false, InReview, OutOfUsage},
+		{"out of usage, stopped", inputs{last: last, runs: limited}, false, InReview, OutOfUsage},
+		{"idle", inputs{coordinator: idle}, false, InReview, Idle},
+		{"unknown", inputs{unreported: "other doesn't report its sessions to mh"}, false, InReview, Unknown},
+		{"stopped", inputs{last: last}, false, InReview, Stopped},
+		{"never started", inputs{}, false, InReview, Stopped},
+	} {
+		for phase, want := range map[string]string{
+			frontmatter.PhaseDelivering: tc.state, frontmatter.PhaseRollout: tc.state,
+			frontmatter.PhaseDesign: tc.without, frontmatter.PhaseImplementing: tc.without, frontmatter.PhaseDone: tc.without, "": tc.without,
+		} {
+			in := tc.in
+			in.now, in.front = now, &FrontMatter{State: frontmatter.OK, FrontMatter: frontmatter.FrontMatter{Phase: phase}}
+			if tc.waiting {
+				in.front.Waiting = &frontmatter.Waiting{Kind: "decision", Summary: "retry policy"}
+			}
+			in.prs = []github.PR{{Repo: "app", Number: 12, State: github.Open, Review: github.ReviewRequired, Checks: github.ChecksNone}}
+			in.prChanged = map[prID]time.Time{{"app", 12}: changed, {"lib", 12}: now}
+			got := attention(in)
+			if got.State != want {
+				t.Errorf("%s, phase %q: got %s %q, want %s", tc.name, phase, got.State, got.Summary, want)
+			}
+			if want == InReview && (got.Summary != summary || got.Since == nil || !got.Since.Equal(changed)) {
+				t.Errorf("%s, phase %q: got %q since %v, want %q since %v", tc.name, phase, got.Summary, got.Since, summary, changed)
+			}
+			in.prChanged = nil
+			if got := attention(in); want == InReview && got.Since != nil {
+				t.Errorf("%s, phase %q, no change logged: since %v", tc.name, phase, got.Since)
+			}
+		}
 	}
 }
 

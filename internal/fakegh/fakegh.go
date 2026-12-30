@@ -1,0 +1,182 @@
+// Package fakegh is `mh internal fake-gh`, a stand-in for the gh CLI in tests
+// (design M3 §14). It answers what mh asks gh from a state folder, which a test
+// changes through a Hub. Its answers are modelled on recorded ones.
+package fakegh
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// EnvDir names the state folder.
+const EnvDir = "MH_FAKE_GH"
+
+const (
+	stateFile   = "prs.json"
+	requestFile = "requests.jsonl"
+)
+
+const defaultVersion = "2.104.0"
+
+// What Hub's failures put in state.Failure.
+const (
+	offline   = "offline"
+	loggedOut = "logged out"
+	hang      = "hang"
+)
+
+// state is prs.json. Only a Hub writes it.
+type state struct {
+	Version  string   `json:"version"` // "" for defaultVersion
+	Failure  string   `json:"failure"`
+	NoStacks bool     `json:"no_stacks"`
+	Hidden   []string `json:"hidden"` // repos, as owner/name
+	Delete   bool     `json:"delete"` // the head branches of merged PRs
+	Last     int      `json:"last"`   // the last number that a PR or a stack got
+	PRs      []*PR    `json:"prs"`    // oldest first
+}
+
+// PR is a pull request, with the values as GitHub has them.
+type PR struct {
+	Number      int        `json:"number"`
+	Repo        string     `json:"repo"`   // owner/name, from the path of Origin
+	Origin      string     `json:"origin"` // the bare repo
+	Title       string     `json:"title"`
+	State       string     `json:"state"` // OPEN, MERGED or CLOSED
+	Draft       bool       `json:"draft"`
+	Fork        bool       `json:"fork"`
+	Branch      string     `json:"branch"`
+	Head        string     `json:"head"` // a commit ID, also at refs/pull/<n>/head in Origin
+	Base        string     `json:"base"`
+	Mergeable   string     `json:"mergeable"`        // MERGEABLE, CONFLICTING or UNKNOWN
+	Review      string     `json:"review"`           // a reviewDecision, or "" for null
+	Checks      string     `json:"checks"`           // a statusCheckRollup's state, or "" for null
+	Open        int        `json:"open_threads"`     // unresolved review threads
+	Resolved    int        `json:"resolved_threads"` //
+	Stack       int        `json:"stack"`            // the stack's number, or 0
+	Position    int        `json:"position"`         // in the stack, from 1 at the bottom
+	MergeCommit string     `json:"merge_commit"`
+	MergedAt    *time.Time `json:"merged_at"`
+}
+
+// Request is what one `gh api graphql` asked.
+type Request struct {
+	Query     string         `json:"query"`
+	Variables map[string]any `json:"variables"`
+}
+
+func readState(dir string) (*state, error) {
+	s := &state{}
+	b, err := os.ReadFile(filepath.Join(dir, stateFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return s, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return s, json.Unmarshal(b, s)
+}
+
+func (s *state) version() string { return cmp.Or(s.Version, defaultVersion) }
+
+// Run is the fake gh.
+func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fail := func(code int, format string, a ...any) int {
+		fmt.Fprintf(stderr, format+"\n", a...)
+		return code
+	}
+	dir := os.Getenv(EnvDir)
+	if dir == "" {
+		return fail(1, "fake-gh: %s isn't set", EnvDir)
+	}
+	s, err := readState(dir)
+	if err != nil {
+		return fail(1, "fake-gh: %v", err)
+	}
+	switch line := strings.Join(args, " "); line {
+	case "--version":
+		fmt.Fprintf(stdout, "gh version %[1]s (2026-11-16)\nhttps://github.com/cli/cli/releases/tag/v%[1]s\n", s.version())
+		return 0
+	case "auth token --no-refresh": // without the flag, gh can use the network
+		if s.Failure == loggedOut {
+			return fail(1, "no oauth token found for github.com")
+		}
+		fmt.Fprintln(stdout, "fake-token")
+		return 0
+	case "api graphql --input -":
+	default:
+		return fail(1, "fake-gh: no answer for: gh %s", line)
+	}
+
+	body, err := io.ReadAll(stdin)
+	if err != nil {
+		return fail(1, "fake-gh: %v", err)
+	}
+	var req Request
+	if err := json.Unmarshal(body, &req); err != nil {
+		return fail(1, "fake-gh: the request isn't JSON: %v\n%s", err, body)
+	}
+	if err := logRequest(dir, req); err != nil {
+		return fail(1, "fake-gh: %v", err)
+	}
+	switch s.Failure {
+	case offline:
+		return fail(1, "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com")
+	case loggedOut:
+		return fail(4, "To get started with GitHub CLI, please run:  gh auth login\n"+
+			"Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.")
+	case hang:
+		time.Sleep(time.Minute) // longer than mh waits, but not forever if nothing kills it
+		return 1
+	}
+	answer, err := s.answer(req)
+	if err != nil {
+		return fail(1, "fake-gh: can't answer this query: %v\n%s", err, req.Query)
+	}
+	if err := json.NewEncoder(stdout).Encode(answer); err != nil {
+		return fail(1, "fake-gh: %v", err)
+	}
+	if len(answer.Errors) == 0 {
+		return 0
+	}
+	var messages []string
+	for _, e := range answer.Errors {
+		messages = append(messages, e["message"].(string))
+	}
+	return fail(1, "gh: %s", strings.Join(messages, "\n"))
+}
+
+func logRequest(dir string, req Request) error {
+	b, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, requestFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(b, '\n'))
+	return errors.Join(err, f.Close())
+}
+
+// slug is the owner/name that a bare repo's path stands for: /tmp/x/acme/app.git is acme/app.
+func slug(origin string) string {
+	origin = filepath.Clean(origin)
+	return filepath.Base(filepath.Dir(origin)) + "/" + strings.TrimSuffix(filepath.Base(origin), ".git")
+}
+
+func (s *state) pr(number int) *PR {
+	i := slices.IndexFunc(s.PRs, func(pr *PR) bool { return pr.Number == number })
+	if i < 0 {
+		return nil
+	}
+	return s.PRs[i]
+}

@@ -293,10 +293,10 @@ func TestCleanupDelete(t *testing.T) {
   ROOT/scratch/try elsewhere try 6 ignored paths
   ROOT/scratch/kept elsewhere - detached HEAD ` + head[:12] + ` is unique
   ROOT/scratch/stale prunable old only git's record is left
-  BRANCH OWNER VERDICT IN USE
-  it's-{a,b} - contained -
-  old old (archived) landed ROOT/scratch/stale
-  try - unique (1 commit) ROOT/scratch/try
+  BRANCH OWNER VERDICT PR IN USE
+  it's-{a,b} - contained - -
+  old old (archived) landed - ROOT/scratch/stale
+  try - unique (1 commit) - ROOT/scratch/try
   ignored files that go with ROOT/scratch/try:
     .env
     b.log

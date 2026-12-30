@@ -94,14 +94,14 @@ func (r *Result) Restore() []string {
 }
 
 // Check finds what req names, and everything that speaks against deleting it.
-// It fetches the repos involved, and changes nothing else.
+// It fetches the repos involved and asks GitHub about them, and changes nothing else.
 func Check(ctx context.Context, c *config.Config, req Request) (*Plan, error) {
 	return check(ctx, c, req, nil)
 }
 
-// Delete checks the plan again, without fetching, and then deletes everything in
-// it, or nothing if there's a problem now. An error stops it halfway; the Result
-// then has what was deleted before.
+// Delete checks the plan again, without fetching or asking GitHub, and then deletes
+// everything in it, or nothing if there's a problem now. An error stops it halfway;
+// the Result then has what was deleted before.
 func Delete(ctx context.Context, plan *Plan) (*Result, error) {
 	if len(plan.Problems) > 0 {
 		return &Result{Problems: plan.Problems}, nil

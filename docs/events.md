@@ -56,10 +56,7 @@ The log is UTF-8 JSON Lines: one JSON object per line, each ending in `\n`.
 
 ## Types (v1)
 
-These are the types for `v` 1. Some are written by features not yet in this
-release; they're listed so readers can rely on their names and fields.
-
-### Written now
+These are the types for `v` 1.
 
 | Type | `data` | Written by |
 |---|---|---|
@@ -77,6 +74,7 @@ release; they're listed so readers can rely on their names and fields.
 | `winddown.lifted` | `by` | `mh up`, `mh task run`, or a hook or `mh role coordinator`, when it ends that |
 | `task.frozen` | `since`, `note` | `mh task freeze`, when it marks the task as frozen, or changes the note |
 | `task.unfrozen` | `since` (optional) | `mh task unfreeze`, when it removes that mark |
+| `pr.changed` | `repo`, `branch`, `number`, `url`, `changes` | `mh task status` or `mh task list`, when GitHub reports something new about a pull request |
 | `landed` | `repo`, `worktree`, `branch`, `default_branch`, `before`, `sha`, `commits`, `approved`, `reviewed` | `mh task land`, once the work is on the default branch and recorded |
 | `archived` | `original_path`, `dest`, `absorbed_by` (optional) | `mh task archive`, appended in the moved folder |
 | `session.started` | `harness`, `role`, `source`, `transcript`, `pid`, `pane` | a hook, when a session starts, resumes or is compacted |
@@ -179,6 +177,15 @@ release; they're listed so readers can rely on their names and fields.
   is `""`. If only the note changes, the event is logged again with the same `since`.
 - **`task.unfrozen`:** `since` is that of the removed mark. It's left out if mh couldn't
   read the mark.
+- **`pr.changed`:** what's new about a pull request of one of the task's branches since
+  mh last asked GitHub. `repo` is mh's name for the repo, and `branch` the pull request's
+  head branch. `changes` is an array of objects with `field`, `from` and `to`, all
+  strings. The fields are `state`, `draft` (`true` or `false`), `review`, `checks`,
+  `base` and `head`, with the values that `mh task status --json` has. The first time mh
+  sees a pull request, all six are there, and `from` is `""`. That includes older pull
+  requests of the same branch, if they're among the twenty newest with that branch name,
+  those from forks included. `ts` is when mh noticed, and what changed back before that
+  doesn't show.
 - **`landed`:** the landing's entry in `.mh/landings.toml`, which is the source of
   truth; its time is the event's `ts`. `worktree` is relative to the task folder,
   and `branch` is `""` for a detached HEAD. `sha` is the commit that was pushed,
@@ -271,7 +278,3 @@ and pi:
   - `from` is `""` for the first phase and for an added step, and `to` is `""`
     for a removed step.
   - Removing `approved` logs nothing.
-
-### Reserved
-
-`pr.changed` is reserved for a later release.

@@ -6,12 +6,14 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/agentrun"
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/github"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
 )
@@ -24,6 +26,7 @@ type Status struct {
 	Coordinator    *Coordinator         `json:"coordinator"` // nil when none is live
 	Sessions       []Session            `json:"sessions"`    // newest first
 	Runs           []agentrun.RunStatus `json:"runs"`        // newest first
+	PRs            []github.PR          `json:"prs"`         // by repo, then the bottom of a stack first
 	Attention      Attention            `json:"attention"`
 	WindDown       *task.WindDown       `json:"wind_down"` // nil unless the task is winding down
 	Frozen         *task.Frozen         `json:"frozen"`    // nil unless the task is frozen
@@ -36,6 +39,9 @@ type Status struct {
 	LastEvent         *LastEvent `json:"last_event"`
 	Warnings          []string   `json:"warnings"` // problems reading any of this
 	NeedsTrust        bool       `json:"-"`        // no coordinator can be seen until the user trusts mh's hooks
+	PRsAsOf           time.Time  `json:"-"`        // when the oldest of PRs was true, if that's longer ago than github.max_age
+
+	prChanged map[prID]time.Time // see inputs
 }
 
 // FrontMatter is progress.md's. When it's invalid, the values are the last
@@ -105,47 +111,76 @@ const (
 type Listing struct {
 	Active, Frozen []*Status
 	FrozenCount    int      // whatever was selected
-	Warnings       []string // about tasks that were left out
+	Warnings       []string // about tasks that were left out, and about the lookup of pull requests
 }
 
-// List describes the selected tasks under tasks_dir as of now.
-func List(ctx context.Context, c *config.Config, sel Selection, now time.Time) (*Listing, error) {
+// List describes the selected tasks under tasks_dir as of now, with one lookup of pull
+// requests for all of them. Frozen tasks only take part in it with LookupAlways.
+func List(ctx context.Context, c *config.Config, sel Selection, how Lookup, now time.Time) (*Listing, error) {
 	entries, err := task.List(c.Paths.TasksDir)
 	if err != nil {
 		return nil, err
 	}
 	active, frozen, errs := task.SplitFrozen(entries)
-	describe := func(entries []*task.Entry) (out []*Status) {
-		for _, e := range entries {
-			out = append(out, Describe(ctx, c, e, now))
-		}
-		return out
-	}
 	l := &Listing{FrozenCount: len(frozen)}
-	if sel != SelectFrozen {
-		l.Active = describe(active)
+	switch sel {
+	case SelectActive:
+		frozen = nil
+		for _, err := range errs { // otherwise, the tasks' own Warnings have them
+			l.Warnings = append(l.Warnings, err.Error())
+		}
+	case SelectFrozen:
+		active = nil
 	}
-	if sel != SelectActive {
-		l.Frozen = describe(frozen)
-		return l, nil // their Warnings have errs
-	}
-	for _, err := range errs {
-		l.Warnings = append(l.Warnings, err.Error())
-	}
+	tasks, warnings := describe(ctx, c, active, frozen, how, now)
+	l.Active, l.Frozen = tasks[:len(active)], tasks[len(active):]
+	l.Warnings = append(l.Warnings, warnings...)
 	return l, nil
 }
 
 // Describe reads everything about one task, as of now. Whatever can't be read becomes a
-// warning. It ends the task's dead sessions, but changes nothing else.
-func Describe(ctx context.Context, c *config.Config, e *task.Entry, now time.Time) *Status {
-	s := &Status{Info: task.Describe(ctx, c, e), Sessions: []Session{}, Runs: []agentrun.RunStatus{}, Warnings: []string{}}
-	if s.LandingsErr != nil {
-		s.warn("%v", s.LandingsErr)
+// warning. It ends the task's dead sessions, and saves and logs what a lookup of its pull
+// requests finds, but changes nothing else.
+func Describe(ctx context.Context, c *config.Config, e *task.Entry, how Lookup, now time.Time) *Status {
+	tasks, warnings := describe(ctx, c, []*task.Entry{e}, nil, how, now)
+	s := tasks[0]
+	s.Warnings = append(s.Warnings, warnings...)
+	return s
+}
+
+// describe describes the active tasks, then the frozen ones. A frozen task that's described
+// on its own counts as active here.
+func describe(ctx context.Context, c *config.Config, active, frozen []*task.Entry, how Lookup, now time.Time) (tasks []*Status, warnings []string) {
+	tasks = []*Status{}
+	repos := origins{}
+	var facts []*prFacts
+	entries := slices.Concat(active, frozen)
+	for i, e := range entries {
+		s := &Status{Info: task.Describe(ctx, c, e), Sessions: []Session{}, Runs: []agentrun.RunStatus{}, PRs: []github.PR{}, Warnings: []string{}}
+		if s.LandingsErr != nil {
+			s.warn("%v", s.LandingsErr)
+		}
+		tasks = append(tasks, s)
+		f := newPRFacts(ctx, c, s, repos)
+		f.frozen = i >= len(active)
+		facts = append(facts, f)
 	}
+	if w := lookUpPRs(ctx, facts, how, c.GitHub.Limit(), now); w != "" {
+		warnings = append(warnings, w)
+	}
+	for i, e := range entries {
+		tasks[i].finish(ctx, e, facts[i].merged, now) // after the lookup, which logs events
+	}
+	return tasks, warnings
+}
+
+// finish fills in what the task's agents do, and what the task needs.
+func (s *Status) finish(ctx context.Context, e *task.Entry, known task.KnownPRs, now time.Time) {
 	in := inputs{unmanaged: !s.Managed, now: now, last: s.readActivity()}
 	in.unreported = s.unreported(e)
+	in.prs, in.prChanged = s.PRs, s.prChanged
 
-	ready, blockers, err := readyToArchive(ctx, s.Info, &s.FrontMatter)
+	ready, blockers, err := readyToArchive(ctx, s.Info, &s.FrontMatter, known)
 	if err != nil {
 		s.warn("checking whether the task has landed: %v", err)
 	}
@@ -158,15 +193,14 @@ func Describe(ctx context.Context, c *config.Config, e *task.Entry, now time.Tim
 	}
 	in.ready, in.blockers, in.front, in.coordinator, in.runs = ready, s.ArchiveBlockers, &s.FrontMatter, s.Coordinator, s.Runs
 	s.Attention = attention(in)
-	return s
 }
 
 // Activity is Describe without the task's record and worktrees, for a caller that
-// looks at the task again and again: it runs no git, and doesn't say whether the
-// task is ready to archive.
+// looks at the task again and again: it runs no git, looks up no pull requests, and
+// doesn't say whether the task is ready to archive.
 func Activity(e *task.Entry, now time.Time) *Status {
 	s := &Status{Info: &task.Info{Name: e.FullName(), Dir: e.Dir, Managed: e.Managed(), Issues: []string{}, Worktrees: []task.WorktreeInfo{}},
-		Sessions: []Session{}, Runs: []agentrun.RunStatus{}, Warnings: []string{}, ArchiveBlockers: []string{}}
+		Sessions: []Session{}, Runs: []agentrun.RunStatus{}, PRs: []github.PR{}, Warnings: []string{}, ArchiveBlockers: []string{}}
 	if e.Err != nil {
 		s.Error = e.Err.Error()
 	}
@@ -194,11 +228,12 @@ func (s *Status) readActivity() (last *session.Record) {
 	return last
 }
 
-// Ready is Describe's ReadyToArchive on its own. Unlike Describe, it changes nothing.
-func Ready(ctx context.Context, c *config.Config, e *task.Entry) (bool, error) {
+// Ready is Describe's ReadyToArchive on its own, with what the caller knows about pull
+// requests, which may be nil. Unlike Describe, it looks nothing up and changes nothing.
+func Ready(ctx context.Context, c *config.Config, e *task.Entry, known task.KnownPRs) (bool, error) {
 	s := &Status{Info: task.Describe(ctx, c, e)}
 	s.readFrontMatter()
-	ready, _, err := readyToArchive(ctx, s.Info, &s.FrontMatter)
+	ready, _, err := readyToArchive(ctx, s.Info, &s.FrontMatter, known)
 	return ready, err
 }
 
@@ -280,6 +315,7 @@ func (s *Status) readLog() {
 		ev := log.Events[n-1]
 		s.LastEvent = &LastEvent{Seq: ev.Seq, Type: ev.Type, TS: ev.TS}
 	}
+	s.prChanged = lastPRChanges(s.PRs, log.Events)
 	runs, warnings := agentrun.Runs(s.Dir, log.Events)
 	s.Runs = runs
 	s.Warnings = append(s.Warnings, warnings...)
@@ -314,17 +350,17 @@ func (s *Status) readFrontMatter() {
 // readyToArchive says whether everything has landed and nothing is left to do,
 // and in phase done, what's missing. Without a phase to say so, not even a stale
 // one, the task must have had commits, or a fresh one would be ready.
-func readyToArchive(ctx context.Context, in *task.Info, fm *FrontMatter) (ready bool, blockers []task.Blocker, err error) {
+func readyToArchive(ctx context.Context, in *task.Info, fm *FrontMatter, known task.KnownPRs) (ready bool, blockers []task.Blocker, err error) {
 	switch fm.Phase {
 	case frontmatter.PhaseDone:
-		blockers, err := task.Unlanded(ctx, in)
+		blockers, err := task.Unlanded(ctx, in, known)
 		return len(blockers) == 0, blockers, err
 	case "":
 		// Before Unlanded, since it needs no git for unmanaged folders.
 		if past, err := task.PastBase(ctx, in); err != nil || !past {
 			return false, nil, err
 		}
-		unlanded, err := task.Unlanded(ctx, in)
+		unlanded, err := task.Unlanded(ctx, in, known)
 		return len(unlanded) == 0, nil, err
 	}
 	return false, nil, nil

@@ -38,6 +38,7 @@ type Config struct {
 	Profiles  map[string]*Profile `toml:"profiles"`
 	Tracker   Tracker             `toml:"tracker"`
 	Trackers  map[string]*Tracker `toml:"trackers,omitempty"`
+	GitHub    GitHub              `toml:"github"`
 	Down      Down                `toml:"down"`
 	Runner    Runner              `toml:"runner"`
 	Harnesses map[string]*Harness `toml:"harnesses"`
@@ -197,6 +198,18 @@ func (c *Config) TrackerNames() []string {
 		}
 	}
 	return names
+}
+
+// GitHub is for what mh asks GitHub about pull requests.
+type GitHub struct {
+	MaxAge string `toml:"max_age"`
+}
+
+// Limit returns how old an answer may be before mh asks again. The config is valid, so
+// it parses.
+func (g GitHub) Limit() time.Duration {
+	limit, _ := time.ParseDuration(g.MaxAge)
+	return limit
 }
 
 // Down is for mh down.

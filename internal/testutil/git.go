@@ -45,8 +45,23 @@ func Origin(t testing.TB) string {
 // same branch are copies of one repo, so they share commit IDs and times.
 func OriginOn(t testing.TB, branch string) string {
 	t.Helper()
+	return originAt(t, branch, filepath.Join(tempDir(t), "origin.git"))
+}
+
+// OriginFor is Origin at a path that ends in <owner>/<name>.git, which is how mh and
+// the fake gh tell which GitHub repo it stands for.
+func OriginFor(t testing.TB, owner, name string) string {
+	t.Helper()
+	dir := filepath.Join(tempDir(t), owner)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return originAt(t, "main", filepath.Join(dir, name+".git"))
+}
+
+func originAt(t testing.TB, branch, origin string) string {
+	t.Helper()
 	RequireGit(t)
-	origin := filepath.Join(tempDir(t), "origin.git")
 	for _, e := range originTemplate(t, branch) {
 		path := filepath.Join(origin, e.path)
 		var err error

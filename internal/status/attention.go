@@ -12,6 +12,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/github"
 	"github.com/mrpdaemon/mh/internal/session"
 )
 
@@ -22,6 +23,7 @@ const (
 	NeedsYou        = "needs-you"
 	Working         = "working"
 	WaitingOnAgents = "waiting-on-agents"
+	InReview        = "in-review"
 	OutOfUsage      = "out-of-usage"
 	Idle            = "idle"
 	Unknown         = "unknown" // mh can't tell whether a coordinator runs
@@ -44,6 +46,8 @@ type inputs struct {
 	coordinator *Coordinator         // live
 	last        *session.Record      // the last active coordinator, live or not
 	runs        []agentrun.RunStatus // newest first
+	prs         []github.PR          // as in Status
+	prChanged   map[prID]time.Time   // when a change of a PR was last logged
 	now         time.Time
 }
 
@@ -53,6 +57,7 @@ func attention(in inputs) Attention {
 	steps := activeSteps(in.front.Steps, " ")
 	blocked := notReady(in.blockers)
 	limits := outOfUsage(in.runs, in.now)
+	pr, hasPR := in.prAttention()
 	switch {
 	case in.ready:
 		return Attention{State: ReadyToArchive}
@@ -77,6 +82,9 @@ func attention(in inputs) Attention {
 		if agents.Any() {
 			return Attention{WaitingOnAgents, join(steps, running), c.Since}
 		}
+		if hasPR {
+			return pr
+		}
 		if limits != "" {
 			return Attention{State: OutOfUsage, Summary: limits}
 		}
@@ -88,6 +96,8 @@ func attention(in inputs) Attention {
 			return Attention{Idle, join(blocked), c.Since}
 		}
 		return Attention{Idle, in.front.Next, c.Since}
+	case hasPR:
+		return pr
 	case in.unreported != "":
 		return Attention{State: Unknown, Summary: in.unreported}
 	case limits != "":
@@ -98,6 +108,101 @@ func attention(in inputs) Attention {
 		never = []string{"never started"}
 	}
 	return Attention{Stopped, join(blocked, steps, never, runsIn(in.runs, interrupted)), in.inactiveSince()}
+}
+
+// prAttention applies the rules for open PRs in order (design M3 §5.4); the first
+// match wins. It returns false if none applies.
+func (in *inputs) prAttention() (Attention, bool) {
+	if in.front.Phase != frontmatter.PhaseDelivering && in.front.Phase != frontmatter.PhaseRollout {
+		return Attention{}, false
+	}
+	var open, lowest []github.PR
+	for _, pr := range in.prs {
+		if pr.State == github.Open {
+			open = append(open, pr)
+		}
+	}
+	if len(open) == 0 {
+		return Attention{}, false
+	}
+	for _, pr := range open {
+		if !slices.ContainsFunc(open, func(other github.PR) bool { return isBelow(other, pr) }) {
+			lowest = append(lowest, pr)
+		}
+	}
+	result := func(state string, pr github.PR, text string) (Attention, bool) {
+		name := fmt.Sprintf("PR #%d", pr.Number)
+		if slices.ContainsFunc(in.prs, func(other github.PR) bool { return other.Repo != pr.Repo }) {
+			name = pr.Repo + " " + name
+		}
+		return Attention{state, name + text, known(in.prChanged[prID{pr.Repo, pr.Number}])}, true
+	}
+
+	for _, pr := range open {
+		if problems := prProblems(pr); len(problems) > 0 {
+			return result(NeedsYou, pr, ": "+join(problems))
+		}
+	}
+	checked := func(pr github.PR) bool { return pr.Checks == github.ChecksNone || pr.Checks == github.ChecksPassing }
+	for _, pr := range lowest {
+		if !pr.Draft && checked(pr) && (pr.Review == github.Approved || pr.Review == github.ReviewNone) {
+			return result(NeedsYou, pr, " can be merged")
+		}
+	}
+	for _, pr := range open {
+		if pr.Draft && checked(pr) {
+			return result(NeedsYou, pr, " is a draft; mark it ready?")
+		}
+	}
+	first, text := open[0], ""
+	if len(lowest) > 0 { // two PRs can have each other's branch as their base
+		first = lowest[0]
+	}
+	if waits := prWaits(first); len(waits) > 0 {
+		text = ": " + join(waits)
+	}
+	return result(InReview, first, text)
+}
+
+// isBelow reports whether a PR is below another in a stack, or for one without a
+// stack on GitHub, whether the other's base is its branch.
+func isBelow(pr, other github.PR) bool {
+	switch {
+	case pr.Repo != other.Repo:
+		return false
+	case other.Stack == nil:
+		return pr.Branch == other.Base
+	}
+	return pr.Stack != nil && pr.Stack.Number == other.Stack.Number && pr.Stack.Position < other.Stack.Position
+}
+
+func prProblems(pr github.PR) (problems []string) {
+	if pr.Checks == github.ChecksFailing {
+		problems = append(problems, "checks failing")
+	}
+	if pr.Review == github.ChangesRequested {
+		problems = append(problems, "changes requested")
+	}
+	if pr.Conflicts {
+		problems = append(problems, "conflicts")
+	}
+	return problems
+}
+
+func prWaits(pr github.PR) (waits []string) {
+	switch {
+	case pr.Draft:
+		waits = append(waits, "draft")
+	case pr.Review == github.ReviewRequired:
+		waits = append(waits, "waiting for review")
+	}
+	if pr.Checks == github.ChecksPending {
+		waits = append(waits, "checks pending")
+	}
+	if pr.OpenThreads > 0 {
+		waits = append(waits, Plural(pr.OpenThreads, "open thread"))
+	}
+	return waits
 }
 
 // Agents are the agents that a coordinator waits for when it's idle.

@@ -70,7 +70,7 @@ func (f *fixture) describeAt(name string, now time.Time) *Status {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return Describe(context.Background(), f.l.Config, e, now)
+	return Describe(context.Background(), f.l.Config, e, LookupStale, now)
 }
 
 func write(t *testing.T, path, content string) {
@@ -185,7 +185,7 @@ func TestReadyToArchive(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ready, err := Ready(context.Background(), f.l.Config, e); err != nil || ready != tc.want {
+			if ready, err := Ready(context.Background(), f.l.Config, e, nil); err != nil || ready != tc.want {
 				t.Errorf("Ready = %v, %v; want %v", ready, err, tc.want)
 			}
 			s := f.describe("t1")
@@ -471,7 +471,7 @@ func TestReadyKeepsDeadSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ready, err := Ready(context.Background(), f.l.Config, e); err != nil || !ready {
+	if ready, err := Ready(context.Background(), f.l.Config, e, nil); err != nil || !ready {
 		t.Errorf("Ready = %v, %v", ready, err)
 	}
 	if r, err := session.Load(dir, "s-1"); err != nil || !r.Ended.IsZero() {
@@ -638,7 +638,7 @@ func TestDescribeWarnings(t *testing.T) {
 func TestList(t *testing.T) {
 	f := newFixture(t)
 	for _, sel := range []Selection{SelectActive, SelectFrozen, SelectAll} {
-		if l, err := List(context.Background(), f.l.Config, sel, time.Now()); err != nil || len(l.Active)+len(l.Frozen)+l.FrozenCount > 0 {
+		if l, err := List(context.Background(), f.l.Config, sel, LookupStale, time.Now()); err != nil || len(l.Active)+len(l.Frozen)+l.FrozenCount > 0 {
 			t.Errorf("no tasks: %+v, %v", l, err)
 		}
 	}
@@ -653,7 +653,7 @@ func TestList(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	l, err := List(context.Background(), f.l.Config, SelectActive, time.Now())
+	l, err := List(context.Background(), f.l.Config, SelectActive, LookupStale, time.Now())
 	if err != nil || len(l.Active) != 3 || len(l.Frozen) != 0 || l.FrozenCount != 1 {
 		t.Fatalf("%+v, %v", l, err)
 	}
@@ -700,7 +700,7 @@ func wantKeys(t *testing.T, what string, v any, keys string) {
 }
 
 func TestJSON(t *testing.T) {
-	const added = " front_matter coordinator sessions runs attention wind_down frozen ready_to_archive archive_blockers last_event warnings"
+	const added = " front_matter coordinator sessions runs prs attention wind_down frozen ready_to_archive archive_blockers last_event warnings"
 	f := newFixture(t)
 	dir := f.new("t1")
 	err := task.Update(dir, func(tf *task.File) error {
@@ -797,7 +797,7 @@ func TestJSON(t *testing.T) {
 	want := map[string]any{
 		"front_matter": map[string]any{"state": "none", "stale": false, "errors": []any{}, "warnings": []any{},
 			"phase": "", "approved": "", "steps": []any{}, "waiting": nil, "next": ""},
-		"coordinator": nil, "sessions": []any{}, "runs": []any{}, "last_event": nil, "warnings": []any{},
+		"coordinator": nil, "sessions": []any{}, "runs": []any{}, "prs": []any{}, "last_event": nil, "warnings": []any{},
 		"attention": map[string]any{"state": "unstructured", "summary": "", "since": nil}, "ready_to_archive": false, "archive_blockers": []any{},
 		"wind_down": nil,
 		"frozen":    nil,
@@ -833,7 +833,7 @@ func TestActivity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, want := Activity(e, now), Describe(context.Background(), f.l.Config, e, now)
+		got, want := Activity(e, now), Describe(context.Background(), f.l.Config, e, LookupStale, now)
 		if a := got.Agents(); a.Any() != (subagents != 0) || a.Subagents != max(subagents, 0) || a.Unknown != (subagents < 0) {
 			t.Errorf("%d subagents: %+v", subagents, a)
 		}

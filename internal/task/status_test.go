@@ -187,7 +187,7 @@ func TestReadiness(t *testing.T) {
 			tc.setup(t, f, dir, filepath.Join(dir, "app"))
 			ctx := context.Background()
 			in := Describe(ctx, f.c, f.entry("t1"))
-			got, err := Unlanded(ctx, in)
+			got, err := Unlanded(ctx, in, nil)
 			if err != nil || !slices.EqualFunc(blockerTexts(got), tc.unlanded, strings.Contains) {
 				t.Errorf("Unlanded = %+v, %v; want %q", got, err, tc.unlanded)
 			}
@@ -268,7 +268,7 @@ func TestReadinessMissingFolder(t *testing.T) {
 			tc.setup(t, f, step)
 
 			ctx := context.Background()
-			got, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("t1")))
+			got, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("t1")), nil)
 			if err != nil || (len(got) > 0) != (tc.want != "") {
 				t.Fatalf("Unlanded = %+v, %v; want %q", got, err, tc.want)
 			}
@@ -300,7 +300,7 @@ func TestBlockerRemovable(t *testing.T) {
 	check := func() {
 		t.Helper()
 		ctx := context.Background()
-		if got, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("t1"))); err != nil || !slices.Equal(got, want) {
+		if got, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("t1")), nil); err != nil || !slices.Equal(got, want) {
 			t.Errorf("Unlanded = %+v, %v; want %+v", got, err, want)
 		}
 	}
@@ -322,7 +322,7 @@ func TestUnlandedCheckFails(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "lib", "dirty.txt"), "")
 
 	ctx := context.Background()
-	blockers, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("t1")))
+	blockers, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("t1")), nil)
 	got := blockerTexts(blockers)
 	if err == nil || len(got) != 2 || got[0] != err.Error() || !strings.HasPrefix(got[0], "app: ") || got[1] != "lib: uncommitted changes" {
 		t.Errorf("Unlanded = %q, %v", got, err)
@@ -331,7 +331,7 @@ func TestUnlandedCheckFails(t *testing.T) {
 
 func TestUnlandedUnknownRepo(t *testing.T) {
 	in := &Info{Worktrees: []WorktreeInfo{{Dir: "app", Exists: true, Dirty: true}}}
-	got, err := Unlanded(context.Background(), in)
+	got, err := Unlanded(context.Background(), in, nil)
 	if want := []string{"app: uncommitted changes", "app: mh can't find its repo"}; err != nil || !slices.Equal(blockerTexts(got), want) {
 		t.Errorf("Unlanded = %+v, %v; want %q", got, err, want)
 	}
@@ -362,7 +362,7 @@ func TestReadinessWithoutWorktrees(t *testing.T) {
 	f.new(NewOptions{Name: "t1"})
 	ctx := context.Background()
 	in := Describe(ctx, f.c, f.entry("t1"))
-	if got, err := Unlanded(ctx, in); err != nil || !slices.Equal(got, []Blocker{{Text: "the task has no worktrees"}}) {
+	if got, err := Unlanded(ctx, in, nil); err != nil || !slices.Equal(got, []Blocker{{Text: "the task has no worktrees"}}) {
 		t.Errorf("Unlanded = %+v, %v", got, err)
 	}
 	if got, err := PastBase(ctx, in); err != nil || got {

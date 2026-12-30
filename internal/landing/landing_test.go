@@ -247,7 +247,7 @@ func landed(t *testing.T, repo string) (work, sha string) {
 
 func wantVerdict(t *testing.T, repo, rev, pushed string, landings []Record, want Verdict) {
 	t.Helper()
-	if got, err := Safe(ctx, repo, rev, pushed, target, landings); err != nil || got != want {
+	if got, err := Safe(ctx, repo, rev, pushed, target, landings, nil); err != nil || got != want {
 		t.Errorf("Safe = %s, %v; want %s", got, err, want)
 	}
 }
@@ -266,7 +266,7 @@ func TestSafeWithoutRecords(t *testing.T) {
 	testutil.Git(t, repo, "push", "--quiet", "origin", "HEAD:main")
 	wantVerdict(t, repo, work, "", nil, Contained)
 
-	if v, err := Safe(ctx, repo, "refs/heads/none", "", target, nil); err == nil || v != Unique {
+	if v, err := Safe(ctx, repo, "refs/heads/none", "", target, nil, nil); err == nil || v != Unique {
 		t.Errorf("missing branch: %s, %v", v, err)
 	}
 }

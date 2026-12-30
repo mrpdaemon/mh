@@ -198,13 +198,18 @@ func RmWorktreeHint(taskName, dir string) string {
 	return fmt.Sprintf("mh task rm-worktree %s %s takes a step worktree out of the task", taskName, dir)
 }
 
+// KnownPRs returns what's already known about the merged PRs that may have the commits of
+// a branch in the repo at main. It returns nil if there are none.
+type KnownPRs func(repo, main, branch string) landing.PRs
+
 // Unlanded lists what keeps the task's work from having landed, in worktree
 // order. It's empty if every worktree that's there is clean, and the branches of
 // all of them are in origin/<default> or gone. A missing worktree's branch that an
 // archive would keep doesn't count. A task.toml that can't be read is a reason too,
 // since the recorded worktrees are then unknown. It uses local refs; nothing is
-// fetched. err is the first check that failed, which is also among the reasons.
-func Unlanded(ctx context.Context, in *Info) (blockers []Blocker, err error) {
+// fetched. known may be nil. err is the first check that failed, which is also among
+// the reasons.
+func Unlanded(ctx context.Context, in *Info, known KnownPRs) (blockers []Blocker, err error) {
 	if in.Error != "" {
 		blockers = append(blockers, Blocker{Text: in.Error})
 	} else if len(in.Worktrees) == 0 {
@@ -216,7 +221,7 @@ func Unlanded(ctx context.Context, in *Info) (blockers []Blocker, err error) {
 			blockers = append(blockers, Blocker{Text: notAFolder(w.Dir)})
 			continue
 		}
-		why, failed := w.unlanded(ctx, in)
+		why, failed := w.unlanded(ctx, in, known)
 		for _, r := range why {
 			blockers = append(blockers, Blocker{Text: w.Dir + ": " + r, Worktree: w.Dir, Removable: w.extra && w.Landing == nil})
 		}
@@ -227,7 +232,7 @@ func Unlanded(ctx context.Context, in *Info) (blockers []Blocker, err error) {
 	return blockers, err
 }
 
-func (w *WorktreeInfo) unlanded(ctx context.Context, in *Info) (reasons []string, err error) {
+func (w *WorktreeInfo) unlanded(ctx context.Context, in *Info, known KnownPRs) (reasons []string, err error) {
 	if w.Dirty {
 		reasons = append(reasons, "uncommitted changes")
 	}
@@ -247,22 +252,29 @@ func (w *WorktreeInfo) unlanded(ctx context.Context, in *Info) (reasons []string
 			err = failed
 		}
 	}
-	check := func(what, rev string) {
+	check := func(what, rev string, prs landing.PRs) {
 		// Pushed isn't landed, so Safe gets no pushed ref.
-		v, err := landing.Safe(ctx, w.main, rev, "", "refs/remotes/"+w.Upstream, landings)
+		v, err := landing.Safe(ctx, w.main, rev, "", "refs/remotes/"+w.Upstream, landings, prs)
 		if err != nil {
 			fail(err)
 		} else if v == landing.Unique {
 			reasons = append(reasons, what+" has commits that haven't landed on "+w.Upstream)
 		}
 	}
+	checkBranch := func(b string) {
+		var prs landing.PRs
+		if known != nil {
+			prs = known(w.Repo, w.main, b)
+		}
+		check("branch "+b, "refs/heads/"+b, prs)
+	}
 	if w.CurrentBranch != "" {
-		check("branch "+w.CurrentBranch, "refs/heads/"+w.CurrentBranch)
+		checkBranch(w.CurrentBranch)
 	} else if w.Exists {
 		if head, err := gitx.Head(ctx, w.Path); err != nil {
 			fail(err)
 		} else {
-			check("detached HEAD", head)
+			check("detached HEAD", head, nil)
 		}
 	}
 	if w.Branch != "" && w.Branch != w.CurrentBranch {
@@ -272,7 +284,7 @@ func (w *WorktreeInfo) unlanded(ctx context.Context, in *Info) (reasons []string
 			if kept, err := w.keptBranch(ctx, in); err != nil {
 				fail(err)
 			} else if !kept {
-				check("branch "+w.Branch, "refs/heads/"+w.Branch)
+				checkBranch(w.Branch)
 			}
 		}
 	}

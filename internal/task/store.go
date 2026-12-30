@@ -45,6 +45,18 @@ func withLock(taskDir string, fn func() error) error {
 	return fsx.WithLock(filepath.Join(meta, LockName), fn)
 }
 
+// TryLocked runs fn while holding the lock of the managed task at taskDir, unless
+// another command holds it: a landing or an archive does for its whole run. ran says
+// whether fn ran. Unlike the others, it never creates .mh/.
+func TryLocked(taskDir string, fn func() error) (ran bool, err error) {
+	lock, ok, err := fsx.TryLock(filepath.Join(taskDir, MetaDir, LockName))
+	if err != nil || !ok {
+		return false, err
+	}
+	defer lock.Close()
+	return true, fn()
+}
+
 // Update loads task.toml under the lock, lets fn change it, and saves it. If
 // fn returns an error nothing is saved.
 func Update(taskDir string, fn func(*File) error) error {

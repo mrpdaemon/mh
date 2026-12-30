@@ -1,6 +1,7 @@
 package task
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,5 +95,34 @@ func TestWorktreeExtra(t *testing.T) {
 		if got := (Worktree{Dir: dir, Repo: "app"}).Extra(); got != want {
 			t.Errorf("Extra() of %q = %v, want %v", dir, got, want)
 		}
+	}
+}
+
+func TestTryLocked(t *testing.T) {
+	dir := t.TempDir()
+	calls := 0
+	try := func(within func()) (ran bool, err error) {
+		return TryLocked(dir, func() error {
+			calls++
+			within()
+			return errors.New("from fn")
+		})
+	}
+	if ran, err := try(func() {}); ran || err == nil {
+		t.Errorf("unmanaged: ran %v, %v", ran, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, MetaDir)); !os.IsNotExist(err) {
+		t.Errorf("it created %s: %v", MetaDir, err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, MetaDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ran, err := try(func() {
+		if ran, err := try(func() {}); ran || err != nil {
+			t.Errorf("while it's held: ran %v, %v", ran, err)
+		}
+	})
+	if !ran || err == nil || err.Error() != "from fn" || calls != 1 {
+		t.Errorf("ran %v, %v, %d calls", ran, err, calls)
 	}
 }

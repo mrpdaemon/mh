@@ -18,7 +18,7 @@ import (
 
 const settingsFile = ".claude/settings.json"
 
-// Commands that run without a prompt: read-only ones, and those with which a
+// Commands that run without a prompt: those that only report, and those with which a
 // reviewer that's a subagent begins and finishes a review, which start no other
 // program. `mh agent run` isn't one: with --set it could start any program.
 // They're allowed at launch, not in settings.json: Claude Code asks whether to

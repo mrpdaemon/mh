@@ -144,6 +144,8 @@ func TestNewData(t *testing.T) {
 		{DocsEditedData{Files: []string{"task.md", "design.md"}}, `{"files":["task.md","design.md"]}`},
 		{FrontmatterInvalidData{}, `{"errors":[]}`},
 		{FrontmatterInvalidData{Errors: []string{"line 2: `x` & y"}}, "{\"errors\":[\"line 2: `x` & y\"]}"},
+		{PRChangedData{Repo: "app", Branch: "b", Number: 12, URL: "u"}, `{"repo":"app","branch":"b","number":12,"url":"u","changes":[]}`},
+		{PRChangedData{Changes: []PRChange{{Field: "state", To: "open"}}}, `{"repo":"","branch":"","number":0,"url":"","changes":[{"field":"state","from":"","to":"open"}]}`},
 		{ArchivedData{OriginalPath: "/t/a", Dest: "/t/b"}, `{"original_path":"/t/a","dest":"/t/b"}`},
 		{ArchivedData{OriginalPath: "/t/a", Dest: "/t/b", AbsorbedBy: "big-one"}, `{"original_path":"/t/a","dest":"/t/b","absorbed_by":"big-one"}`},
 		{PhaseChangedData{To: "design"}, `{"from":"","to":"design"}`},
@@ -387,14 +389,14 @@ func TestReadAndTail(t *testing.T) {
 		mustAppend(t, dir, mustNew(t, TurnEnded, nil))
 	}
 	writeRaw(t, dir, "\n   \n"+`{"v":1,"seq":0,"type":"turn.ended"}`+"\n")
-	writeRaw(t, dir, `{"v":1,"seq":6,"ts":"2026-12-20T18:04:05.000Z","type":"pr.changed","task":"t","extra":1,"data":{"state":"open","new":{"a":[1,2]}}}`+"\n")
+	writeRaw(t, dir, `{"v":1,"seq":6,"ts":"2026-12-20T18:04:05.000Z","type":"made.up","task":"t","extra":1,"data":{"state":"open","new":{"a":[1,2]}}}`+"\n")
 
 	l := mustRead(t, dir, 3)
 	if !slices.Equal(seqs(l.Events), []int64{4, 5, 6}) || l.Malformed != 1 {
 		t.Fatalf("Read(3) seqs %v, malformed %d", seqs(l.Events), l.Malformed)
 	}
 	unknown := l.Events[2]
-	if unknown.Type != "pr.changed" || string(unknown.Data) != `{"state":"open","new":{"a":[1,2]}}` {
+	if unknown.Type != "made.up" || string(unknown.Data) != `{"state":"open","new":{"a":[1,2]}}` {
 		t.Errorf("unknown event read as %+v", unknown)
 	}
 	if l := mustRead(t, dir, 6); len(l.Events) != 0 {

@@ -4,6 +4,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mrpdaemon/mh/internal/fakeagent"
+	"github.com/mrpdaemon/mh/internal/fakegh"
 	"github.com/mrpdaemon/mh/internal/service"
 )
 
@@ -25,6 +26,16 @@ func newInternalCmd() *cobra.Command {
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if code := fakeagent.Run(args, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()); code != 0 {
+				return &ExitError{Code: code}
+			}
+			return nil
+		},
+	}, &cobra.Command{
+		Use:                "fake-gh",
+		Short:              "A fake gh for tests, with its state in the folder $MH_FAKE_GH",
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if code := fakegh.Run(args, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()); code != 0 {
 				return &ExitError{Code: code}
 			}
 			return nil

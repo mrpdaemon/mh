@@ -16,6 +16,9 @@ func TestEnv(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "/somewhere/.claude")
 	t.Setenv("PI_CODING_AGENT_DIR", "/somewhere/.pi")
 	t.Setenv("FX_HOME", "/somewhere/.fx")
+	t.Setenv("GH_TOKEN", "not-a-token")
+	t.Setenv("GH_CONFIG_DIR", "/somewhere/gh")
+	t.Setenv("GITHUB_TOKEN", "not-a-token")
 	t.Setenv("MH_TEST_TMUX", "0")
 	t.Setenv("COLUMNS", "80")
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus")
@@ -37,7 +40,7 @@ func TestEnv(t *testing.T) {
 	if got := os.Getenv("MH_TEST_TMUX"); got != "0" {
 		t.Errorf("MH_TEST_TMUX = %q, want it kept", got)
 	}
-	for _, k := range []string{"TMUX", "MH_SET", "MH_WORKTREE", "GIT_DIR", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "FX_HOME", "COLUMNS", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"} {
+	for _, k := range []string{"TMUX", "MH_SET", "MH_WORKTREE", "GIT_DIR", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "FX_HOME", "GH_TOKEN", "GH_CONFIG_DIR", "GITHUB_TOKEN", "COLUMNS", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"} {
 		if v, ok := os.LookupEnv(k); ok {
 			t.Errorf("%s still set to %q", k, v)
 		}
@@ -84,7 +87,7 @@ func TestGuards(t *testing.T) {
 		{"tmux", "-L", "mh-test-x"}, {"tmux", "-L", "mh-test-x", "-u"}, {"tmux", "-u", "ls"}, {"tmux", "-L", "other", "-u", "ls"},
 		{"tmux", "-L", "mh-test-x", "-u", "-L", "other", "ls"}, {"tmux", "-L", "mh-test-x", "-u", "-S", "/tmp/elsewhere", "ls"},
 		{"tmux", "-L", "mh-test-x", "-uS/tmp/elsewhere", "ls"}, {"tmux", "-L", "mh-test-x", "-u", "-u", "-Lother", "ls"},
-		{"claude", "--version"}, {"agy", "--version"}, {"fx", "ask", "hi"}, {"pi", "--version"},
+		{"claude", "--version"}, {"agy", "--version"}, {"fx", "ask", "hi"}, {"pi", "--version"}, {"gh", "--version"},
 	} {
 		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
 		if err == nil || !strings.Contains(string(out), "testutil:") {

@@ -27,11 +27,15 @@ func TestPrintCleanup(t *testing.T) {
 		{"only branches", cleanup.Report{Repos: []*cleanup.Repo{{Repo: "app", DefaultBranch: "main", ActiveWorktrees: 1, Branches: []cleanup.Branch{
 			{Branch: "a", Verdict: "unique", Commits: 1, Worktrees: []string{at("x"), at("y\nz")}},
 			{Branch: "b", Verdict: "landed", Owner: "t1", OwnerState: "active", Worktrees: []string{at("t1/app")}, ReadyToArchive: true},
+			{Branch: "c", Verdict: "merged", PR: &cleanup.PullRequest{Number: 12, State: "merged", Draft: true}},
+			{Branch: "d", Verdict: "pushed", PR: &cleanup.PullRequest{Number: 3, State: "open", Draft: true}},
 		}}}}, `app (main): 1 active worktree
-  BRANCH  OWNER        VERDICT            IN USE
-  a       -            unique (1 commit)  ~/x, ~/y z
-  b       t1 (active)  landed             run mh task archive t1
-  2 branches: 1 landed, 1 unique
+  BRANCH  OWNER        VERDICT            PR          IN USE
+  a       -            unique (1 commit)  -           ~/x, ~/y z
+  b       t1 (active)  landed             -           run mh task archive t1
+  c       -            merged             #12 merged  -
+  d       -            pushed             #3 draft    -
+  4 branches: 1 landed, 1 pushed, 1 merged, 1 unique
 `},
 		{"only worktrees", cleanup.Report{Repos: []*cleanup.Repo{{Repo: "app", DefaultBranch: "main", Worktrees: []cleanup.Worktree{
 			{Path: at("x"), Class: "elsewhere", Branch: "x"},
@@ -59,8 +63,8 @@ func TestPrintCleanup(t *testing.T) {
 		}}}, `app (ma in): 0 active worktrees
   WORKTREE  CLASS     BRANCH  STATE
   ~/x       prunable  a b     only git's record is left, changes set aside by a rebase
-  BRANCH  OWNER  VERDICT  IN USE
-  a b     -      landed   -
+  BRANCH  OWNER  VERDICT  PR  IN USE
+  a b     -      landed   -   -
   1 branch: 1 landed; 1 worktree: 1 prunable
 `},
 	} {
@@ -92,7 +96,7 @@ func TestCleanupCommand(t *testing.T) {
 		var got []string
 		for k, v := range v.(map[string]any) {
 			got = append(got, k)
-			if v == nil {
+			if v == nil && k != "pr" {
 				t.Errorf("%s is null", k)
 			}
 		}
@@ -107,7 +111,7 @@ func TestCleanupCommand(t *testing.T) {
 	keys(repo, "active_worktrees branches default_branch missing path repo warnings worktrees")
 	keys(rep["repos"].([]any)[1], "active_worktrees branches default_branch missing path repo warnings worktrees")
 	keys(first(repo, "worktrees"), "autostash branch class dirty error head ignored ignored_paths locked path task verdict")
-	keys(first(repo, "branches"), "branch commits owner owner_state ready_to_archive sha verdict worktrees")
+	keys(first(repo, "branches"), "branch commits owner owner_state pr ready_to_archive sha verdict worktrees")
 
 	if code, out, errOut = run(t, "cleanup", "--repo", "lib"); code != ExitOK || out != "nothing to clean up: lib\n" || errOut != "" {
 		t.Errorf("--repo lib: exit %d, %q, %q", code, out, errOut)

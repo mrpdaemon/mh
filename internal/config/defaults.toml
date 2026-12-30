@@ -33,6 +33,9 @@ id_pattern = "[A-Z][A-Z0-9]+-[0-9]+"
 url_template = ""
 default_repo = ""
 
+[github]
+max_age = "1m"
+
 [down]
 wait = "10m"
 

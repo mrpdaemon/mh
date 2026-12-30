@@ -17,24 +17,51 @@ import (
 	"github.com/mrpdaemon/mh/internal/agentrun"
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/github"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/status"
 	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
+// lookupFlags are --refresh and --cached.
+type lookupFlags struct{ refresh, cached bool }
+
+func (f *lookupFlags) add(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&f.refresh, "refresh", false, "ask GitHub about pull requests, however recent the last answer is")
+	cmd.Flags().BoolVar(&f.cached, "cached", false, "show the pull requests as last seen, without asking GitHub")
+}
+
+func (f *lookupFlags) lookup() (status.Lookup, error) {
+	switch {
+	case f.refresh && f.cached:
+		return 0, Usagef("--refresh and --cached can't be used together")
+	case f.refresh:
+		return status.LookupAlways, nil
+	case f.cached:
+		return status.LookupNever, nil
+	}
+	return status.LookupStale, nil
+}
+
 func newTaskStatusCmd() *cobra.Command {
 	var asJSON bool
+	var prs lookupFlags
 	cmd := &cobra.Command{
 		Use:     "status [<task>]",
 		Aliases: []string{"show"},
 		Short:   "Show where a task stands: what it needs, its phase and steps, agent runs and worktrees",
 		Long: "Show where a task stands: whether it needs you, its phase and steps, its coordinator and\n" +
-			"agent runs, and its worktrees' git state. Nothing is fetched.\n\n" +
+			"agent runs, its pull requests, and its worktrees' git state. Nothing is fetched from git\n" +
+			"remotes. GitHub is asked about pull requests at most once per github.max_age.\n\n" +
 			"<task> defaults to the task containing the current directory, else $MH_TASK.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			how, err := prs.lookup()
+			if err != nil {
+				return err
+			}
 			l, err := loadConfig(cmd)
 			if err != nil {
 				return err
@@ -44,7 +71,7 @@ func newTaskStatusCmd() *cobra.Command {
 				return err
 			}
 			now := time.Now()
-			s := status.Describe(cmd.Context(), l.Config, e, now)
+			s := status.Describe(cmd.Context(), l.Config, e, how, now)
 			for _, w := range s.Warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}
@@ -66,17 +93,22 @@ func newTaskStatusCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	prs.add(cmd)
 	return cmd
 }
 
 func newTaskListCmd() *cobra.Command {
 	var asJSON, verbose, frozen, all bool
+	var prs lookupFlags
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List active tasks with their phase, progress and what they need",
-		Long: "List active tasks with their phase, progress and what they need.\n\n" +
+		Long: "List active tasks with their phase, progress and what they need. Nothing is fetched from\n" +
+			"git remotes. GitHub is asked about pull requests at most once per github.max_age, for all\n" +
+			"tasks together.\n\n" +
 			"Frozen tasks (mh task freeze) are only counted, in the last line. --frozen lists those\n" +
-			"instead, with since when and why they're set aside, and --all lists both.",
+			"instead, with since when and why they're set aside, and --all lists both. GitHub is only\n" +
+			"asked about their pull requests with --refresh.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			sel := status.SelectActive
@@ -88,12 +120,16 @@ func newTaskListCmd() *cobra.Command {
 			case all:
 				sel = status.SelectAll
 			}
+			how, err := prs.lookup()
+			if err != nil {
+				return err
+			}
 			l, err := loadConfig(cmd)
 			if err != nil {
 				return err
 			}
 			now := time.Now()
-			list, err := status.List(cmd.Context(), l.Config, sel, now)
+			list, err := status.List(cmd.Context(), l.Config, sel, how, now)
 			if err != nil {
 				return err
 			}
@@ -121,6 +157,7 @@ func newTaskListCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&all, "all", false, "list the frozen tasks too, in a section of their own")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON, one status object per task")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "list every worktree with its git state instead")
+	prs.add(cmd)
 	return cmd
 }
 
@@ -216,8 +253,10 @@ func listPhase(s *status.Status) string {
 	return "-"
 }
 
+// maxText is how much is shown of a text that can be long, in characters.
+const maxText = 60
+
 func listAttention(s *status.Status, now time.Time) string {
-	const maxSummary = 60
 	a := s.Attention
 	if a.State == status.Unknown {
 		if s.Error != "" {
@@ -228,9 +267,7 @@ func listAttention(s *status.Status, now time.Time) string {
 		}
 		return "unknown (no hooks)"
 	}
-	if r := []rune(a.Summary); len(r) > maxSummary {
-		a.Summary = string(r[:maxSummary-1]) + "…"
-	}
+	a.Summary = table.Truncate(a.Summary, maxText)
 	return attentionText(a, now)
 }
 
@@ -370,7 +407,65 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 		}
 		_ = tw.Flush()
 	}
+	printPRs(out, s, now)
 	printWorktrees(out, s.Worktrees, now)
+}
+
+func printPRs(out io.Writer, s *status.Status, now time.Time) {
+	if len(s.PRs) == 0 {
+		return
+	}
+	heading := "pull requests"
+	if !s.PRsAsOf.IsZero() {
+		heading += " (as of " + age(s.PRsAsOf, now) + " ago)"
+	}
+	fmt.Fprintln(out, heading+":")
+	severalRepos := slices.ContainsFunc(s.PRs, func(pr github.PR) bool { return pr.Repo != s.PRs[0].Repo })
+	conflicts := slices.ContainsFunc(s.PRs, func(pr github.PR) bool { return pr.Conflicts })
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	for _, pr := range s.PRs {
+		var cells []string
+		if severalRepos {
+			cells = append(cells, pr.Repo)
+		}
+		cells = append(cells, fmt.Sprintf("#%d", pr.Number), prState(pr.State, pr.Draft), prReview(pr), prChecks(pr))
+		switch {
+		case pr.Conflicts:
+			cells = append(cells, "conflicts")
+		case conflicts:
+			cells = append(cells, "")
+		}
+		cells = append(cells, pr.Branch+" -> "+pr.Base, table.Truncate(pr.Title, maxText))
+		for i := range cells {
+			cells[i] = table.Printable(cells[i])
+		}
+		fmt.Fprintf(tw, "  %s\n", strings.Join(cells, "\t"))
+	}
+	_ = tw.Flush()
+}
+
+func prState(state string, draft bool) string {
+	if state == github.Open && draft {
+		return "draft"
+	}
+	return state
+}
+
+func prReview(pr github.PR) string {
+	switch pr.Review {
+	case github.ReviewNone:
+		return "no review"
+	case github.ReviewRequired:
+		return "review required"
+	}
+	return strings.ReplaceAll(pr.Review, "-", " ")
+}
+
+func prChecks(pr github.PR) string {
+	if pr.Checks == github.ChecksNone {
+		return "no checks"
+	}
+	return "checks " + pr.Checks
 }
 
 func printWorktrees(out io.Writer, worktrees []task.WorktreeInfo, now time.Time) {
@@ -499,16 +594,4 @@ func runText(r agentrun.RunStatus, now time.Time) string {
 	return s
 }
 
-// age is how long ago t was, in its largest whole unit.
-func age(t, now time.Time) string {
-	switch d := now.Sub(t); {
-	case d < time.Minute:
-		return "<1m"
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", d/time.Minute)
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh", d/time.Hour)
-	default:
-		return fmt.Sprintf("%dd", d/(24*time.Hour))
-	}
-}
+func age(t, now time.Time) string { return status.Age(t, now) }
