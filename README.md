@@ -157,8 +157,9 @@ with a shell and a Claude Code coordinator. The coordinator reads the source, wr
 and waits for you to approve the design. It then has builders implement it step
 by step and has the reviewer check each step, all as [subagents or separate
 processes](#how-roles-run). For `merge` repos it lands the work on the default
-branch once you approve the landing; for `pr` repos it opens pull requests
-(untested until a later milestone). `mh task run fix-login` reopens a task's
+branch once you approve the landing, and offers to [close the GitHub
+issues](#closing-github-issues) that the task completes; for `pr` repos it opens pull
+requests (untested until a later milestone). `mh task run fix-login` reopens a task's
 coordinator, which picks up from its files. When it's done:
 
 ```sh
@@ -870,6 +871,34 @@ task, or a [hook](#hooks) sees something happen in a session. Read it
 with `mh task events`; agents use `--since <seq>` to see only what's new.
 [docs/events.md](docs/events.md) describes the format and every event type.
 
+#### Closing GitHub issues
+
+If a task has a GitHub issue on record, from `--from`, `--issue` or `mh task add-issue`,
+the coordinator closes it with your consent once the work has landed, whichever tracker
+you use. mh itself closes nothing and never talks to GitHub about issues; the
+coordinator uses `gh`.
+
+- **Completed or not:** before a landing, the coordinator settles whether the task
+  completes each issue or only contributes to it, and which of the task's repos the
+  issue needs. The landing summary shows that, and what happens to the issue. An issue
+  that the task only contributes to stays open.
+- **After the landing** of the last repo that an issue needs, the coordinator looks at
+  the issue. If it's still open, it offers to close it with a comment such as
+  `Landed in <owner>/<repo>@<commit>.`, which GitHub turns into a link. You see the text
+  first, and the harness [asks too](#gate-rules). For a repo that isn't on GitHub, the
+  comment has no link. If you say no, the issue stays open.
+- **Rollout work doesn't hold it up:** an issue closes once its work is on the default
+  branch. The landing summary points out where rollout work is left, so you can keep the
+  issue open.
+- **Closing keywords** such as `Fixes <owner>/<repo>#12` go into a commit message only if
+  the repo's commits already use them or you ask for one. GitHub then closes the issue at
+  the push, without another question.
+- **An issue in a repo that you can't write to** can't be closed this way. The
+  coordinator tells you, and leaves it to you.
+
+This covers landings by `merge`. For pull requests, closing keywords in their texts are
+still up to you.
+
 #### Splitting and combining tasks
 
 To split work off a task, start a new one from the original's branch, then narrow
@@ -1021,7 +1050,8 @@ or `--step`. It doesn't make the session the task's coordinator.
   `role` also drops the rule to stop and report a broken tool, container or
   machine; for a reviewer, that rule lives in the protected `read-only` section.
   Replacing the coordinator's `sources`, or find-task-repos' `role`, also drops
-  the rules for reading GitHub issues with `gh`.
+  the rules for reading GitHub issues with `gh`, and replacing `deliver` those for
+  [closing them](#closing-github-issues).
   For a process, replacing `role` for a builder or explorer also drops the rules
   against starting agents and writing through MCP servers; for a reviewer, those
   live in the protected `read-only` section. For a reviewer that's a subagent, so
@@ -1053,6 +1083,9 @@ or `--step`. It doesn't make the session the task's coordinator.
   `deliver` tells the coordinator to run `mh agent run reviewer`, which mh refuses then,
   and an older `role` tells the reviewer that its reply is saved as the findings, which
   it isn't.
+- **Upgrading to closing GitHub issues:** `deliver` and `delivered` now have the rules for
+  [closing a task's GitHub issues](#closing-github-issues), in a task that has any. If you
+  replaced one, compare it with the built-in text.
 - **A file that can't be read is an error:** `mh role` prints no prompt, and
   `mh agent run` doesn't start, since skipping the file could drop a rule you rely
   on. A coordinator doesn't start either if the file is for its subagents. That
@@ -1565,12 +1598,13 @@ the coordinator asks you to run `/reload-plugins`.
 
 #### Gate rules
 
-The prompts tell the agents to ask you before they land or delete anything. In Claude
-Code and agy, mh also has the harness ask, and in pi, mh's extension asks. So these
+The prompts tell the agents to ask you before they land, delete or post anything. In
+Claude Code and agy, mh also has the harness ask, and in pi, mh's extension asks. So these
 commands bring up a prompt, whether the coordinator or a subagent runs them ([fx](#hooks-in-fx)
 differs, as described below):
 
 - `mh task land`, `mh task archive`, `mh task delete` and `mh cleanup delete`;
+- `gh issue close` and `gh issue comment`, also in a task without a GitHub issue;
 - `git push` and `git -C <dir> push`, unless one of the task's repos has `pr`
   delivery, where every follow-up push would ask.
 
@@ -1603,7 +1637,7 @@ running with `permissions = "full"` (`--dangerously-skip-permissions`; its
 effect under `auto` is untested). Every process still gets
 [mh's own blocks](#what-mh-blocks). **Answer a subagent's
 prompt within 60 seconds:** after that it times out, and the command fails. If mh
-can't load its config, the hook doesn't ask about `git push`, only about the `mh`
+can't load its config, the hook doesn't ask about `git push`, only about the other
 commands.
 
 **In pi,** which has no permission prompts at all, mh's extension checks each
@@ -1635,10 +1669,11 @@ writes, and compare its text. They don't catch:
 
 - a command inside `bash -c`, a script or a git alias, or in agy, pi and fx behind
   another program, such as `env git push`;
-- options in other places, such as `mh --set … task land` or
-  `git --no-pager push`;
-- `mh` or `git` run by its path;
-- other ways to do the same thing, such as deleting a branch with `git branch -D`;
+- options in other places, such as `mh --set … task land`, `git --no-pager push` or
+  `gh -R <owner>/<repo> issue close`;
+- `mh`, `git` or `gh` run by its path;
+- other ways to do the same thing, such as deleting a branch with `git branch -D` or
+  closing an issue with `gh api`;
 - in pi, what runs without the `bash` tool: commands of MCP servers and of other
   extensions' tools, and agents that another extension runs inside pi. Another
   extension can also change a command after mh has checked it.
@@ -2985,10 +3020,10 @@ without it, after agy asked for permission. That was one harmless command, not
 **What the settings don't do:**
 
 - **They block nothing.** mh's [gate rules](#gate-rules) have agy ask you before a
-  landing, a deletion or a push. Any other command, such as a review with `--set`, a
-  redirect or a second command added, goes to agy's safety review, and that may
-  approve it without asking you. It did approve harmless uses of `--set`. One
-  that replaces the reviewer's command hasn't been tried.
+  landing, a deletion, a push, or closing or commenting on a GitHub issue. Any other
+  command, such as a review with `--set`, a redirect or a second command added, goes to
+  agy's safety review, and that may approve it without asking you. It did approve
+  harmless uses of `--set`. One that replaces the reviewer's command hasn't been tried.
 - **They don't limit what a process runs.** A process started with
   `mh agent run` uses its own [permissions](#how-roles-run) and
   [mh's blocks](#what-mh-blocks), and follows the brief that the coordinator
@@ -3244,8 +3279,8 @@ conversation's first prompt, also after `/clear` or `/resume`.
 #### What isn't guarded in fx
 
 **With [hooks](#hooks-in-fx),** the [gate rules](#gate-rules) have fx ask you before the
-coordinator lands or deletes anything, and refuse it to a subagent. They have gaps of
-their own in fx:
+coordinator lands or deletes anything, or closes or comments on a GitHub issue, and
+refuse it to a subagent. They have gaps of their own in fx:
 
 - fx's prompt shows the command, but not mh's reason for asking.
 - If the hook fails or takes longer than 10 seconds, the command runs.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/config"
@@ -96,6 +97,27 @@ base = "origin/main"
 
 	if d := NewData(context.Background(), l, Input{Role: RoleReviewer}); d.Harness != "agy" || d.Task != nil || d.Resolution.Status != "none" {
 		t.Errorf("reviewer without a lookup: %+v", d)
+	}
+}
+
+func TestNewDataGitHubIssues(t *testing.T) {
+	testutil.Env(t)
+	l, err := config.Load(context.Background(), config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ issues, want []string }{
+		{nil, nil},
+		{[]string{"ABC-12"}, nil},
+		{[]string{"acme/widgets#12"}, []string{"acme/widgets#12"}},
+		{[]string{"acme/widgets#12", "ABC-12", "Acme/tools.go#3"}, []string{"acme/widgets#12", "Acme/tools.go#3"}},
+	} {
+		entry := &task.Entry{File: &task.File{Name: "fix-foo", Issues: tc.issues}}
+		res := &task.Resolution{Status: task.Found, Matches: []*task.Match{{Name: "fix-foo", Entry: entry}}}
+		d := NewData(context.Background(), l, Input{Role: RoleCoordinator, Resolution: res})
+		if d.Task == nil || !slices.Equal(d.Task.Issues, tc.issues) || !slices.Equal(d.Task.GitHubIssues, tc.want) {
+			t.Errorf("issues %q: task %+v, want GitHub issues %q", tc.issues, d.Task, tc.want)
+		}
 	}
 }
 

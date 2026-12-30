@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,7 +50,7 @@ func (r *run) judge(d dialect) (reason string, active bool) {
 	if r.findTask(); r.taskDir == "" {
 		return "", false
 	}
-	cmd := gates.Match(r.payload.CommandLine, gates.Always)
+	cmd := gates.Match(r.payload.CommandLine, slices.Concat(gates.Always, gates.Issues))
 	push := gates.Match(r.payload.CommandLine, gates.Pushes)
 	if !r.managed && !r.confirmTask() {
 		unsure := d.asksUnchecked && (push != nil || !r.payload.HasCommand)

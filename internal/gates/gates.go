@@ -18,12 +18,19 @@ const AnyWord = "*"
 // Command is the first words of a gated command line. Any arguments may follow.
 type Command []string
 
-// Always are gated in every task.
+// Always are mh's own commands that are gated in every task.
 var Always = []Command{
 	{"mh", "task", "land"},
 	{"mh", "task", "archive"},
 	{"mh", "task", "delete"},
 	{"mh", "cleanup", "delete"},
+}
+
+// Issues change GitHub issues. They're gated in every task too, but aren't in
+// Always, whose commands mh itself refuses to other roles than the coordinator.
+var Issues = []Command{
+	{"gh", "issue", "close"},
+	{"gh", "issue", "comment"},
 }
 
 // Pushes are gated only in tasks for which GatesPushes holds.

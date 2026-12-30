@@ -1,6 +1,8 @@
 ## When everything is delivered
 
-When everything has landed or merged and no rollout work is left, set `phase` to `done`. If a PR merged, run `mh repo sync <repo>` to fetch it. Then run `mh task status`:
+{{if and .Task .Task.GitHubIssues}}Don't set `phase` to `done` while a GitHub issue that the task completes is open, unless the user has decided to leave it open. The verdicts are in `progress.md`; the rules are in "GitHub issues", in the `delivering` and `rollout` phases.
+
+{{end}}When everything has landed or merged and no rollout work is left, set `phase` to `done`. If a PR merged, run `mh repo sync <repo>` to fetch it. Then run `mh task status`:
 - **If it says `ready to archive`,** tell the user so, with `mh task archive {{with .Task}}{{.FullName}}{{else}}<task>{{end}}`.
 - **Otherwise,** report the reasons under `not ready:`. The fix is never `mh task archive --force`. For an extra worktree, run `mh task rm-worktree <dir>`; if it refuses, show the user why.
 

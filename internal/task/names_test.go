@@ -135,6 +135,22 @@ func TestIsIssueIDGitHub(t *testing.T) {
 	}
 }
 
+func TestIsGitHubIssue(t *testing.T) {
+	for in, want := range map[string]bool{
+		"owner/repo#12":           true,
+		"Acme/Widgets.Service#42": true,
+		"ABC-12":                  false,
+		"#12":                     false,
+		"owner/repo#0":            false,
+		"https://github.com/owner/repo/issues/12": false, // recorded as owner/repo#12
+		"": false,
+	} {
+		if got := IsGitHubIssue(in); got != want {
+			t.Errorf("IsGitHubIssue(%q) = %v; want %v", in, got, want)
+		}
+	}
+}
+
 func TestIssueFromSourceGitHub(t *testing.T) {
 	c := &config.Config{Tracker: config.Tracker{IDPattern: `[A-Z][A-Z0-9]+-[0-9]+`}}
 	for src, want := range map[string]string{

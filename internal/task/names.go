@@ -65,6 +65,12 @@ func parseIssue(c *config.Config, s string) (ref string, github, ok bool) {
 	return "", false, false
 }
 
+// IsGitHubIssue reports whether a recorded issue is a GitHub issue, owner/repo#12.
+func IsGitHubIssue(ref string) bool {
+	got, ok := parseGitHubIssue(ref)
+	return ok && got == ref
+}
+
 func parseGitHubIssue(s string) (string, bool) {
 	if m := shortIssueRE.FindStringSubmatch(s); m != nil {
 		if m[2] == "." || m[2] == ".." {

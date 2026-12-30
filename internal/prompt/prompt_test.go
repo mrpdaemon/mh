@@ -133,6 +133,13 @@ func phaseData(phase string, only bool) *Data {
 	return d
 }
 
+// withGitHubIssues records GitHub issues next to the tracker's.
+func withGitHubIssues(d *Data, refs ...string) *Data {
+	d.Task.Issues = append(d.Task.Issues, refs...)
+	d.Task.GitHubIssues = refs
+	return d
+}
+
 // largeData is a coordinator's task with many repos and worktrees.
 func largeData(phase string) *Data {
 	d := sampleData(RoleCoordinator, true, "linear")
@@ -236,6 +243,9 @@ func TestGolden(t *testing.T) {
 	for _, phase := range Phases() {
 		golden["coordinator-phase-"+phase] = phaseData(phase, false)
 		golden["coordinator-only-"+phase] = phaseData(phase, true)
+	}
+	for _, phase := range []string{frontmatter.PhaseDelivering, frontmatter.PhaseRollout, frontmatter.PhaseDone} {
+		golden["coordinator-github-issue-"+phase] = withGitHubIssues(phaseData(phase, false), "acme/widgets#12")
 	}
 	warned := phaseData(PhaseAll, false)
 	warned.PhaseWarning = "`progress.md` has no front matter"
@@ -584,6 +594,26 @@ func TestGitHubIssueReading(t *testing.T) {
 	}
 }
 
+// The rules for closing GitHub issues are only for a task that has one, whatever the tracker is.
+func TestGitHubIssueClosing(t *testing.T) {
+	texts := []string{"\n### GitHub issues\n", "gh issue close", "Closing keywords follow", "for each GitHub issue, its verdict", "**After each landing,**", "Don't set `phase` to `done` while"}
+	for _, kind := range []string{"none", "linear"} {
+		without := render(t, sampleData(RoleCoordinator, true, kind))
+		with := render(t, withGitHubIssues(sampleData(RoleCoordinator, true, kind), "acme/widgets#12", "acme/tools#3"))
+		for _, text := range texts {
+			if strings.Contains(without, text) {
+				t.Errorf("tracker %s: has %q without a GitHub issue", kind, text)
+			}
+			if !strings.Contains(with, text) {
+				t.Errorf("tracker %s: lacks %q", kind, text)
+			}
+		}
+		if want := "On record for this task: `acme/widgets#12`, `acme/tools#3`. "; !strings.Contains(with, want) {
+			t.Errorf("tracker %s: lacks %q", kind, want)
+		}
+	}
+}
+
 // Design §11.1.
 func TestFileSet(t *testing.T) {
 	want := []string{
@@ -604,7 +634,7 @@ func TestFileSet(t *testing.T) {
 		"roles/find-task-repos/10-role.md",
 		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
 		"roles/task-summary/10-role.md",
-		"shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/github-issues.md", "shared/phase.md", "shared/principles.md", "shared/process.md", "shared/stop-and-report.md",
+		"shared/close-issues.md", "shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/github-issues.md", "shared/phase.md", "shared/principles.md", "shared/process.md", "shared/stop-and-report.md",
 	}
 	_, got, err := templates()
 	if err != nil {

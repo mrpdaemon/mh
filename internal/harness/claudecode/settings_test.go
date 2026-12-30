@@ -27,7 +27,9 @@ const (
       "Bash(mh task land *)",
       "Bash(mh task archive *)",
       "Bash(mh task delete *)",
-      "Bash(mh cleanup delete *)"` + pushRules + `
+      "Bash(mh cleanup delete *)",
+      "Bash(gh issue close *)",
+      "Bash(gh issue comment *)"` + pushRules + `
     ]
   }
 }

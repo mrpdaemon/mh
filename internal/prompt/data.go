@@ -90,6 +90,7 @@ type Resolution struct {
 type Task struct {
 	Name, FullName, Dir string
 	Issues              []string
+	GitHubIssues        []string // those of Issues that are GitHub issues
 	Source, Playbook    string
 	Worktrees           []Worktree
 }
@@ -157,6 +158,11 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 	}
 	if t.Playbook == "" {
 		t.Playbook = DefaultPlaybook
+	}
+	for _, ref := range f.Issues {
+		if task.IsGitHubIssue(ref) {
+			t.GitHubIssues = append(t.GitHubIssues, ref)
+		}
 	}
 	for _, w := range f.Worktrees {
 		wt := Worktree{

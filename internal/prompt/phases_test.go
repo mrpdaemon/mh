@@ -83,7 +83,8 @@ func TestSectionsByPhase(t *testing.T) {
 	}
 }
 
-// Design M1 §12.1. A phase alone has to fit in the reason of a blocked turn end.
+// Design M1 §12.1. A phase alone has to fit in the reason of a blocked turn end, except
+// that a task with a GitHub issue gets the command instead when it's delivered (M3 §19).
 func TestCoordinatorLength(t *testing.T) {
 	longest, largest := 0, map[string]int{}
 	for _, phase := range append(Phases(), PhaseAll) {
@@ -102,6 +103,13 @@ func TestCoordinatorLength(t *testing.T) {
 					t.Errorf("%s with processes %q and the reviewer as a %s renders to %d lines, want under %d", phase, processes, reviewer, n, limit)
 				}
 				longest = max(longest, n)
+				issues := withProcesses(withGitHubIssues(largeData(phase), "acme/widgets#12"), processes...)
+				if reviewer == config.RunSubagent {
+					withSubagentReviewer(issues, issues.Harness)
+				}
+				if n := strings.Count(render(t, issues), "\n"); n >= limit {
+					t.Errorf("%s with processes %q, the reviewer as a %s and a GitHub issue renders to %d lines, want under %d", phase, processes, reviewer, n, limit)
+				}
 				if phase == PhaseAll {
 					continue
 				}
@@ -150,13 +158,15 @@ func TestCrossReferences(t *testing.T) {
 			phaseData(phase, false),
 			withProcesses(phaseData(phase, false), RoleBuilder, RoleExplorer),
 			withSubagentReviewer(phaseData(phase, false), "claude-code"),
+			withGitHubIssues(phaseData(phase, false), "acme/widgets#12"),
 			withSubagentReviewer(withProcesses(phaseData(phase, false), RoleBuilder, RoleExplorer), "claude-code"),
 		} {
 			out := render(t, d)
 			for _, line := range strings.Split(out, "\n") {
 				for _, m := range quotedRef.FindAllStringSubmatch(line, -1) {
 					heading := regexp.MustCompile(`(?m)^#+ ` + regexp.QuoteMeta(m[1]) + `$`)
-					if !heading.MatchString(out) && !strings.Contains(line, "`implementing` and `delivering` phases") {
+					if !heading.MatchString(out) && !strings.Contains(line, "`implementing` and `delivering` phases") &&
+						!strings.Contains(line, "`delivering` and `rollout` phases") {
 						t.Errorf("%s refers to %q, which it doesn't contain", phase, m[1])
 					}
 				}

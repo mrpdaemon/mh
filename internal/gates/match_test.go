@@ -7,7 +7,7 @@ import (
 )
 
 func TestMatch(t *testing.T) {
-	all := slices.Concat(Always, Pushes)
+	all := slices.Concat(Always, Issues, Pushes)
 	for _, tt := range []struct{ line, want string }{
 		{"mh task land", "mh task land"},
 		{"mh task land --repo app --approved 1234567", "mh task land"},
@@ -21,6 +21,8 @@ func TestMatch(t *testing.T) {
 		{`git -C "my app" push -u origin x`, "git -C * push"},
 		{"git -C $(pwd)/app push", "git -C * push"},
 		{`git -C "" push`, "git -C * push"},
+		{"gh issue close 12 -R owner/repo --comment 'Landed in owner/repo@1234567.'", "gh issue close"},
+		{"gh issue comment 12 --body-file notes/comment.md", "gh issue comment"},
 
 		{"", ""},
 		{"mh task preview", ""},
@@ -34,6 +36,10 @@ func TestMatch(t *testing.T) {
 		{"echo mh task land", ""},
 		{"grep -r 'git push' .", ""},
 		{"mhtask land", ""},
+		{"gh issue view 12 -R owner/repo --comments", ""},
+		{"gh issue list --search 'gh issue close'", ""},
+		{"gh issue", ""},
+		{"gh pr close 12", ""},
 
 		// Separators.
 		{"cd app && git push", "git push"},
@@ -50,6 +56,7 @@ func TestMatch(t *testing.T) {
 		{"git \\\n  push", "git push"},
 		{"git push;", "git push"},
 		{"git push && mh task land", "git push"},
+		{"gh issue view 12 && gh issue close 12", "gh issue close"},
 
 		// Before a command.
 		{"GIT_TRACE=1 A='x y' git push", "git push"},
@@ -69,6 +76,7 @@ func TestMatch(t *testing.T) {
 		{`echo a\;git push`, ""},
 		{`echo "$(git push)"`, "git push"},
 		{"echo `git push`", "git push"},
+		{`url=$(gh issue comment 12 --body "Landed.")`, "gh issue comment"},
 		{"echo \"`git push`\"", "git push"},
 		{`echo "\$(git push)"`, ""},
 		{`echo '$(git push)'`, ""},
@@ -118,6 +126,8 @@ func TestMatch(t *testing.T) {
 		{"./bin/mh task land", ""},
 		{"mh --set a=b task land", ""},
 		{"git --no-pager push", ""},
+		{"gh -R owner/repo issue close 12", ""},
+		{"gh api -X PATCH repos/owner/repo/issues/12 -f state=closed", ""},
 	} {
 		if got := strings.Join(Match(tt.line, all), " "); got != tt.want {
 			t.Errorf("%.200q matches %q, want %q", tt.line, got, tt.want)

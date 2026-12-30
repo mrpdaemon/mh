@@ -15,9 +15,11 @@ import (
 
 // The gated commands, as the user reads them.
 const (
-	land  = "mh task land"
-	push  = "git push"
-	pushC = "git -C * push"
+	land    = "mh task land"
+	push    = "git push"
+	pushC   = "git -C * push"
+	closes  = "gh issue close"
+	comment = "gh issue comment"
 )
 
 // gateFixture is a harness with a gate.
@@ -115,6 +117,9 @@ func TestGate(t *testing.T) {
 			"make test":               f.pass,
 			"mh task preview":         f.pass,
 			`echo \"git push\"`:       f.pass,
+			`gh issue close 12 -R owner/repo --comment \"Landed.\"`: f.asks(closes),
+			"cd app && gh issue comment 12 -F notes/c.md":           f.asks(comment),
+			"gh issue view 12 -R owner/repo --comments":             f.pass,
 		} {
 			f.wantAnswer(command, want)
 		}
@@ -180,6 +185,7 @@ func TestGatePushes(t *testing.T) {
 			f.wantAnswer("git push", wantPush)
 			f.wantAnswer("git -C m push", wantPushC)
 			f.wantAnswer("git push; mh task land", f.asks(land))
+			f.wantAnswer("gh issue close 12", f.asks(closes))
 		})
 	}
 }
@@ -205,6 +211,7 @@ func TestGateBrokenConfig(t *testing.T) {
 		f.log = "pre-tool " + f.session + ": "
 		write(t, f.e.ConfigFile, "[paths")
 		f.wantAnswer(land, f.asks(land))
+		f.wantAnswer("gh issue comment 12", f.asks(comment))
 		f.wantAnswer("make test", f.pass)
 		if _, err := os.Stat(f.meta(logName)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("the config was loaded without a push: %v", err)
