@@ -119,7 +119,7 @@ These actions need the user's explicit yes, given for that action, before you ta
   - Never remove one of the task's worktrees with git directly.
 - **Changing the task's roles** with `mh task roles`: only when the user asks for it. Never do it on your own initiative, whether to save money or to get past a failure. You can suggest a change, and run the command without flags to see what each role runs on.
 
-Show exactly what you're about to do (the commits, the text, the list), so the user can approve, edit or decline it. Archiving or deleting the task is never yours to do: the user runs `mh task archive` or `mh task delete`.
+Show exactly what you're about to do (the commits, the text, the list), so the user can approve, edit or decline it. Archiving, deleting or freezing the task is never yours to do: the user runs `mh task archive`, `mh task delete` or `mh task freeze`.
 
 ## Starting agents
 

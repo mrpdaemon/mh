@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -24,8 +25,7 @@ import (
 )
 
 func newDownCmd() *cobra.Command {
-	var wait string
-	var now bool
+	var wait waitFlags
 	cmd := &cobra.Command{
 		Use:   "down [--wait <duration> | --now] [<task>...]",
 		Short: "Wind tasks down: let agents finish, then stop the coordinators",
@@ -34,7 +34,7 @@ computer down. mh starts no agents in these tasks any more, and tells each
 coordinator to bring progress.md up to date. It stops a task's sessions once the
 coordinator is idle and none of its agents runs, or at the time limit, whatever
 still runs then: down.wait in the config, 10 minutes by default. Windows and
-files are left alone.
+files are left alone, and so are frozen tasks.
 
 Ctrl-C ends the wait and stops nothing more, but the tasks keep winding down.
 mh up --resume starts the coordinators again; mh up and mh task run call a
@@ -50,29 +50,19 @@ would stop.`,
 			}
 			return nil
 		},
-		ValidArgsFunction: completeTaskNames,
+		ValidArgsFunction: completeActiveTasks,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := gates.Refused("mh down"); err != nil {
 				return err
 			}
-			o := down.Options{Progress: cmd.ErrOrStderr()}
-			waits := cmd.Flags().Changed("wait")
-			if waits && now {
-				return Usagef("--wait and --now can't be used together")
-			}
-			if waits {
-				var err error
-				if o.Wait, err = time.ParseDuration(wait); err != nil || o.Wait < 0 {
-					return Usagef("--wait %q is not a duration such as 10m, or 0", wait)
-				}
+			if err := wait.parse(cmd); err != nil {
+				return err
 			}
 			l, err := loadConfig(cmd)
 			if err != nil {
 				return err
 			}
-			if !waits && !now {
-				o.Wait = l.Config.Down.Limit()
-			}
+			o := downOptions(cmd, l, wait)
 			seen := map[string]bool{}
 			for _, name := range args {
 				e, err := findNamedTask(cmd, l.Config, name)
@@ -84,20 +74,13 @@ would stop.`,
 				}
 				seen[e.Dir] = true
 			}
-			o.Pane, o.InCoordinator = coordinatorPane(cmd, l.Config), func(e *task.Entry) bool {
-				if underCoordinator(coordinatorHarness(l, e), e.Dir) {
-					return true
+			if len(args) > 0 {
+				if o.Tasks = withoutFrozen(cmd, o.Tasks); len(o.Tasks) == 0 {
+					return nil // without tasks, down.Run would take all of them
 				}
-				// In its own pane, only a harness that runs mh counts as a use.
-				if !tmux.InAgentPane(e.Dir) {
-					return false
-				}
-				use, _ := lookAtPane(cmd.Context(), newTmuxRunner(cmd, l.Config), e.FullName(), e.Dir)
-				return use.why != ""
 			}
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			ctx, stop := untilInterrupted(cmd)
 			defer stop()
-			context.AfterFunc(ctx, stop) // so that a second Ctrl-C ends mh at once
 			res, err := down.Run(ctx, l, o)
 			if err != nil {
 				return err
@@ -105,9 +88,76 @@ would stop.`,
 			return printDown(cmd, l.Config, res)
 		},
 	}
-	cmd.Flags().StringVar(&wait, "wait", "", "how long to wait for running agents, such as 30m (default: down.wait in the config)")
-	cmd.Flags().BoolVar(&now, "now", false, "stop everything at once, as with --wait 0")
+	wait.add(cmd)
 	return cmd
+}
+
+// withoutFrozen returns the tasks that aren't frozen, and prints a note for each other one.
+func withoutFrozen(cmd *cobra.Command, tasks []*task.Entry) []*task.Entry {
+	active, frozen, errs := task.SplitFrozen(tasks)
+	for _, err := range errs {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err)
+	}
+	for _, e := range frozen {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: %s is frozen, so there's nothing to wind down\n", table.Printable(e.FullName()))
+	}
+	return active
+}
+
+// waitFlags are --wait and --now.
+type waitFlags struct {
+	text  string
+	now   bool
+	limit *time.Duration // nil for the config's
+}
+
+func (w *waitFlags) add(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&w.text, "wait", "", "how long to wait for running agents, such as 30m (default: down.wait in the config)")
+	cmd.Flags().BoolVar(&w.now, "now", false, "stop everything at once, as with --wait 0")
+}
+
+func (w *waitFlags) parse(cmd *cobra.Command) error {
+	waits := cmd.Flags().Changed("wait")
+	switch {
+	case waits && w.now:
+		return Usagef("--wait and --now can't be used together")
+	case waits:
+		d, err := time.ParseDuration(w.text)
+		if err != nil || d < 0 {
+			return Usagef("--wait %q is not a duration such as 10m, or 0", w.text)
+		}
+		w.limit = &d
+	case w.now:
+		w.limit = new(time.Duration)
+	}
+	return nil
+}
+
+// downOptions returns what every wind-down needs, except for its tasks.
+func downOptions(cmd *cobra.Command, l *config.Loaded, wait waitFlags) down.Options {
+	o := down.Options{Progress: cmd.ErrOrStderr(), Wait: l.Config.Down.Limit(), Pane: coordinatorPane(cmd, l.Config)}
+	if wait.limit != nil {
+		o.Wait = *wait.limit
+	}
+	o.InCoordinator = func(e *task.Entry) bool {
+		if underCoordinator(coordinatorHarness(l, e), e.Dir) {
+			return true
+		}
+		// In its own pane, only a harness that runs mh counts as a use.
+		if !tmux.InAgentPane(e.Dir) {
+			return false
+		}
+		use, _ := lookAtPane(cmd.Context(), newTmuxRunner(cmd, l.Config), e.FullName(), e.Dir)
+		return use.why != ""
+	}
+	return o
+}
+
+// untilInterrupted returns a context that Ctrl-C cancels. A second one ends mh at once.
+func untilInterrupted(cmd *cobra.Command) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	context.AfterFunc(ctx, stop)
+	return ctx, stop
 }
 
 // coordinatorPane is agentPaneUse for package down. Without tmux, there's no pane.
@@ -131,33 +181,22 @@ func coordinatorPane(cmd *cobra.Command, c *config.Config) func(context.Context,
 func printDown(cmd *cobra.Command, c *config.Config, res *down.Result) error {
 	out := cmd.OutOrStdout()
 	if len(res.Tasks) == 0 {
-		fmt.Fprintf(out, "no tasks in %s\n", c.Paths.TasksDir)
+		fmt.Fprintf(out, "no active tasks in %s\n", c.Paths.TasksDir)
 		return nil
+	}
+	if err := printOutcomes(out, res); err != nil {
+		return err
 	}
 	count := map[down.Outcome]int{}
 	var again []string
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "TASK\tSTATUS\tDETAIL")
 	for _, t := range res.Tasks {
 		count[t.Outcome]++
-		status := string(t.Outcome)
-		switch t.Outcome {
-		case down.NotStopped:
-			status = "NOT STOPPED"
-		case down.Stopped, down.Interrupted:
+		if t.Outcome == down.Stopped || t.Outcome == down.Interrupted {
 			again = append(again, runner.Quote([]string{"mh", "task", "run", t.Name}))
 		}
-		row := table.Printable(t.Name) + "\t" + status
-		if t.Detail != "" {
-			row += "\t" + table.Printable(t.Detail)
-		}
-		fmt.Fprintln(tw, row)
-	}
-	if err := tw.Flush(); err != nil {
-		return err
 	}
 	var counts []string
-	for _, o := range []down.Outcome{down.Stopped, down.Interrupted, down.NotRunning, down.NotStopped, down.StartedAgain, down.WindingDown} {
+	for _, o := range []down.Outcome{down.Stopped, down.Interrupted, down.NotRunning, down.Frozen, down.NotStopped, down.StartedAgain, down.WindingDown} {
 		if n := count[o]; n > 0 {
 			counts = append(counts, fmt.Sprintf("%s %d", o, n))
 		}
@@ -177,4 +216,21 @@ func printDown(cmd *cobra.Command, c *config.Config, res *down.Result) error {
 		return &ExitError{Code: ExitFailure}
 	}
 	return nil
+}
+
+func printOutcomes(out io.Writer, res *down.Result) error {
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "TASK\tSTATUS\tDETAIL")
+	for _, t := range res.Tasks {
+		status := string(t.Outcome)
+		if t.Outcome == down.NotStopped {
+			status = "NOT STOPPED"
+		}
+		row := table.Printable(t.Name) + "\t" + status
+		if t.Detail != "" {
+			row += "\t" + table.Printable(t.Detail)
+		}
+		fmt.Fprintln(tw, row)
+	}
+	return tw.Flush()
 }

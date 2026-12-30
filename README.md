@@ -376,7 +376,7 @@ mh task add-repo <task> <repo>
 mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
 mh task rm-worktree [<task>] <dir> [--force] [--json]
 mh task add-issue [<task>] <issue>... [--json]
-mh task list [--verbose] [--json]
+mh task list [--frozen | --all] [--verbose] [--json]
 mh task status [<task>] [--json]             # also: mh task show
 mh task resolve [hint] [--json]
 mh task roles [<task>] [--profile <name>] [--reset <role>]... [--<role> <harness>[,<model>[,<effort>]]]...
@@ -388,6 +388,8 @@ mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
 mh task preview [<task>] [--repo <r>]... [--json]
 mh task land [<task>] --repo <r> --approved <sha> [--worktree <dir>] [--unreviewed]
 mh task stop [--force] <task>
+mh task freeze [--note <text>] [--wait <duration> | --now] <task>
+mh task unfreeze <task>
 mh task archive [--force] [--stop] [--absorbed-by <survivor>] <task>
 mh task delete [--force] [--stop] <task>
 ```
@@ -494,9 +496,11 @@ and `-`, starting with a letter or digit.
     coordinator still runs and it only goes to its window. If it can't start or reach
     one, the task stays marked. An agent can't end the wind-down of its own task:
     if one runs `mh task run`, no coordinator is started.
+  - If the task is [frozen](#setting-a-task-aside), it's refused before anything
+    changes, whatever the flags.
 - `task add-repo` does the same for one more repo of an existing task. While the task
-  is [winding down](#winding-tasks-down), this, `task new` for an existing task and
-  `task add-worktree` are refused.
+  is [winding down](#winding-tasks-down) or [frozen](#setting-a-task-aside), this,
+  `task new` for an existing task and `task add-worktree` are refused.
 - `task add-worktree` adds the parallel worktree `<repo>-<x>` on branch
   `<task branch>-<x>`, starting from the task's branch for that repo (else
   `origin/<default>`), with the same checks and init. It's refused for
@@ -559,12 +563,25 @@ and `-`, starting with a letter or digit.
     if `progress.md` has no front matter, and `-` if there's no `progress.md` yet.
     If the front matter has errors, it's the last valid phase, marked `(stale)`,
     or else `invalid`.
+  - If you have [frozen](#setting-a-task-aside) tasks, a last line has their number, as in
+    `2 frozen tasks (mh task list --frozen)`.
+  - `--frozen` lists only those: their phase, the steps done, how long they've been frozen,
+    and the note.
+
+    ```
+    TASK           PHASE         STEPS  FROZEN  NOTE
+    abc-12-parser  implementing  1/2    106d    waits for the new API
+    ```
+
+  - `--all` lists the active tasks, then the frozen ones under `frozen:`.
   - `--verbose` prints a line per worktree instead: its branch, uncommitted
     changes, and commits ahead and behind `origin/<default>`.
   - When the width is known — a terminal, or `COLUMNS` under `watch` — the
     table's last column is shortened with `…` to fit. `mh task status` shows
     the full text.
-  - `--json` prints an array of the objects that `task status --json` prints.
+  - `--json` prints an array of the objects that `task status --json` prints. A frozen
+    task is in it only with `--frozen` or `--all`, and has its mark in `frozen`. The number
+    of frozen tasks isn't, so scripts should read this and not the table.
 - `task status` (or `task show`) prints one task in full: what it needs, its phase
   and steps, its coordinator, the last run for each output file (under `runs:`,
   covering `mh agent run` and [reviews by subagents](#headless-agents), which are
@@ -619,6 +636,7 @@ and `-`, starting with a letter or digit.
   While such a task is `idle` or `stopped`, `task list` shows the first reason too.
 
   In a task that's [winding down](#winding-tasks-down), `winding down:` says since when.
+  In a [frozen](#setting-a-task-aside) one, `frozen:` does, with the note if it has one.
 
   A run that waits for a [service](#services) shows as `waiting for llama`, with
   when it began to wait, until its harness starts.
@@ -631,8 +649,8 @@ and `-`, starting with a letter or digit.
   `--json` has the same and more: `front_matter`, `coordinator`, `sessions`,
   `runs`, `attention` (`state`, such as `needs-you` or `out-of-usage`, with
   `summary` and `since`, which can be `null`), `wind_down` (`since` when the task is
-  winding down, or `null`), `ready_to_archive`, `archive_blockers`, `last_event` and
-  `warnings`.
+  winding down, or `null`), `frozen` (`since` and `note` when the task is frozen, or
+  `null`), `ready_to_archive`, `archive_blockers`, `last_event` and `warnings`.
   `archive_blockers` has the reasons why a `done` task isn't ready, and is empty in
   any other phase. The `state` of a run is `waiting`, `running`, `finished`,
   `failed` or `interrupted`, and a waiting one has the name of the `service`. A run
@@ -815,6 +833,7 @@ and `-`, starting with a letter or digit.
     it prints them all, exits 1 and ends with `(nothing was pushed)`.
   - `--approved` takes a commit ID of at least 7 hex digits, not a name such as
     `HEAD`. On a terminal it can be left out: mh then shows the preview and asks.
+  - A [frozen](#setting-a-task-aside) task is refused.
   - `--worktree` lands from another worktree of the task, given by its folder
     name, such as `myapp-step`.
   - Run by a coordinator or one of its subagents, it brings up a permission
@@ -1020,7 +1039,8 @@ run `mh role coordinator`, which does. The phases are `outline`, `design`,
 
 In a session with [mh's hooks](#hooks),
 `mh role coordinator` also makes the session the task's coordinator. If another
-one is live, it prints only a notice that says so.
+one is live, it prints only a notice that says so. In a [frozen](#setting-a-task-aside)
+task it's refused, but for `--sections`.
 
 `task-summary` is for any session, in a task or not. It has the agent say what a
 task is, where it stands and what's next, without changing anything, and never
@@ -1193,7 +1213,8 @@ same `--out`, sending the brief as a follow-up round.
 - **While the task is [winding down](#winding-tasks-down),** mh refuses to start a run
   (exit 1), and only you can end that, with `mh task run` or `mh up`. A run that waits for
   a service then fails, before its harness starts. Runs that have started go on, until
-  `mh down` reaches its time limit; one that it stops shows as `interrupted`.
+  `mh down` reaches its time limit; one that it stops shows as `interrupted`. In a
+  [frozen](#setting-a-task-aside) task, mh refuses to start a run too.
 - If the role's model or harness [needs services](#services), mh first takes a
   place in each and starts those that aren't up. The run waits while all
   `max_parallel` places of a service are taken, and keeps its own until it has
@@ -1284,7 +1305,7 @@ MHEND
   `mh agent run`. It's refused (exit 1) for a reviewer that isn't a subagent, in
   a process that `mh agent run` started, and where mh can't see the harness that
   runs it, as in agy's sandbox, and while the task is [winding
-  down](#winding-tasks-down). `finish` still works then. Beginning again for the same `--out` replaces the
+  down](#winding-tasks-down) or [frozen](#setting-a-task-aside). `finish` still works then. Beginning again for the same `--out` replaces the
   review that was begun before, and so does `mh agent run`: the older review can't
   be finished any more.
 - **`finish`** saves the findings on stdin to `--out`, from their last
@@ -1440,8 +1461,8 @@ safe to run again:
    in config order, each running its `panes` commands. One counts as open if its
    session has a window with its name, and is skipped if its `dir` isn't an
    existing folder;
-2. one window per active task, oldest first, unless a session already has a
-   window with the task's name. The coordinator's `/mh:new-task` command
+2. one window per active task that isn't [frozen](#setting-a-task-aside), oldest first,
+   unless a session already has a window with the task's name. The coordinator's `/mh:new-task` command
    (`/mh-new-task` in agy and pi, `$mh-new-task` in fx) is typed but not run, so pressing
    Enter in its pane resumes the task; `--resume` runs it. A task whose `progress.md`
    front matter says `phase: done` gets no command, even with `--resume`, and is listed with
@@ -1500,7 +1521,8 @@ mh down [--wait <duration> | --now] [<task>...]
 ```
 
 Stops your tasks so that you can go on with them later, for example before you shut the
-computer down. Without arguments, that's every task in which something runs. For each:
+computer down. Without arguments, that's every task in which something runs, except for
+[frozen](#setting-a-task-aside) ones. For each:
 
 1. **It marks the task as winding down.** From then on, mh starts no agents and adds no
    worktrees in it, and the [hooks](#hooks) tell the coordinator to start nothing new,
@@ -1556,8 +1578,11 @@ continue them with: mh up --resume
     first prompt, or a process that didn't end.
 - **`started again`:** `mh up`, `mh task run` or a new coordinator called the wind-down off
   meanwhile, so mh left the task alone.
+- **`frozen`:** `mh task freeze` wound the task down and froze it meanwhile.
 
-It exits 1 unless every task is `stopped`, `interrupted` or `not running`. The windows stay
+If you name a task that's frozen already, a note on stderr says so, and mh leaves it alone.
+
+It exits 1 unless every task is `stopped`, `interrupted`, `not running` or `frozen`. The windows stay
 open, and `mh up` starts the coordinators in them again. With the terminal runner, the last
 lines are the `mh task run` commands instead.
 
@@ -1568,6 +1593,92 @@ stderr shows what it waits for; use Ctrl-C, then `--now`.
 
 It's refused from inside a session that it would stop, and for builders, explorers and
 reviewers.
+
+#### Setting a task aside
+
+```sh
+mh task freeze [--note <text>] [--wait <duration> | --now] <task>
+mh task unfreeze <task>
+```
+
+A **frozen** task is one that you've set aside for a long time. It keeps all it has: its
+folder, worktrees, branches and uncommitted changes. Its mark is `.mh/frozen.toml`, with
+the time and an optional note. Unlike a [wind-down](#winding-tasks-down), which is for one
+night, neither `mh task run` nor a new coordinator ends it.
+
+**`mh task freeze`** first winds the task down as [`mh down`](#winding-tasks-down) does, so
+the coordinator can bring `progress.md` up to date before it's stopped. `--wait` and `--now`
+are the same as there. Once the task is down, mh marks it as frozen and closes its tmux
+window, with whatever else runs there. As with `mh task archive`, a window that only shares
+the task's name stays open.
+
+```
+$ mh task freeze abc-12-parser --note "waits for the new API"
+abc-12-parser is frozen: /home/<you>/tasks/abc-12-parser
+  note: waits for the new API
+bring it back with: mh task unfreeze abc-12-parser
+```
+
+- **`--note`** says why you set the task aside, in one line. On a task that's already
+  frozen, it replaces the note, and `--note ""` removes it. Nothing else changes then.
+- **If the task isn't down,** it isn't frozen either: a session couldn't be stopped, the
+  task was started again meanwhile, or you ended the wait with Ctrl-C. The command says
+  why and exits 1, and `mh down` would have left the task the same way. Run it again to
+  finish.
+- **In an [fx without hooks](#what-mh-cant-see-in-fx),** only the coordinator's pane shows
+  mh whether a coordinator runs. If fx, or anything else but a shell, runs there, the task
+  isn't frozen until you quit it. Without such a pane, as with the terminal runner, mh
+  can't tell, and freezes the task with a warning: if a coordinator does run, quit it
+  yourself, since mh can neither stop it nor tell it that the task is frozen.
+- It's refused from inside a session that it would stop, so a coordinator can't freeze its
+  own task: run it in another terminal.
+
+**`mh task unfreeze`** removes the mark and starts nothing. It fetches the default branch of
+each of the task's repos, and shows how far each worktree is behind. A fetch that fails is a
+warning, and the numbers then come from what was fetched before.
+
+```
+$ mh task unfreeze abc-12-parser
+abc-12-parser is no longer frozen (since 2026-09-14 17:20, 106d)
+  note: waits for the new API
+WORKTREE  BRANCH         BEHIND            STATE
+myapp     abc-12-parser  12 (origin/main)  3 ahead, uncommitted changes
+continue with: mh task run abc-12-parser
+```
+
+If the task isn't frozen, it says so and exits 0. An agent of the task can't run it. Both
+commands are refused for builders, explorers and reviewers.
+
+After a long time, your harness may have deleted the coordinator's conversations. `mh task run`
+and `mh up --resume` don't need them: they start a new one from the task's files.
+`mh task run --continue` reopens the last one that's left, and exits 1 if there's none.
+
+mh starts nothing in a frozen task:
+
+- `mh task run`, `land`, `add-repo` and `add-worktree`, `mh task new` with its name,
+  `mh agent run` and `mh agent begin` are refused (exit 1), and the error says since when
+  the task is frozen.
+- So is `mh role coordinator`, so in a session that you start by hand in the task's folder,
+  `/mh:new-task` loads no instructions. If a coordinator does run there, for example in a
+  conversation that you reopened, the [hooks](#hooks) tell it with every prompt that the
+  task is frozen and that it should start nothing.
+- If mh can't read the mark, the task counts as frozen, and the error or a warning names
+  the file. The `frozen` field in the JSON is `null` then.
+
+These leave frozen tasks out:
+
+- `mh task list` only has their number, in its last line. `--frozen` and `--all` list them.
+- `mh up`, also with `--resume`, opens no window for them, and doesn't mention them.
+- `mh down` leaves them alone, also if you name one. If you reopened a conversation in one
+  by hand, `mh task stop` ends it.
+- The shell doesn't complete their names for `mh down` and `mh task run`, `freeze`, `land`,
+  `add-repo` and `add-worktree`. For `unfreeze`, it completes only theirs.
+
+Everything else works as before, `mh task archive` and `mh task delete` included. For
+`mh cleanup`, `mh doctor` and `mh profile`, a frozen task is an active one: its branches and
+worktrees are in use, its roles and repos are checked, and its profile counts. Only its
+generated files aren't checked, since mh writes them again when the task next runs.
+`mh task status` shows since when the task is frozen, and the note.
 
 #### The current terminal
 
@@ -1877,6 +1988,11 @@ with a [coordinator there](#what-mh-cant-see-in-fx). In a task's folder, they:
   instructions. Once the wind-down is called off, the next prompt says so. A turn that
   a hook has already continued can end without the notice, which then waits for the
   next prompt;
+- tell the coordinator with every prompt that its task is [frozen](#setting-a-task-aside),
+  if it is: to start nothing and end its turn. Meanwhile, the reminders to load
+  instructions wait, and so does the news that a wind-down was called off. Only right after
+  a compaction in Claude Code and pi is the coordinator still told to load them, which mh
+  then refuses;
 - snapshot `task.md`, `design.md`, `progress.md` and `notes/` into
   `<task>/.mh/history/` when the coordinator ends its turn (creating the private
   history repository on the first snapshot, without adding `.git` to the task
@@ -2156,7 +2272,7 @@ tools
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; so is mh's extension for pi, if the config or an active task has a pi coordinator; whether fx has [hooks](#hooks-in-fx) and they're on, if a role, a profile or an active task has an fx coordinator, and whether fx trusts those tasks' folders; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
 | `prompts` | for each role, which [customizations](#customizing-prompts) apply. It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
 | `repos` | each checkout exists, is a main checkout and has an `origin`; its default branch is known, and exists as `origin/<default>` |
-| `tasks` | each active task's `task.toml` can be read, and its roles fit the config; its generated [definitions](#subagent-definitions), [gate rules](#gate-rules), agy files and fx files are up to date. It warns about a definition that an fx without hooks could still use though its role is a process now, if mh left it alone because it isn't as mh wrote it. A task with a pi coordinator has no generated files. It also warns about a [tracker chosen for the task](#the-tracker-of-a-task) that isn't in the config |
+| `tasks` | each active task's `task.toml` can be read, and its roles fit the config; its generated [definitions](#subagent-definitions), [gate rules](#gate-rules), agy files and fx files are up to date (not checked for a [frozen](#setting-a-task-aside) task). It warns about a definition that an fx without hooks could still use though its role is a process now, if mh left it alone because it isn't as mh wrote it. A task with a pi coordinator has no generated files. It also warns about a [tracker chosen for the task](#the-tracker-of-a-task) that isn't in the config |
 | `models` | for each harness with a command that [lists its models](#lists-of-models), which are `agy`, `fx` and `pi`: the models that the roles, the profiles and the active tasks run on are in the list. It warns about one that isn't, with up to three similar names, who uses it and the key to correct: the alias's if the model comes from one in `[models]`. A profile or a task that has the model from the same key as the configured role isn't named. Left out if no such harness has a model to check |
 
 - **Only the agent CLIs in use are checked:** those of the configured coordinator
@@ -2185,7 +2301,9 @@ tools
   since they carry its version. That's only a warning. `mh install claude-code`,
   with `--global` if you use that, updates the plugin, and `/mh:new-task`
   (`/mh-new-task` in agy, `$mh-new-task` in fx) a task's files. mh's extension for pi
-  can be out of date too; starting a coordinator in pi updates it.
+  can be out of date too; starting a coordinator in pi updates it. There's no warning
+  about the files of a [frozen](#setting-a-task-aside) task: `mh task run` updates them
+  once you've unfrozen it.
 - **Settings that turn hooks off** are a failure: `disableAllHooks`,
   `allowManagedHooksOnly`, and `mh@inline` set to `false` in `enabledPlugins`. mh
   looks at your settings, those in the folders of tasks with a Claude Code
@@ -2566,8 +2684,9 @@ Every process started by `mh agent run` — builder, explorer and reviewer alike
 in any harness — has two blocks set by mh itself:
 
 - **Commands:** `mh task land`, `mh task archive`, `mh task delete`,
-  `mh task rm-worktree`, `mh task roles` and `mh cleanup delete` refuse with exit 1
-  when `MH_ROLE` is `builder`, `explorer` or `reviewer`, printing
+  `mh task rm-worktree`, `mh task roles`, `mh task freeze`, `mh task unfreeze` and
+  `mh cleanup delete` refuse with exit 1 when `MH_ROLE` is `builder`, `explorer` or
+  `reviewer`, printing
   `<command> is refused for the <role> (MH_ROLE=<role>); only the coordinator does this`.
   `mh task roles` does so even if it would only show the roles. `mh task run` is
   refused in the same way with `--profile`, `--role` or a flag per role, but not without
@@ -3387,6 +3506,8 @@ record of fx's sessions:
   `--session <id>`. `fx sessions` in the task folder lists the conversations.
 - `mh task stop` ends nothing, and says so. End fx yourself. [`mh down`](#winding-tasks-down)
   can't stop it either, and the coordinator isn't told that its task is winding down.
+  `mh task freeze` [freezes the task anyway](#setting-a-task-aside) if there's no pane to
+  look at.
 - After you run `mh task roles`, tell the coordinator to load its instructions again.
 
 **Without a running session on record,** mh can only tell from the tmux pane that it
@@ -3800,7 +3921,7 @@ while the file has one. If agy asks you to log in then, try one of the last two.
 | Generated fx files, subagent definitions included | `<task>/.fx/agents/` and `<task>/.agents/skills/`, for tasks with an fx coordinator, and `<task>/.fx/hooks.json` if fx has [hooks](#hooks-in-fx) |
 | State of [services](#services) | `~/.local/state/mh/services/<name>/`: the process that mh started, locks, and the `log` of a service without a tmux window |
 | Tasks | `{tasks_dir}/<name>/`, archived under `{tasks_dir}/.archived-tasks/` |
-| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `history/`, `hooks.log`, init logs, `landings.toml`, `archive.toml`, `winddown.toml` |
+| mh's state for a task | `<task>/.mh/`: `task.toml`, `lock`, `events.jsonl`, `runner.toml`, `runs/`, `sessions/`, `cache/`, `history/`, `hooks.log`, init logs, `landings.toml`, `archive.toml`, `winddown.toml`, `frozen.toml` |
 
 `$XDG_CONFIG_HOME` moves mh's config, `$XDG_DATA_HOME` the plugin and the extension,
 and `$XDG_STATE_HOME` the state of services, on macOS as well.

@@ -3,6 +3,7 @@ package down
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -530,6 +531,37 @@ func TestStartedAgain(t *testing.T) {
 	f.wantMarked("t1", false)
 }
 
+func TestFrozen(t *testing.T) {
+	f := newFixture(t, "a", "b", "c")
+	freeze := func(name string) {
+		t.Helper()
+		if _, err := task.Freeze(f.dir(name), name, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	freeze("b")
+	f.write(filepath.Join(f.dir("c"), ".mh", task.FrozenName), "broken")
+	running := f.session("b", "s1", session.RoleCoordinator, session.Idle, 0)
+	pid := f.session("a", "s1", session.RoleCoordinator, session.Working, 0)
+
+	wait := f.background(context.Background(), forever)
+	f.waitFor("mh: a: waiting for the coordinator's turn to end")
+	f.wantAlive("the session in the frozen task", running, true)
+	if !strings.Contains(f.out.String(), "mh: warning: c counts as frozen: reading ") {
+		t.Errorf("no warning in the progress:\n%s", f.out)
+	}
+	// What mh task freeze does once its own wind-down has stopped the sessions.
+	freeze("a")
+	res := wait()
+	f.want(res, "a: frozen")
+	if !res.OK() {
+		t.Error("the task doesn't count as down")
+	}
+	f.wantAlive("the coordinator", pid, true)
+	f.wantMarked("a", false)
+	f.wantMarked("b", false)
+}
+
 // slow starts a process that ends only some time after SIGTERM. asked waits for
 // the signal, and release lets it end.
 func (f *fixture) slow() (pid int, asked, release func()) {
@@ -752,6 +784,44 @@ func TestHiddenSessions(t *testing.T) {
 	f.want(res, "busy: not stopped: fx doesn't report its sessions: quit the coordinator in pane %5; interrupted: notes/b.md (builder)")
 }
 
+// TestAllowUnseen has tasks whose coordinator mh can't see. Only having no pane to look at is let pass.
+func TestAllowUnseen(t *testing.T) {
+	f := newFixture(t)
+	for _, name := range []string{"broken", "busy", "cut", "elsewhere", "free", "unverified"} {
+		f.task(name, config.HarnessFx)
+	}
+	f.panes = map[string]Pane{"busy": {ID: "%5", Use: "fx is running in the coordinator's pane"}, "free": {ID: "%6"}}
+	f.run("cut", "notes/b.md", "builder")
+	sessiontest.Put(t, f.dir("unverified"), "s1", session.RoleExtra, 0)
+	o := f.options(0)
+	o.AllowUnseen = true
+	look := o.Pane
+	o.Pane = func(ctx context.Context, name, dir string) (Pane, error) {
+		if name == "broken" {
+			return Pane{}, errors.New("boom")
+		}
+		return look(ctx, name, dir)
+	}
+	res, err := Run(context.Background(), f.l, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.want(res, "broken: not stopped: fx doesn't report its sessions, so mh can't tell whether a coordinator runs (boom)",
+		"busy: not stopped: fx doesn't report its sessions: quit the coordinator in pane %5",
+		"cut: interrupted: notes/b.md (builder)", "elsewhere: stopped", "free: not running",
+		"unverified: not stopped: mh can't tell which process session s1 is: once it's gone, run mh task stop --force unverified")
+	for _, got := range res.Tasks {
+		want := ""
+		if got.Name == "cut" || got.Name == "elsewhere" {
+			want = config.HarnessFx
+		}
+		if got.Unseen != want {
+			t.Errorf("%s: unseen %q, want %q", got.Name, got.Unseen, want)
+		}
+		f.wantMarked(got.Name, got.Name != "free")
+	}
+}
+
 func TestInside(t *testing.T) {
 	f := newFixture(t, "a", "b")
 	f.session("a", "s1", session.RoleCoordinator, session.Idle, 0)
@@ -777,4 +847,14 @@ func TestInside(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.want(res, "a: stopped")
+}
+
+// TestAgain checks the advice for a run that can't be stopped, which takes too long to try.
+func TestAgain(t *testing.T) {
+	for command, want := range map[string]string{defaultCommand: "run mh down again", "mh task freeze": "run mh task freeze t1 again"} {
+		d := &downer{Options: Options{Command: command}}
+		if got := d.again("t1"); got != want {
+			t.Errorf("%s: %q, want %q", command, got, want)
+		}
+	}
 }

@@ -67,7 +67,7 @@ func readFx(in io.Reader) payload {
 // model call, so what a turn has to be told waits for the user's next prompt, or for
 // fxAfterTool.
 var fxPipelines = map[string]pipeline{
-	"prompt-submit":      {steps: []step{startTurn, remindReload, remindRoles, remindWindDown, surfaceEdits}},
+	"prompt-submit":      {steps: []step{startTurn, remindReload, remindRoles, remindWindDown, remindFrozen, surfaceEdits}},
 	"model-call":         {steps: []step{startTurn}, unneeded: startsNoTurn},
 	"permission-request": {steps: []step{rememberPrompt, requestPermission}},
 	"compacted":          {steps: []step{noteCompaction}},

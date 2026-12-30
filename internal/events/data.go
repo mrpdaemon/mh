@@ -237,6 +237,18 @@ type WindDownLiftedData struct {
 	By string `json:"by"`
 }
 
+// TaskFrozenData is task.frozen's data: the mark.
+type TaskFrozenData struct {
+	Since Time   `json:"since"`
+	Note  string `json:"note"`
+}
+
+// TaskUnfrozenData is task.unfrozen's data. Since is the removed mark's time, or
+// zero if it couldn't be read.
+type TaskUnfrozenData struct {
+	Since Time `json:"since,omitzero"`
+}
+
 // LandedData is landed's data: the landing's entry in .mh/landings.toml, whose
 // time is the event's TS. Commits is 0 and Before "" if mh recovered the record.
 type LandedData struct {

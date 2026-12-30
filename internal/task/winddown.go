@@ -76,7 +76,7 @@ func SetWindDown(taskDir, name string, now time.Time) (WindDown, error) {
 }
 
 // LiftWindDown removes the task's mark, readable or not, and reports whether
-// there was one. by is one of the events.LiftedBy constants. If only logging it
+// it did. A frozen task's, which a crash left, is only for Unfreeze to remove. by is one of the events.LiftedBy constants. If only logging it
 // failed, there's also an error.
 func LiftWindDown(taskDir, name, by string) (lifted bool, err error) {
 	path := windDownPath(taskDir)
@@ -84,6 +84,9 @@ func LiftWindDown(taskDir, name, by string) (lifted bool, err error) {
 		return false, nil
 	}
 	err = withWindDownLock(taskDir, func() error {
+		if f, err := ReadFrozen(taskDir); f != nil || err != nil {
+			return nil //nolint:nilerr // it counts as frozen
+		}
 		if err := os.Remove(path); errors.Is(err, fs.ErrNotExist) {
 			return nil
 		} else if err != nil {
@@ -103,8 +106,10 @@ func coordinatorAdvice(name string) string {
 const reviewerAdvice = "Reply with this message and stop"
 
 // SinceText is the mark's time in the local time zone, with the date if that isn't today.
-func (w *WindDown) SinceText(now time.Time) string {
-	since, layout := w.Since.Local(), "15:04"
+func (w *WindDown) SinceText(now time.Time) string { return sinceText(w.Since, now) }
+
+func sinceText(t, now time.Time) string {
+	since, layout := t.Local(), "15:04"
 	if since.Format(time.DateOnly) != now.Local().Format(time.DateOnly) {
 		layout = "2006-01-02 15:04"
 	}
@@ -112,18 +117,21 @@ func (w *WindDown) SinceText(now time.Time) string {
 }
 
 // CheckWindDown returns an error for the coordinator if the task named name is
-// winding down, or if mh can't tell. An empty name stands for the folder's.
+// winding down or frozen, or if mh can't tell. An empty name stands for the folder's.
 func CheckWindDown(taskDir, name string) error {
 	name = cmp.Or(name, filepath.Base(taskDir))
-	return checkWindDown(taskDir, name, coordinatorAdvice(name))
+	return checkWindDown(taskDir, name, unfreezeAdvice(name), coordinatorAdvice(name))
 }
 
 // CheckWindDownForReviewer is CheckWindDown with an error for a reviewer that's a subagent.
 func CheckWindDownForReviewer(taskDir, name string) error {
-	return checkWindDown(taskDir, cmp.Or(name, filepath.Base(taskDir)), reviewerAdvice)
+	return checkWindDown(taskDir, cmp.Or(name, filepath.Base(taskDir)), reviewerAdvice, reviewerAdvice)
 }
 
-func checkWindDown(taskDir, name, advice string) error {
+func checkWindDown(taskDir, name, frozenAdvice, advice string) error {
+	if err := checkFrozen(taskDir, name, frozenAdvice); err != nil {
+		return err
+	}
 	w, err := ReadWindDown(taskDir)
 	if err != nil {
 		return fmt.Errorf("mh can't tell whether %s is winding down, so it starts nothing in it: %w. %s", name, err, advice)

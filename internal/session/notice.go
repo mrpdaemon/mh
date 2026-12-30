@@ -22,6 +22,13 @@ const (
 	WindDownLiftedNotice = "The wind-down was called off. Carry on from `progress.md`."
 )
 
+// FrozenNotice tells the coordinator at each prompt that its task is frozen.
+func FrozenNotice(task string) string {
+	return fmt.Sprintf("This task is frozen (`mh task freeze`): the user has set it aside. "+
+		"Start nothing: no agent, no review, no worktree, no next step. "+
+		"Tell the user that `mh task unfreeze %s` in another terminal brings it back, and end your turn.", task)
+}
+
 // Notice tells the agent of an extra session not to coordinate the task with
 // full name task. holder is the live coordinator, or nil if it has ended since.
 func Notice(task string, holder *Record) string {

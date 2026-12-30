@@ -64,7 +64,7 @@ func TestDownWait(t *testing.T) {
 
 func TestDownWithoutTasks(t *testing.T) {
 	_, tasks := taskSetup(t)
-	if code, out, errOut := run(t, "down"); code != ExitOK || out != "no tasks in "+tasks+"\n" || errOut != "" {
+	if code, out, errOut := run(t, "down"); code != ExitOK || out != "no active tasks in "+tasks+"\n" || errOut != "" {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }

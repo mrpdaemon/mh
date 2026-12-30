@@ -637,8 +637,10 @@ func TestDescribeWarnings(t *testing.T) {
 
 func TestList(t *testing.T) {
 	f := newFixture(t)
-	if list, err := List(context.Background(), f.l.Config, time.Now()); err != nil || list == nil || len(list) > 0 {
-		t.Errorf("no tasks: %#v, %v", list, err)
+	for _, sel := range []Selection{SelectActive, SelectFrozen, SelectAll} {
+		if l, err := List(context.Background(), f.l.Config, sel, time.Now()); err != nil || len(l.Active)+len(l.Frozen)+l.FrozenCount > 0 {
+			t.Errorf("no tasks: %+v, %v", l, err)
+		}
 	}
 	broken := f.new("broken")
 	write(t, task.FilePath(broken), "not toml [")
@@ -646,10 +648,16 @@ func TestList(t *testing.T) {
 	old := filepath.Join(f.tasks, "old")
 	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "old", filepath.Join(old, "app"), "origin/main")
 
-	list, err := List(context.Background(), f.l.Config, time.Now())
-	if err != nil || len(list) != 3 {
-		t.Fatalf("%+v, %v", list, err)
+	frozen := f.new("frozen")
+	if _, err := task.Freeze(frozen, "frozen", "", time.Now()); err != nil {
+		t.Fatal(err)
 	}
+
+	l, err := List(context.Background(), f.l.Config, SelectActive, time.Now())
+	if err != nil || len(l.Active) != 3 || len(l.Frozen) != 0 || l.FrozenCount != 1 {
+		t.Fatalf("%+v, %v", l, err)
+	}
+	list := l.Active
 	if list[0].Error == "" {
 		t.Error("no error for the broken task")
 	}
@@ -692,7 +700,7 @@ func wantKeys(t *testing.T, what string, v any, keys string) {
 }
 
 func TestJSON(t *testing.T) {
-	const added = " front_matter coordinator sessions runs attention wind_down ready_to_archive archive_blockers last_event warnings"
+	const added = " front_matter coordinator sessions runs attention wind_down frozen ready_to_archive archive_blockers last_event warnings"
 	f := newFixture(t)
 	dir := f.new("t1")
 	err := task.Update(dir, func(tf *task.File) error {
@@ -757,6 +765,20 @@ func TestJSON(t *testing.T) {
 	if s := f.describe("t1"); s.WindDown != nil || len(s.Warnings) != 1 || !strings.Contains(s.Warnings[0], task.WindDownName) {
 		t.Errorf("with an unreadable mark: %+v, warnings %q", s.WindDown, s.Warnings)
 	}
+	if err := os.Remove(filepath.Join(dir, ".mh", task.WindDownName)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := task.Freeze(dir, "t1", "later", since); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := object(t, f.describe("t1"))["frozen"], any(map[string]any{"since": "2026-12-24T18:04:05Z", "note": "later"}); m["frozen"] != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("frozen is %v without a mark, and %v with one, want %v", m["frozen"], got, want)
+	}
+	write(t, filepath.Join(dir, ".mh", task.FrozenName), "since = [")
+	if s := f.describe("t1"); s.Frozen != nil || len(s.Warnings) != 1 || !strings.Contains(s.Warnings[0], task.FrozenName) {
+		t.Errorf("with an unreadable frozen mark: %+v, warnings %q", s.Frozen, s.Warnings)
+	}
 
 	put(t, dir, "s-2", session.RoleCoordinator, 0, session.Idle)
 	if err := os.Remove(filepath.Join(dir, ".mh", "sessions", "s-1.toml")); err != nil {
@@ -778,6 +800,7 @@ func TestJSON(t *testing.T) {
 		"coordinator": nil, "sessions": []any{}, "runs": []any{}, "last_event": nil, "warnings": []any{},
 		"attention": map[string]any{"state": "unstructured", "summary": "", "since": nil}, "ready_to_archive": false, "archive_blockers": []any{},
 		"wind_down": nil,
+		"frozen":    nil,
 		"tracker":   map[string]any{"name": "default", "kind": "none", "from": "default", "mixed": []any{}, "unknown": ""},
 	}
 	for k, v := range want {

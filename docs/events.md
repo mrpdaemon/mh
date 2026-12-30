@@ -75,6 +75,8 @@ release; they're listed so readers can rely on their names and fields.
 | `run.failed` | `harness`, `model`, `out`, `reason`, `session`, `limit` (optional) | `mh agent run`, when the run fails |
 | `winddown.started` | `since` | `mh down`, when it marks the task as winding down |
 | `winddown.lifted` | `by` | `mh up`, `mh task run`, or a hook or `mh role coordinator`, when it ends that |
+| `task.frozen` | `since`, `note` | `mh task freeze`, when it marks the task as frozen, or changes the note |
+| `task.unfrozen` | `since` (optional) | `mh task unfreeze`, when it removes that mark |
 | `landed` | `repo`, `worktree`, `branch`, `default_branch`, `before`, `sha`, `commits`, `approved`, `reviewed` | `mh task land`, once the work is on the default branch and recorded |
 | `archived` | `original_path`, `dest`, `absorbed_by` (optional) | `mh task archive`, appended in the moved folder |
 | `session.started` | `harness`, `role`, `source`, `transcript`, `pid`, `pane` | a hook, when a session starts, resumes or is compacted |
@@ -142,7 +144,7 @@ release; they're listed so readers can rely on their names and fields.
   fx, `run_as` is `subagent`, `harness` is `fx`, and `pid` is fx itself, not the
   short-lived process that fx runs each command through. A run that fails
   validation logs nothing, and neither does one that's refused because the task is
-  winding down. A process's run that logged `run.waiting` or `run.started` ends with
+  winding down or frozen. A process's run that logged `run.waiting` or `run.started` ends with
   `run.finished` or `run.failed`, unless mh itself dies. A subagent's ends with
   `run.finished`, or logs nothing more if the reviewer never finishes; another
   `run.started` with the same `out` then replaces it.
@@ -165,12 +167,18 @@ release; they're listed so readers can rely on their names and fields.
   no start command. `limit` is there only if the harness is out of usage:
   `{"reset":"2026-01-15T23:09:46Z"}` has the time when its usage resets, in UTC,
   and `{}` means that the harness didn't say.
-- **`winddown.started`:** from here until `winddown.lifted`, mh starts no harness for
+- **`winddown.started`:** from here until `winddown.lifted` or `task.frozen`, mh starts no harness for
   a run and adds no worktrees in the task. `since` is the time that mh recorded for it, in the
   format of `ts`. Marking a task that's already winding down logs nothing.
 - **`winddown.lifted`:** `by` is `up` or `run` for `mh up` or `mh task run`, or
   `session` if a session became the task's coordinator. That session is the one of
   the `session.claimed` before it.
+- **`task.frozen`:** from here until `task.unfrozen`, mh starts nothing in the task. It also
+  ends a wind-down, without a `winddown.lifted`. `since` is the time that mh recorded for
+  it, in the format of `ts`, and `note` says why the task was set aside, cut to 1 KB, or
+  is `""`. If only the note changes, the event is logged again with the same `since`.
+- **`task.unfrozen`:** `since` is that of the removed mark. It's left out if mh couldn't
+  read the mark.
 - **`landed`:** the landing's entry in `.mh/landings.toml`, which is the source of
   truth; its time is the event's `ts`. `worktree` is relative to the task folder,
   and `branch` is `""` for a detached HEAD. `sha` is the commit that was pushed,

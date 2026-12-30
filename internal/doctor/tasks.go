@@ -72,8 +72,9 @@ func (c *checker) unreadableTask(e *task.Entry) {
 	c.fail("task "+e.FullName(), fix, "%s", oneLine(e.Err))
 }
 
-// checkTask compares the task's generated files with what a launch would write.
-// It returns why if it can't tell, and whether other tasks are worth a try then.
+// checkTask checks the task's roles, and compares its generated files with what a
+// launch would write, except for a frozen task: nothing can update them there, and
+// the next launch does. It returns why if it can't tell, and whether other tasks are worth a try then.
 func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, goOn bool) {
 	name := "task " + e.FullName()
 	if unknown := task.TrackerOf(c.l.Config, e.File).Unknown; unknown != "" {
@@ -85,12 +86,15 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 	in := harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: c.Version}
 	var stale []string
 	var warnings []harness.FileWarning
+	frozen := task.CheckFrozen(e.Dir, "") != nil
 	l, err := task.Config(ctx, c.l, e.Dir, e.File)
 	if err == nil {
 		for _, role := range config.RoleNames {
 			c.noteModel(l, role, name)
 		}
-		stale, warnings, err = launch.CheckFiles(ctx, l, in)
+		if !frozen {
+			stale, warnings, err = launch.CheckFiles(ctx, l, in)
+		}
 	}
 	if ctx.Err() != nil { // then the errors blame the repos
 		return skipped{why: fmt.Sprintf("git didn't answer within %s", gitTimeout), fix: "find out why git hangs in the repos"}, false
@@ -124,9 +128,12 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 		c.warn(name, fix, "%s", w.Text)
 	}
 	if err == nil && len(stale) == 0 && len(warnings) == 0 {
-		if c.l.Harness("coordinator", e.File.Roles) == config.HarnessPi {
+		switch {
+		case c.l.Harness("coordinator", e.File.Roles) == config.HarnessPi:
 			c.ok(name, "its roles fit the config; with a pi coordinator, it has no generated files")
-		} else {
+		case frozen:
+			c.ok(name, "its roles fit the config; its generated files aren't checked while it's frozen")
+		default:
 			c.ok(name, "its generated files are up to date")
 		}
 	}

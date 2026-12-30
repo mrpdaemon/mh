@@ -266,7 +266,7 @@ func noteCompaction(r *run) error {
 // remindReload is reloadAfterCompact for the turn after noteCompaction, where
 // remindWindDown repeats the notice.
 func remindReload(r *run) error {
-	if r.record == nil || !r.record.Reload {
+	if r.record == nil || !r.record.Reload || r.frozen() {
 		return nil
 	}
 	if r.coordinator() {
@@ -296,7 +296,7 @@ func blockForRoles(r *run) error {
 // takeRolesChanged reports whether the coordinator has to be told that the
 // task's roles changed, and clears the mark if so.
 func (r *run) takeRolesChanged() bool {
-	if r.record == nil || !r.record.RolesChanged || !r.coordinator() {
+	if r.record == nil || !r.record.RolesChanged || !r.coordinator() || r.frozen() {
 		return false
 	}
 	r.change(func(rec *session.Record) error { rec.RolesChanged = false; return nil })
@@ -326,11 +326,30 @@ func blockForWindDown(r *run) error {
 	return err
 }
 
+// remindFrozen tells the coordinator at every prompt that the task is frozen.
+func remindFrozen(r *run) error {
+	if !r.coordinator() {
+		return nil
+	}
+	mark, err := task.ReadFrozen(r.taskDir)
+	if mark != nil || err != nil {
+		r.addContext(session.FrozenNotice(r.taskName()))
+	}
+	return err
+}
+
+// frozen reports whether the task is frozen, also if mh can't tell. What would send
+// the coordinator back to work, or to mh role coordinator, then waits until it isn't.
+func (r *run) frozen() bool {
+	mark, err := task.ReadFrozen(r.taskDir)
+	return mark != nil || err != nil
+}
+
 // takeWindDown returns what the coordinator has to be told about the task's
 // wind-down, or "", and notes in the record that it was. A call-off is left for
 // later unless calledOff is set. repeat gives the notice again if it was told.
 func (r *run) takeWindDown(calledOff, repeat bool) (notice string, err error) {
-	if !r.coordinator() {
+	if !r.coordinator() || r.frozen() {
 		return "", nil
 	}
 	mark, err := task.ReadWindDown(r.taskDir)
@@ -602,7 +621,7 @@ func remindPhase(r *run) error {
 		return nil
 	}
 	// A coordinator that was told to wind down starts nothing in the phase, until it's told of the call-off.
-	if r.record != nil && !r.record.WindDown.IsZero() {
+	if r.record != nil && !r.record.WindDown.IsZero() || r.frozen() {
 		return nil
 	}
 	// If blockForRoles just told it to load everything, that includes the phase.

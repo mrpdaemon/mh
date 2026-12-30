@@ -36,7 +36,7 @@ func newTaskCmd(version string) *cobra.Command {
 		Short: "Create, inspect and tear down tasks",
 	}
 	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskStatusCmd(), newTaskResolveCmd(),
-		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskRmWorktreeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd(),
+		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskRmWorktreeCmd(), newTaskFreezeCmd(), newTaskUnfreezeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd(),
 		newTaskTranscriptCmd(), newTaskStopCmd(), newTaskDiffCmd(), newTaskPreviewCmd(), newTaskLandCmd(), newTaskRolesCmd(version), newTaskTrackerCmd())
 	return cmd
 }
@@ -47,13 +47,17 @@ func writeJSON(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
-// taskNames lists the active tasks' names for completion.
-func taskNames(cmd *cobra.Command) []string {
+// taskEntries returns the tasks for completion, frozen ones included.
+func taskEntries(cmd *cobra.Command) []*task.Entry {
 	l, _ := loadConfig(cmd)
 	if l == nil {
 		return nil
 	}
 	entries, _ := task.List(l.Config.Paths.TasksDir)
+	return entries
+}
+
+func fullNames(entries []*task.Entry) []string {
 	var names []string
 	for _, e := range entries {
 		names = append(names, e.FullName())
@@ -61,8 +65,26 @@ func taskNames(cmd *cobra.Command) []string {
 	return names
 }
 
+// taskNames lists the tasks' names for completion.
+func taskNames(cmd *cobra.Command) []string { return fullNames(taskEntries(cmd)) }
+
+// activeTaskNames is taskNames without the frozen tasks, for commands that refuse those.
+func activeTaskNames(cmd *cobra.Command) []string {
+	active, _, _ := task.SplitFrozen(taskEntries(cmd))
+	return fullNames(active)
+}
+
 func completeTaskNames(cmd *cobra.Command, _ []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
 	return taskNames(cmd), cobra.ShellCompDirectiveNoFileComp
+}
+
+func completeActiveTasks(cmd *cobra.Command, _ []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
+	return activeTaskNames(cmd), cobra.ShellCompDirectiveNoFileComp
+}
+
+func completeFrozenTasks(cmd *cobra.Command, _ []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
+	_, frozen, _ := task.SplitFrozen(taskEntries(cmd))
+	return fullNames(frozen), cobra.ShellCompDirectiveNoFileComp
 }
 
 // completeArgs completes position i of args with fns[i].
@@ -358,9 +380,10 @@ func newTaskRunCmd(version string) *cobra.Command {
 			"roles does. If the coordinator then can't be started or reached, as far as mh can tell\n" +
 			"beforehand, nothing changes.\n\n" +
 			"If the task is winding down (mh down), that ends once the coordinator starts or gets the focus,\n" +
-			"and agents can start in it again. An agent of the task can't end it, nor start the coordinator then.",
+			"and agents can start in it again. An agent of the task can't end it, nor start the coordinator then.\n\n" +
+			"A frozen task is refused.",
 		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: completeArgs(completeTaskNames),
+		ValidArgsFunction: completeArgs(completeActiveTasks),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			changesRoles := cmd.Flags().Changed("profile") || roleFlagsChanged(cmd)
 			var roles config.RoleOverrides
@@ -383,6 +406,9 @@ func newTaskRunCmd(version string) *cobra.Command {
 			}
 			e, err := findManagedTask(cmd, l.Config, firstArg(args))
 			if err != nil {
+				return err
+			}
+			if err := task.CheckFrozen(e.Dir, e.FullName()); err != nil {
 				return err
 			}
 			in := harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: version, Continue: flags.cont}
@@ -502,7 +528,7 @@ func newTaskAddRepoCmd() *cobra.Command {
 		Use:               "add-repo <task> <repo>",
 		Short:             "Add a repo's worktree to a task",
 		Args:              taskArgs(2),
-		ValidArgsFunction: completeArgs(completeTaskNames, completeRepoNames(true)),
+		ValidArgsFunction: completeArgs(completeActiveTasks, completeRepoNames(true)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			l, err := loadConfig(cmd)
 			if err != nil {
@@ -611,7 +637,7 @@ func newTaskAddWorktreeCmd() *cobra.Command {
 			switch len(args) {
 			case 0:
 				repos, _ := completeRepoNames(true)(cmd, args, toComplete)
-				return append(taskNames(cmd), repos...), cobra.ShellCompDirectiveNoFileComp
+				return append(activeTaskNames(cmd), repos...), cobra.ShellCompDirectiveNoFileComp
 			case 1:
 				return completeRepoNames(true)(cmd, args, toComplete)
 			}

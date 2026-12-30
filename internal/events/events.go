@@ -51,6 +51,8 @@ const (
 	RunFailed           = "run.failed"
 	WindDownStarted     = "winddown.started"
 	WindDownLifted      = "winddown.lifted"
+	TaskFrozen          = "task.frozen"
+	TaskUnfrozen        = "task.unfrozen"
 	Landed              = "landed"
 	Archived            = "archived"
 )

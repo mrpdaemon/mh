@@ -90,6 +90,11 @@ role can run that way.`,
 			if sections {
 				return prompt.WriteSections(cmd.OutOrStdout(), d)
 			}
+			if role == prompt.RoleCoordinator && d.Task != nil {
+				if err := task.CheckFrozen(d.Task.Dir, d.Task.FullName); err != nil {
+					return err
+				}
+			}
 			var self *session.Record
 			if role == prompt.RoleCoordinator && d.Task != nil {
 				var holder *session.Record

@@ -17,7 +17,7 @@ func TestUp(t *testing.T) {
 		t.Helper()
 		return run(t, append([]string{"up", "--set", "runner.tmux.socket=" + sock}, args...)...)
 	}
-	if code, out, errOut := up(); code != ExitOK || out != "nothing to open: no pinned windows, and no tasks in "+tasks+"\n" || errOut != "" {
+	if code, out, errOut := up(); code != ExitOK || out != "nothing to open: no pinned windows, and no active tasks in "+tasks+"\n" || errOut != "" {
 		t.Errorf("without targets: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	for _, name := range []string{"t1", "t2"} {

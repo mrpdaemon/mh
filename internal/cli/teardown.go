@@ -69,13 +69,7 @@ func runTeardown(cmd *cobra.Command, verb, hint, absorbedBy string, o task.Teard
 	fmt.Fprintf(out, "task %s: %s\n", e.FullName(), e.Dir)
 
 	// Before the teardown: the runner state and the working directory go with the folder.
-	r := newRunner(cmd, c)
-	h, open, err := r.Find(cmd.Context(), e.FullName(), e.Dir)
-	if err != nil {
-		fmt.Fprintf(errOut, "mh: warning: %s runner: %v\n", r.Name(), err)
-	}
-	// A window that only shares the task's name may be anything; leave it.
-	ours := open && h.Window == tmux.RecordedWindow(e.Dir)
+	window := findTaskWindow(cmd, c, e)
 	cwd, _ := os.Getwd()
 	inside := cwd != "" && task.Within(e.Dir, cwd)
 
@@ -157,15 +151,39 @@ func runTeardown(cmd *cobra.Command, verb, hint, absorbedBy string, o task.Teard
 		fmt.Fprintf(out, "note: your working directory was inside the task folder, and %s; cd elsewhere\n", where)
 	}
 	// Last, since the window may hold the shell running this mh.
-	switch {
-	case ours:
-		if err := r.Close(cmd.Context(), h); err != nil {
-			fmt.Fprintf(errOut, "mh: warning: closing the task's window: %v\n", err)
-		}
-	case open:
-		fmt.Fprintf(out, "note: left tmux window %s in session %s open, since mh didn't record it for this task\n", e.FullName(), h.Session)
-	}
+	window.close(cmd)
 	return nil
+}
+
+// taskWindow is the open window with a task's name, if there's one.
+type taskWindow struct {
+	name       string
+	runner     runner.Runner
+	handle     runner.Handle
+	open, ours bool
+}
+
+func findTaskWindow(cmd *cobra.Command, c *config.Config, e *task.Entry) taskWindow {
+	w := taskWindow{name: e.FullName(), runner: newRunner(cmd, c)}
+	var err error
+	if w.handle, w.open, err = w.runner.Find(cmd.Context(), w.name, e.Dir); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s runner: %v\n", w.runner.Name(), err)
+	}
+	w.ours = w.open && w.handle.Window == tmux.RecordedWindow(e.Dir)
+	return w
+}
+
+// close closes the window if mh recorded it for the task. One that only shares the
+// task's name may be anything, and stays.
+func (w taskWindow) close(cmd *cobra.Command) {
+	switch {
+	case w.ours:
+		if err := w.runner.Close(cmd.Context(), w.handle); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: closing the task's window: %v\n", err)
+		}
+	case w.open:
+		fmt.Fprintf(cmd.OutOrStdout(), "note: left tmux window %s in session %s open, since mh didn't record it for this task\n", w.name, w.handle.Session)
+	}
 }
 
 // printAbsorbed prints which task absorbed the archived one, and how to add the

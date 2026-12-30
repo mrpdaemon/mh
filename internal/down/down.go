@@ -30,10 +30,15 @@ var (
 	paneWait = 2 * time.Second
 )
 
+// defaultCommand is Options.Command for mh down itself.
+const defaultCommand = "mh down"
+
 type Options struct {
+	// Command is the command that winds the tasks down, for messages. "" is mh down.
+	Command string
 	// Wait is how long running agents and turns get. 0 stops everything at once.
 	Wait time.Duration
-	// Tasks are the tasks to wind down, or nil for every managed one.
+	// Tasks are the tasks to wind down, or nil for every managed one that isn't frozen.
 	Tasks []*task.Entry
 	// Progress gets a line whenever a task waits for something else, and the warnings.
 	Progress io.Writer
@@ -42,6 +47,9 @@ type Options struct {
 	// InCoordinator reports whether the task's coordinator, or an agent of it, runs mh,
 	// though mh has no session of it.
 	InCoordinator func(e *task.Entry) bool
+	// AllowUnseen takes a task as down if all that's left is that its coordinator's harness
+	// doesn't report its sessions, and there's no pane to look at. Task.Unseen says so then.
+	AllowUnseen bool
 }
 
 // Pane is what the task's recorded coordinator pane shows. The zero value stands
@@ -61,6 +69,7 @@ const (
 	NotRunning   Outcome = "not running" // and not marked either
 	NotStopped   Outcome = "not stopped"
 	StartedAgain Outcome = "started again" // the mark was lifted meanwhile
+	Frozen       Outcome = "frozen"        // mh task freeze has wound it down meanwhile
 	WindingDown  Outcome = "winding down"  // the command was cancelled
 )
 
@@ -71,6 +80,9 @@ type Task struct {
 	Detail  string
 	// Interrupted names what was cut off, also if Outcome is another one.
 	Interrupted []string
+	// Unseen is the harness of a coordinator that may still run, though the task counts
+	// as down because of Options.AllowUnseen.
+	Unseen string
 }
 
 type Result struct {
@@ -80,7 +92,7 @@ type Result struct {
 // OK reports whether every task is down.
 func (r *Result) OK() bool {
 	return !slices.ContainsFunc(r.Tasks, func(t Task) bool {
-		return t.Outcome != Stopped && t.Outcome != Interrupted && t.Outcome != NotRunning
+		return !slices.Contains([]Outcome{Stopped, Interrupted, NotRunning, Frozen}, t.Outcome)
 	})
 }
 
@@ -109,8 +121,14 @@ func Run(ctx context.Context, l *config.Loaded, o Options) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		entries = slices.DeleteFunc(all, func(e *task.Entry) bool { return !e.Managed() })
+		all = slices.DeleteFunc(all, func(e *task.Entry) bool { return !e.Managed() })
+		var errs []error
+		entries, _, errs = task.SplitFrozen(all)
+		for _, err := range errs {
+			fmt.Fprintf(o.Progress, "mh: warning: %v\n", err)
+		}
 	}
+	o.Command = cmp.Or(o.Command, defaultCommand)
 	d := &downer{Options: o}
 	res := &Result{Tasks: make([]Task, len(entries))}
 	var targets []*target
@@ -171,7 +189,11 @@ func (d *downer) refuseOwn(e *task.Entry) error {
 	case own == nil && !d.InCoordinator(e):
 		return nil
 	}
-	return fmt.Errorf("mh down runs inside %s of %s, which it would stop; run it from another terminal, or name other tasks (nothing was changed)", what, e.FullName())
+	elsewhere := "run it from another terminal"
+	if d.Command == defaultCommand {
+		elsewhere += ", or name other tasks"
+	}
+	return fmt.Errorf("%s runs inside %s of %s, which it would stop; %s (nothing was changed)", d.Command, what, e.FullName(), elsewhere)
 }
 
 // mayRun reports whether anything of the task runs, or could without mh knowing.
@@ -179,33 +201,35 @@ func (t *target) mayRun(ctx context.Context) bool {
 	if l := t.look(); l.err != nil || !l.gone() {
 		return true
 	}
-	return t.unrecorded(ctx, 0) != ""
+	why, _ := t.unrecorded(ctx, 0)
+	return why != ""
 }
 
 // unrecorded says why a coordinator may run that mh has no session of, and what
-// the user can do about it, or returns "". It gives a pane that's in use time to get free.
-func (t *target) unrecorded(ctx context.Context, wait time.Duration) string {
+// the user can do about it, or returns "". noPane means that mh only can't tell, since
+// there's no pane to look at. It gives a pane that's in use time to get free.
+func (t *target) unrecorded(ctx context.Context, wait time.Duration) (why string, noPane bool) {
 	deadline := time.Now().Add(wait)
 	for {
 		p, err := t.Pane(ctx, t.name, t.e.Dir)
 		switch {
 		case err != nil && t.hidden == "":
 			t.warn("looking at the coordinator's pane: %v", err)
-			return ""
+			return "", false
 		case err != nil || t.hidden != "" && p.ID == "":
-			why := t.hidden + " doesn't report its sessions, so mh can't tell whether a coordinator runs"
+			why = t.hidden + " doesn't report its sessions, so mh can't tell whether a coordinator runs"
 			if err != nil {
 				why += " (" + err.Error() + ")"
 			}
-			return why
+			return why, err == nil
 		case p.Use == "":
-			return ""
+			return "", false
 		case time.Now().Before(deadline):
 			time.Sleep(min(pollInterval, 100*time.Millisecond))
 		case t.hidden != "":
-			return fmt.Sprintf("%s doesn't report its sessions: quit the coordinator in pane %s", t.hidden, p.ID)
+			return fmt.Sprintf("%s doesn't report its sessions: quit the coordinator in pane %s", t.hidden, p.ID), false
 		default:
-			return fmt.Sprintf("%s, and mh has no record of a session there: quit it in pane %s", p.Use, p.ID)
+			return fmt.Sprintf("%s, and mh has no record of a session there: quit it in pane %s", p.Use, p.ID), false
 		}
 	}
 }
@@ -214,7 +238,7 @@ func (t *target) unrecorded(ctx context.Context, wait time.Duration) string {
 func (t *target) watch(ctx, limit context.Context) {
 	for {
 		if !t.marked() {
-			t.end(StartedAgain, "", nil, nil)
+			t.end(t.unmarked(), "", nil, nil)
 			return
 		}
 		l := t.look()
@@ -254,6 +278,15 @@ func (t *target) marked() bool {
 	return w != nil || err != nil
 }
 
+// unmarked is the outcome once the mark is gone. mh task freeze removes it too, but
+// only after it has frozen the task.
+func (t *target) unmarked() Outcome {
+	if f, err := task.ReadFrozen(t.e.Dir); f != nil || err != nil {
+		return Frozen
+	}
+	return StartedAgain
+}
+
 // stop ends what l shows, and says what became of the task. With cut, something
 // may still be at work: then the runs go first, since mh ends those cleanly,
 // whatever the harness does with its children when it ends.
@@ -267,7 +300,7 @@ func (t *target) stop(ctx context.Context, l look, cut bool) {
 			}
 		}
 		for _, r := range res.Running {
-			problems = append(problems, "the run for "+runText(r)+" is still running: run mh down again")
+			problems = append(problems, "the run for "+runText(r)+" is still running: "+t.again(t.name))
 		}
 		if err != nil && ctx.Err() == nil {
 			problems = append(problems, err.Error())
@@ -280,7 +313,7 @@ func (t *target) stop(ctx context.Context, l look, cut bool) {
 	}
 	// Whoever lifts the mark may have started the coordinator again already.
 	if !t.marked() {
-		t.end(StartedAgain, "", nil, runs)
+		t.end(t.unmarked(), "", nil, runs)
 		return
 	}
 	stopped := false
@@ -318,7 +351,7 @@ func (t *target) stop(ctx context.Context, l look, cut bool) {
 		}
 	}
 	if !t.marked() {
-		t.end(StartedAgain, "", turns, append(work, runs...))
+		t.end(t.unmarked(), "", turns, append(work, runs...))
 		return
 	}
 	if ctx.Err() == nil {
@@ -335,7 +368,12 @@ func (t *target) stop(ctx context.Context, l look, cut bool) {
 	if stopped {
 		wait = paneWait
 	}
-	if why := t.unrecorded(context.WithoutCancel(ctx), wait); why != "" && len(problems) == 0 {
+	why, noPane := t.unrecorded(context.WithoutCancel(ctx), wait)
+	switch {
+	case why == "" || len(problems) > 0:
+	case noPane && t.AllowUnseen:
+		t.res.Unseen = t.hidden
+	default:
 		problems = append(problems, why)
 	}
 	switch {
@@ -377,6 +415,14 @@ func (d *downer) print(format string, args ...any) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	fmt.Fprintf(d.Progress, format, args...)
+}
+
+// again tells the user to repeat the command, with the task's name if it needs one.
+func (d *downer) again(name string) string {
+	if d.Command == defaultCommand {
+		return "run " + d.Command + " again"
+	}
+	return "run " + d.Command + " " + name + " again"
 }
 
 func runText(r agentrun.RunStatus) string {

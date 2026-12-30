@@ -16,6 +16,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/deliver"
 	"github.com/mrpdaemon/mh/internal/gates"
 	"github.com/mrpdaemon/mh/internal/table"
+	"github.com/mrpdaemon/mh/internal/task"
 )
 
 func newTaskPreviewCmd() *cobra.Command {
@@ -89,9 +90,10 @@ func newTaskLandCmd() *cobra.Command {
 			"and checks that HEAD is the approved commit, or the same change with the same commit\n" +
 			"messages after a rebase. If anything is wrong, it pushes nothing.\n\n" +
 			"On a terminal, --approved can be left out: mh then shows the preview and asks.\n\n" +
+			"A frozen task is refused.\n\n" +
 			"<task> defaults to the task containing the current directory, else $MH_TASK.",
 		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: completeArgs(completeTaskNames),
+		ValidArgsFunction: completeArgs(completeActiveTasks),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := gates.Refused(cmd.CommandPath()); err != nil {
 				return err
@@ -115,6 +117,9 @@ func newTaskLandCmd() *cobra.Command {
 			}
 			e, err := findTask(cmd, l.Config, firstArg(args))
 			if err != nil {
+				return err
+			}
+			if err := task.CheckFrozen(e.Dir, e.FullName()); err != nil {
 				return err
 			}
 			if ask {

@@ -70,20 +70,37 @@ func newTaskStatusCmd() *cobra.Command {
 }
 
 func newTaskListCmd() *cobra.Command {
-	var asJSON, verbose bool
+	var asJSON, verbose, frozen, all bool
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List active tasks with their phase, progress and what they need",
-		Args:  cobra.NoArgs,
+		Long: "List active tasks with their phase, progress and what they need.\n\n" +
+			"Frozen tasks (mh task freeze) are only counted, in the last line. --frozen lists those\n" +
+			"instead, with since when and why they're set aside, and --all lists both.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			sel := status.SelectActive
+			switch {
+			case frozen && all:
+				return Usagef("--frozen and --all can't be used together")
+			case frozen:
+				sel = status.SelectFrozen
+			case all:
+				sel = status.SelectAll
+			}
 			l, err := loadConfig(cmd)
 			if err != nil {
 				return err
 			}
 			now := time.Now()
-			tasks, err := status.List(cmd.Context(), l.Config, now)
+			list, err := status.List(cmd.Context(), l.Config, sel, now)
 			if err != nil {
 				return err
+			}
+			tasks := append([]*status.Status{}, list.Active...) // not nil, for the JSON
+			tasks = append(tasks, list.Frozen...)
+			for _, w := range list.Warnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}
 			for _, s := range tasks {
 				if s.Error != "" && !asJSON {
@@ -94,44 +111,92 @@ func newTaskListCmd() *cobra.Command {
 				}
 			}
 			out := cmd.OutOrStdout()
-			switch {
-			case asJSON:
+			if asJSON {
 				return writeJSON(out, tasks)
-			case len(tasks) == 0:
-				fmt.Fprintf(out, "no tasks in %s\n", l.Config.Paths.TasksDir)
-				return nil
 			}
-			width := terminalWidth(out)
-			if verbose {
-				return printWorktreeList(out, tasks, width)
-			}
-			return printList(out, tasks, now, width)
+			return printListing(out, list, sel, verbose, l.Config.Paths.TasksDir, now)
 		},
 	}
+	cmd.Flags().BoolVar(&frozen, "frozen", false, "list the frozen tasks instead")
+	cmd.Flags().BoolVar(&all, "all", false, "list the frozen tasks too, in a section of their own")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON, one status object per task")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "list every worktree with its git state instead")
 	return cmd
 }
 
+// printListing prints the selected tasks, and in the default list how many are frozen.
+func printListing(out io.Writer, l *status.Listing, sel status.Selection, verbose bool, tasksDir string, now time.Time) error {
+	width := terminalWidth(out)
+	list, listFrozen := printList, printFrozenList
+	if verbose {
+		list = func(out io.Writer, tasks []*status.Status, _ time.Time, width int) error {
+			return printWorktreeList(out, tasks, width)
+		}
+		listFrozen = list
+	}
+	if sel != status.SelectFrozen {
+		if len(l.Active) == 0 {
+			fmt.Fprintf(out, "no active tasks in %s\n", tasksDir)
+		} else if err := list(out, l.Active, now, width); err != nil {
+			return err
+		}
+	}
+	switch n := l.FrozenCount; {
+	case n == 0:
+		if sel == status.SelectFrozen {
+			fmt.Fprintf(out, "no frozen tasks in %s\n", tasksDir)
+		}
+		return nil
+	case sel == status.SelectActive:
+		tasks := "tasks"
+		if n == 1 {
+			tasks = "task"
+		}
+		fmt.Fprintf(out, "%d frozen %s (mh task list --frozen)\n", n, tasks)
+		return nil
+	case sel == status.SelectAll:
+		fmt.Fprint(out, "\nfrozen:\n")
+	}
+	return listFrozen(out, l.Frozen, now, width)
+}
+
 func printList(out io.Writer, tasks []*status.Status, now time.Time, width int) error {
 	rows := make([][]string, 0, len(tasks))
 	for _, s := range tasks {
-		name := s.Name
-		if s.Error != "" {
-			name += " (broken)"
-		}
-		steps := "-"
-		if n := len(s.FrontMatter.Steps); n > 0 {
-			steps = fmt.Sprintf("%d/%d", stepsDone(s), n)
-		}
 		last := "-"
 		if t := lastActivity(s); !t.IsZero() {
 			last = age(t, now)
 		}
-		rows = append(rows, []string{table.Printable(name), table.Printable(listPhase(s)), table.Printable(steps), table.Printable(last), table.Printable(listAttention(s, now))})
+		rows = append(rows, append(listCells(s), table.Printable(last), table.Printable(listAttention(s, now))))
 	}
 	header := []string{"TASK", "PHASE", "STEPS", "LAST", "ATTENTION"}
 	return table.Print(out, header, rows, width)
+}
+
+func printFrozenList(out io.Writer, tasks []*status.Status, now time.Time, width int) error {
+	rows := make([][]string, 0, len(tasks))
+	for _, s := range tasks {
+		since, note := "-", "" // the mark can't be read
+		if f := s.Frozen; f != nil {
+			since, note = age(f.Since, now), f.Note
+		}
+		rows = append(rows, append(listCells(s), since, table.Printable(table.OrDash(note))))
+	}
+	header := []string{"TASK", "PHASE", "STEPS", "FROZEN", "NOTE"}
+	return table.Print(out, header, rows, width)
+}
+
+// listCells are the columns that both lists begin with.
+func listCells(s *status.Status) []string {
+	name := s.Name
+	if s.Error != "" {
+		name += " (broken)"
+	}
+	steps := "-"
+	if n := len(s.FrontMatter.Steps); n > 0 {
+		steps = fmt.Sprintf("%d/%d", stepsDone(s), n)
+	}
+	return []string{table.Printable(name), table.Printable(listPhase(s)), steps}
 }
 
 func listPhase(s *status.Status) string {
@@ -216,7 +281,13 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 	row("task:", "%s", s.Name)
 	row("folder:", "%s", s.Dir)
 	row("attention:", "%s", attentionText(s.Attention, now))
-	if w := s.WindDown; w != nil {
+	if f := s.Frozen; f != nil {
+		note := ""
+		if f.Note != "" {
+			note = ": " + f.Note
+		}
+		row("frozen:", "since %s (mh task freeze)%s; mh task unfreeze %s brings it back", f.SinceText(now), note, s.Name)
+	} else if w := s.WindDown; w != nil {
 		row("winding down:", "since %s (mh down); mh task run %s or mh up lifts it", w.SinceText(now), s.Name)
 	}
 	label := "not ready:"

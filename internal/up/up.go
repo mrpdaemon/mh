@@ -1,6 +1,6 @@
 // Package up opens the tmux windows that are missing: the pinned ones and one
-// per active task (M1 design §14.3). It also ends the tasks' wind-downs, and
-// restarts the coordinators that mh down stopped.
+// per active task (M1 design §14.3), but none for a frozen one. It also ends the
+// tasks' wind-downs, and restarts the coordinators that mh down stopped.
 package up
 
 import (
@@ -104,15 +104,20 @@ type windDown struct {
 // existing one alone, unless mh down stopped the coordinator there: then it
 // restarts it. One failure doesn't stop the rest. It returns an error when tmux
 // can't be queried, along with the outcomes so far, and with the terminal runner.
+// Frozen tasks are left alone.
 func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Result, error) {
 	rc := l.Config.Runner
 	entries, err := task.List(l.Config.Paths.TasksDir)
 	if err != nil {
 		return nil, err
 	}
+	entries, _, errs := task.SplitFrozen(entries)
 	slices.SortStableFunc(entries, compareTasks)
 	res := &Result{}
 	u := &upper{l: l, r: r, o: o, res: res, windDown: map[string]*windDown{}}
+	for _, err := range errs {
+		u.warn("%v", err)
+	}
 	u.endWindDowns(entries)
 	if rc.InTerminal() {
 		return res, noWindows(rc.Kind, entries)

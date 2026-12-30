@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -502,6 +503,107 @@ func TestTaskRunContinueFails(t *testing.T) {
 			if after := files(); !slices.Equal(after, before) {
 				t.Errorf("files changed:\n%q\nwant %q", after, before)
 			}
+		})
+	}
+}
+
+// TestTaskRunConversationGone deletes the conversations that mh has records of, as a
+// harness may do after some weeks. mh task run --continue then says that there's
+// nothing to continue, and mh task run starts a new conversation.
+func TestTaskRunConversationGone(t *testing.T) {
+	for harnessName, tt := range map[string]struct {
+		program  string
+		write    func(t *testing.T, e *testutil.Environment, dir, id string) (path string)
+		reopened func(id, path string) []string // the end of the command that reopens it
+		prompt   string
+	}{
+		config.HarnessClaudeCode: {"claude", func(t *testing.T, e *testutil.Environment, dir, id string) string {
+			path := filepath.Join(e.Home, ".claude", "projects", task.ClaudeSlug(dir), id+".jsonl")
+			writeTestFile(t, path, claudeConversation)
+			return path
+		}, func(id, _ string) []string { return []string{"--resume", id} }, "/mh:new-task"},
+		config.HarnessAgy: {"agy", func(t *testing.T, e *testutil.Environment, _, id string) string {
+			return writeAgyConversation(t, e, id, agyPrompt+agyReply)
+		}, func(id, _ string) []string { return []string{"--conversation", id} }, "/mh-new-task"},
+		config.HarnessPi: {"pi", writePiConversation,
+			func(_, path string) []string { return []string{"--session", path} }, "/mh-new-task"},
+		config.HarnessFx: {"fx", func(t *testing.T, e *testutil.Environment, _, id string) string {
+			return writeFxConversation(t, e, id, fxConversation+`{"v":1,"kind":"turn_committed","turn":1}`+"\n")
+		}, func(id, _ string) []string { return []string{"--resume", id} }, "$mh-new-task"},
+	} {
+		t.Run(harnessName, func(t *testing.T) {
+			e, tasks := taskSetup(t)
+			dir := filepath.Join(tasks, "t1")
+			testutil.StubAgent(t, tt.program)
+			var argv []string
+			terminalExec = func(_, _ string, a, _ []string) error {
+				argv = a
+				return nil
+			}
+			t.Cleanup(func() { terminalExec = nil })
+			setTerminal(t, true)
+			if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run", "--role", "coordinator.harness="+harnessName); code != ExitOK {
+				t.Fatalf("task new: %s", errOut)
+			}
+			var paths []string
+			for i, id := range []string{"c-1", "c-2"} {
+				path := tt.write(t, e, dir, id)
+				paths = append(paths, path)
+				err := session.Update(dir, id, func(r *session.Record, _ bool) (bool, error) {
+					r.Harness, r.Role, r.ActivitySince = harnessName, session.RoleCoordinator, time.Now().Add(time.Duration(i-2)*time.Hour)
+					if harnessName != config.HarnessFx { // its hooks don't report a path
+						r.Transcript = path
+					}
+					r.End("gone", time.Now())
+					return true, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			start := func(flags ...string) (code int, out, errOut string) {
+				t.Helper()
+				argv = nil
+				return run(t, append([]string{"task", "run", "t1", "--set", "runner.kind=terminal"}, flags...)...)
+			}
+			reopens := func(id, path string) {
+				t.Helper()
+				want := tt.reopened(id, path)
+				if code, _, errOut := start("--continue"); code != ExitOK || len(argv) < 2 || !slices.Equal(argv[len(argv)-2:], want) {
+					t.Errorf("exit %d, argv %q, stderr %q; want the end %q", code, argv, errOut, want)
+				}
+			}
+			remove := func(path string) {
+				t.Helper()
+				if err := os.RemoveAll(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gone := func(what string) {
+				t.Helper()
+				before := testutil.Tree(t, dir)
+				code, out, errOut := start("--continue")
+				if code != ExitFailure || out != "" || argv != nil || !strings.HasPrefix(errOut, "mh: nothing to continue: ") ||
+					!strings.HasSuffix(errOut, "; mh task run t1 starts a new conversation from the task's files\n") || strings.Contains(errOut, "no such file") {
+					t.Errorf("%s, --continue: exit %d, argv %q, stdout %q, stderr %q", what, code, argv, out, errOut)
+				}
+				if !maps.Equal(before, testutil.Tree(t, dir)) {
+					t.Errorf("%s: --continue changed the task folder", what)
+				}
+				if code, _, errOut := start(); code != ExitOK || len(argv) < 2 || argv[0] != tt.program || argv[len(argv)-1] != tt.prompt {
+					t.Errorf("%s: exit %d, argv %q, stderr %q; want a new conversation", what, code, argv, errOut)
+				}
+			}
+
+			reopens("c-2", paths[1])
+			remove(paths[1])
+			reopens("c-1", paths[0]) // the one before it is still there
+			remove(paths[0])
+			gone("without the files")
+			for _, path := range paths {
+				remove(filepath.Dir(path))
+			}
+			gone("without their folders")
 		})
 	}
 }

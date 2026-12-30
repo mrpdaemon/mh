@@ -344,6 +344,48 @@ func TestRunResume(t *testing.T) {
 	f.wait("claude", func() bool { return strings.HasSuffix(f.read(f.log), "ENV coordinator t1\n") })
 }
 
+// TestRunConversationsGone resumes tasks whose last conversations the harnesses have
+// deleted: each gets a new one, since mh up never reopens a conversation.
+func TestRunConversationsGone(t *testing.T) {
+	f := newFixture(t)
+	want := []string{}
+	prompts := map[string]string{
+		config.HarnessClaudeCode: "[/mh:new-task]", config.HarnessAgy: "[-i] [/mh-new-task]",
+		config.HarnessPi: "[/mh-new-task]", config.HarnessFx: "[$mh-new-task]",
+	}
+	for i, harness := range config.InteractiveHarnesses() {
+		name := "in-" + harness
+		f.managed(name, fmt.Sprintf("%02d", i+1), harness)
+		want = append(want, name+" home created")
+		if harness != config.HarnessClaudeCode {
+			f.log = testutil.StubAgent(t, harness)
+		}
+		err := session.Update(filepath.Join(f.tasks, name), "s-1", func(r *session.Record, _ bool) (bool, error) {
+			r.Harness, r.Role, r.Transcript = harness, session.RoleCoordinator, filepath.Join(f.e.Home, "gone", "s-1.jsonl")
+			r.End("gone", time.Now())
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.managed("unused", "09", config.HarnessClaudeCode)
+	res, got := f.up(f.load(""), Options{Resume: true})
+	f.equal("windows", got, append(want, "unused home created"))
+	if len(res.Warnings) > 0 {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	for _, harness := range config.InteractiveHarnesses() {
+		name := "in-" + harness
+		f.ran(name, 1)
+		end := " " + prompts[harness] + "\nPWD " + filepath.Join(f.tasks, name) + "\n"
+		if log := f.read(f.log); prompts[harness] == "" || !strings.Contains(log, end) || strings.Contains(log, "s-1") {
+			t.Errorf("%s: want %q in:\n%s", harness, end, log)
+		}
+	}
+	f.ran("unused", 1)
+}
+
 func TestRunWarnsOnce(t *testing.T) {
 	f := newFixture(t)
 	f.managed("t1", "01", config.HarnessClaudeCode)

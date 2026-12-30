@@ -26,6 +26,7 @@ type Status struct {
 	Runs           []agentrun.RunStatus `json:"runs"`        // newest first
 	Attention      Attention            `json:"attention"`
 	WindDown       *task.WindDown       `json:"wind_down"` // nil unless the task is winding down
+	Frozen         *task.Frozen         `json:"frozen"`    // nil unless the task is frozen
 	ReadyToArchive bool                 `json:"ready_to_archive"`
 	// ArchiveBlockers say why a task in phase done isn't ready to archive.
 	ArchiveBlockers []string `json:"archive_blockers"`
@@ -90,17 +91,48 @@ type LastEvent struct {
 	TS   events.Time `json:"ts"`
 }
 
-// List describes every active task under tasks_dir as of now, sorted by name.
-func List(ctx context.Context, c *config.Config, now time.Time) ([]*Status, error) {
+// Selection is which tasks List describes.
+type Selection int
+
+const (
+	SelectActive Selection = iota // the ones that aren't frozen
+	SelectFrozen
+	SelectAll
+)
+
+// Listing is the tasks under tasks_dir, each list sorted by name. The one that
+// wasn't selected is empty.
+type Listing struct {
+	Active, Frozen []*Status
+	FrozenCount    int      // whatever was selected
+	Warnings       []string // about tasks that were left out
+}
+
+// List describes the selected tasks under tasks_dir as of now.
+func List(ctx context.Context, c *config.Config, sel Selection, now time.Time) (*Listing, error) {
 	entries, err := task.List(c.Paths.TasksDir)
 	if err != nil {
 		return nil, err
 	}
-	out := []*Status{}
-	for _, e := range entries {
-		out = append(out, Describe(ctx, c, e, now))
+	active, frozen, errs := task.SplitFrozen(entries)
+	describe := func(entries []*task.Entry) (out []*Status) {
+		for _, e := range entries {
+			out = append(out, Describe(ctx, c, e, now))
+		}
+		return out
 	}
-	return out, nil
+	l := &Listing{FrozenCount: len(frozen)}
+	if sel != SelectFrozen {
+		l.Active = describe(active)
+	}
+	if sel != SelectActive {
+		l.Frozen = describe(frozen)
+		return l, nil // their Warnings have errs
+	}
+	for _, err := range errs {
+		l.Warnings = append(l.Warnings, err.Error())
+	}
+	return l, nil
 }
 
 // Describe reads everything about one task, as of now. Whatever can't be read becomes a
@@ -152,6 +184,9 @@ func (s *Status) readActivity() (last *session.Record) {
 		s.readLog() // after the sessions, whose sweep logs events
 		var err error
 		if s.WindDown, err = task.ReadWindDown(s.Dir); err != nil {
+			s.warn("%v", err)
+		}
+		if s.Frozen, err = task.ReadFrozen(s.Dir); err != nil {
 			s.warn("%v", err)
 		}
 	}

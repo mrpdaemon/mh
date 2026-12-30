@@ -23,6 +23,7 @@ type downSetup struct {
 	*testing.T
 	e     *testutil.Environment
 	sock  string
+	app   string // the repo's main checkout
 	tasks string
 	pids  string // where the stub claude writes its PID and pane
 	log   string // the stub claude's
@@ -32,11 +33,11 @@ func newDownSetup(t *testing.T) *downSetup {
 	t.Helper()
 	e := testutil.Env(t)
 	testutil.SetProfile(t, e, "reviewer.harness=fake")
-	d := &downSetup{T: t, e: e, sock: testutil.Tmux(t), tasks: filepath.Join(e.Root, "tasks"), pids: filepath.Join(e.Root, "pids"), log: testutil.StubClaude(t)}
+	d := &downSetup{T: t, e: e, sock: testutil.Tmux(t), app: testutil.Clone(t, testutil.Origin(t)), tasks: filepath.Join(e.Root, "tasks"), pids: filepath.Join(e.Root, "pids"), log: testutil.StubClaude(t)}
 	t.Setenv("STUB_STAY", d.pids)
 	t.Setenv("PATH", filepath.Dir(mhBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+d.tasks+"\"\n[runner.tmux]\nsocket = \""+d.sock+"\"\n")
-	mustMH(t, e.Root, "repo", "add", testutil.Clone(t, testutil.Origin(t)), "--name", "app")
+	mustMH(t, e.Root, "repo", "add", d.app, "--name", "app")
 	return d
 }
 
@@ -117,16 +118,16 @@ func (d *downSetup) review(name, delay string) (pid, child int) {
 	return cmd.Process.Pid, waitPID(d.T, childFile)
 }
 
-// background starts mh down, and returns its process, its stderr's file and a function that waits for its end.
+// background starts mh, and returns its process, its stderr's file and a function that waits for its end.
 func (d *downSetup) background(args ...string) (p *os.Process, stderr string, wait func() result) {
 	d.Helper()
-	stderr = filepath.Join(d.e.Root, "down.stderr")
+	stderr = filepath.Join(d.e.Root, "background.stderr")
 	f, err := os.Create(stderr)
 	if err != nil {
 		d.Fatal(err)
 	}
 	var out bytes.Buffer
-	cmd := exec.Command(mhBin, append([]string{"down"}, args...)...)
+	cmd := exec.Command(mhBin, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = d.e.Root, &out, f
 	if err := cmd.Start(); err != nil {
 		d.Fatal(err)
@@ -146,7 +147,7 @@ func TestDown(t *testing.T) {
 	d.activity("turn", session.Working)
 	run, child := d.review("review", "3s")
 
-	_, stderr, wait := d.background()
+	_, stderr, wait := d.background("down")
 	waitFile(t, stderr, "mh: turn: waiting for the coordinator's turn to end\n")
 	waitFile(t, stderr, "mh: review: waiting for notes/r.md (reviewer)\n")
 
@@ -228,7 +229,7 @@ func TestDownCtrlC(t *testing.T) {
 	d := newDownSetup(t)
 	pid := d.start("t1")[0]
 	d.activity("t1", session.Working)
-	p, stderr, wait := d.background("t1")
+	p, stderr, wait := d.background("down", "t1")
 	waitFile(t, stderr, "mh: t1: waiting for the coordinator's turn to end\n")
 	if err := p.Signal(os.Interrupt); err != nil {
 		t.Fatal(err)

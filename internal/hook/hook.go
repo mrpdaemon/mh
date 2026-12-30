@@ -48,7 +48,7 @@ type step func(*run) error
 var pipelines = map[string]pipeline{
 	"session-start": {steps: []step{endStale, startSession, reloadAfterCompact}},
 	"session-end":   {steps: []step{endSession}},
-	"prompt-submit": {steps: []step{startTurn, remindRoles, remindWindDown, surfaceEdits}},
+	"prompt-submit": {steps: []step{startTurn, remindRoles, remindWindDown, remindFrozen, surfaceEdits}},
 	"stop":          {steps: []step{checkFrontmatter, snapshotHistory, blockForRoles, blockForWindDown, remindPhase, endTurn}},
 	// permission-request must print nothing: output could answer the prompt.
 	"permission-request": {steps: []step{rememberPrompt}, unneeded: notRunning, subagents: true},

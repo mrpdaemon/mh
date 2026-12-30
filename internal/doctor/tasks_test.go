@@ -70,6 +70,41 @@ func TestTaskFiles(t *testing.T) {
 	}
 }
 
+// TestFrozenTaskFiles checks that only the generated files of a frozen task are left out.
+func TestFrozenTaskFiles(t *testing.T) {
+	testutil.RequireGit(t)
+	e, _ := setup(t, "")
+	newTask(t, e, "a", task.File{})
+	own := newTask(t, e, "b", task.File{Tracker: "old"})
+	write(t, filepath.Join(own, ".claude", "settings.json"), "{}")
+	unreadable := newTask(t, e, "c", task.File{})
+	odd := newTask(t, e, "d", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "claude-code"}, "builder": {"model": "flash"}}})
+	pi := newTask(t, e, "e", task.File{Roles: config.RoleOverrides{"coordinator": {"harness": "pi"}}})
+	for _, dir := range []string{own, odd, pi} {
+		if _, err := task.Freeze(dir, "", "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(unreadable, ".mh", task.FrozenName), "broken")
+	const frozen = ": its roles fit the config; its generated files aren't checked while it's frozen"
+	got := in(run(), "tasks")
+	for i, want := range []string{
+		"warn task a: missing or out of date: ",
+		`warn task b: the tracker chosen for it, "old", isn't in the config`,
+		"ok task b" + frozen,
+		"ok task c" + frozen,
+		"fail task d: its roles don't fit the config: ",
+		"ok task e: its roles fit the config; with a pi coordinator, it has no generated files",
+	} {
+		if i >= len(got) || !strings.HasPrefix(got[i], want) {
+			t.Fatalf("got:\n  %s\nline %d isn't %q", strings.Join(got, "\n  "), i+1, want)
+		}
+	}
+	if len(got) != 6 {
+		t.Errorf("got %q", got)
+	}
+}
+
 // unseenHarness is agy, but without session records.
 type unseenHarness struct{ agy.Harness }
 

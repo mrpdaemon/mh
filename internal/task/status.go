@@ -1,6 +1,7 @@
 package task
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
@@ -116,6 +118,23 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 		liveState(ctx, c, w)
 	}
 	return in
+}
+
+// FetchDefaults fetches the default branch of each repo that has a worktree in in
+// that's still there, for a Describe after it to count against. It returns a warning per failed fetch.
+func FetchDefaults(ctx context.Context, in *Info) (warnings []string) {
+	seen := map[string]bool{}
+	for _, w := range in.Worktrees {
+		def, ok := strings.CutPrefix(w.Upstream, "origin/")
+		if !ok || !w.Exists || seen[w.main] {
+			continue
+		}
+		seen[w.main] = true
+		if err := gitx.Fetch(ctx, w.main, "refs/heads/"+def); err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: %v; counting against local refs", cmp.Or(w.Repo, w.Dir), err))
+		}
+	}
+	return warnings
 }
 
 func liveState(ctx context.Context, c *config.Config, w *WorktreeInfo) {

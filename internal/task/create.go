@@ -204,7 +204,7 @@ func requireManaged(e *Entry) error {
 	return nil
 }
 
-// requireStartable is requireManaged for commands that a task winding down refuses.
+// requireStartable is requireManaged for commands that a task refuses while it winds down or is frozen.
 func requireStartable(e *Entry) error {
 	if err := requireManaged(e); err != nil {
 		return err

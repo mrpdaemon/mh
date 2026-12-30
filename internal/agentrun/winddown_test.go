@@ -132,3 +132,21 @@ func TestSubagentReviewWhileWindingDown(t *testing.T) {
 	f.liftWindDown()
 	f.mustBegin()
 }
+
+func TestFrozenRefusesRuns(t *testing.T) {
+	f := newSubagentFixture(t)
+	if _, err := task.Freeze(f.taskDir, "t1", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.begin(); err == nil || !strings.HasPrefix(err.Error(), "t1 is frozen since ") || !strings.HasSuffix(err.Error(), ". Reply with this message and stop") {
+		t.Errorf("begin: %v", err)
+	}
+	f = newFixture(t, "")
+	if _, err := task.Freeze(f.taskDir, "t1", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.run(`{}`, false); err == nil || !strings.HasPrefix(err.Error(), "t1 is frozen since ") || !strings.HasSuffix(err.Error(), "`mh task unfreeze t1` in another terminal") {
+		t.Errorf("run: %v", err)
+	}
+	f.wantEvents(events.TaskFrozen)
+}
