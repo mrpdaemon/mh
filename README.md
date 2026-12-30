@@ -6,12 +6,12 @@ repo it touches, and plain files (`task.md`, `design.md`, `progress.md`,
 design, gets your approval, then drives builders (subagents by default, or
 separate processes) and an independent reviewer until the work is delivered.
 
-**Status:** milestones M1 and M2 are done: `mh` tracks where every task stands,
-resumes your tasks after a reboot, lands work itself, and can be set up, checked
-and customized with its own commands and files. Milestone M2.5 is next, which
-lets any supported harness take any role, adds fx and pi, and makes tmux
-optional. M3 then adds pull requests, reviews of other people's PRs, and
-releases. Expect rough edges and breaking changes. The design is in
+**Status:** milestones M1, M2 and M2.5 are done: `mh` tracks where every task
+stands, resumes your tasks after a reboot, lands work itself, and can be set up,
+checked and customized with its own commands and files. Any supported harness can
+take any role, fx and pi among them, and tmux is optional. Milestone M3 is next,
+which adds pull requests and GitHub issues. Expect rough edges and breaking
+changes. The design is in
 [`docs/design/m0.md`](docs/design/m0.md),
 [`docs/design/m1.md`](docs/design/m1.md),
 [`docs/design/harnesses.md`](docs/design/harnesses.md),
