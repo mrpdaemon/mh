@@ -38,6 +38,8 @@ type File struct {
 	Playbook string    `toml:"playbook"`
 	Issues   []string  `toml:"issues"`
 	Source   string    `toml:"source"`
+	// Tracker names the tracker chosen for this task; see TrackerOf.
+	Tracker string `toml:"tracker,omitempty"`
 	// DefaultProfile is nil for a task that follows the config's own.
 	DefaultProfile *DefaultProfile `toml:"default_profile"`
 	// Roles always has the coordinator's harness.

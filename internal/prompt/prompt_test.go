@@ -14,6 +14,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/prompts"
 )
 
@@ -252,6 +253,30 @@ func TestGolden(t *testing.T) {
 	golden["coordinator-phase-unknown"] = warned
 	golden["coordinator-recorded-fx"] = fxSampleData(RoleCoordinator)
 	golden["coordinator-recorded-fx"].Recorded = true
+	// The other trackers of a config, as setTrackers finds them.
+	linear := sampleData(RoleCoordinator, true, "linear").Tracker
+	linear.Name = "default"
+	other := Tracker{Name: "other", Kind: "linear", DefaultTeam: "XY", IDPattern: "XY-[0-9]+", URLTemplate: "https://linear.app/other/issue/{id}"}
+	named := sampleData(RoleCoordinator, true, "none")
+	named.Tracker, named.OtherTrackers = other, []Tracker{linear}
+	named.Tracker.From = task.TrackerFromRepos
+	golden["coordinator-tracker-repos-linear"] = named
+	none := sampleData(RoleCoordinator, true, "none")
+	none.Tracker.Name, none.Tracker.From, none.OtherTrackers = "github", task.TrackerFromRepos, []Tracker{linear}
+	golden["coordinator-tracker-repos-none"] = none
+	mixed := sampleData(RoleCoordinator, true, "linear")
+	mixed.Tracker.Name, mixed.Tracker.From, mixed.Tracker.Mixed = "default", task.TrackerFromDefault, []string{"default", "github"}
+	golden["coordinator-tracker-mixed"] = mixed
+	summary := sampleData(RoleTaskSummary, true, "none")
+	summary.Tracker, summary.OtherTrackers = other, []Tracker{linear}
+	summary.Tracker.From = task.TrackerFromTask
+	golden["task-summary-tracker-task"] = summary
+	scoping := sampleData(RoleFindTaskRepos, false, "linear")
+	scoping.Tracker.Name, scoping.Tracker.From, scoping.OtherTrackers = "default", task.TrackerFromDefault, []Tracker{other}
+	golden["find-task-repos-two-trackers"] = scoping
+	noDefault := sampleData(RoleFindTaskRepos, false, "none")
+	noDefault.Tracker.Name, noDefault.Tracker.From, noDefault.OtherTrackers = "default", task.TrackerFromDefault, []Tracker{other}
+	golden["find-task-repos-no-default-tracker"] = noDefault
 	for name, d := range golden {
 		t.Run(name, func(t *testing.T) {
 			out := render(t, d)
@@ -634,7 +659,7 @@ func TestFileSet(t *testing.T) {
 		"roles/find-task-repos/10-role.md",
 		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
 		"roles/task-summary/10-role.md",
-		"shared/close-issues.md", "shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/github-issues.md", "shared/phase.md", "shared/principles.md", "shared/process.md", "shared/stop-and-report.md",
+		"shared/close-issues.md", "shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/github-issues.md", "shared/other-trackers.md", "shared/phase.md", "shared/principles.md", "shared/process.md", "shared/stop-and-report.md", "shared/tracker-facts.md",
 	}
 	_, got, err := templates()
 	if err != nil {

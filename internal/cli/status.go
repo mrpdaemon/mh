@@ -275,6 +275,9 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 	if s.Source != "" {
 		row("source:", "%s", s.Source)
 	}
+	if t := s.Tracker; t != nil && !t.Plain() {
+		row("tracker:", "%s", trackerText(s.Name, *t))
+	}
 	if ev := s.LastEvent; ev != nil {
 		row("last event:", "%s, %s ago", ev.Type, age(ev.TS.Time, now))
 	}

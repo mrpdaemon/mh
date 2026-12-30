@@ -16,6 +16,8 @@ func TestResolve(t *testing.T) {
 	main := testutil.Clone(t, testutil.Origin(t))
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n"+
 		"[tracker]\nurl_template = \"https://tracker.example/issue/{id}\"\n"+
+		"[trackers.github]\nkind = \"none\"\nid_pattern = \"acme\"\n"+
+		"[trackers.numbers]\nkind = \"linear\"\nid_pattern = \"N[0-9]+\"\nurl_template = \"https://numbers.example/{id}\"\n"+
 		"[repos.app]\npath = \""+main+"\"\n")
 
 	writeFile(t, FilePath(filepath.Join(tasks, "fix-foo")),
@@ -24,6 +26,7 @@ func TestResolve(t *testing.T) {
 	writeFile(t, FilePath(filepath.Join(tasks, "dup")), "schema = 1\nname = \"dup\"\nissues = [\"abc-7\"]\n")
 	writeFile(t, FilePath(filepath.Join(tasks, "gh")), "schema = 1\nname = \"gh\"\nissues = [\"Acme/Widgets#12\"]\n")
 	writeFile(t, FilePath(filepath.Join(tasks, "acme-widgets-13")), "schema = 1\nname = \"acme-widgets-13\"\nissues = [\"other-1\"]\n")
+	writeFile(t, FilePath(filepath.Join(tasks, "n5-login")), "schema = 1\nname = \"n5-login\"\nissues = [\"N6\"]\n")
 	// A v2-style task: a worktree but no .mh/, found by its abc-99- prefix.
 	legacy := filepath.Join(tasks, "abc-99-legacy")
 	mkdir(t, legacy)
@@ -45,7 +48,7 @@ func TestResolve(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name)
 	}
-	if got := fmtList(names); got != "abc-99-legacy acme-widgets-13 dup fix-foo gh other" {
+	if got := fmtList(names); got != "abc-99-legacy acme-widgets-13 dup fix-foo gh n5-login other" {
 		t.Errorf("List = %s", got)
 	}
 
@@ -66,6 +69,10 @@ func TestResolve(t *testing.T) {
 		{"github URL comment", "https://github.com/Acme/Widgets/issues/12?x=1#c", "", Found, "", "gh"},
 		{"github not recorded", "acme/widgets#13", "", None, "", ""},
 		{"folder prefix", "ABC-99", "", Found, "", "abc-99-legacy"},
+		{"named tracker's issue", "n6", "", Found, "", "n5-login"},
+		{"named tracker's URL", "https://numbers.example/N6", "", Found, "", "n5-login"},
+		{"named tracker's folder prefix", "N5", "", Found, "", "n5-login"},
+		{"kind none adds no IDs", "acme", "", None, "", ""},
 		{"cwd", "", inFoo, Found, "fix-foo", "fix-foo"},
 		{"hint agrees with cwd", "ABC-12", inFoo, Found, "fix-foo", "fix-foo"},
 		{"hint conflicts with cwd", "other", inFoo, Conflict, "fix-foo", "other"},

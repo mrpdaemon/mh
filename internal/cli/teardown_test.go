@@ -222,3 +222,27 @@ func TestTaskArchiveAbsorbedBy(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskArchiveAbsorbedByWithNamedTracker(t *testing.T) {
+	e, tasks := taskSetup(t)
+	t.Setenv("MH_SET", "runner.kind=terminal")
+	b, err := os.ReadFile(e.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, e.ConfigFile, string(b)+"[tracker]\nid_pattern = \"ABC-[0-9]+\"\n[trackers.other]\nkind = \"linear\"\nid_pattern = \"XY-[0-9]+\"\n")
+	for _, args := range [][]string{{"t1", "--issue", "XY-1"}, {"t2", "--issue", "XY-2"}, {"xy-9"}, {"zz-9"}} {
+		if code, _, errOut := run(t, append([]string{"task", "new", "--repos", "app", "--no-run"}, args...)...); code != ExitOK {
+			t.Fatal(errOut)
+		}
+	}
+	for _, tt := range []struct{ name, survivor, want string }{
+		{"t1", "xy-9", "yet: XY-1\n  cd " + filepath.Join(tasks, "xy-9") + " && mh task add-issue XY-1\n"},
+		{"t2", "zz-9", "yet: XY-2\n  mh task add-issue zz-9 XY-2\n"},
+	} {
+		code, out, errOut := run(t, "task", "archive", "--absorbed-by", tt.survivor, tt.name)
+		if code != ExitOK || !strings.HasSuffix(out, tt.want) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q, want %q", tt.name, code, out, errOut, tt.want)
+		}
+	}
+}

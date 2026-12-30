@@ -5,6 +5,8 @@ package config
 import (
 	_ "embed"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -35,10 +37,11 @@ type Config struct {
 	Roles     Roles               `toml:"roles"`
 	Profiles  map[string]*Profile `toml:"profiles"`
 	Tracker   Tracker             `toml:"tracker"`
+	Trackers  map[string]*Tracker `toml:"trackers,omitempty"`
 	Down      Down                `toml:"down"`
 	Runner    Runner              `toml:"runner"`
 	Harnesses map[string]*Harness `toml:"harnesses"`
-	// Services is left out of what mh prints when there are none.
+	// Services, like Trackers, is left out of what mh prints when there are none.
 	Services map[string]*Service `toml:"services,omitempty"`
 }
 
@@ -120,6 +123,7 @@ type Repo struct {
 	SlowInit       bool     `toml:"slow_init"`
 	Scoping        bool     `toml:"scoping"`
 	BranchTemplate string   `toml:"branch_template"`
+	Tracker        string   `toml:"tracker"` // see Config.TrackerNamed
 }
 
 type Roles struct {
@@ -157,6 +161,37 @@ type Tracker struct {
 	DefaultTeam string `toml:"default_team"`
 	IDPattern   string `toml:"id_pattern"`
 	URLTemplate string `toml:"url_template"`
+}
+
+// DefaultTracker names [tracker] wherever a tracker is named.
+const DefaultTracker = "default"
+
+// TrackerNamed returns the tracker with that name, and whether there is one. An
+// empty name means the default one, too.
+func (c *Config) TrackerNamed(name string) (Tracker, bool) {
+	if name == "" || name == DefaultTracker {
+		return c.Tracker, true
+	}
+	if t := c.Trackers[name]; t != nil {
+		return *t, true
+	}
+	return Tracker{}, false
+}
+
+// UnknownTracker returns the error for a name that no tracker has.
+func (c *Config) UnknownTracker(name string) error {
+	return fmt.Errorf("no tracker named %q; the config has %s", name, strings.Join(c.TrackerNames(), ", "))
+}
+
+// TrackerNames returns the names of all trackers: DefaultTracker, then the others, sorted.
+func (c *Config) TrackerNames() []string {
+	names := []string{DefaultTracker}
+	for _, name := range sortedKeys(c.Trackers) {
+		if name != DefaultTracker { // an invalid config can have it
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // Down is for mh down.

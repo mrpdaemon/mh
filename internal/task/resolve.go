@@ -149,7 +149,7 @@ func ResolveDir(ctx context.Context, c *config.Config, dir string) (*Resolution,
 	return &Resolution{Status: Found, Matches: []*Match{newMatch(ctx, c, e)}}, nil
 }
 
-// IDPattern compiles the tracker's issue ID pattern, anchored and case-insensitive.
+// IDPattern compiles a tracker's issue ID pattern, anchored and case-insensitive.
 func IDPattern(pattern string) (*regexp.Regexp, error) {
 	return regexp.Compile(`(?i)^(?:` + pattern + `)$`)
 }
@@ -218,8 +218,8 @@ func Resolve(ctx context.Context, c *config.Config, hint, cwd string) (*Resoluti
 // whose folder name starts with "<hint>-" for a tracker issue, not a GitHub
 // issue.
 func byIssue(c *config.Config, entries []*Entry, hint string) ([]*Entry, error) {
-	if _, err := IDPattern(c.Tracker.IDPattern); err != nil {
-		return nil, fmt.Errorf("tracker.id_pattern: %w", err)
+	if err := checkIDPatterns(c); err != nil {
+		return nil, err
 	}
 	ref, github, ok := parseIssue(c, hint)
 	if !ok {

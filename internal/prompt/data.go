@@ -41,7 +41,7 @@ type Data struct {
 	Builder    Agent
 	Explorer   Agent
 	Reviewer   Agent
-	Tracker    Tracker
+	Tracker    Tracker // the task's, or the config's [tracker] without a task
 	Repos      []Repo
 	Resolution Resolution
 	Task       *Task
@@ -57,6 +57,9 @@ type Data struct {
 	Phase        string
 	PhaseOnly    bool
 	PhaseWarning string
+
+	// The config's trackers besides Tracker, except those of kind none.
+	OtherTrackers []Tracker
 }
 
 type Identity struct{ DisplayName, GithubOwner, ReviewMarker string }
@@ -73,7 +76,13 @@ type Agent struct{ Role, Harness, Model, RunAs, Command, Timeout string }
 
 func (a Agent) IsProcess() bool { return a.RunAs == config.RunProcess }
 
-type Tracker struct{ Kind, DefaultTeam, IDPattern, URLTemplate string }
+// Tracker is a tracker of the config. From and Mixed are as in task.TrackerChoice,
+// and empty for one of the OtherTrackers.
+type Tracker struct {
+	Name, Kind, DefaultTeam, IDPattern, URLTemplate string
+	From                                            string
+	Mixed                                           []string
+}
 
 type Repo struct {
 	Name, Label, Path, Kind, DefaultBranch, Delivery, MergeStyle string
@@ -121,11 +130,11 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 		Builder:    newAgent(l, RoleBuilder),
 		Explorer:   newAgent(l, RoleExplorer),
 		Reviewer:   newAgent(l, RoleReviewer),
-		Tracker:    Tracker{c.Tracker.Kind, c.Tracker.DefaultTeam, c.Tracker.IDPattern, c.Tracker.URLTemplate},
 		Resolution: Resolution{Status: task.None, Cwd: in.Cwd},
 		Step:       in.Step,
 		Harness:    c.RoleHarness(in.Role),
 	}
+	d.setTrackers(c, nil)
 
 	branches := map[string]string{}
 	for _, i := range repo.List(ctx, c) {
@@ -175,7 +184,25 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 		t.Worktrees = append(t.Worktrees, wt)
 	}
 	d.Task = t
+	d.setTrackers(c, f)
 	return d
+}
+
+// setTrackers sets the trackers for the task with the task.toml f, or for no task.
+func (d *Data) setTrackers(c *config.Config, f *task.File) {
+	choice := task.TrackerOf(c, f)
+	d.Tracker = newTracker(choice.Name, choice.Tracker)
+	d.Tracker.From, d.Tracker.Mixed = choice.From, choice.Mixed
+	d.OtherTrackers = nil
+	for _, name := range c.TrackerNames() {
+		if t, ok := c.TrackerNamed(name); ok && name != choice.Name && t.Kind != "none" {
+			d.OtherTrackers = append(d.OtherTrackers, newTracker(name, t))
+		}
+	}
+}
+
+func newTracker(name string, t config.Tracker) Tracker {
+	return Tracker{Name: name, Kind: t.Kind, DefaultTeam: t.DefaultTeam, IDPattern: t.IDPattern, URLTemplate: t.URLTemplate}
 }
 
 func newAgent(l *config.Loaded, role string) Agent {

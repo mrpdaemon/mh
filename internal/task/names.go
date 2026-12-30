@@ -40,9 +40,10 @@ func BranchName(c *config.Config, repo string, f *File) string {
 }
 
 // ParseIssue returns the recorded form of s when it is an issue reference:
-// a tracker ID matching tracker.id_pattern, a GitHub issue as owner/repo#12
-// or its URL, or a URL made by tracker.url_template, tried in that order.
-// Tracker IDs are uppercased; a GitHub issue keeps owner and repo as typed.
+// an ID matching the id_pattern of one of the issueTrackers, a GitHub issue as
+// owner/repo#12 or its URL, or a URL made by one of their url_templates, tried in
+// that order. Tracker IDs are uppercased; a GitHub issue keeps owner and repo as
+// typed.
 func ParseIssue(c *config.Config, s string) (string, bool) {
 	ref, _, ok := parseIssue(c, s)
 	return ref, ok
@@ -53,14 +54,19 @@ func parseIssue(c *config.Config, s string) (ref string, github, ok bool) {
 	if s == "" {
 		return "", false, false
 	}
-	if re, err := IDPattern(c.Tracker.IDPattern); err == nil && re.MatchString(s) {
-		return strings.ToUpper(s), false, true
+	trackers := issueTrackers(c)
+	for _, t := range trackers {
+		if re, err := IDPattern(t.IDPattern); err == nil && re.MatchString(s) {
+			return strings.ToUpper(s), false, true
+		}
 	}
 	if ref, ok := parseGitHubIssue(s); ok {
 		return ref, true, true
 	}
-	if ref, ok := trackerURLIssue(c, s); ok {
-		return ref, false, true
+	for _, t := range trackers {
+		if ref, ok := trackerURLIssue(t.Tracker, s); ok {
+			return ref, false, true
+		}
 	}
 	return "", false, false
 }
@@ -69,6 +75,42 @@ func parseIssue(c *config.Config, s string) (ref string, github, ok bool) {
 func IsGitHubIssue(ref string) bool {
 	got, ok := parseGitHubIssue(ref)
 	return ok && got == ref
+}
+
+type namedTracker struct {
+	config.Tracker
+	table []string // the path of its table in the config
+}
+
+// issueTrackers returns the trackers whose IDs and URLs are issues: [tracker] of
+// any kind, then by name the named trackers whose kind isn't none.
+func issueTrackers(c *config.Config) []namedTracker {
+	var out []namedTracker
+	for _, name := range c.TrackerNames() {
+		t, _ := c.TrackerNamed(name)
+		table := []string{"trackers", name}
+		if name == config.DefaultTracker {
+			table = []string{"tracker"}
+		} else if t.Kind == "none" {
+			continue
+		}
+		out = append(out, namedTracker{t, table})
+	}
+	return out
+}
+
+func (t namedTracker) idPatternKey() string {
+	return config.KeyPath(append(slices.Clone(t.table), "id_pattern")...)
+}
+
+// checkIDPatterns returns an error that names the key of an invalid id_pattern.
+func checkIDPatterns(c *config.Config) error {
+	for _, t := range issueTrackers(c) {
+		if _, err := IDPattern(t.IDPattern); err != nil {
+			return fmt.Errorf("%s: %w", t.idPatternKey(), err)
+		}
+	}
+	return nil
 }
 
 func parseGitHubIssue(s string) (string, bool) {
@@ -103,10 +145,10 @@ func parseGitHubIssue(s string) (string, bool) {
 	return owner + "/" + repo + "#" + num, true
 }
 
-// trackerURLIssue matches a URL made by tracker.url_template. Such a URL may
-// carry a trailing title slug, query or fragment, as tracker links often do.
-func trackerURLIssue(c *config.Config, s string) (string, bool) {
-	tmpl := c.Tracker.URLTemplate
+// trackerURLIssue matches a URL made by t's url_template. Such a URL may carry
+// a trailing title slug, query or fragment, as tracker links often do.
+func trackerURLIssue(t config.Tracker, s string) (string, bool) {
+	tmpl := t.URLTemplate
 	if tmpl == "" {
 		return "", false
 	}
@@ -114,7 +156,7 @@ func trackerURLIssue(c *config.Config, s string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	re, err := regexp.Compile(`(?i)^` + regexp.QuoteMeta(before) + `(` + c.Tracker.IDPattern + `)` +
+	re, err := regexp.Compile(`(?i)^` + regexp.QuoteMeta(before) + `(` + t.IDPattern + `)` +
 		regexp.QuoteMeta(after) + `(?:/[^\s?#]*)?(?:\?[^\s#]*)?(?:#\S*)?$`)
 	if err != nil {
 		return "", false
@@ -130,24 +172,37 @@ func trackerURLIssue(c *config.Config, s string) (string, bool) {
 // duplicates. Tracker IDs are uppercased; the first spelling of a GitHub
 // issue stays.
 func NormalizeIssues(c *config.Config, ids []string) ([]string, error) {
-	if _, err := IDPattern(c.Tracker.IDPattern); err != nil {
-		return nil, fmt.Errorf("tracker.id_pattern: %w", err)
+	if err := checkIDPatterns(c); err != nil {
+		return nil, err
 	}
 	var out []string
 	for _, id := range ids {
 		ref, ok := ParseIssue(c, id)
 		if !ok {
-			forms := fmt.Sprintf("an ID matching tracker.id_pattern (%q)", c.Tracker.IDPattern)
-			if c.Tracker.URLTemplate != "" {
-				forms += ", a tracker issue URL"
-			}
-			return nil, fmt.Errorf("%q is not an issue: use %s, or a GitHub issue as owner/repo#12 or its URL", id, forms)
+			return nil, fmt.Errorf("%q is not an issue: use %s, or a GitHub issue as owner/repo#12 or its URL", id, trackerForms(c))
 		}
 		if !slices.ContainsFunc(out, func(have string) bool { return strings.EqualFold(have, ref) }) {
 			out = append(out, ref)
 		}
 	}
 	return out, nil
+}
+
+// trackerForms says which issue references the trackers have. A pattern that
+// several trackers share is listed once.
+func trackerForms(c *config.Config) string {
+	var patterns, seen []string
+	urls := ""
+	for _, t := range issueTrackers(c) {
+		if !slices.Contains(seen, t.IDPattern) {
+			seen = append(seen, t.IDPattern)
+			patterns = append(patterns, fmt.Sprintf("%s (%q)", t.idPatternKey(), t.IDPattern))
+		}
+		if t.URLTemplate != "" {
+			urls = ", a tracker issue URL"
+		}
+	}
+	return "an ID matching " + strings.Join(patterns, " or ") + urls
 }
 
 // IsIssueID reports whether s is an issue reference in any accepted form.
@@ -157,8 +212,8 @@ func IsIssueID(c *config.Config, s string) bool {
 }
 
 // IssueFromSource returns the recorded issue reference when the whole --from
-// source is one issue: an ID, a GitHub issue, or a URL made by
-// tracker.url_template. Free text is never scanned.
+// source is one issue, in a form that ParseIssue takes. Free text is never
+// scanned.
 func IssueFromSource(c *config.Config, source string) (string, bool) {
 	s := strings.TrimSpace(source)
 	if s == "" {

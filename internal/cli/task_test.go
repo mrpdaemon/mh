@@ -272,7 +272,8 @@ func TestTaskRmWorktree(t *testing.T) {
 	t.Chdir(filepath.Join(tasks, "elsewhere"))
 	base := testutil.Git(t, filepath.Join(dir, "app-s2"), "rev-parse", "HEAD")
 	code, out, errOut = run(t, "task", "rm-worktree", "t1", "app-s2", "--json")
-	want := map[string]any{"dir": "app-s2", "repo": "app", "branches": []any{map[string]any{"name": "t1-s2", "sha": base}}, "ignored": []any{}, "forced": false}
+	want := map[string]any{"dir": "app-s2", "repo": "app", "branches": []any{map[string]any{"name": "t1-s2", "sha": base}}, "ignored": []any{}, "forced": false,
+		"tracker": map[string]any{"name": "default", "kind": "none", "from": "default", "mixed": []any{}, "unknown": ""}}
 	var got map[string]any
 	if code != ExitOK || json.Unmarshal([]byte(out), &got) != nil || !reflect.DeepEqual(got, want) || errOut != "" {
 		t.Errorf("--json: exit %d, %s, stderr %q", code, out, errOut)

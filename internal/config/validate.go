@@ -177,13 +177,7 @@ func (l *Loaded) validate(ctx context.Context, missing bool) []error {
 	}
 	v.vars("branch.template", c.Branch.Template, "project", "task", "name")
 
-	v.oneOf("tracker.kind", c.Tracker.Kind, "none", "linear")
-	if _, err := regexp.Compile(c.Tracker.IDPattern); err != nil || c.Tracker.IDPattern == "" {
-		v.errorf("tracker.id_pattern", "invalid regular expression %q", c.Tracker.IDPattern)
-	}
-	if u := c.Tracker.URLTemplate; u != "" && v.vars("tracker.url_template", u, "id") && !strings.Contains(u, "{id}") {
-		v.errorf("tracker.url_template", "must contain {id}")
-	}
+	v.trackers()
 
 	if d, err := time.ParseDuration(c.Down.Wait); err != nil || d < 0 {
 		v.errorf("down.wait", "%q is not a duration such as 10m, or 0", c.Down.Wait)
@@ -204,6 +198,39 @@ func (v *validator) paths() {
 	p.TasksDir = v.path("paths.tasks_dir", p.TasksDir, p.CodeDir)
 	p.HooksDir = v.path("paths.hooks_dir", p.HooksDir, p.CodeDir)
 	p.RolesDir = v.path("paths.roles_dir", p.RolesDir, p.CodeDir)
+}
+
+// trackers checks [tracker] and [trackers].
+func (v *validator) trackers() {
+	c := v.l.Config
+	v.tracker(c.Tracker, "tracker")
+	for _, name := range sortedKeys(c.Trackers) {
+		path := []string{"trackers", name}
+		problem := ""
+		if name == DefaultTracker {
+			problem = fmt.Sprintf("the name is reserved: %q stands for [tracker]", name)
+		} else if !repoName.MatchString(name) {
+			problem = "invalid tracker name; use letters, digits, '.', '_' and '-'"
+		}
+		if problem != "" {
+			// Sources only has the keys in the table, not the table.
+			_, source := lookup(slices.Concat(v.l.files, v.l.sets), path...)
+			v.errs = append(v.errs, &KeyError{Key: KeyPath(path...), Source: source, Message: problem})
+		}
+		v.tracker(*c.Trackers[name], path...)
+	}
+}
+
+// tracker checks the tracker in the table at path.
+func (v *validator) tracker(t Tracker, path ...string) {
+	key := func(k string) string { return KeyPath(append(slices.Clone(path), k)...) }
+	v.oneOf(key("kind"), t.Kind, "none", "linear")
+	if _, err := regexp.Compile(t.IDPattern); err != nil || t.IDPattern == "" {
+		v.errorf(key("id_pattern"), "invalid regular expression %q", t.IDPattern)
+	}
+	if u := t.URLTemplate; u != "" && v.vars(key("url_template"), u, "id") && !strings.Contains(u, "{id}") {
+		v.errorf(key("url_template"), "must contain {id}")
+	}
 }
 
 func (v *validator) runner() {
@@ -521,6 +548,9 @@ func (v *validator) repos(ctx context.Context) {
 		v.oneOf(key("merge_style"), r.MergeStyle, "squash", "rebase")
 		if r.BranchTemplate != "" {
 			v.vars(key("branch_template"), r.BranchTemplate, "task", "name")
+		}
+		if _, ok := c.TrackerNamed(r.Tracker); !ok {
+			v.errorf(key("tracker"), "%v", c.UnknownTracker(r.Tracker))
 		}
 		r.Path = v.path(key("path"), r.Path, c.Paths.CodeDir)
 		if !filepath.IsAbs(r.Path) {

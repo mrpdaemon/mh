@@ -31,6 +31,7 @@ type Info struct {
 	Roles     config.RoleOverrides `json:"roles,omitempty"`
 	Issues    []string             `json:"issues"`
 	Source    string               `json:"source,omitempty"`
+	Tracker   *TrackerChoice       `json:"tracker"` // nil if task.toml can't be read
 	Worktrees []WorktreeInfo       `json:"worktrees"`
 
 	// LandingsErr says why the landing records couldn't be read.
@@ -75,6 +76,8 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 	in := &Info{Name: e.FullName(), Dir: e.Dir, Managed: e.Managed(), Issues: []string{}, Worktrees: []WorktreeInfo{}}
 	if e.Err != nil {
 		in.Error = e.Err.Error()
+	} else {
+		in.Tracker = new(TrackerOf(c, e.File))
 	}
 	if f := e.File; f != nil {
 		in.Playbook, in.Profile, in.Roles, in.Source = f.Playbook, f.Profile, f.Roles, f.Source

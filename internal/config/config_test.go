@@ -232,7 +232,7 @@ func reflectEqual(a, b config.Repo) bool {
 	return a.Path == b.Path && a.Label == b.Label && a.Kind == b.Kind && a.Delivery == b.Delivery &&
 		a.FinalReview == b.FinalReview && a.MergeStyle == b.MergeStyle &&
 		a.DefaultBranch == b.DefaultBranch && a.SlowInit == b.SlowInit && a.Scoping == b.Scoping &&
-		a.BranchTemplate == b.BranchTemplate
+		a.BranchTemplate == b.BranchTemplate && a.Tracker == b.Tracker
 }
 
 func TestRepoPathMustBeGit(t *testing.T) {

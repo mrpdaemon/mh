@@ -63,11 +63,12 @@ release; they're listed so readers can rely on their names and fields.
 
 | Type | `data` | Written by |
 |---|---|---|
-| `task.created` | `source`, `issues`, `playbook` | `mh task new`, when it creates the task |
+| `task.created` | `source`, `issues`, `playbook`, `tracker` (optional) | `mh task new`, when it creates the task |
 | `worktree.added` | `dir`, `repo`, `branch`, `base` (optional), `base_sha` (optional), `outcome` | `mh task new`, `add-repo`, `add-worktree` |
 | `worktree.removed` | `dir`, `repo`, `branch`, `branches`, `detached_head` (optional), `autostash` (optional), `forced` | `mh task rm-worktree`, once the worktree is gone and no longer recorded |
 | `issues.added` | `ids` | `mh task add-issue`, and `mh task new` when re-run with new issues |
 | `roles.changed` | `from`, `to` | `mh task roles`, or `mh task run` with `--profile`, `--role` or a per-role flag, when it changes the task's roles |
+| `tracker.changed` | `from`, `to` | `mh task tracker`, when it changes the tracker chosen for the task |
 | `run.waiting` | `role`, `out`, `service`, `reason`, `pid` | `mh agent run`, when it starts to wait for a service that the run needs |
 | `run.started` | `role`, `run_as` (optional), `harness`, `model`, `brief`, `out`, `resume`, `worktree` (optional), `step` (optional), `pid` | `mh agent run`, just before the harness starts; or `mh agent begin`, when a subagent begins a review |
 | `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `commits` (optional), `usage` (optional) | `mh agent run`, when the run succeeds; or `mh agent finish`, when a subagent has handed in its findings |
@@ -92,6 +93,8 @@ release; they're listed so readers can rely on their names and fields.
 - **`task.created`:** `source` is the task's initial `--from`, verbatim.
   `issues` holds the issue references it starts with (an array, possibly empty):
   tracker IDs and GitHub issues as `owner/repo#12`. `playbook` names its playbook.
+  `tracker` is the name given with `--tracker`, if any: a tracker of the config, or
+  `default` for `[tracker]`.
   A new task logs only `task.created`; `issues.added` is for issues added later.
 - **`worktree.added`:** `dir` is the worktree's folder, relative to the task
   folder. `base` and `base_sha` are the task's base for the branch, the one it
@@ -115,6 +118,9 @@ release; they're listed so readers can rely on their names and fields.
   a copy of the config's default profile, `default_profile` is that copy, an object
   with its `name` and `roles`; otherwise it's left out. Model aliases are as
   written. Changing the config logs nothing.
+- **`tracker.changed`:** `from` and `to` are the names that `task.toml` recorded before
+  and after, as in `task.created`, or `""` for none. A task without one follows its repos.
+  Changing the config or the task's repos logs nothing here.
 - **`run.waiting`:** the run waits for a service of the config before its harness
   starts. `role`, `out` and `pid` are as in `run.started`, and `service` is the
   service's name. `reason` is `place` when as many processes use the service as

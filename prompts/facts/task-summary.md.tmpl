@@ -13,4 +13,4 @@ From mh {{.Version}} and the user's mh config. The task and worktrees are this s
 {{- else -}}
 - **Task:** {{if .Resolution.Matches}}several match this session.{{else}}none found.{{end}}
 {{- end}}
-- **Tracker:** {{if eq .Tracker.Kind "none"}}none.{{else}}`{{.Tracker.Kind}}`; issue IDs match `{{.Tracker.IDPattern}}`{{with .Tracker.URLTemplate}}; issue URLs look like `{{.}}`{{end}}.{{end}}
+- **Tracker:** {{if eq .Tracker.Kind "none"}}none.{{else}}`{{.Tracker.Kind}}`; issue IDs match `{{.Tracker.IDPattern}}`{{with .Tracker.URLTemplate}}; issue URLs look like `{{.}}`{{end}}.{{end}}{{template "shared/tracker-facts.md" .}}

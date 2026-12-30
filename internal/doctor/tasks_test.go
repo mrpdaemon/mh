@@ -107,6 +107,19 @@ func TestTaskWithoutGeneratedFiles(t *testing.T) {
 	wantIn(t, run(), "tasks", "ok task a: its roles fit the config; with a pi coordinator, it has no generated files")
 }
 
+func TestTaskWithAnUnknownTracker(t *testing.T) {
+	testutil.RequireGit(t)
+	e, _ := setup(t, "[trackers.github]\n")
+	const fine = ": its generated files are up to date"
+	generate(t, "a", newTask(t, e, "a", task.File{Tracker: "old"}), testVersion)
+	generate(t, "b", newTask(t, e, "b", task.File{Tracker: "github"}), testVersion)
+	generate(t, "c", newTask(t, e, "c", task.File{Tracker: "default"}), testVersion)
+	wantIn(t, run(), "tasks",
+		`warn task a: the tracker chosen for it, "old", isn't in the config, so it's ignored [mh task tracker a --unset, or add [trackers.old] to the config]`,
+		"ok task a"+fine, "ok task b"+fine, "ok task c"+fine)
+	wantIn(t, run("trackers.old.kind=none"), "tasks", "ok task a"+fine, "ok task b"+fine, "ok task c"+fine)
+}
+
 func TestTasksWithErrors(t *testing.T) {
 	testutil.RequireGit(t)
 	e, bin := setup(t, "")

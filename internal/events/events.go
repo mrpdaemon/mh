@@ -32,6 +32,7 @@ const (
 	WorktreeRemoved     = "worktree.removed"
 	IssuesAdded         = "issues.added"
 	RolesChanged        = "roles.changed"
+	TrackerChanged      = "tracker.changed"
 	SessionStarted      = "session.started"
 	SessionClaimed      = "session.claimed"
 	SessionEnded        = "session.ended"

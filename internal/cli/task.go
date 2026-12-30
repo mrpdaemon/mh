@@ -37,7 +37,7 @@ func newTaskCmd(version string) *cobra.Command {
 	}
 	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskStatusCmd(), newTaskResolveCmd(),
 		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskRmWorktreeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd(),
-		newTaskTranscriptCmd(), newTaskStopCmd(), newTaskDiffCmd(), newTaskPreviewCmd(), newTaskLandCmd(), newTaskRolesCmd(version))
+		newTaskTranscriptCmd(), newTaskStopCmd(), newTaskDiffCmd(), newTaskPreviewCmd(), newTaskLandCmd(), newTaskRolesCmd(version), newTaskTrackerCmd())
 	return cmd
 }
 
@@ -136,7 +136,7 @@ func splitList(s string) []string {
 
 func newTaskNewCmd(version string) *cobra.Command {
 	var repos, issues []string
-	var base, from, profile string
+	var base, from, profile, tracker string
 	var noRun, here bool
 	cmd := &cobra.Command{
 		Use:   "new <name>",
@@ -151,6 +151,9 @@ func newTaskNewCmd(version string) *cobra.Command {
 			}
 			if cmd.Flags().Changed("profile") && profile == "" {
 				return Usagef("--profile needs a profile name")
+			}
+			if cmd.Flags().Changed("tracker") && tracker == "" {
+				return Usagef("--tracker needs a tracker's name")
 			}
 			if here && noRun {
 				return Usagef("--here starts the coordinator, so it can't be combined with --no-run")
@@ -168,6 +171,9 @@ func newTaskNewCmd(version string) *cobra.Command {
 			if err != nil {
 				return &UsageError{Err: err}
 			}
+			if _, ok := c.TrackerNamed(tracker); !ok {
+				return &UsageError{Err: c.UnknownTracker(tracker)}
+			}
 			var items []string
 			for _, r := range repos {
 				items = append(items, splitList(r)...)
@@ -182,7 +188,7 @@ func newTaskNewCmd(version string) *cobra.Command {
 				return fmt.Errorf("%w (nothing was changed)", err)
 			}
 			res, err := task.New(cmd.Context(), l, task.NewOptions{
-				Name: args[0], Repos: names, Issues: ids, Base: base, From: from, Profile: profile, Roles: roles,
+				Name: args[0], Repos: names, Issues: ids, Base: base, From: from, Profile: profile, Roles: roles, Tracker: tracker,
 				Stdio: task.Stdio{In: cmd.InOrStdin(), Out: cmd.OutOrStdout()},
 			})
 			if err != nil {
@@ -199,6 +205,9 @@ func newTaskNewCmd(version string) *cobra.Command {
 			}
 			for _, r := range res.Roles {
 				fmt.Fprintf(out, "  role %s: %s\n", r.Role, r.Text)
+			}
+			if !res.Tracker.Plain() {
+				fmt.Fprintf(out, "  tracker: %s\n", trackerText(args[0], res.Tracker))
 			}
 			for _, w := range res.Warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
@@ -237,15 +246,17 @@ func newTaskNewCmd(version string) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringSliceVar(&repos, "repos", nil, "repos to add, as names or menu numbers (comma-separated; default: ask)")
-	f.StringArrayVar(&issues, "issue", nil, "issue the task addresses: an ID, a GitHub issue as 'owner/repo#12' or its URL, or a tracker URL (repeatable)")
+	f.StringArrayVar(&issues, "issue", nil, "issue the task addresses: an ID or URL of any configured tracker, or a GitHub issue as 'owner/repo#12' or its URL (repeatable)")
 	f.StringVar(&base, "base", "", "ref to branch from in every repo (default: origin/<default branch>)")
-	f.StringVar(&from, "from", "", "where the work comes from: an issue ID, a GitHub issue as 'owner/repo#12' or its URL, a tracker URL, or free text")
+	f.StringVar(&from, "from", "", "where the work comes from: an issue's ID or URL in any configured tracker, a GitHub issue as 'owner/repo#12' or its URL, or free text")
 	f.StringVar(&profile, "profile", "", "profile with the task's role overrides (mh task roles changes them later)")
 	addRoleFlags(cmd, "role override as <role>.<key>=<value>, on top of --profile (repeatable)")
+	f.StringVar(&tracker, "tracker", "", "the task's issue tracker, by its name in the config (default: the one its repos name, else [tracker]; mh task tracker changes it later)")
 	f.BoolVar(&noRun, "no-run", false, "don't launch the coordinator")
 	f.BoolVar(&here, "here", false, hereUsage)
 	_ = cmd.RegisterFlagCompletionFunc("repos", completeRepoList)
 	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
+	_ = cmd.RegisterFlagCompletionFunc("tracker", completeTrackers)
 	return cmd
 }
 
@@ -436,9 +447,10 @@ func newTaskResolveCmd() *cobra.Command {
 		Use:   "resolve [hint]",
 		Short: "Find the task a name, issue or the current directory points to",
 		Long: "Find the task a name, issue or the current directory points to.\n\n" +
-			"An issue is an ID matching tracker.id_pattern, a GitHub issue as 'owner/repo#12' or its\n" +
-			"URL, or a tracker issue URL. A tracker issue, whether an ID or URL, also matches a task\n" +
-			"folder starting with <id>-; a GitHub issue only matches the recorded issues.\n\n" +
+			"An issue is an ID or URL of any configured tracker ([tracker], or a [trackers.<name>]\n" +
+			"whose kind isn't none), or a GitHub issue as 'owner/repo#12' or its URL. A tracker\n" +
+			"issue, whether an ID or URL, also matches a task folder starting with <id>-; a GitHub\n" +
+			"issue only matches the recorded issues.\n\n" +
 			"Prints the status (found, none, ambiguous or conflict) and the matching tasks.\n" +
 			"Exits 0 when exactly one task is found, else 1.",
 		Args:              cobra.MaximumNArgs(1),
@@ -500,6 +512,9 @@ func newTaskAddRepoCmd() *cobra.Command {
 				return err
 			}
 			printRepoResult(cmd, r)
+			if r.TrackerChanged {
+				fmt.Fprintf(cmd.OutOrStdout(), "  tracker: %s\n", trackerText(e.FullName(), *r.Tracker))
+			}
 			return failures([]*task.RepoResult{r})
 		},
 	}
@@ -510,8 +525,9 @@ func newTaskAddIssueCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add-issue [<task>] <issue>...",
 		Short: "Record issues the task addresses",
-		Long: "Record issues the task addresses: tracker IDs, GitHub issues as 'owner/repo#12' or\n" +
-			"their URLs, and tracker issue URLs. A GitHub issue is recorded as owner/repo#12.\n\n" +
+		Long: "Record issues the task addresses: IDs and URLs of any configured tracker ([tracker], or\n" +
+			"a [trackers.<name>] whose kind isn't none), and GitHub issues as 'owner/repo#12' or\n" +
+			"their URLs. A GitHub issue is recorded as owner/repo#12.\n\n" +
 			"If the first argument is an issue, all arguments are issues and the task is the one\n" +
 			"containing the current directory, else $MH_TASK. Otherwise the first argument names the task.",
 		Args:              cobra.MinimumNArgs(1),
@@ -639,6 +655,9 @@ func newTaskAddWorktreeCmd() *cobra.Command {
 				return nil
 			}
 			printRepoResult(cmd, r)
+			if r.TrackerChanged {
+				fmt.Fprintf(cmd.OutOrStdout(), "  tracker: %s\n", trackerText(e.FullName(), *r.Tracker))
+			}
 			return failures([]*task.RepoResult{r})
 		},
 	}
@@ -719,6 +738,9 @@ func newTaskRmWorktreeCmd() *cobra.Command {
 			}
 			if len(res.Ignored) > 0 {
 				fmt.Fprintf(out, "ignored files that went with it: %s\n", table.Printable(strings.Join(topLevel(res.Ignored), ", ")))
+			}
+			if res.TrackerChanged {
+				fmt.Fprintf(out, "tracker: %s\n", trackerText(e.FullName(), res.Tracker))
 			}
 			return nil
 		},

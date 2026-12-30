@@ -1,0 +1,1 @@
+An issue of one of the **other trackers** in the facts is an issue too. Read it, its comments and what it links with whatever tools you have for that tracker. If you have none, say so and ask the user to paste it. If an ID fits several trackers and nothing says which one it's from, ask the user.

@@ -42,6 +42,10 @@ type RemovedWorktree struct {
 	Ignored []string `json:"ignored"`
 	// Forced means that something would be lost, and Force was set.
 	Forced bool `json:"forced"`
+	// Tracker is the task's without the worktree.
+	Tracker TrackerChoice `json:"tracker"`
+
+	TrackerChanged bool `json:"-"`
 
 	FolderGone bool     `json:"-"` // before the command ran
 	Partial    bool     `json:"-"` // git dropped its record, but part of the folder is left
@@ -121,7 +125,10 @@ func removeWorktree(ctx context.Context, c *config.Config, taskDir string, f *Fi
 
 	changed, err := r.remove(ctx)
 	if err == nil {
+		before := TrackerOf(c, f)
 		f.Worktrees = slices.DeleteFunc(f.Worktrees, func(w Worktree) bool { return w.Dir == dir })
+		r.res.Tracker = TrackerOf(c, f)
+		r.res.TrackerChanged = before.differs(r.res.Tracker)
 		err = Save(taskDir, f)
 	}
 	if err != nil {

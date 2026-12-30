@@ -42,3 +42,46 @@ func TestGitHubIssueReferences(t *testing.T) {
 		})
 	}
 }
+
+func TestIssuesOfTwoTrackers(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	app := testutil.Clone(t, testutil.Origin(t))
+	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n"+
+		"[tracker]\nkind = \"linear\"\nid_pattern = \"ABC-[0-9]+\"\nurl_template = \"https://linear.app/acme/issue/{id}\"\n"+
+		"[trackers.other]\nkind = \"linear\"\nid_pattern = \"XY-[0-9]+\"\nurl_template = \"https://linear.app/other/issue/{id}\"\n"+
+		"[trackers.github]\nkind = \"none\"\n"+ // its default id_pattern would match web-2 and DEF-1
+		"[repos.app]\npath = \""+app+"\"\n")
+
+	mustMH(t, e.Root, "task", "new", "t1", "--repos", "app", "--no-run", "--from", "https://linear.app/other/issue/XY-7/fix-login")
+	mustMH(t, e.Root, "task", "new", "t2", "--repos", "app", "--no-run", "--from", "abc-7")
+	mustMH(t, e.Root, "task", "new", "xy-20-export", "--repos", "app", "--no-run")
+	mustMH(t, e.Root, "task", "new", "web-2", "--repos", "app", "--no-run")
+	mustMH(t, e.Root, "task", "add-issue", "web-2", "ABC-10")
+	mustMH(t, e.Root, "task", "add-issue", "t1", "ABC-8", "xy-8", "acme/widgets#12")
+	// Without a task's name, the first argument has to count as an issue.
+	mustMH(t, filepath.Join(tasks, "t2"), "task", "add-issue", "https://linear.app/other/issue/XY-9")
+
+	for name, want := range map[string]string{"t1": "XY-7, ABC-8, XY-8, acme/widgets#12", "t2": "ABC-7, XY-9", "web-2": "ABC-10"} {
+		if status := mustMH(t, e.Root, "task", "status", name).stdout; !strings.Contains(status, "issues:       "+want+"\n") {
+			t.Errorf("status of %s, want issues %s:\n%s", name, want, status)
+		}
+	}
+	for hint, name := range map[string]string{
+		"xy-7":                                "t1",
+		"https://linear.app/other/issue/XY-8": "t1",
+		"ABC-8":                               "t1",
+		"https://linear.app/acme/issue/ABC-7": "t2",
+		"XY-9":                                "t2",
+		"XY-20":                               "xy-20-export",
+	} {
+		if out := mustMH(t, e.Root, "task", "resolve", hint).stdout; !strings.HasPrefix(out, "found\n") || !strings.Contains(out, name+"\t"+filepath.Join(tasks, name)) {
+			t.Errorf("resolve %q, want %s:\n%s", hint, name, out)
+		}
+	}
+
+	r := mh(t, e.Root, nil, "task", "add-issue", "t1", "DEF-1")
+	if r.code != 2 || !strings.Contains(r.stderr, `"DEF-1" is not an issue: use an ID matching tracker.id_pattern ("ABC-[0-9]+") or trackers.other.id_pattern ("XY-[0-9]+"), a tracker issue URL, or `) {
+		t.Errorf("an ID of no tracker: exit %d, stderr %q", r.code, r.stderr)
+	}
+}

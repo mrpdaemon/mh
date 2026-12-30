@@ -18,9 +18,12 @@ Issues live in Linear{{with .Tracker.DefaultTeam}}, default team `{{.}}`{{end}}.
 
 {{template "shared/github-issues.md" . -}}
 {{else}}
-No issue tracker is configured. If the input names an issue you can't read, ask the user to paste it.
+{{if .OtherTrackers}}There is no default issue tracker.{{else}}No issue tracker is configured.{{end}} If the input names an issue you can't read, ask the user to paste it.
 
 {{template "shared/github-issues.md" . -}}
+{{end}}
+{{- if .OtherTrackers}}
+{{template "shared/other-trackers.md" . -}}
 {{end}}
 If any source can't be read, tell the user and ask. Don't guess its content.
 

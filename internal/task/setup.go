@@ -38,6 +38,9 @@ type RepoResult struct {
 	InitError string   `json:"init_error,omitempty"`
 	InitHint  string   `json:"init_hint,omitempty"`
 	Warnings  []string `json:"warnings,omitempty"`
+	// Tracker is the task's afterwards. For task new, it's in NewResult instead.
+	Tracker        *TrackerChoice `json:"tracker"`
+	TrackerChanged bool           `json:"-"`
 }
 
 // Failed reports whether setting up the worktree or running its init failed.

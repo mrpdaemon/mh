@@ -208,6 +208,7 @@ repos.a.init = []  # default
 repos.a.slow_init = true  # MH_SET
 repos.a.scoping = false  # --set
 repos.a.branch_template = ""  # default
+repos.a.tracker = ""  # default
 `
 	if code != ExitOK || out != want {
 		t.Errorf("exit %d, stderr %q\n%s\nwant\n%s", code, errOut, out, want)
@@ -439,6 +440,50 @@ func TestConfigSetServicesAndAliases(t *testing.T) {
 	}
 	if code, _, errOut := run(t, "config", "get", "models.coder"); code != ExitFailure || !strings.Contains(errOut, "models.coder is a table; see mh config list models.coder") {
 		t.Errorf("get models.coder: exit %d, stderr %q", code, errOut)
+	}
+}
+
+func TestConfigSetTrackers(t *testing.T) {
+	const head = "[tracker]\nkind = \"linear\"\n"
+	const repos = "[repos.app]\npath = \"/nonexistent/app\"\n"
+	c := newConfigSet(t, map[string]string{"config.toml": head, "config.d/repos.toml": repos})
+	c.refuses(t, ExitFailure, `repos.app.tracker (from `+c.path("config.d/repos.toml")+`): no tracker named "github"; the config has default`,
+		"repos.app.tracker", "github")
+	c.refuses(t, ExitFailure, `trackers.default (from `+c.path("config.toml")+`): the name is reserved`, "trackers.default.kind", "none")
+	c.refuses(t, ExitFailure, `trackers.x.kind (from `+c.path("config.toml")+`): "jira" must be one of none, linear`, "trackers.x.kind", "jira")
+	c.refuses(t, ExitFailure, "trackers.github is a table; set its keys instead", "trackers.github", "none")
+	c.refuses(t, ExitFailure, "unknown key trackers.github.team", "trackers.github.team", "ABC")
+
+	text := head + "\n[trackers.github]\nkind = \"none\"\n"
+	c.set(t, "config.toml", text, `trackers.github.kind = "none"`, "trackers.github.kind", "none")
+	text += "\n[trackers.\"other.ws\"]\nurl_template = \"https://linear.app/<ws>/issue/{id}\"\n"
+	c.set(t, "config.toml", text, `trackers."other.ws".url_template = "https://linear.app/<ws>/issue/{id}"`,
+		`trackers."other.ws".url_template`, "https://linear.app/<ws>/issue/{id}")
+	c.set(t, "config.d/repos.toml", repos+"tracker = \"github\"\n", `repos.app.tracker = "github"`, "repos.app.tracker", "github")
+	c.set(t, "config.d/repos.toml", repos+"tracker = \"default\"\n", `repos.app.tracker = "default"`, "repos.app.tracker", "default")
+
+	for key, want := range map[string]string{"repos.app.tracker": "default", "trackers.github.kind": "none", "trackers.github.default_team": ""} {
+		if code, out, errOut := run(t, "config", "get", key); code != ExitOK || out != want+"\n" {
+			t.Errorf("get %s: exit %d, stdout %q, stderr %q", key, code, out, errOut)
+		}
+	}
+	code, out, errOut := run(t, "config", "show")
+	want := "\n[trackers.github]\nkind = \"none\"  # " + c.path("config.toml") + `
+default_team = ""  # default
+id_pattern = "[A-Z][A-Z0-9]+-[0-9]+"  # default
+url_template = ""  # default
+`
+	if code != ExitOK || !strings.Contains(out, want) || !strings.Contains(out, "\ntracker = \"default\"  # "+c.path("config.d/repos.toml")+"\n") {
+		t.Errorf("show: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	code, out, errOut = run(t, "config", "list", "trackers.github", "--set", "trackers.github.kind=linear")
+	want = `trackers.github.kind = "linear"  # --set
+trackers.github.default_team = ""  # default
+trackers.github.id_pattern = "[A-Z][A-Z0-9]+-[0-9]+"  # default
+trackers.github.url_template = ""  # default
+`
+	if code != ExitOK || out != want {
+		t.Errorf("list: exit %d, stderr %q\n%s", code, errOut, out)
 	}
 }
 

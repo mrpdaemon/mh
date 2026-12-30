@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -117,6 +118,54 @@ func TestNewDataGitHubIssues(t *testing.T) {
 		d := NewData(context.Background(), l, Input{Role: RoleCoordinator, Resolution: res})
 		if d.Task == nil || !slices.Equal(d.Task.Issues, tc.issues) || !slices.Equal(d.Task.GitHubIssues, tc.want) {
 			t.Errorf("issues %q: task %+v, want GitHub issues %q", tc.issues, d.Task, tc.want)
+		}
+	}
+}
+
+func TestSetTrackers(t *testing.T) {
+	c := &config.Config{
+		Tracker: config.Tracker{Kind: "linear", DefaultTeam: "ABC", IDPattern: "ABC-[0-9]+", URLTemplate: "https://linear.app/acme/issue/{id}"},
+		Trackers: map[string]*config.Tracker{
+			"github": {Kind: "none", IDPattern: "GH-[0-9]+"},
+			"other":  {Kind: "linear", IDPattern: "XY-[0-9]+"},
+			"more":   {Kind: "linear", IDPattern: "Z-[0-9]+"},
+		},
+		Repos: map[string]*config.Repo{"app": {}, "lib": {Tracker: "github"}, "web": {Tracker: "other"}},
+	}
+	byDefault := Tracker{Name: "default", Kind: "linear", DefaultTeam: "ABC", IDPattern: "ABC-[0-9]+", URLTemplate: "https://linear.app/acme/issue/{id}"}
+	github := Tracker{Name: "github", Kind: "none", IDPattern: "GH-[0-9]+"}
+	other := Tracker{Name: "other", Kind: "linear", IDPattern: "XY-[0-9]+"}
+	more := Tracker{Name: "more", Kind: "linear", IDPattern: "Z-[0-9]+"}
+	from := func(tr Tracker, from string, mixed ...string) Tracker {
+		tr.From, tr.Mixed = from, mixed
+		return tr
+	}
+	worktrees := func(repos ...string) *task.File {
+		f := &task.File{}
+		for _, r := range repos {
+			f.Worktrees = append(f.Worktrees, task.Worktree{Repo: r})
+		}
+		return f
+	}
+	chosen := worktrees("lib")
+	chosen.Tracker = "other"
+	for _, tc := range []struct {
+		name   string
+		file   *task.File
+		want   Tracker
+		others []Tracker
+	}{
+		{"no task", nil, from(byDefault, task.TrackerFromDefault), []Tracker{more, other}},
+		{"a repo without a tracker", worktrees("app"), from(byDefault, task.TrackerFromDefault), []Tracker{more, other}},
+		{"a repo on kind none", worktrees("lib"), from(github, task.TrackerFromRepos), []Tracker{byDefault, more, other}},
+		{"repos that differ", worktrees("web", "lib"), from(byDefault, task.TrackerFromDefault, "github", "other"), []Tracker{more, other}},
+		{"chosen", chosen, from(other, task.TrackerFromTask), []Tracker{byDefault, more}},
+	} {
+		d := &Data{}
+		d.setTrackers(c, nil) // as NewData does before it has the task
+		d.setTrackers(c, tc.file)
+		if !reflect.DeepEqual(d.Tracker, tc.want) || !reflect.DeepEqual(d.OtherTrackers, tc.others) {
+			t.Errorf("%s: %+v, others %+v\nwant %+v, others %+v", tc.name, d.Tracker, d.OtherTrackers, tc.want, tc.others)
 		}
 	}
 }

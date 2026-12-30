@@ -1,6 +1,7 @@
 package task
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -24,6 +25,9 @@ type NewOptions struct {
 	// existing one they must match what it records.
 	Profile string
 	Roles   config.RoleOverrides
+	// Tracker is the task's own choice, if any: a name that the config has. For an
+	// existing task it must match what it records.
+	Tracker string
 	Stdio   Stdio
 }
 
@@ -39,6 +43,8 @@ type NewResult struct {
 	SharedHarness string
 	// Roles are set for a new task, for the roles that differ from the config's.
 	Roles []RoleLine
+	// Tracker is the task's once its worktrees are set up.
+	Tracker TrackerChoice
 }
 
 // Failed reports whether any repo failed.
@@ -86,9 +92,10 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 				return fmt.Errorf("%s was removed during the run; try again", FilePath(dir))
 			}
 			f.Profile, f.DefaultProfile, f.Roles = roles.Profile, roles.DefaultProfile, roles.Roles
+			f.Tracker = o.Tracker
 			res.SharedHarness = sharedHarness(merged)
 			res.Roles = changedRoles(l, merged)
-		} else if err := checkRoles(dir, f, o); err != nil {
+		} else if err := cmp.Or(checkRoles(dir, f, o), checkTracker(dir, f, o)); err != nil {
 			return err
 		}
 		res.Added = addIssues(f, issues)
@@ -104,7 +111,7 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 	switch {
 	case res.Created:
 		logWarning(&res.Warnings, dir, saved.FullName, events.TaskCreated,
-			events.TaskCreatedData{Source: saved.Source, Issues: saved.Issues, Playbook: saved.Playbook})
+			events.TaskCreatedData{Source: saved.Source, Issues: saved.Issues, Playbook: saved.Playbook, Tracker: saved.Tracker})
 	case len(res.Added) > 0:
 		logWarning(&res.Warnings, dir, saved.FullName, events.IssuesAdded, events.IssuesAddedData{IDs: res.Added})
 	}
@@ -116,6 +123,11 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 		seen[r] = true
 		res.Repos = append(res.Repos, setupWorktree(ctx, c, dir, worktreeSpec{repo: r, dir: r, base: o.Base}, o.Stdio))
 	}
+	f, err := Load(dir)
+	if err != nil {
+		f = &saved
+	}
+	res.Tracker = TrackerOf(c, f)
 	return res, nil
 }
 
@@ -127,7 +139,7 @@ func AddRepo(ctx context.Context, c *config.Config, e *Entry, repoName string, s
 	if c.Repos[repoName] == nil {
 		return nil, fmt.Errorf("no repo named %q (nothing was changed)", repoName)
 	}
-	return setupWorktree(ctx, c, e.Dir, worktreeSpec{repo: repoName, dir: repoName}, stdio), nil
+	return setupWorktree(ctx, c, e.Dir, worktreeSpec{repo: repoName, dir: repoName}, stdio).withTracker(c, e), nil
 }
 
 // WorktreeOptions are the inputs of `mh task add-worktree`. The caller
@@ -161,7 +173,7 @@ func AddWorktree(ctx context.Context, c *config.Config, e *Entry, o WorktreeOpti
 	if branch == "" {
 		branch = taskBranch + "-" + o.Name
 	}
-	return setupWorktree(ctx, c, e.Dir, worktreeSpec{repo: o.Repo, dir: o.Repo + "-" + o.Name, branch: branch, base: base, strict: true}, stdio), nil
+	return setupWorktree(ctx, c, e.Dir, worktreeSpec{repo: o.Repo, dir: o.Repo + "-" + o.Name, branch: branch, base: base, strict: true}, stdio).withTracker(c, e), nil
 }
 
 // AddIssues records issue references, already normalized, in a managed task and

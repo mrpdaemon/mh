@@ -13,6 +13,7 @@ type TaskCreatedData struct {
 	Source   string   `json:"source"`
 	Issues   []string `json:"issues"`
 	Playbook string   `json:"playbook"`
+	Tracker  string   `json:"tracker,omitempty"`
 }
 
 func (d TaskCreatedData) MarshalJSON() ([]byte, error) {
@@ -91,6 +92,13 @@ type RecordedRoles struct {
 type RecordedProfile struct {
 	Name  string                       `json:"name"`
 	Roles map[string]map[string]string `json:"roles"`
+}
+
+// TrackerChangedData is tracker.changed's data: the names that the task recorded,
+// or "" for none.
+type TrackerChangedData struct {
+	From string `json:"from"`
+	To   string `json:"to"`
 }
 
 // SessionStartedData is session.started's data. PID is the harness process, or

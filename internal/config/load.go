@@ -554,8 +554,8 @@ func (l *Loaded) clearSources(key string) {
 }
 
 // fillDefaults adds defaults that depend on other values: hooks_dir and
-// roles_dir, the per-repo and per-service defaults, and max_arg_bytes for
-// headless harnesses.
+// roles_dir, the per-repo, per-tracker and per-service defaults, and
+// max_arg_bytes for headless harnesses.
 func (l *Loaded) fillDefaults(merged map[string]any) {
 	set := func(m map[string]any, path []string, v any) {
 		if _, ok := m[path[len(path)-1]]; !ok {
@@ -596,6 +596,17 @@ func (l *Loaded) fillDefaults(merged map[string]any) {
 		set(r, p("slow_init"), false)
 		set(r, p("scoping"), true)
 		set(r, p("branch_template"), "")
+		set(r, p("tracker"), "")
+	}
+
+	builtin, _ := l.files[0].data["tracker"].(map[string]any) // of defaults.toml
+	trackers, _ := merged["trackers"].(map[string]any)
+	for name, v := range trackers {
+		if t, ok := v.(map[string]any); ok {
+			for k, def := range builtin {
+				set(t, []string{"trackers", name, k}, def)
+			}
+		}
 	}
 
 	services, _ := merged["services"].(map[string]any)

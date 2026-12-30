@@ -108,6 +108,32 @@ kind = "screen"
 	}
 }
 
+func TestTrackersAreInvalid(t *testing.T) {
+	e, _ := setup(t, `
+[trackers.work]
+kind = "jira"
+id_pattern = "["
+url_template = "https://linear.app/<ws>/issue"
+[repos.app]
+path = "/nonexistent/app"
+tracker = "nope"
+`)
+	more := filepath.Join(filepath.Dir(e.ConfigFile), "config.d", "more.toml")
+	write(t, more, "[trackers.default]\n[trackers.\"a b\"]\nkind = \"none\"\n")
+	const byEdit, inMore, inSet = " [correct it with mh config edit]", " [correct it in ~/.config/mh/config.d/more.toml]", " (from --set) [correct it in --set]"
+	mine := " (from " + e.ConfigFile + ")" + byEdit
+	wantIn(t, run("trackers.-x.kind=none"), "config",
+		"fail trackers.-x: invalid tracker name; use letters, digits, '.', '_' and '-'"+inSet,
+		`fail trackers."a b": invalid tracker name; use letters, digits, '.', '_' and '-' (from `+more+")"+inMore,
+		`fail trackers.default: the name is reserved: "default" stands for [tracker] (from `+more+")"+inMore,
+		`fail trackers.work.kind: "jira" must be one of none, linear`+mine,
+		`fail trackers.work.id_pattern: invalid regular expression "["`+mine,
+		"fail trackers.work.url_template: must contain {id}"+mine,
+		`fail repos.app.tracker: no tracker named "nope"; the config has default, -x, a b, work`+mine,
+		"ok aliases: none names another alias",
+		"ok task repos: no active tasks")
+}
+
 func TestOldRunnerName(t *testing.T) {
 	e, _ := setup(t, "[runner]\nkind = \"foreground\"\n")
 	const warning = `warn runner.kind: "foreground" is the old name of "terminal" [set it to "terminal" `

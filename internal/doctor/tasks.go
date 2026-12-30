@@ -76,6 +76,10 @@ func (c *checker) unreadableTask(e *task.Entry) {
 // It returns why if it can't tell, and whether other tasks are worth a try then.
 func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, goOn bool) {
 	name := "task " + e.FullName()
+	if unknown := task.TrackerOf(c.l.Config, e.File).Unknown; unknown != "" {
+		c.warn(name, fmt.Sprintf("mh task tracker %s --unset, or add [%s] to the config", e.FullName(), config.KeyPath("trackers", unknown)),
+			"the tracker chosen for it, %q, isn't in the config, so it's ignored", unknown)
+	}
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	in := harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: c.Version}
