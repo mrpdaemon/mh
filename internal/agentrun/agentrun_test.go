@@ -19,6 +19,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/fakeagent"
 	"github.com/mrpdaemon/mh/internal/harness/headless"
+	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/service"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -399,18 +400,10 @@ func TestFailureReason(t *testing.T) {
 	}
 }
 
-// alive reports whether pid exists and isn't a zombie, which a container
-// whose PID 1 doesn't reap orphans may leave behind.
+// alive reports whether pid runs. A zombie doesn't, which procx can tell on macOS too.
 func alive(pid int) bool {
-	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		return false
-	}
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return true
-	}
-	fields := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
-	return len(fields) == 0 || fields[0] != "Z"
+	_, err := procx.Get(pid)
+	return !errors.Is(err, procx.ErrGone)
 }
 
 func TestTamperWarning(t *testing.T) {
