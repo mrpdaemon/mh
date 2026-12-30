@@ -609,6 +609,7 @@ func TestProfileErrors(t *testing.T) {
 	dropIn := profileSetup(t, mainIsDefault+defaultProfiles, nil)
 	for _, args := range [][]string{{"show"}, {"show", "main", "quick"}, {"list", "main"}, {"nope"},
 		{"new"}, {"new", "x"}, {"new", "x", "--from", ""}, {"new", "x", "--role", "builder"}, {"new", "x", "--role", "bulder.model=opus"}, {"new", "x", "y", "--from", "main"},
+		{"new", "x", "--builder", ""}, {"new", "x", "--from", "main", "--builder", ",,"}, {"new", "x", "--builder", "agy,a,b,c"}, {"set", "main", "--builder", ""},
 		{"set", "main"}, {"set", "--unset", "builder"}, {"set", "main", "--role", "builder.mdl=opus"},
 		{"set", "main", "--unset", ""}, {"set", "main", "--unset", "a.b.c"}, {"set", "main", "--unset", "builder.model=opus"}, {"set", "main", "--unset", "builder", "--set", "x"},
 		{"rm"}, {"rm", "main", "quick"}, {"rm", "main", "--set", "x"},
@@ -662,6 +663,15 @@ func wantFile(t *testing.T, path, want string) {
 	if b, err := os.ReadFile(path); err != nil || string(b) != want {
 		t.Errorf("%s has\n%s\n(%v), want\n%s", path, b, err, want)
 	}
+}
+
+func readTestFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func TestProfileNew(t *testing.T) {
@@ -745,6 +755,101 @@ func TestProfileSet(t *testing.T) {
 	profileChange(t, ExitOK, "changed profile quick in "+configFile+"\n"+changed("quick")+quickTasks, "", "set", "quick", "--unset", "builder.mdl")
 	wantFile(t, configFile, string(b)+"[profiles.quick.roles]\nbuilder = { effort = \"low\" }\n")
 	wantFile(t, dropIn, mainIsDefault+defaultProfiles)
+}
+
+// The same profile, with the flags per role and with --role.
+func TestProfileNewPerRoleFlags(t *testing.T) {
+	const local = "llama-server=http://127.0.0.1:8080/small"
+	for _, tc := range []struct {
+		name        string
+		short, long []string
+		want        string
+	}{
+		{"all roles",
+			[]string{"--coordinator", "claude-code,opus[1m],high", "--builder", "pi," + local, "--explorer", ",sonnet", "--reviewer", "agy,,high"},
+			[]string{"--role", "coordinator.harness=claude-code", "--role", "coordinator.model=opus[1m]", "--role", "coordinator.effort=high",
+				"--role", "builder.harness=pi", "--role", "builder.model=" + local, "--role", "explorer.model=sonnet",
+				"--role", "reviewer.harness=agy", "--role", "reviewer.effort=high"},
+			"coordinator = { harness = \"claude-code\", model = \"opus[1m]\", effort = \"high\" }\nbuilder = { harness = \"pi\", model = \"" + local + "\" }\n" +
+				"explorer = { model = \"sonnet\" }\nreviewer = { harness = \"agy\", effort = \"high\" }\n"},
+		{"a moved role loses the copied model",
+			[]string{"--from", "quick", "--builder", "agy"},
+			[]string{"--from", "quick", "--role", "builder.harness=agy"},
+			"coordinator = { model = \"haiku\" }\nbuilder = { harness = \"agy\", effort = \"high\" }\n"},
+		{"a moved role with a model",
+			[]string{"--from", "quick", "--builder", "agy,pro"},
+			[]string{"--from", "quick", "--role", "builder.harness=agy", "--role", "builder.model=pro"},
+			"coordinator = { model = \"haiku\" }\nbuilder = { harness = \"agy\", model = \"pro\", effort = \"high\" }\n"},
+		{"--role after the other flag",
+			[]string{"--builder", ",opus,low", "--role", "builder.model=sonnet"},
+			[]string{"--role", "builder.effort=low", "--role", "builder.model=sonnet"},
+			"builder = { model = \"sonnet\", effort = \"low\" }\n"},
+		{"--role before the other flag",
+			[]string{"--role", "builder.model=", "--role", "builder.run_as=process", "--builder", ",opus,low"},
+			[]string{"--role", "builder.effort=low", "--role", "builder.model=", "--role", "builder.run_as=process"},
+			"builder = { model = \"\", effort = \"low\", run_as = \"process\" }\n"},
+		{"the last one of a role's flag wins",
+			[]string{"--builder", "agy,pro,high", "--builder", ",opus"},
+			[]string{"--role", "builder.model=opus"},
+			"builder = { model = \"opus\" }\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, flags := range [][]string{tc.short, tc.long} {
+				dropIn := profileSetup(t, mainIsDefault+moreProfiles, nil)
+				configFile := filepath.Join(filepath.Dir(filepath.Dir(dropIn)), "config.toml")
+				before := readTestFile(t, configFile)
+				profileChange(t, ExitOK, "created profile x in "+configFile+"\nTo use it: mh task new <name> --profile x\n", "", append([]string{"new", "x"}, flags...)...)
+				wantFile(t, configFile, before+"\n[profiles.x.roles]\n"+tc.want)
+				wantFile(t, dropIn, mainIsDefault+moreProfiles)
+			}
+		})
+	}
+}
+
+func TestProfilePerRoleFlagErrors(t *testing.T) {
+	dropIn := profileSetup(t, mainIsDefault+moreProfiles, nil)
+	configFile := filepath.Join(filepath.Dir(filepath.Dir(dropIn)), "config.toml")
+	before := readTestFile(t, configFile)
+	const (
+		want    = "want <harness>[,<model>[,<effort>]]"
+		invalid = "mh: with this change, the config is invalid (nothing was changed):\n"
+	)
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"new", "x"}, ExitUsage, "mh: a new profile needs --coordinator, --builder, --explorer, --reviewer, --role or --from; without them mh asks, which needs a terminal\n"},
+		{[]string{"set", "quick"}, ExitUsage, "mh: nothing to change; use --coordinator, --builder, --explorer, --reviewer, --role or --unset\n"},
+		{[]string{"new", "x", "--coordinator", "a,b,c,d"}, ExitUsage, "mh: --coordinator \"a,b,c,d\": " + want + "; a model with a comma needs --role\n"},
+		{[]string{"set", "quick", "--unset", "builder", "--reviewer", ","}, ExitUsage, "mh: --reviewer \",\": " + want + ", with at least one of them\n"},
+		{[]string{"new", "x", "--builder", "gone,opus"}, ExitFailure, invalid + "profiles.x.roles.builder.harness (from " + configFile + "): no harness named \"gone\"\n"},
+		{[]string{"new", "x", "--reviewer", "claude-code,no-such-model"}, ExitFailure, invalid + "profiles.x: the reviewer can't be a subagent, since its model \"no-such-model\" "},
+		{[]string{"set", "quick", "--reviewer", "claude-code,no-such-model"}, ExitFailure, invalid + "profiles.quick: the reviewer can't be a subagent, since its model \"no-such-model\" "},
+	} {
+		code, out, errOut := run(t, append([]string{"profile"}, tc.args...)...)
+		if code != tc.code || out != "" || !strings.HasPrefix(errOut, tc.want) {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q", tc.args, code, out, errOut)
+		}
+		wantFile(t, configFile, before)
+		wantFile(t, dropIn, mainIsDefault+moreProfiles)
+	}
+}
+
+func TestProfileSetPerRoleFlags(t *testing.T) {
+	dropIn := profileSetup(t, mainIsDefault+moreProfiles, nil)
+	set := func(builder string, args ...string) {
+		t.Helper()
+		writeTestFile(t, dropIn, mainIsDefault+moreProfiles)
+		profileChange(t, ExitOK, "changed profile quick in "+dropIn+"\nExisting tasks keep what they were created with. To move one: mh task roles <task> --profile quick\n", "",
+			append([]string{"set", "quick"}, args...)...)
+		wantFile(t, dropIn, mainIsDefault+defaultProfiles+"builder = { "+builder+" }\n")
+	}
+	set(`model = "strongest", effort = "low"`, "--builder", ",,low")
+	set(`model = "strongest", effort = "high", harness = "agy"`, "--builder", "agy")
+	set(`model = "sonnet", effort = "low"`, "--role", "builder.model=sonnet", "--builder", ",opus,low")
+	set(`effort = "high", harness = "agy"`, "--builder", "agy", "--unset", "builder.model")
+	set(`harness = "agy"`, "--builder", "agy", "--unset", "builder")
 }
 
 func TestProfileSetTaskNotes(t *testing.T) {

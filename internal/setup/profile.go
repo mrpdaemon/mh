@@ -141,10 +141,16 @@ func (w *wizard) edit(ctx context.Context, roles config.RoleOverrides) (config.P
 	})
 }
 
-// check is Roles.Check. Another profile can need an answer that comes after role's,
-// so errors about the later roles in one don't count yet.
+// check is Roles.Check.
 func (w *wizard) check(ctx context.Context, role string, roles config.RoleOverrides) error {
 	_, err := w.edit(ctx, roles)
+	return withoutLater(err, role)
+}
+
+// withoutLater returns EditProfile's error for Roles.Check. A profile on top of the
+// default one can need an answer that comes after role's, so errors about the later
+// roles in one don't count yet.
+func withoutLater(err error, role string) error {
 	if err == nil {
 		return nil
 	}

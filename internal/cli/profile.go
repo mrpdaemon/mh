@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os/exec"
 	"slices"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/runner"
+	"github.com/mrpdaemon/mh/internal/setup"
 	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
 )
@@ -101,25 +103,32 @@ func newProfileShowCmd() *cobra.Command {
 
 func newProfileNewCmd() *cobra.Command {
 	var from string
-	var roleFlags []string
 	cmd := &cobra.Command{
 		Use:   "new <name>",
-		Short: "Create a profile in config.toml, from single values, a copy of another profile, or both",
-		Long: "Create a profile in config.toml, from single values, a copy of another profile, or both.\n\n" +
-			"--from copies what the other profile sets itself. --role goes on top: if it moves a role to\n" +
-			"another harness, the copied model is dropped.",
+		Short: "Create a profile in config.toml: ask what each role runs on, or take it from flags",
+		Long: "Create a profile in config.toml: ask what each role runs on, or take it from flags.\n\n" +
+			"With only a name, at a terminal, it shows the default profile's roles in a table, asks for\n" +
+			"changes and writes all four roles, so the new profile doesn't follow the default one. With\n" +
+			"flags, it asks nothing and writes only what they set.\n\n" +
+			"A flag per role sets its harness, model and effort, as in --reviewer agy,,high. It's short for\n" +
+			"the --role flags, and an empty part sets nothing.\n\n" +
+			"--from copies what the other profile sets itself. The per-role flags go on top, then --role: if\n" +
+			"they move a role to another harness, the copied model is dropped.",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: cobra.NoFileCompletions,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("from") && from == "" {
 				return Usagef("--from needs a profile name")
 			}
-			roles, err := parseRoles(roleFlags)
+			roles, err := roleFlags(cmd)
 			if err != nil {
 				return err
 			}
-			if from == "" && len(roles) == 0 {
-				return Usagef("a new profile needs --role, --from, or both")
+			if from == "" && !roleFlagsChanged(cmd) {
+				if !atTerminal(cmd) {
+					return Usagef("a new profile needs %s, --role or --from; without them mh asks, which needs a terminal", perRoleFlags())
+				}
+				return askNewProfile(cmd, args[0])
 			}
 			name := args[0]
 			if from != "" {
@@ -138,35 +147,54 @@ func newProfileNewCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "created profile %s in %s\n", name, res.Files[0])
-			if res.NoDefault {
-				noteNoDefault(out, name)
-			} else {
-				fmt.Fprintf(out, "To use it: mh task new <name> --profile %s\n", name)
-			}
+			noteCreated(cmd, name, res)
 			return nil
 		},
 	}
-	f := cmd.Flags()
-	f.StringVar(&from, "from", "", "start from a copy of this profile")
-	f.StringArrayVar(&roleFlags, "role", nil, "set one value, as <role>.<key>=<value>, on top of --from (repeatable)")
+	cmd.Flags().StringVar(&from, "from", "", "start from a copy of this profile")
+	addRoleFlags(cmd, "set one value, as <role>.<key>=<value>, on top of --from (repeatable)")
 	_ = cmd.RegisterFlagCompletionFunc("from", completeProfiles)
 	return cmd
 }
 
+// askNewProfile is mh profile new without flags.
+func askNewProfile(cmd *cobra.Command, name string) error {
+	out := cmd.OutOrStdout()
+	res, err := setup.NewProfile(cmd.Context(), setup.NewProfileOptions{
+		Name: name, In: cmd.InOrStdin(), Out: out, Width: terminalWidth(out), LookPath: exec.LookPath,
+	})
+	if err != nil {
+		return err
+	}
+	printWarnings(cmd, res.Warnings)
+	noteCreated(cmd, name, res)
+	return nil
+}
+
+func noteCreated(cmd *cobra.Command, name string, res config.ProfileResult) {
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "created profile %s in %s\n", name, res.Files[0])
+	if res.NoDefault {
+		noteNoDefault(out, name)
+	} else {
+		fmt.Fprintf(out, "To use it: mh task new <name> --profile %s\n", name)
+	}
+}
+
 func newProfileSetCmd() *cobra.Command {
-	var roleFlags, unsetFlags []string
+	var unsetFlags []string
 	cmd := &cobra.Command{
 		Use:   "set <name>",
 		Short: "Change what a profile sets, in the config files that define it",
 		Long: "Change what a profile sets, in the config files that define it.\n\n" +
-			"Every --unset comes first, then every --role. A role's model stays when its harness changes; to\n" +
-			"drop it, add --unset <role>.model.",
+			"A flag per role sets its harness, model and effort, as in --reviewer agy,,high. It's short for\n" +
+			"the --role flags, and an empty part changes nothing.\n\n" +
+			"Every --unset comes first, then the per-role flags, then every --role. A role's model stays when\n" +
+			"its harness changes; to drop it, add --unset <role>.model.",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeArgs(completeProfiles),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			roles, err := parseRoles(roleFlags)
+			roles, err := roleFlags(cmd)
 			if err != nil {
 				return err
 			}
@@ -174,8 +202,8 @@ func newProfileSetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if len(roles) == 0 && len(unset) == 0 {
-				return Usagef("nothing to change; use --role, --unset, or both")
+			if !roleFlagsChanged(cmd) && len(unset) == 0 {
+				return Usagef("nothing to change; use %s, --role or --unset", perRoleFlags())
 			}
 			sets, err := setFlags(cmd)
 			if err != nil {
@@ -205,9 +233,8 @@ func newProfileSetCmd() *cobra.Command {
 			return nil
 		},
 	}
-	f := cmd.Flags()
-	f.StringArrayVar(&roleFlags, "role", nil, "set one value, as <role>.<key>=<value> (repeatable)")
-	f.StringArrayVar(&unsetFlags, "unset", nil, "remove one value, as <role>.<key>, or all that the profile sets for a <role> (repeatable)")
+	addRoleFlags(cmd, "set one value, as <role>.<key>=<value> (repeatable)")
+	cmd.Flags().StringArrayVar(&unsetFlags, "unset", nil, "remove one value, as <role>.<key>, or all that the profile sets for a <role> (repeatable)")
 	return cmd
 }
 

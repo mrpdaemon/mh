@@ -135,7 +135,7 @@ func splitList(s string) []string {
 }
 
 func newTaskNewCmd(version string) *cobra.Command {
-	var repos, issues, roleFlags []string
+	var repos, issues []string
 	var base, from, profile string
 	var noRun, here bool
 	cmd := &cobra.Command{
@@ -155,7 +155,7 @@ func newTaskNewCmd(version string) *cobra.Command {
 			if here && noRun {
 				return Usagef("--here starts the coordinator, so it can't be combined with --no-run")
 			}
-			roles, err := parseRoles(roleFlags)
+			roles, err := roleFlags(cmd)
 			if err != nil {
 				return err
 			}
@@ -241,7 +241,7 @@ func newTaskNewCmd(version string) *cobra.Command {
 	f.StringVar(&base, "base", "", "ref to branch from in every repo (default: origin/<default branch>)")
 	f.StringVar(&from, "from", "", "where the work comes from: an issue ID or URL, or free text")
 	f.StringVar(&profile, "profile", "", "profile with the task's role overrides (mh task roles changes them later)")
-	f.StringArrayVar(&roleFlags, "role", nil, "role override as <role>.<key>=<value>, on top of --profile (repeatable)")
+	addRoleFlags(cmd, "role override as <role>.<key>=<value>, on top of --profile (repeatable)")
 	f.BoolVar(&noRun, "no-run", false, "don't launch the coordinator")
 	f.BoolVar(&here, "here", false, hereUsage)
 	_ = cmd.RegisterFlagCompletionFunc("repos", completeRepoList)
@@ -343,26 +343,28 @@ func newTaskRunCmd(version string) *cobra.Command {
 		Use:   "run [<task>]",
 		Short: "Focus the task's coordinator window, or start the coordinator",
 		Long: "Focus the task's coordinator window, or start the coordinator.\n\n" +
-			"With --profile or --role, it first changes what the task records, as mh task roles does. If the\n" +
-			"coordinator then can't be started or reached, as far as mh can tell beforehand, nothing changes.\n\n" +
+			"With --profile, a flag per role or --role, it first changes what the task records, as mh task\n" +
+			"roles does. If the coordinator then can't be started or reached, as far as mh can tell\n" +
+			"beforehand, nothing changes.\n\n" +
 			"If the task is winding down (mh down), that ends once the coordinator starts or gets the focus,\n" +
 			"and agents can start in it again. An agent of the task can't end it, nor start the coordinator then.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			changesRoles := cmd.Flags().Changed("profile") || cmd.Flags().Changed("role")
+			changesRoles := cmd.Flags().Changed("profile") || roleFlagsChanged(cmd)
 			var roles config.RoleOverrides
 			if changesRoles {
-				err := gates.Refused(cmd.CommandPath() + " with --profile or --role")
+				err := gates.Refused(cmd.CommandPath() + " with --profile, --role or a per-role flag")
 				if err != nil {
 					return err
 				}
 				if cmd.Flags().Changed("profile") && flags.profile == "" {
 					return Usagef("--profile needs a profile name")
 				}
-				if roles, err = parseRoles(flags.roles); err != nil {
+				if roles, err = roleFlags(cmd); err != nil {
 					return err
 				}
+				flags.roleArgs = repeatRoleFlags(cmd)
 			}
 			l, err := loadConfig(cmd)
 			if err != nil {
@@ -393,7 +395,7 @@ func newTaskRunCmd(version string) *cobra.Command {
 	f.BoolVar(&flags.cont, "continue", false, "if the coordinator isn't running, reopen its last conversation instead of starting a new one")
 	f.BoolVar(&flags.here, "here", false, hereUsage)
 	f.StringVar(&flags.profile, "profile", "", "replace the recorded roles with this profile's")
-	f.StringArrayVar(&flags.roles, "role", nil, "change one value, as <role>.<key>=<value> (repeatable)")
+	addRoleFlags(cmd, "change one value, as <role>.<key>=<value> (repeatable)")
 	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
 	return cmd
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/session/sessiontest"
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -193,6 +194,70 @@ func TestTaskRolesChange(t *testing.T) {
 	}
 	if code, out, _ := run(t, "__complete", "task", "roles", ""); code != ExitOK || !strings.HasPrefix(out, "t1\n") {
 		t.Errorf("task completion: %q", out)
+	}
+}
+
+func TestTaskRolesPerRoleFlags(t *testing.T) {
+	dir := rolesTask(t)
+	recorded := func() config.RoleOverrides {
+		t.Helper()
+		f, err := task.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.Roles
+	}
+	for _, tc := range []struct {
+		name        string
+		short, long []string
+	}{
+		{"one role", []string{"--builder", "agy,pro,low"},
+			[]string{"--role", "builder.harness=agy", "--role", "builder.model=pro", "--role", "builder.effort=low"}},
+		{"a moved role loses its model", []string{"--builder", "agy"}, []string{"--role", "builder.harness=agy"}},
+		{"with the other flags, in the fixed order",
+			[]string{"--role", "reviewer.effort=max", "--reviewer", ",pro,low", "--explorer", ",flash", "--reset", "reviewer", "--profile", "agy"},
+			[]string{"--profile", "agy", "--reset", "reviewer", "--role", "explorer.model=flash", "--role", "reviewer.model=pro", "--role", "reviewer.effort=max"}},
+	} {
+		var outs []string
+		var roles []config.RoleOverrides
+		for _, flags := range [][]string{tc.short, tc.long} {
+			// Where each case starts: a builder in Claude Code with a model of its own.
+			if code, _, errOut := run(t, "task", "roles", "t1", "--profile", "test", "--role", "builder.model=sonnet"); code != ExitOK {
+				t.Fatal(errOut)
+			}
+			before := recorded()
+			code, out, errOut := run(t, append([]string{"task", "roles", "t1"}, flags...)...)
+			if code != ExitOK || !strings.Contains(out, " -> ") || reflect.DeepEqual(before, recorded()) {
+				t.Errorf("%s, %q: exit %d, stdout %q, stderr %q", tc.name, flags, code, out, errOut)
+			}
+			outs, roles = append(outs, out), append(roles, recorded())
+		}
+		if outs[0] != outs[1] || !reflect.DeepEqual(roles[0], roles[1]) {
+			t.Errorf("%s: recorded %v, want %v; stdout\n%s\nwant\n%s", tc.name, roles[0], roles[1], outs[0], outs[1])
+		}
+	}
+
+	before := testutil.Tree(t, dir)
+	if code, out, _ := run(t, "task", "roles", "t1"); code != ExitOK || !strings.HasPrefix(out, "task t1, profile agy, ") {
+		t.Errorf("without flags: exit %d, stdout %q", code, out)
+	}
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"--reviewer", ""}, ExitUsage, `mh: --reviewer "": want <harness>`},
+		{[]string{"--reset", "builder", "--builder", "a,b,c,d"}, ExitUsage, `mh: --builder "a,b,c,d": want <harness>`},
+		{[]string{"--builder", "agy", "--verbose"}, ExitUsage,
+			"mh: --verbose only shows the roles; use it without --profile, --reset, --coordinator, --builder, --explorer, --reviewer and --role\n"},
+		{[]string{"--reviewer", "gone"}, ExitFailure, "mh: "},
+	} {
+		if code, out, errOut := run(t, append([]string{"task", "roles", "t1"}, tc.args...)...); code != tc.code || out != "" || !strings.HasPrefix(errOut, tc.want) {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q", tc.args, code, out, errOut)
+		}
+	}
+	if !maps.Equal(before, testutil.Tree(t, dir)) {
+		t.Error("showing or refusing changed the task folder")
 	}
 }
 

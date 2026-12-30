@@ -166,6 +166,39 @@ func TestCheckAndParseRole(t *testing.T) {
 	}
 }
 
+func TestParseRoleShort(t *testing.T) {
+	type keys = map[string]string
+	for in, want := range map[string]keys{
+		"fx":                              {"harness": "fx"},
+		"fx,":                             {"harness": "fx"},
+		"agy,pro":                         {"harness": "agy", "model": "pro"},
+		"agy,pro,high":                    {"harness": "agy", "model": "pro", "effort": "high"},
+		" agy , pro , low":                {"harness": "agy", "model": "pro", "effort": "low"},
+		"fx,,high":                        {"harness": "fx", "effort": "high"},
+		",opus":                           {"model": "opus"},
+		",,high":                          {"effort": "high"},
+		"claude-code,opus[1m],high":       {"harness": "claude-code", "model": "opus[1m]", "effort": "high"},
+		"agy,gemini-4-neon-high":          {"harness": "agy", "model": "gemini-4-neon-high"},
+		"fx,moonshotai/kimi-k3.1-pro,low": {"harness": "fx", "model": "moonshotai/kimi-k3.1-pro", "effort": "low"},
+		"pi,llama-server=http://127.0.0.1:8080/small,off": {"harness": "pi", "model": "llama-server=http://127.0.0.1:8080/small", "effort": "off"},
+	} {
+		got, err := config.ParseRoleShort("reviewer", in)
+		if want := (overrides{"reviewer": want}); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("ParseRoleShort(%q) = %v, %v, want %v", in, got, err, want)
+		}
+	}
+	for _, c := range []struct{ role, in, want string }{
+		{"reviewer", "", "want <harness>[,<model>[,<effort>]], with at least one of them"},
+		{"reviewer", " , ,", "want <harness>[,<model>[,<effort>]], with at least one of them"},
+		{"reviewer", "a,b,c,d", "want <harness>[,<model>[,<effort>]]; a model with a comma needs --role"},
+		{"planner", "fx", "roles.planner: unknown role; want one of builder, coordinator, explorer, reviewer"},
+	} {
+		if got, err := config.ParseRoleShort(c.role, c.in); err == nil || err.Error() != c.want {
+			t.Errorf("ParseRoleShort(%q, %q) = %v, %v, want %q", c.role, c.in, got, err, c.want)
+		}
+	}
+}
+
 // A model never carries over to a harness it wasn't chosen for.
 func TestHarnessChangeResetsModels(t *testing.T) {
 	inOther := []string{"coordinator.harness=other", "coordinator.model=gemini-pro", "coordinator.effort=low",
@@ -574,6 +607,42 @@ harness = "claude-code"
 	mustLoad(t)
 	loadErr(t, `profiles.cc: the builder can't be a subagent, since its model "gemini-pro" isn't a Claude model`,
 		"profiles.cc.roles.builder.model=gemini-pro")
+}
+
+// An empty value in a profile hides the default profile's, and a role with the
+// coordinator's harness written out runs as one that follows it.
+func TestProfileHidesDefault(t *testing.T) {
+	setup(t, map[string]string{"config.toml": `
+[profiles.hides.roles]
+coordinator = { harness = "claude-code", model = "", effort = "" }
+builder = { harness = "claude-code", model = "", effort = "", run_as = "", permissions = "" }
+explorer = { harness = "claude-code", model = "" }
+reviewer = { harness = "agy", model = "", effort = "", permissions = "" }
+[profiles.follows.roles]
+coordinator = { harness = "agy", model = "", effort = "" }
+builder = { harness = "agy", model = "", effort = "", run_as = "", permissions = "" }
+explorer = { harness = "agy" }
+reviewer = { harness = "claude-code", model = "" }
+`}, "builder.harness=agy", "builder.model=gemini-pro", "builder.effort=low", "builder.run_as=process", "builder.permissions=full",
+		"reviewer.model=gemini-pro", "reviewer.permissions=full")
+	l := mustLoad(t)
+	for name, want := range map[string]map[string]string{
+		"hides": {"coordinator": "claude-code, its default model", "builder": "claude-code, the coordinator's model, as a subagent (the coordinator's harness)",
+			"explorer": "claude-code, the coordinator's model, as a subagent (the coordinator's harness)",
+			"reviewer": "agy, its default model, as a separate process (another harness than the coordinator's), with auto permissions"},
+		"follows": {"coordinator": "agy, its default model", "builder": "agy, the coordinator's model, as a subagent (the coordinator's harness)",
+			"explorer": "agy, the coordinator's model, as a subagent (the coordinator's harness)"},
+	} {
+		p, err := l.WithProfile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for role, want := range want {
+			if got := p.DescribeRole(role); got != want {
+				t.Errorf("%s: the %s runs on %s, want %s", name, role, got, want)
+			}
+		}
+	}
 }
 
 func TestProfilesFromSets(t *testing.T) {

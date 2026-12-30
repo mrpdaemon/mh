@@ -181,8 +181,11 @@ mh config set <key> <value> [--file <f>]     # change one key in a config file
 mh config edit                               # open config.toml in your editor, then check it
 mh profile list [--json]                     # the profiles, and what each role runs on with them
 mh profile show <name> [--verbose] [--json]  # one profile, with what each role runs on
-mh profile new <name> [--from <profile>] [--role <role>.<key>=<value>]...     # create a profile
-mh profile set <name> [--role <role>.<key>=<value>]... [--unset <role>[.<key>]]...   # change one
+mh profile new <name>                        # create a profile: asks what each role runs on
+mh profile new <name> [--<role> <harness>[,<model>[,<effort>]]]... [--from <profile>]
+                      [--role <role>.<key>=<value>]...   # create one without questions
+mh profile set <name> [--<role> <harness>[,<model>[,<effort>]]]... [--role <role>.<key>=<value>]...
+                      [--unset <role>[.<key>]]...        # change one
 mh profile rm <name>                         # remove one
 mh profile default [<name>]                  # the default profile's name, or make this one the default
 mh doctor [--json]                           # check the setup, and say how to fix what's wrong
@@ -311,6 +314,14 @@ needs the `bash-completion` package. For zsh, fish or other installs, load the
 output of `mh completion bash|zsh|fish` yourself; for example
 `source <(mh completion bash)` in `~/.bashrc`, or see `mh completion zsh --help`.
 
+The flag of each role, such as `--reviewer`, completes the harness, then the models that
+the harness lists and your aliases for them, then the efforts. `--role` completes the role
+and the key. mh doesn't keep the lists: a TAB for a model runs the harness's own command,
+such as `fx models --json`, which can take a few seconds and use the network. So does one
+for an effort if the harness's models differ in those. If the command fails or takes longer
+than 5 seconds, there are no suggestions. There are none either once the value has a `:` or
+a `=` in it, as some models' names do, since bash would garble the line.
+
 ### Repos
 
 ```sh
@@ -341,8 +352,10 @@ mh repo init
 
 ```sh
 mh task new <name> [--repos a,b] [--issue ID]... [--base <ref>] [--from <source>] [--no-run | --here]
-                   [--profile <name>] [--role <role>.<key>=<value>]...
-mh task run [--continue] [--here] [--profile <name>] [--role <role>.<key>=<value>]... [<task>]
+                   [--profile <name>] [--<role> <harness>[,<model>[,<effort>]]]...
+                   [--role <role>.<key>=<value>]...
+mh task run [--continue] [--here] [--profile <name>] [--<role> <harness>[,<model>[,<effort>]]]...
+            [--role <role>.<key>=<value>]... [<task>]
 mh task add-repo <task> <repo>
 mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
 mh task rm-worktree [<task>] <dir> [--force] [--json]
@@ -350,8 +363,8 @@ mh task add-issue [<task>] <ID>... [--json]
 mh task list [--verbose] [--json]
 mh task status [<task>] [--json]             # also: mh task show
 mh task resolve [hint] [--json]
-mh task roles [<task>] [--profile <name>] [--role <role>.<key>=<value>]... [--reset <role>]...
-              [--verbose] [--json]
+mh task roles [<task>] [--profile <name>] [--reset <role>]... [--<role> <harness>[,<model>[,<effort>]]]...
+              [--role <role>.<key>=<value>]... [--verbose] [--json]
 mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
 mh task diff [<task>] [task|design|progress|notes|<path>]... [--since turn|approval|<rev>] [--stat]
 mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
@@ -384,7 +397,8 @@ and `-`, starting with a letter or digit.
     `--from` is recorded as the task's source the first time. If the whole
     `--from` is one issue ID, or a `tracker.url_template` URL (optionally
     followed by a title slug, query or fragment), that ID is recorded as well.
-  - `--profile` and `--role` choose the task's harnesses, models and effort (see
+  - `--profile`, `--role` and the flags per role, such as `--reviewer agy,,high`,
+    choose the task's harnesses, models and effort (see
     [Profiles and per-task roles](#profiles-and-per-task-roles)). For a new task,
     it prints a line for each role that differs from what the config gives.
   - Unless `--no-run` is given, it then starts the coordinator (see
@@ -427,7 +441,7 @@ and `-`, starting with a letter or digit.
     where it would start a coordinator, it exits 1.
   - After `--continue` in agy, `mh task status` shows no running coordinator
     until you type a prompt, since agy runs no hook before that.
-  - With `--profile` or `--role`, it first [changes the task's
+  - With `--profile`, `--role` or a flag per role, it first [changes the task's
     roles](#profiles-and-per-task-roles) as `mh task roles` does, then starts the
     coordinator or goes to it. If mh can tell beforehand that this would fail, it
     leaves the roles as they were and exits 1. A running coordinator is told about
@@ -584,7 +598,8 @@ and `-`, starting with a letter or digit.
   directory point at different tasks). It exits 0 only for `found`.
 - `task roles` shows or changes what each role of the task runs on (see
   [Profiles and per-task roles](#profiles-and-per-task-roles)). Without `--profile`,
-  `--role` and `--reset`, it changes nothing, and prints a table with a line per role:
+  `--reset`, `--role` and the flags per role, it changes nothing, and prints a table with
+  a line per role:
 
   ```
   task fix-login, no profile, default profile main
@@ -600,8 +615,8 @@ and `-`, starting with a letter or digit.
     that's set elsewhere than in the task, and a line below the table says where.
   - `--verbose` prints each value with its source instead, the same sources as in
     `mh config show --task`, with the time limits, the model that an alias stands for,
-    and why a role runs as it does. It's refused together with `--profile`, `--role` and
-    `--reset`.
+    and why a role runs as it does. It's refused together with the flags that
+    change them.
 
     ```
     task fix-login, no profile, default profile main
@@ -1455,8 +1470,8 @@ terminal runner does the same every time.
     mh task run fix-login
   ```
 
-  The command repeats `--continue`, `--here`, `--profile` and `--role` if you gave
-  them. The task's roles weren't changed either.
+  The command repeats `--continue`, `--here`, `--profile`, `--role` and the flags per
+  role if you gave them. The task's roles weren't changed either.
 
   `mh task new` still creates the task and exits 0; `mh task run` exits 1. mh needs a
   terminal for both input and output. One that a coordinator's harness, `claude`,
@@ -2295,7 +2310,8 @@ in any harness — has two blocks set by mh itself:
   when `MH_ROLE` is `builder`, `explorer` or `reviewer`, printing
   `<command> is refused for the <role> (MH_ROLE=<role>); only the coordinator does this`.
   `mh task roles` does so even if it would only show the roles. `mh task run` is
-  refused in the same way with `--profile` or `--role`, but not without them.
+  refused in the same way with `--profile`, `--role` or a flag per role, but not without
+  them.
 - **Pushes:** mh adds `GIT_CONFIG_*` entries to the process's environment
   (preserving any that are already there) for every remote of each of the task's
   repos, `pr` repos included. A `git push` to any of them — by remote name or
@@ -2314,8 +2330,8 @@ in any harness — has two blocks set by mh itself:
 **Subagents have neither block,** since they run in the coordinator's environment,
 with its `MH_ROLE`. Only the harness's [gate rules](#gate-rules), which fx doesn't have,
 and their prompts keep a builder, explorer or reviewer that's a subagent from landing,
-deleting or pushing. The rules don't cover `mh task roles`, `mh task run` with `--profile` or
-`--role`, nor `git push` in a task with a `pr` repo, so there it's only the prompt.
+deleting or pushing. The rules don't cover `mh task roles`, `mh task run` with flags that
+change the roles, nor `git push` in a task with a `pr` repo, so there it's only the prompt.
 
 **Known gaps — this isn't a security boundary:**
 
@@ -2453,27 +2469,75 @@ profile, one that doesn't name the coordinator's harness is invalid too, and `sh
 `-` as the harness of a role without one. Any other shows what it would be as the
 default. What an older config sets in `[roles.<role>]` doesn't count for either.
 
-Four commands change profiles in the config files:
+Four commands change profiles in the config files: `new`, `set`, `rm` and `default`. With
+only a name, `mh profile new` asks what each role runs on:
+
+```
+$ mh profile new thorough
+reading agy's models…
+
+  ROLE         HARNESS      MODEL          EFFORT
+  coordinator  claude-code  sonnet         medium         leads and talks to you
+  builder      claude-code  coordinator's  coordinator's  writes the code
+  explorer     claude-code  coordinator's  coordinator's  reads code for others
+  reviewer     agy          default        default        independent check
+
+Enter to create profile thorough, or a role to change: coordinator
+
+Coordinator's harness:
+  1) agy
+  2) claude-code
+Number or name, or Enter for claude-code:
+…
+Enter to create profile thorough, or a role to change:
+created profile thorough in ~/.config/mh/config.toml
+To use it: mh task new <name> --profile thorough
+```
+
+- **The questions** are those of [`mh init`](#usage) about the roles, with the same
+  harnesses, models and efforts to choose from. The table starts with what the default
+  profile sets, or without one with what `mh init` proposes. Each change is checked against
+  your config files. Enter creates the profile, also if you changed nothing. Until then
+  nothing is written, so Ctrl+C leaves without a profile.
+- **All four roles are written,** each with its harness, so the profile stays what the
+  table showed when the default profile changes. What the default profile sets and the
+  table didn't have is written as an empty value, such as `model = ""`. A model or effort
+  that neither had isn't written, so the profile gets it if you add it to the default one
+  later. `run_as` and `permissions` aren't asked for, and are copied from the default
+  profile.
+- **They need a terminal of your own.** Elsewhere, as in a script or when an agent runs the
+  command, `mh profile new` with only a name is a usage error, and exits 2. With any of the
+  flags below, it asks nothing.
+
+With flags, and for the other commands:
 
 ```sh
-mh profile new quick --role coordinator.model=sonnet --role reviewer.harness=agy
+mh profile new quick --coordinator claude-code,sonnet --reviewer agy
 mh profile new careful --from main --role coordinator.effort=max
-mh profile set quick --role coordinator.effort=medium --unset reviewer
+mh profile set quick --coordinator ,,medium --unset reviewer
 mh profile default careful
 mh profile rm quick
 ```
 
-- **`new`** adds the profile at the end of `config.toml`. It needs `--role`, `--from` or
-  both, and a name of letters, digits, `-` and `_` that no config file has yet. `--from`
-  copies what the other profile sets itself, and `--role` goes on top, with the keys of
-  `mh task new --role`. If it changes the harness a role runs in, the copied model is
-  dropped.
-- **`set`** changes single values. `--role` sets one, `--unset <role>.<key>` removes one,
-  and `--unset <role>` removes all that the profile sets for the role. Every `--unset`
-  comes first, so `--unset reviewer --role reviewer.harness=agy` replaces what the
-  reviewer had. A new harness doesn't drop the profile's model here; add
-  `--unset <role>.model` for that. `--unset` also removes a misspelled key or role, and
-  only prints a note about what the profile doesn't set.
+- **`--coordinator`, `--builder`, `--explorer` and `--reviewer`,** in `new` and `set`,
+  each take `<harness>[,<model>[,<effort>]]` for their role. They're short for `--role`:
+  `--reviewer agy,,high` is `--role reviewer.harness=agy --role reviewer.effort=high`. An
+  empty part sets nothing.
+- **`--role <role>.<key>=<value>`** sets one value, with the keys of `mh task new --role`.
+  It's for what the flags per role can't set: `run_as`, `permissions`, an empty value such
+  as `--role reviewer.model=`, and a model with a comma in its name. For the same key, it
+  wins over the role's own flag, whatever their order.
+- **`new`** adds the profile at the end of `config.toml`. The name has letters, digits, `-`
+  and `_`, and no config file has it yet. With flags, only what they set is written, and
+  the rest follows the default profile. `--from` copies what the other profile sets itself,
+  and the other flags go on top. If they change the harness a role runs in, the copied
+  model is dropped.
+- **`set`** changes single values. The flags above set them, `--unset <role>.<key>` removes
+  one, and `--unset <role>` removes all that the profile sets for the role. Every `--unset`
+  comes first, so `--unset reviewer --reviewer agy` replaces what the reviewer had. A new
+  harness doesn't drop the profile's model here; add `--unset <role>.model` for that.
+  `--unset` also removes a misspelled key or role, and only prints a note about what the
+  profile doesn't set.
 - **`rm`** removes the profile from every config file that defines it. It refuses the
   default profile; make another one the default first. If active tasks record the profile,
   it names them.
@@ -2549,8 +2613,13 @@ Choose a task's roles when you create it, with a profile, single values, or both
 
 ```sh
 mh task new fix-login --repos myapp --profile quick --role reviewer.model=<model>
+mh task new fix-search --repos myapp --coordinator claude-code,sonnet --reviewer agy,,high
 ```
 
+- `--coordinator`, `--builder`, `--explorer` and `--reviewer` each take
+  `<harness>[,<model>[,<effort>]]` for their role. They're short for `--role`, as in
+  [`mh profile new`](#managing-profiles): an empty part sets nothing, and for the same
+  key, `--role` wins.
 - `--role` takes the same keys as a profile and applies on top of it. If a key is
   given twice, the last one wins. An empty value, as in
   `--role coordinator.model=`, means the harness's own default; not every key
@@ -2610,6 +2679,7 @@ reviewer     agy*         -      high*   process, auto
 
 ```sh
 mh task roles fix-login --role builder.model=sonnet
+mh task roles fix-login --reviewer agy,,high       # short for two --role flags
 mh task roles fix-login --reset builder            # drop what's recorded for it
 mh task roles fix-login --profile quick            # instead of everything recorded
 mh task roles fix-login --profile main             # move it to the default profile as it is now
@@ -2624,7 +2694,8 @@ mh task roles fix-login --profile main             # move it to the default prof
   drops everything else that's recorded for the role, `run_as` included, so to undo one
   value, set that one with `--role`.
 - The flags apply in a fixed order, whatever their order on the command line: first
-  `--profile`, then `--reset`, then `--role`, which works as in `task new`.
+  `--profile`, then `--reset`, then the flags per role, then `--role`. The last two work
+  as in `task new`.
 - The coordinator's harness is always recorded. After `--reset coordinator`, or with a
   profile that doesn't name one, that's the one in the task's copy of the default
   profile, or without a copy in the config's.
@@ -2673,12 +2744,12 @@ mh task roles fix-login --profile main             # move it to the default prof
   that harness, which doesn't know what happened since. A plain `mh task run` is
   better then.
 - A builder, explorer or reviewer that runs as a separate process
-  [can't use](#what-mh-blocks) `mh task roles`, or `mh task run` with `--profile` or
-  `--role`.
+  [can't use](#what-mh-blocks) `mh task roles`, or `mh task run` with `--profile`,
+  `--role` or a flag per role.
 
 **Changing them and starting the task in one command.** `mh task run` takes
-`--profile` and `--role` too. With this profile, a stopped task goes on with an agy
-coordinator and a Claude Code builder in a process of its own:
+`--profile`, `--role` and the flags per role too. With this profile, a stopped task goes
+on with an agy coordinator and a Claude Code builder in a process of its own:
 
 ```toml
 [profiles.local]

@@ -148,6 +148,12 @@ func TestRunRolesStopped(t *testing.T) {
 	}
 	launched(5, out, "sonnet", "low")
 
+	out, _ = r.saved(ExitOK, []string{`model = "haiku"`, `effort = "max"`}, "--role", "coordinator.effort=max", "--coordinator", "claude-code,haiku,high")
+	if want := "coordinator: claude-code, model sonnet, effort low -> claude-code, model haiku, effort max\n" + started; !strings.HasPrefix(out, want) {
+		t.Errorf("--coordinator: stdout %q, want %q", out, want)
+	}
+	launched(6, out, "haiku", "max")
+
 	if code, out, _ := run(t, "__complete", "task", "run", "t1", "--profile", ""); code != ExitOK || !strings.HasPrefix(out, "agy\nquick\n") {
 		t.Errorf("--profile completion: %q", out)
 	}
@@ -225,6 +231,8 @@ func TestRunRolesRunning(t *testing.T) {
 	if !marked() || strings.Contains(out, "the next time it starts") {
 		t.Errorf("another role: marked %v, stdout %q", marked(), out)
 	}
+	out, _ = r.saved(ExitOK, []string{`model = "haiku"`, `effort = "low"`}, "--coordinator", ",,low")
+	focused("the coordinator's own flag", out, nextStart)
 	// The profile names no harness for the coordinator, so it can apply now.
 	for _, tt := range []struct{ args, want []string }{
 		{[]string{"--profile", "quick"}, []string{`profile = "quick"`, `model = "sonnet"`}},
@@ -241,7 +249,7 @@ func TestRunRolesRunning(t *testing.T) {
 	}
 
 	running := fmt.Sprintf("mh: the coordinator of t1 is running in claude-code (process %d), so its harness can't change; run mh task stop t1, then this command again (nothing was changed)\n", pid)
-	for _, args := range [][]string{{"--role", "coordinator.harness=agy"}, {"--profile", "agy"}, {"--profile", "agy", "--here"}, {"--profile", "agy", "--set=runner.kind=terminal"}} {
+	for _, args := range [][]string{{"--role", "coordinator.harness=agy"}, {"--coordinator", "agy"}, {"--profile", "agy"}, {"--profile", "agy", "--here"}, {"--profile", "agy", "--set=runner.kind=terminal"}} {
 		if errOut := r.refused(running, args...); errOut != running {
 			t.Errorf("%q: stderr %q", args, errOut)
 		}
@@ -307,6 +315,8 @@ func TestRunRolesNoTerminal(t *testing.T) {
 		{"mh task run --here --role 'builder.model=haiku' t1", []string{"--role", "builder.model=haiku", "--here"}},
 		{"mh task run --continue --here --profile agy --role 'reviewer.model=big model' --role 'builder.effort=low' --role 'reviewer.harness=claude-code' t1",
 			[]string{"--role", "reviewer.model=big model", "--profile", "agy", "--role", "builder.effort=low", "--here", "--continue", "--role", "reviewer.harness=claude-code"}},
+		{"mh task run --here --coordinator ,,low --builder 'agy,big model' --role 'coordinator.effort=max' t1",
+			[]string{"--role", "coordinator.effort=max", "--builder", "claude-code", "--builder", "agy,big model", "--here", "--coordinator", ",,low"}},
 	} {
 		before := testutil.Tree(t, r.dir)
 		want := "mh: not started: there's no terminal here. In a terminal, run:\n  " + tt.command + "\n"
@@ -538,7 +548,7 @@ func TestRunRolesLaunchFails(t *testing.T) {
 func TestRunRolesUsage(t *testing.T) {
 	r := &runRoles{t: t, dir: rolesTask(t)}
 	before, _ := r.recorded()
-	for _, args := range [][]string{{"--profile", ""}, {"--profile", "", "--role", "builder.model=haiku"}, {"--role", "model=opus"}, {"--role", "builder.timeout=1h"}} {
+	for _, args := range [][]string{{"--profile", ""}, {"--profile", "", "--role", "builder.model=haiku"}, {"--role", "model=opus"}, {"--role", "builder.timeout=1h"}, {"--reviewer", ""}, {"--builder", "a,b,c,d"}} {
 		if code, out, errOut := r.run(args...); code != ExitUsage || out != "" || !strings.Contains(errOut, args[0]) {
 			t.Errorf("%q: exit %d, stdout %q, stderr %q", args, code, out, errOut)
 		}
@@ -555,10 +565,12 @@ func TestRunRolesInProcess(t *testing.T) {
 	setTerminal(t, true)
 	for i, role := range []string{"builder", "explorer", "reviewer"} {
 		t.Setenv("MH_ROLE", role)
-		want := "mh: mh task run with --profile or --role is refused for the " + role + " "
+		want := "mh: mh task run with --profile, --role or a per-role flag is refused for the " + role + " "
 		r.refused(want, "--profile", "agy")
 		// Before it checks the flags.
 		r.refused(want, "--role", "nonsense")
+		r.refused(want, "--reviewer", "")
+		r.refused(want, "--reviewer", "agy,,low")
 		if code, _, errOut := r.run(); code != ExitOK || *execs != i+1 {
 			t.Errorf("%s, without the flags: exit %d, %d launches, stderr %q", role, code, *execs, errOut)
 		}
@@ -608,8 +620,8 @@ func TestRunRolesReadme(t *testing.T) {
 }
 
 func TestTaskRunCommand(t *testing.T) {
-	flags := runFlags{cont: true, here: true, profile: "p", roles: []string{"builder.model=a b", "reviewer.effort=low"}}
-	if got, want := taskRunCommand("t1", flags), "mh task run --continue --here --profile p --role 'builder.model=a b' --role 'reviewer.effort=low' t1"; got != want {
+	flags := runFlags{cont: true, here: true, profile: "p", roleArgs: []string{"--reviewer", "agy,,low", "--role", "builder.model=a b"}}
+	if got, want := taskRunCommand("t1", flags), "mh task run --continue --here --profile p --reviewer agy,,low --role 'builder.model=a b' t1"; got != want {
 		t.Errorf("%s, want %s", got, want)
 	}
 	if got, want := taskRunCommand("t1", flags.withoutRoles()), "mh task run --continue --here t1"; got != want {

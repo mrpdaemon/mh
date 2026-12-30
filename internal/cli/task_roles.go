@@ -23,18 +23,20 @@ import (
 
 func newTaskRolesCmd(version string) *cobra.Command {
 	var profile string
-	var roleFlags, reset []string
+	var reset []string
 	var asJSON, verbose bool
 	cmd := &cobra.Command{
 		Use:   "roles [<task>]",
 		Short: "Show or change the harness, model and effort of a task's roles",
 		Long: "Show or change the harness, model and effort of a task's roles.\n\n" +
-			"Without --profile, --role and --reset, it prints what each role runs on and changes nothing.\n" +
+			"Without a flag that changes them, it prints what each role runs on and changes nothing.\n" +
 			"A * marks a value that's set elsewhere than in the task. --verbose prints each value's source,\n" +
 			"the time limits and why a role runs as it does.\n\n" +
-			"With these flags, it changes what the task records: first --profile, then --reset, then\n" +
-			"--role. --profile also records the config's current default profile. The coordinator's\n" +
-			"harness can change only while no coordinator runs.",
+			"With --profile, --reset, a flag per role or --role, it changes what the task records, in that\n" +
+			"order. A flag per role sets its harness, model and effort, as in --reviewer agy,,high. It's\n" +
+			"short for the --role flags, and an empty part changes nothing. --profile also records the\n" +
+			"config's current default profile. The coordinator's harness can change only while no\n" +
+			"coordinator runs.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -44,7 +46,7 @@ func newTaskRolesCmd(version string) *cobra.Command {
 			if cmd.Flags().Changed("profile") && profile == "" {
 				return Usagef("--profile needs a profile name")
 			}
-			roles, err := parseRoles(roleFlags)
+			roles, err := roleFlags(cmd)
 			if err != nil {
 				return err
 			}
@@ -53,11 +55,11 @@ func newTaskRolesCmd(version string) *cobra.Command {
 					return Usagef("--reset: unknown role %q; want one of %s", r, strings.Join(config.RoleNames, ", "))
 				}
 			}
-			if profile == "" && len(roles) == 0 && len(reset) == 0 {
+			if profile == "" && !roleFlagsChanged(cmd) && len(reset) == 0 {
 				return showRoles(cmd, firstArg(args), asJSON, verbose)
 			}
 			if verbose {
-				return Usagef("--verbose only shows the roles; use it without --profile, --role and --reset")
+				return Usagef("--verbose only shows the roles; use it without --profile, --reset, %s and --role", perRoleFlags())
 			}
 			o := task.ChangeOptions{Profile: profile, Reset: reset, Roles: roles}
 			return changeRoles(cmd, version, firstArg(args), o, asJSON)
@@ -65,26 +67,13 @@ func newTaskRolesCmd(version string) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&profile, "profile", "", "replace the recorded roles with this profile's")
-	f.StringArrayVar(&roleFlags, "role", nil, "change one value, as <role>.<key>=<value> (repeatable)")
+	addRoleFlags(cmd, "change one value, as <role>.<key>=<value> (repeatable)")
 	f.StringArrayVar(&reset, "reset", nil, "drop what's recorded for this role, so that it follows the task's default profile, or else the config's (repeatable)")
 	f.BoolVar(&asJSON, "json", false, "print JSON")
 	f.BoolVar(&verbose, "verbose", false, "show the roles with every value's source, the time limits and why each runs as it does")
 	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
 	_ = cmd.RegisterFlagCompletionFunc("reset", cobra.FixedCompletions(config.RoleNames, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
-}
-
-// parseRoles reads --role values, of which the last one for a key wins.
-func parseRoles(flags []string) (config.RoleOverrides, error) {
-	roles := config.RoleOverrides{}
-	for _, s := range flags {
-		role, key, value, err := config.ParseRole(s)
-		if err != nil {
-			return nil, Usagef("--role %q: %v", s, err)
-		}
-		roles.Set(role, key, value)
-	}
-	return roles, nil
 }
 
 func showRoles(cmd *cobra.Command, hint string, asJSON, verbose bool) error {

@@ -32,6 +32,9 @@ var overridable = map[string][]string{
 	roleReviewer:    {"harness", "model", "effort", "run_as", "permissions"},
 }
 
+// RoleKeys returns the keys that can be overridden for a role, or nil if there's no such role.
+func RoleKeys(role string) []string { return slices.Clone(overridable[role]) }
+
 // Check returns an error naming the first role or key that can't be overridden.
 func (r RoleOverrides) Check() error {
 	if bad := r.badKeys(); len(bad) > 0 {
@@ -95,6 +98,29 @@ func ParseRole(s string) (role, key, value string, err error) {
 		return "", "", "", err
 	}
 	return role, key, value, nil
+}
+
+// ParseRoleShort reads <harness>[,<model>[,<effort>]] for a role. An empty part sets nothing.
+func ParseRoleShort(role, s string) (RoleOverrides, error) {
+	const want = "want <harness>[,<model>[,<effort>]]"
+	keys := []string{"harness", "model", "effort"}
+	parts := strings.Split(s, ",")
+	if len(parts) > len(keys) {
+		return nil, errors.New(want + "; a model with a comma needs --role")
+	}
+	roles := RoleOverrides{}
+	for i, part := range parts {
+		if value := strings.TrimSpace(part); value != "" {
+			roles.Set(role, keys[i], value)
+		}
+	}
+	if len(roles) == 0 {
+		return nil, errors.New(want + ", with at least one of them")
+	}
+	if err := roles.Check(); err != nil {
+		return nil, err
+	}
+	return roles, nil
 }
 
 // Override returns base with over applied on top. Where over changes the harness

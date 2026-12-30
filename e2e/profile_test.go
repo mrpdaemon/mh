@@ -85,4 +85,11 @@ func TestProfileCommands(t *testing.T) {
 		t.Errorf("task roles with a removed profile: %+v", r)
 	}
 	newTask("t3", "next")
+
+	mustMH(t, e.Root, "profile", "new", "short", "--coordinator", "claude-code,haiku,low", "--builder", ",sonnet", "--reviewer", "agy,,medium")
+	short := newTask("t4", "short", "--profile", "short")
+	if c, b, r := short["coordinator"], short["builder"], short["reviewer"]; c.Harness != "claude-code" || c.Model != "haiku" || c.Effort != "low" ||
+		b.Model != "sonnet" || r.Harness != "agy" || r.Effort != "medium" {
+		t.Errorf("with a flag per role, the task runs on %v", short)
+	}
 }

@@ -42,6 +42,7 @@ type Roles struct {
 	LookPath func(string) (string, error)
 	Loaded   *config.Loaded // the config that the profile is for
 	Width    int            // of the terminal; 0 if unknown
+	Accept   string         // what Enter does when Ask shows the roles; empty for "Enter to accept"
 	// Check returns what would be wrong with the config files if the profile had
 	// roles. The roles after role may still change.
 	Check func(ctx context.Context, role string, roles config.RoleOverrides) error
@@ -410,7 +411,7 @@ func (r *Roles) Ask(ctx context.Context, roles config.RoleOverrides) (config.Rol
 	for {
 		r.Show(roles)
 		role := ""
-		err := r.ask("Enter to accept, or a role to change", "", func(answer string) (err error) {
+		err := r.ask(cmp.Or(r.Accept, "Enter to accept")+", or a role to change", "", func(answer string) (err error) {
 			if answer != "" {
 				role, err = pickRole(answer)
 			}

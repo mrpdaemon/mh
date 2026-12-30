@@ -82,7 +82,7 @@ func tryAgain(name, command string) error {
 type runFlags struct {
 	cont, here bool
 	profile    string
-	roles      []string
+	roleArgs   []string // the flags of addRoleFlags, from repeatRoleFlags
 	// created means that the task is new, so it can't have a coordinator yet.
 	created bool
 }
@@ -101,10 +101,24 @@ func taskRunCommand(name string, flags runFlags) string {
 	if flags.profile != "" {
 		argv = append(argv, "--profile", flags.profile)
 	}
-	for _, r := range flags.roles {
-		argv = append(argv, "--role", r)
-	}
+	argv = append(argv, flags.roleArgs...)
 	return runner.Quote(append(argv, name))
+}
+
+// repeatRoleFlags returns the arguments that give the flags of addRoleFlags again.
+func repeatRoleFlags(cmd *cobra.Command) []string {
+	f := cmd.Flags()
+	var args []string
+	for _, role := range config.RoleNames {
+		if f.Changed(role) {
+			args = append(args, "--"+role, f.Lookup(role).Value.String())
+		}
+	}
+	values, _ := f.GetStringArray("role") // roleFlags reports the error
+	for _, v := range values {
+		args = append(args, "--role", v)
+	}
+	return args
 }
 
 // startCoordinator goes to the task's coordinator if one is live. Otherwise it

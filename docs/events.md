@@ -67,7 +67,7 @@ release; they're listed so readers can rely on their names and fields.
 | `worktree.added` | `dir`, `repo`, `branch`, `base` (optional), `base_sha` (optional), `outcome` | `mh task new`, `add-repo`, `add-worktree` |
 | `worktree.removed` | `dir`, `repo`, `branch`, `branches`, `detached_head` (optional), `autostash` (optional), `forced` | `mh task rm-worktree`, once the worktree is gone and no longer recorded |
 | `issues.added` | `ids` | `mh task add-issue`, and `mh task new` when re-run with new issues |
-| `roles.changed` | `from`, `to` | `mh task roles`, or `mh task run` with `--profile` or `--role`, when it changes the task's roles |
+| `roles.changed` | `from`, `to` | `mh task roles`, or `mh task run` with `--profile`, `--role` or a per-role flag, when it changes the task's roles |
 | `run.waiting` | `role`, `out`, `service`, `reason`, `pid` | `mh agent run`, when it starts to wait for a service that the run needs |
 | `run.started` | `role`, `run_as` (optional), `harness`, `model`, `brief`, `out`, `resume`, `worktree` (optional), `step` (optional), `pid` | `mh agent run`, just before the harness starts; or `mh agent begin`, when a subagent begins a review |
 | `run.finished` | `out`, `session`, `duration_s`, `findings` (optional), `commits` (optional), `usage` (optional) | `mh agent run`, when the run succeeds; or `mh agent finish`, when a subagent has handed in its findings |

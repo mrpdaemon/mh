@@ -392,6 +392,58 @@ func TestTaskNewRoles(t *testing.T) {
 	}
 }
 
+func TestTaskNewPerRoleFlags(t *testing.T) {
+	_, tasks := taskSetup(t)
+	addConfig(t, quickProfile)
+	newTask := func(name string, flags ...string) (code int, out, errOut string) {
+		return run(t, append([]string{"task", "new", name, "--repos", "app", "--no-run", "--profile", "quick"}, flags...)...)
+	}
+	short := []string{"--role", "coordinator.model=opus", "--coordinator", "claude-code,haiku,low", "--reviewer", "agy,,high"}
+	long := []string{"--role", "coordinator.harness=claude-code", "--role", "coordinator.model=opus", "--role", "coordinator.effort=low",
+		"--role", "reviewer.harness=agy", "--role", "reviewer.effort=high"}
+	recorded := map[string]config.RoleOverrides{}
+	for name, flags := range map[string][]string{"short": short, "long": long} {
+		if code, _, errOut := newTask(name, flags...); code != ExitOK {
+			t.Fatalf("%s: exit %d, stderr %q", name, code, errOut)
+		}
+		f, err := task.Load(filepath.Join(tasks, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorded[name] = f.Roles
+	}
+	if c := recorded["short"]["coordinator"]; !reflect.DeepEqual(recorded["short"], recorded["long"]) || c["model"] != "opus" || c["effort"] != "low" {
+		t.Errorf("recorded %v, want %v", recorded["short"], recorded["long"])
+	}
+
+	// For an existing task, the values are compared.
+	for _, flags := range [][]string{short, long} {
+		if code, out, errOut := newTask("short", flags...); code != ExitOK || !strings.Contains(out, "(existing task)") {
+			t.Errorf("again, %q: exit %d, stdout %q, stderr %q", flags, code, out, errOut)
+		}
+	}
+	if code, _, errOut := newTask("short", "--reviewer", "agy,,low"); code != ExitFailure || !strings.Contains(errOut, `--role reviewer.effort=low: the recorded value is "high"`) {
+		t.Errorf("another value: exit %d, stderr %q", code, errOut)
+	}
+
+	for _, tc := range []struct {
+		flag, value string
+		code        int
+		want        string
+	}{
+		{"--explorer", ",", ExitUsage, `--explorer ",": want <harness>`},
+		{"--explorer", "a,b,c,d", ExitUsage, `--explorer "a,b,c,d": want <harness>`},
+		{"--explorer", "gone", ExitFailure, `no harness named "gone"`},
+	} {
+		if code, _, errOut := newTask("refused", tc.flag, tc.value); code != tc.code || !strings.Contains(errOut, tc.want) {
+			t.Errorf("%s %q: exit %d, stderr %q", tc.flag, tc.value, code, errOut)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(tasks, "refused")); !os.IsNotExist(err) {
+		t.Error("a refused task new created the folder")
+	}
+}
+
 func TestTaskNewSharedHarnessNote(t *testing.T) {
 	taskSetup(t)
 	t.Cleanup(config.RegisterInteractive("fake", config.InteractiveHarness{

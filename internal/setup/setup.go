@@ -1,4 +1,5 @@
-// Package setup implements the mh init wizard (M2 design §10.3).
+// Package setup implements the mh init wizard (M2 design §10.3), and the questions of
+// mh profile new.
 package setup
 
 import (
