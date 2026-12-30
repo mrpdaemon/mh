@@ -1,0 +1,1 @@
+A GitHub issue, as a URL or `owner/repo#12`, is an issue, whatever the tracker is. Read it and its comments with `gh`, and what it links. If `gh` is missing or can't read it, say so and ask the user to paste the issue.

@@ -552,6 +552,36 @@ func TestTrackerTextDependsOnKind(t *testing.T) {
 	}
 }
 
+// GitHub issues are read with gh whatever the tracker is.
+func TestGitHubIssueReading(t *testing.T) {
+	reading := []string{
+		"A GitHub issue, as a URL or `owner/repo#12`, is an issue, whatever the tracker is.",
+		"Read it and its comments with `gh`, and what it links.",
+		"If `gh` is missing or can't read it, say so and ask the user to paste the issue.",
+	}
+	for _, role := range []string{RoleCoordinator, RoleFindTaskRepos} {
+		for _, kind := range []string{"none", "linear"} {
+			out := render(t, sampleData(role, role == RoleCoordinator, kind))
+			want := slices.Clone(reading)
+			if role == RoleCoordinator {
+				want = append(want, "Register it with `mh task add-issue 'owner/repo#12'`")
+				if kind == "linear" {
+					want = append(want, "no offer to create a tracker issue")
+				} else if strings.Contains(out, "no offer to create a tracker issue") {
+					t.Errorf("%s, tracker none: mentions an offer it doesn't make", role)
+				}
+			} else {
+				want = append(want, "mh task new <repo>-<number>-<slug> --repos <r1,r2> --from 'owner/repo#12'")
+			}
+			for _, w := range want {
+				if !strings.Contains(out, w) {
+					t.Errorf("%s, tracker %s: lacks %q", role, kind, w)
+				}
+			}
+		}
+	}
+}
+
 // Design §11.1.
 func TestFileSet(t *testing.T) {
 	want := []string{
@@ -572,7 +602,7 @@ func TestFileSet(t *testing.T) {
 		"roles/find-task-repos/10-role.md",
 		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
 		"roles/task-summary/10-role.md",
-		"shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/phase.md", "shared/principles.md", "shared/process.md", "shared/stop-and-report.md",
+		"shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/github-issues.md", "shared/phase.md", "shared/principles.md", "shared/process.md", "shared/stop-and-report.md",
 	}
 	_, got, err := templates()
 	if err != nil {

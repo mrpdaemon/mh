@@ -155,8 +155,8 @@ func IDPattern(pattern string) (*regexp.Regexp, error) {
 }
 
 // Resolve finds the task a hint and a working directory point to (design
-// §9.5): by exact name or full name, then by issue ID, then by the task folder
-// containing cwd. Either input may be empty. When the hint matches one task
+// §9.5): by exact name or full name, then by issue reference, then by the task
+// folder containing cwd. Either input may be empty. When the hint matches one task
 // and cwd is inside another, the status is Conflict.
 func Resolve(ctx context.Context, c *config.Config, hint, cwd string) (*Resolution, error) {
 	entries, err := List(c.Paths.TasksDir)
@@ -214,20 +214,21 @@ func Resolve(ctx context.Context, c *config.Config, hint, cwd string) (*Resoluti
 	return r, nil
 }
 
-// byIssue matches tasks whose issues include the hint, or whose folder name
-// starts with "<hint>-", when the hint is an issue ID.
+// byIssue matches tasks whose issues include the hint's recorded form, or
+// whose folder name starts with "<hint>-" for a tracker issue, not a GitHub
+// issue.
 func byIssue(c *config.Config, entries []*Entry, hint string) ([]*Entry, error) {
-	re, err := IDPattern(c.Tracker.IDPattern)
-	if err != nil {
+	if _, err := IDPattern(c.Tracker.IDPattern); err != nil {
 		return nil, fmt.Errorf("tracker.id_pattern: %w", err)
 	}
-	if !re.MatchString(hint) {
+	ref, github, ok := parseIssue(c, hint)
+	if !ok {
 		return nil, nil
 	}
 	var hits []*Entry
 	for _, e := range entries {
-		recorded := e.File != nil && slices.ContainsFunc(e.File.Issues, func(id string) bool { return strings.EqualFold(id, hint) })
-		if recorded || strings.HasPrefix(strings.ToLower(e.Name), strings.ToLower(hint)+"-") {
+		recorded := e.File != nil && slices.ContainsFunc(e.File.Issues, func(id string) bool { return strings.EqualFold(id, ref) })
+		if recorded || !github && strings.HasPrefix(strings.ToLower(e.Name), strings.ToLower(ref)+"-") {
 			hits = append(hits, e)
 		}
 	}

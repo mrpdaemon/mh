@@ -191,8 +191,8 @@ func TestTeardownSessionStartsMeanwhile(t *testing.T) {
 func TestTaskArchiveAbsorbedBy(t *testing.T) {
 	_, tasks := taskSetup(t)
 	t.Setenv("MH_SET", "runner.kind=terminal")
-	// A task named like an issue ID: add-issue can't take it as an argument.
-	for _, args := range [][]string{{"t1", "--issue", "ABC-1", "--issue", "ABC-2"}, {"t2", "--issue", "ABC-3"}, {"t3"}, {"big"}, {"abc-9"}} {
+	// A task named like an issue reference: add-issue can't take it as an argument.
+	for _, args := range [][]string{{"t1", "--issue", "ABC-1", "--issue", "ABC-2"}, {"t2", "--issue", "ABC-3"}, {"t3"}, {"t4", "--issue", "Acme/Widgets#12"}, {"big"}, {"abc-9"}} {
 		if code, _, errOut := run(t, append([]string{"task", "new", "--repos", "app", "--no-run"}, args...)...); code != ExitOK {
 			t.Fatal(errOut)
 		}
@@ -214,6 +214,7 @@ func TestTaskArchiveAbsorbedBy(t *testing.T) {
 		{"t1", "big", "absorbed by task big, which doesn't have these issues yet: ABC-1, ABC-2\n  mh task add-issue big ABC-1 ABC-2\n"},
 		{"t2", "abc-9", "absorbed by task abc-9, which doesn't have these issues yet: ABC-3\n  cd " + filepath.Join(tasks, "abc-9") + " && mh task add-issue ABC-3\n"},
 		{"t3", "big", "absorbed by task big\n"},
+		{"t4", "big", "absorbed by task big, which doesn't have these issues yet: Acme/Widgets#12\n  mh task add-issue big 'Acme/Widgets#12'\n"},
 	} {
 		code, out, errOut := run(t, "task", "archive", "--absorbed-by", tt.survivor, tt.name)
 		if want := "archived to " + filepath.Join(tasks, ".archived-tasks", tt.name) + "\n" + tt.want; code != ExitOK || !strings.HasSuffix(out, want) {

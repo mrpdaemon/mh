@@ -47,7 +47,7 @@ role can run that way.`,
 					return Usagef("--task does not apply to the %s role", prompt.RoleFindTaskRepos)
 				}
 				if taskHint == "" {
-					return Usagef("--task needs a task name or issue ID")
+					return Usagef("--task needs a task name or issue reference")
 				}
 			}
 			if cmd.Flags().Changed("step") {
@@ -131,7 +131,7 @@ role can run that way.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&taskHint, "task", "", "task name or issue ID (default: $MH_TASK, else the task containing the current directory)")
+	cmd.Flags().StringVar(&taskHint, "task", "", "task name or issue reference (default: $MH_TASK, else the task containing the current directory)")
 	cmd.Flags().IntVar(&step, "step", 0, "design step number, for builder and explorer briefs")
 	cmd.Flags().StringVar(&phase, "phase", "", "for the coordinator: print only this phase's instructions, or everything with \"all\" (default: the core instructions plus the current phase's)")
 	cmd.Flags().BoolVar(&sections, "sections", false, "list the prompt's sections with their phases and source instead, for writing customizations")

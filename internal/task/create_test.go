@@ -140,6 +140,47 @@ func TestNew(t *testing.T) {
 	}
 }
 
+func TestNewGitHubIssues(t *testing.T) {
+	f := newFixture(t, "")
+	url := "https://github.com/acme/widgets/issues/12"
+	res := f.new(NewOptions{Name: "from-gh", Repos: []string{"app"}, From: url})
+	tf, err := Load(res.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(tf.Issues, []string{"acme/widgets#12"}) || tf.Source != url {
+		t.Errorf("from URL: %+v", tf)
+	}
+	for _, tc := range []struct{ name, from string }{
+		{"pr", "https://github.com/acme/widgets/pull/12"},
+		{"free", "please look at acme/widgets#12"},
+	} {
+		res := f.new(NewOptions{Name: "no-issue-" + tc.name, Repos: []string{"app"}, From: tc.from})
+		tf, _ := Load(res.Dir)
+		if len(tf.Issues) != 0 || tf.Source != tc.from {
+			t.Errorf("%s: %+v", tc.name, tf)
+		}
+	}
+
+	ids, err := NormalizeIssues(f.c, []string{"ABC-1", "https://github.com/Owner/Repo/issues/9"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = f.new(NewOptions{Name: "both", Repos: []string{"app"}, Issues: ids, From: "acme/widgets#12"})
+	tf, _ = Load(res.Dir)
+	if !slices.Equal(tf.Issues, []string{"ABC-1", "Owner/Repo#9", "acme/widgets#12"}) {
+		t.Errorf("mixed issues: %+v", tf.Issues)
+	}
+	ids, err = NormalizeIssues(f.c, []string{"ACME/WIDGETS#12"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = f.new(NewOptions{Name: "both", Repos: []string{"app"}, Issues: ids})
+	if len(res.Added) != 0 {
+		t.Errorf("re-adding in another case added %v", res.Added)
+	}
+}
+
 func TestNewBaseAndBranchTemplate(t *testing.T) {
 	f := newFixture(t, "")
 	writeFile(t, filepath.Join(filepath.Dir(f.env.ConfigFile), "config.d", "zz.toml"),

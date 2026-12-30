@@ -174,7 +174,7 @@ files under `{tasks_dir}/.archived-tasks/`.
 ```sh
 mh version
 mh init [--yes] [--without-tmux]             # set up mh: write the config files with a default profile, and register repos
-mh config show [--task <name|ID>] [--json]   # effective config, with where each value came from
+mh config show [--task <name|issue>] [--json]  # effective config, with where each value came from
 mh config get [--source] <key>               # one effective value
 mh config list [<prefix>]                    # key = value  # source, one key per line
 mh config set <key> <value> [--file <f>]     # change one key in a config file
@@ -351,7 +351,7 @@ mh repo init
 ### Tasks
 
 ```sh
-mh task new <name> [--repos a,b] [--issue ID]... [--base <ref>] [--from <source>] [--no-run | --here]
+mh task new <name> [--repos a,b] [--issue <issue>]... [--base <ref>] [--from <source>] [--no-run | --here]
                    [--profile <name>] [--<role> <harness>[,<model>[,<effort>]]]...
                    [--role <role>.<key>=<value>]...
 mh task run [--continue] [--here] [--profile <name>] [--<role> <harness>[,<model>[,<effort>]]]...
@@ -359,7 +359,7 @@ mh task run [--continue] [--here] [--profile <name>] [--<role> <harness>[,<model
 mh task add-repo <task> <repo>
 mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
 mh task rm-worktree [<task>] <dir> [--force] [--json]
-mh task add-issue [<task>] <ID>... [--json]
+mh task add-issue [<task>] <issue>... [--json]
 mh task list [--verbose] [--json]
 mh task status [<task>] [--json]             # also: mh task show
 mh task resolve [hint] [--json]
@@ -393,10 +393,18 @@ and `-`, starting with a letter or digit.
     task.toml doesn't record yet (such as a v2-style task folder), it's
     adopted: recorded with its current branch, without running init. A
     recorded worktree whose folder was deleted is created again.
-  - `--issue` IDs must match `tracker.id_pattern`; they're stored uppercase.
+  - `--issue` takes tracker IDs, GitHub issues as `owner/repo#12` or their URLs,
+    and `tracker.url_template` URLs. A GitHub issue URL can carry a query or
+    fragment (a link to a comment), and a tracker URL a trailing title slug,
+    query or fragment; the extra parts are dropped. The same forms are accepted
+    by `task add-issue`, `task resolve` and `--from`. Tracker IDs must match
+    `tracker.id_pattern`; they're stored uppercase. A GitHub issue is recorded
+    as `owner/repo#12`, with owner and repo as typed, and compared ignoring
+    letter case, so the same issue given twice in either form or case is
+    recorded once. Quote it in zsh: `--issue 'owner/repo#12'`.
     `--from` is recorded as the task's source the first time. If the whole
-    `--from` is one issue ID, or a `tracker.url_template` URL (optionally
-    followed by a title slug, query or fragment), that ID is recorded as well.
+    `--from` is one issue reference (any of the forms above), it's recorded in
+    `issues` as well.
   - `--profile`, `--role` and the flags per role, such as `--reviewer agy,,high`,
     choose the task's harnesses, models and effort (see
     [Profiles and per-task roles](#profiles-and-per-task-roles)). For a new task,
@@ -491,9 +499,11 @@ and `-`, starting with a letter or digit.
     `ignored`, and `forced`, which is true only if `--force` was needed. If there is
     one, it also has `detached_head`, the commit of a worktree without a branch, and
     `autostash`, the commit with the changes that a rebase set aside.
-- `task add-issue` records issue IDs. If the first argument is an issue ID, all
-  arguments are IDs; otherwise the first one names the task. Its `--json`
-  output has `task`, `added`, `already_recorded` and `warnings`.
+- `task add-issue` records issues the task addresses: tracker IDs, GitHub issues
+  as `owner/repo#12` (quote it in zsh: `'owner/repo#12'`) or their URLs, and
+  `tracker.url_template` URLs. If the first argument is an issue, all arguments are
+  issues; otherwise the first one names the task. Its `--json` output has `task`,
+  `added`, `already_recorded` and `warnings`.
 - `task list` prints one line per active task: its phase, the steps done, when
   something last happened, and what it needs.
 
@@ -593,9 +603,12 @@ and `-`, starting with a letter or digit.
   recorded.
   `worktrees[].landing` is the worktree's last recorded landing (`sha` and
   `landed`, the time), or `null`; without `--json`, it's the `landed:` line.
-- `task resolve` finds a task by name, issue ID, or the current directory, and
-  prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
-  directory point at different tasks). It exits 0 only for `found`.
+- `task resolve` finds a task by name, issue reference (a tracker ID, a GitHub
+  issue as `owner/repo#12` or its URL, or a tracker URL), or the current directory,
+  and prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
+  directory point at different tasks). A tracker issue, whether an ID or URL, also
+  matches a task folder starting with `<id>-`; a GitHub issue only matches the
+  recorded `issues`. It exits 0 only for `found`.
 - `task roles` shows or changes what each role of the task runs on (see
   [Profiles and per-task roles](#profiles-and-per-task-roles)). Without `--profile`,
   `--reset`, `--role` and the flags per role, it changes nothing, and prints a table with
@@ -823,7 +836,7 @@ and `-`, starting with a letter or digit.
     folders of the task and its worktrees (under `$CLAUDE_CONFIG_DIR/projects`
     or `~/.claude/projects`) in `.mh/archive.toml`.
   - With `--absorbed-by <survivor>`, archive takes the task as continued in
-    another active task, given by name or issue ID. Work that the survivor has is
+    another active task, given by name or issue reference. Work that the survivor has is
     then safe too: commits in one of its branches of the same repo, or in the
     history of one of its recorded landings. A branch that the archive would
     delete doesn't count as the survivor's. `--force` doesn't help if the
@@ -837,7 +850,8 @@ and `-`, starting with a letter or digit.
 
 Where `<task>` is optional, it defaults to the task containing the current
 directory, else to `$MH_TASK`, which mh sets in the panes it opens. A given
-`<task>` may be a name or an issue ID, and wins over both.
+`<task>` may be a name or an issue reference (a tracker ID, a GitHub issue as
+`owner/repo#12` or its URL, or a tracker URL), and wins over both.
 
 Each managed task has an append-only event log, `<task>/.mh/events.jsonl`: mh
 adds a line, numbered by a per-task `seq`, whenever it does something to the
@@ -872,14 +886,14 @@ squash drops the absorbed commits from the survivor's branch.
 ### Prompts
 
 ```sh
-mh role coordinator|reviewer|builder|explorer|task-summary|find-task-repos [--task <name|ID>] [--step N] [--phase <phase>|all]
-mh role <role> --sections [--task <name|ID>]   # list the prompt's sections and where each comes from
+mh role coordinator|reviewer|builder|explorer|task-summary|find-task-repos [--task <name|issue>] [--step N] [--phase <phase>|all]
+mh role <role> --sections [--task <name|issue>]   # list the prompt's sections and where each comes from
 ```
 
 Prints the prompt for a role: its sections, the playbook (coordinator only),
 notes for the role's harness, a facts block built from your config and the task,
 and [your own additions](#customizing-prompts). The task is `--task` (a name or
-issue ID) if given, else `$MH_TASK`, else the task folder containing the current
+issue reference) if given, else `$MH_TASK`, else the task folder containing the current
 directory. A `--task` that matches no task, several tasks, or a folder mh
 doesn't manage is an error. So is a `$MH_TASK` that matches no task, which can
 mean that a sandbox hides mh's config. Other problems with `$MH_TASK` or the
@@ -995,6 +1009,8 @@ or `--step`. It doesn't make the session the task's coordinator.
   principles and the commit-message rules. For a builder or explorer, replacing
   `role` also drops the rule to stop and report a broken tool, container or
   machine; for a reviewer, that rule lives in the protected `read-only` section.
+  Replacing the coordinator's `sources`, or find-task-repos' `role`, also drops
+  the rules for reading GitHub issues with `gh`.
   For a process, replacing `role` for a builder or explorer also drops the rules
   against starting agents and writing through MCP servers; for a reviewer, those
   live in the protected `read-only` section. For a reviewer that's a subagent, so
@@ -1236,7 +1252,7 @@ run without a prompt, and add to those of an `--allowedTools` in your `launch_ar
 take the initial prompt for one more rule. The plugin is generated by mh, and
 regenerated whenever it's out of date. Its `/mh:new-task` command runs
 `mh role coordinator` and passes the source along; `/mh:task-summary` does the same with
-`mh role task-summary` and the task's name or issue ID, and `/mh:find-task-repos` does
+`mh role task-summary` and the task's name or issue reference, and `/mh:find-task-repos` does
 the same with `mh role find-task-repos` and an issue, URL or free-text request.
 `mh task run --continue` puts `--resume <session>` in place of `/mh:new-task`.
 

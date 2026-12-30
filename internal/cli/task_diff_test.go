@@ -104,7 +104,7 @@ func TestTaskDiff(t *testing.T) {
 	if code != ExitOK || errOut != "" || !strings.Contains(out, "+# Design v3 post-approval") || strings.Contains(out, "task.md") {
 		t.Errorf("diff t1 design: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
-	// Issue ID as <task> hint.
+	// Issue reference as <task> hint.
 	code, out, errOut = run(t, "task", "diff", "ABC-1", "task")
 	if code != ExitOK || errOut != "" || !strings.Contains(out, "+# Task v2") || strings.Contains(out, "design.md") {
 		t.Errorf("diff ABC-1 task: exit %d, stdout %q, stderr %q", code, out, errOut)

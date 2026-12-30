@@ -113,6 +113,50 @@ func TestTaskNew(t *testing.T) {
 	}
 }
 
+func TestTaskGitHubIssues(t *testing.T) {
+	e, tasks := taskSetup(t)
+	b, err := os.ReadFile(e.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, e.ConfigFile, string(b)+"[tracker]\nurl_template = \"https://tracker.example/issue/{id}\"\n")
+
+	if code, _, errOut := run(t, "task", "new", "bad", "--repos", "app", "--issue", "https://github.com/acme/widgets/pull/12", "--no-run"); code != ExitUsage ||
+		!strings.Contains(errOut, "is not an issue: use an ID matching tracker.id_pattern") || !strings.Contains(errOut, "owner/repo#12 or its URL") {
+		t.Errorf("bad --issue: exit %d, stderr %q", code, errOut)
+	}
+	code, out, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run",
+		"--issue", "Acme/Widgets#12", "--issue", "https://github.com/acme/widgets/issues/12",
+		"--issue", "https://github.com/Other/Repo/issues/7", "--issue", "https://tracker.example/issue/abc-1")
+	if code != ExitOK || !strings.Contains(out, "issues added: Acme/Widgets#12, Other/Repo#7, ABC-1") {
+		t.Fatalf("task new: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+
+	t.Chdir(filepath.Join(tasks, "t1", "app"))
+	code, out, _ = run(t, "task", "add-issue", "acme/widgets#12")
+	if code != ExitOK || !strings.Contains(out, "acme/widgets#12: already recorded") {
+		t.Errorf("add-issue already recorded: exit %d, %q", code, out)
+	}
+	code, out, _ = run(t, "task", "add-issue", "https://github.com/New/One/issues/3")
+	if code != ExitOK || !strings.Contains(out, "New/One#3: added to t1") {
+		t.Errorf("add-issue from cwd: exit %d, %q", code, out)
+	}
+
+	t.Chdir(e.Root)
+	code, out, _ = run(t, "task", "add-issue", "t1", "https://github.com/Other/Repo/issues/7", "https://github.com/New/One/issues/3", "--json")
+	var res struct {
+		Added           []string
+		AlreadyRecorded []string `json:"already_recorded"`
+	}
+	if code != ExitOK || json.Unmarshal([]byte(out), &res) != nil || len(res.Added) != 0 || len(res.AlreadyRecorded) != 2 {
+		t.Errorf("add-issue --json: exit %d, %q", code, out)
+	}
+	code, out, _ = run(t, "task", "add-issue", "t1", "https://github.com/New/One/issues/4", "--json")
+	if code != ExitOK || json.Unmarshal([]byte(out), &res) != nil || len(res.Added) != 1 || res.Added[0] != "New/One#4" {
+		t.Errorf("add-issue new --json: exit %d, %q", code, out)
+	}
+}
+
 func TestTaskWorktreesAndList(t *testing.T) {
 	_, tasks := taskSetup(t)
 	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "app", "--no-run"); code != ExitOK {

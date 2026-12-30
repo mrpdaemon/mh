@@ -94,7 +94,7 @@ func newConfigCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("task") && taskHint == "" {
-				return Usagef("--task needs a task name or issue ID")
+				return Usagef("--task needs a task name or issue reference")
 			}
 			l, err := loadConfig(cmd)
 			if l == nil {
@@ -124,7 +124,7 @@ func newConfigCmd() *cobra.Command {
 			return werr
 		},
 	}
-	show.Flags().StringVar(&taskHint, "task", "", "print the config as this task sees it, with its recorded roles (name or issue ID)")
+	show.Flags().StringVar(&taskHint, "task", "", "print the config as this task sees it, with its recorded roles (name or issue reference)")
 	show.Flags().BoolVar(&asJSON, "json", false, "print JSON")
 	_ = show.RegisterFlagCompletionFunc("task", completeTaskNames)
 	cmd.AddCommand(show, newConfigGetCmd(), newConfigListCmd(), newConfigSetCmd(), newConfigEditCmd())

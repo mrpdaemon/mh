@@ -90,9 +90,9 @@ release; they're listed so readers can rely on their names and fields.
 | `waiting.cleared` | — | the same, when `waiting` was removed |
 
 - **`task.created`:** `source` is the task's initial `--from`, verbatim.
-  `issues` holds the issue IDs it starts with (an array, possibly empty), and
-  `playbook` names its playbook. A new task logs only `task.created`;
-  `issues.added` is for issues added later.
+  `issues` holds the issue references it starts with (an array, possibly empty):
+  tracker IDs and GitHub issues as `owner/repo#12`. `playbook` names its playbook.
+  A new task logs only `task.created`; `issues.added` is for issues added later.
 - **`worktree.added`:** `dir` is the worktree's folder, relative to the task
   folder. `base` and `base_sha` are the task's base for the branch, the one it
   was or would have been cut from. `outcome`
@@ -106,7 +106,8 @@ release; they're listed so readers can rely on their names and fields.
   had set aside, for a worktree whose folder was already gone. `forced` is `true` if
   `--force` was needed, since mh didn't find all the commits anywhere else.
   `mh task archive` and `delete` don't log this event.
-- **`issues.added`:** `ids` are the newly added issue IDs, in order.
+- **`issues.added`:** `ids` are the newly added issue references, tracker IDs and
+  `owner/repo#12` as recorded, in order.
 - **`roles.changed`:** `from` and `to` are what `task.toml` recorded before and
   after. Each has `profile`, a name or `""`, and `roles`, an object with the
   recorded keys of each role, such as

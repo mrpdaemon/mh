@@ -21,7 +21,7 @@ type Request struct {
 	HasRoles      bool   // the config already has the task's roles, so don't take them from task.toml
 	Process       bool   // for a separate process, whatever the role's run mode
 	TaskDir       string // a known task folder, e.g. from mh agent run's --out
-	Task          string // --task: a name or issue ID that must match one managed task
+	Task          string // --task: a name or issue reference that must match one managed task
 	EnvTask       string // $MH_TASK: like Task, but only matching no task is an error
 	Cwd           string
 }

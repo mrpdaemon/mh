@@ -96,7 +96,7 @@ func findTask(cmd *cobra.Command, c *config.Config, hint string) (*task.Entry, e
 	return e, nil
 }
 
-// findNamedTask looks up a task by name or issue ID only.
+// findNamedTask looks up a task by name or issue reference only.
 func findNamedTask(cmd *cobra.Command, c *config.Config, hint string) (*task.Entry, error) {
 	return task.Find(cmd.Context(), c, hint, "")
 }
@@ -237,9 +237,9 @@ func newTaskNewCmd(version string) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringSliceVar(&repos, "repos", nil, "repos to add, as names or menu numbers (comma-separated; default: ask)")
-	f.StringArrayVar(&issues, "issue", nil, "issue ID the task addresses (repeatable)")
+	f.StringArrayVar(&issues, "issue", nil, "issue the task addresses: an ID, a GitHub issue as 'owner/repo#12' or its URL, or a tracker URL (repeatable)")
 	f.StringVar(&base, "base", "", "ref to branch from in every repo (default: origin/<default branch>)")
-	f.StringVar(&from, "from", "", "where the work comes from: an issue ID or URL, or free text")
+	f.StringVar(&from, "from", "", "where the work comes from: an issue ID, a GitHub issue as 'owner/repo#12' or its URL, a tracker URL, or free text")
 	f.StringVar(&profile, "profile", "", "profile with the task's role overrides (mh task roles changes them later)")
 	addRoleFlags(cmd, "role override as <role>.<key>=<value>, on top of --profile (repeatable)")
 	f.BoolVar(&noRun, "no-run", false, "don't launch the coordinator")
@@ -434,8 +434,11 @@ func newTaskResolveCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "resolve [hint]",
-		Short: "Find the task a name, issue ID or the current directory points to",
-		Long: "Find the task a name, issue ID or the current directory points to.\n\n" +
+		Short: "Find the task a name, issue or the current directory points to",
+		Long: "Find the task a name, issue or the current directory points to.\n\n" +
+			"An issue is an ID matching tracker.id_pattern, a GitHub issue as 'owner/repo#12' or its\n" +
+			"URL, or a tracker issue URL. A tracker issue, whether an ID or URL, also matches a task\n" +
+			"folder starting with <id>-; a GitHub issue only matches the recorded issues.\n\n" +
 			"Prints the status (found, none, ambiguous or conflict) and the matching tasks.\n" +
 			"Exits 0 when exactly one task is found, else 1.",
 		Args:              cobra.MaximumNArgs(1),
@@ -505,10 +508,11 @@ func newTaskAddRepoCmd() *cobra.Command {
 func newTaskAddIssueCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:   "add-issue [<task>] <ID>...",
-		Short: "Record issue IDs the task addresses",
-		Long: "Record issue IDs the task addresses.\n\n" +
-			"If the first argument is an issue ID, all arguments are IDs and the task is the one\n" +
+		Use:   "add-issue [<task>] <issue>...",
+		Short: "Record issues the task addresses",
+		Long: "Record issues the task addresses: tracker IDs, GitHub issues as 'owner/repo#12' or\n" +
+			"their URLs, and tracker issue URLs. A GitHub issue is recorded as owner/repo#12.\n\n" +
+			"If the first argument is an issue, all arguments are issues and the task is the one\n" +
 			"containing the current directory, else $MH_TASK. Otherwise the first argument names the task.",
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
@@ -523,7 +527,7 @@ func newTaskAddIssueCmd() *cobra.Command {
 				hint, ids = args[0], args[1:]
 			}
 			if len(ids) == 0 {
-				return Usagef("no issue IDs given")
+				return Usagef("no issues given")
 			}
 			norm, err := task.NormalizeIssues(c, ids)
 			if err != nil {

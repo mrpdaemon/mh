@@ -178,7 +178,7 @@ func printAbsorbed(w io.Writer, c *config.Config, by *task.Entry, res *task.Tear
 	add := []string{"mh", "task", "add-issue"}
 	cd := ""
 	if task.IsIssueID(c, res.AbsorbedBy) {
-		// add-issue would take the task's name for an issue ID.
+		// add-issue would take the task's name for an issue reference.
 		cd = runner.Quote([]string{"cd", by.Dir}) + " && "
 	} else {
 		add = append(add, res.AbsorbedBy)

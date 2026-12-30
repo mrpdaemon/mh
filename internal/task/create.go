@@ -31,7 +31,7 @@ type NewOptions struct {
 type NewResult struct {
 	Dir      string
 	Created  bool     // task.toml didn't exist before
-	Added    []string // issue IDs added to task.toml
+	Added    []string // issue references added to task.toml
 	Repos    []*RepoResult
 	Warnings []string
 	// SharedHarness is set for a new task whose coordinator and reviewer run
@@ -164,7 +164,7 @@ func AddWorktree(ctx context.Context, c *config.Config, e *Entry, o WorktreeOpti
 	return setupWorktree(ctx, c, e.Dir, worktreeSpec{repo: o.Repo, dir: o.Repo + "-" + o.Name, branch: branch, base: base, strict: true}, stdio), nil
 }
 
-// AddIssues records issue IDs, already normalized, in a managed task and
+// AddIssues records issue references, already normalized, in a managed task and
 // returns the ones that weren't there yet, plus warnings about logging them.
 func AddIssues(e *Entry, ids []string) (added, warnings []string, err error) {
 	if err := requireManaged(e); err != nil {
@@ -201,7 +201,7 @@ func requireStartable(e *Entry) error {
 }
 
 // Find returns the task a command argument names (a name, full name or issue
-// ID), or with an empty hint, the task containing cwd. Unlike `mh task
+// reference), or with an empty hint, the task containing cwd. Unlike `mh task
 // resolve`, a hint wins over cwd without a conflict.
 func Find(ctx context.Context, c *config.Config, hint, cwd string) (*Entry, error) {
 	if hint != "" {
