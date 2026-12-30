@@ -22,7 +22,7 @@ available inside a toolbox container, and the Makefile is what reaches it
 | `make test TESTFLAGS=-v` | extra `go test` flags |
 | `make test-race` | tests with the race detector |
 | `make e2e` | end-to-end tests (build the binary, drive the CLI) |
-| `make lint` | golangci-lint plus a gofmt check |
+| `make lint` | golangci-lint, a gofmt check and the hygiene check |
 | `make fmt` | gofmt the module |
 | `make golden` | regenerate prompt golden files |
 | `make tidy` | `go mod tidy`, after adding or removing imports |
@@ -117,7 +117,9 @@ Any change to user-visible commands, flags, config keys or behavior updates
 
 This repository is public. Don't commit personal or machine-specific details:
 home paths, private hostnames or mounts, employer references, or usernames
-other than the GitHub owner. Use placeholders such as `<you>` and `ABC-12`.
+other than the GitHub owner. Issue IDs of a private tracker count too. Use
+placeholders such as `<you>` and `ABC-12`. `make lint` catches the maintainer's
+issue IDs and home paths of anyone but a placeholder user, but not the rest.
 
 ## Code style
 

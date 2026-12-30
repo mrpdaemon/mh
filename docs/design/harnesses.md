@@ -5,7 +5,7 @@ Status: draft 0.1 (2026-12-21). Pulls three parts of the plan ahead of M1's wave
 - per-task role overrides, `task.toml` schema 2 and the two-pass config load (planned for M3);
 - Claude Code as a headless reviewer (planned for v3.1).
 
-"M0 §9.1" points to `docs/design/m0.md`, and "M1 §8" to `docs/design/m1.md`. The decisions in §15 were made by the user or approved with this design. The work items in §12 are issues in the tracker's `mh` project, under the "Harnesses" milestone.
+"M0 §9.1" points to `docs/design/m0.md`, and "M1 §8" to `docs/design/m1.md`. The decisions in §15 were made by the user or approved with this design. Each work item in §12 is one issue and one mh task.
 
 This document lives in the repo as `docs/design/harnesses.md`, so it contains nothing machine- or person-specific.
 
@@ -456,12 +456,10 @@ M0's hermetic rules hold (M0 §14, `AGENTS.md`). In addition:
 | N | agy coordinator | §7; probes A1–A9 | K, L, M | §7's list, including the exit run |
 | O | agy in the state layer | §8 | N; M1's F and I | in a real agy coordinator session, `session.started`, `turn.ended` and `phase.changed` appear in the event log, and broken front matter blocks one turn end |
 
-**Issues** (created 2026-12-21, milestone "Harnesses"): K MAR-53, L MAR-54, M MAR-55, N MAR-56, O MAR-57.
-
 **Relations** ("blocked by"), matching the Needs column:
-- K, L, M and N block M1's E (MAR-47), so they land before wave 2;
-- K blocks M1's C (MAR-45);
-- M1's F (MAR-48) and I (MAR-51) block O;
+- K, L, M and N block M1's E, so they land before wave 2;
+- K blocks M1's C;
+- M1's F and I block O;
 - L is related to K rather than blocked by it, so its trial and probes can start at once; its adapter lands after K.
 
 **Waves:**
@@ -654,12 +652,12 @@ Filled in during implementation, one entry per change, naming the item and the s
   - **The cost of `model-call`,** process start included, on a Linux desktop: 11–13 ms for a turn's first call, 18 ms with a surfaced edit, and 2.4–3.1 ms for later ones. `stop` mostly took 11–21 ms, and 30 ms with a phase's instructions.
   - **Outside Auto mode:** in the mode that agy's status line shows no name for, reached with Shift+Tab, one `run_command` call with `BypassSandbox`, which the harness notes tell the coordinator to use, was rejected as invalid. The agent repeated it without the argument, and the command ran after agy asked for permission. `mh` and git weren't tried there, and plan and accept-edits modes weren't tried at all. mh itself sets no mode; the README says to use `--mode auto`.
   - **Not tried:** automatic compaction, an API error, and a real review.
-- **MAR-82 (decided by the user, 2026-12-25): mh removes the SSH variables from agy's environment** (§4, §7.1, §10). mh used to pass its environment on unchanged. With an SSH variable set, often a stale one from tmux, agy skipped the keyring that had its login, and reviews failed after 60 seconds at a login prompt that nobody could answer.
+- **The SSH variables (decided by the user, 2026-12-25): mh removes them from agy's environment** (§4, §7.1, §10). mh used to pass its environment on unchanged. With an SSH variable set, often a stale one from tmux, agy skipped the keyring that had its login, and reviews failed after 60 seconds at a login prompt that nobody could answer.
   - **Coordinators too,** not only reviews. For one that's really used over SSH, agy's login may then try to open a browser on the remote machine, and copying may go to that machine's clipboard. That's inferred from agy's changelog, not tested.
   - **A config key,** not a fixed list in the code, so that a later agy with other SSH checks doesn't need a new mh. `SSH_AUTH_SOCK` isn't in the list, so git over SSH keeps working.
   - **What agy starts inherits its environment,** so reviews started by an agy coordinator don't get the variables either, whichever harness they run in.
   - **A shell alias or function named `agy`** is bypassed in the tmux pane, because `env` runs the program on `PATH`.
-- **MAR-82, probes:** run on 2026-12-25 with agy 1.6.4 and `agy login --status`, which starts no login. All but the last ran in a throwaway `HOME` with an unreachable keyring.
+- **The SSH variables, probes:** run on 2026-12-25 with agy 1.6.4 and `agy login --status`, which starts no login. All but the last ran in a throwaway `HOME` with an unreachable keyring.
   - **No SSH variable:** agy tries the keyring. When it's unreachable, it logs `falling back to file`. The file is `~/.gemini/antigravity-cli/antigravity-oauth-token`.
   - **Any one of `SSH_CONNECTION`, `SSH_CLIENT` and `SSH_TTY`** makes it skip the keyring. An empty `SSH_CONNECTION` counts as unset.
   - **`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`** makes it skip the keyring too; `0` or empty counts as unset. mh passes it on, for logins that are in the file.

@@ -64,6 +64,7 @@ e2e:
 lint:
 	$(call gorun,golangci-lint run ./...)
 	$(call gorun,sh -c 'files=$$(gofmt -l .) || exit; test -z "$$files" || { echo "gofmt needed:"; echo "$$files"; exit 1; }')
+	sh scripts/hygiene.sh
 
 fmt:
 	$(call gorun,gofmt -w .)

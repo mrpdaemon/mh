@@ -1,5 +1,5 @@
 # The failed agy runs whose stdout is in agy-*.json, for agy 1.6.4. They're
-# rebuilt from the description in MAR-99, since no recording was left: the exit
+# rebuilt from a description of them, since no recording was left: the exit
 # status, the fields and the quota text are agy's, and the IDs, the duration
 # in agy-limit-cut-off and the texts of the last two are made up.
 
