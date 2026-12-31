@@ -1,4 +1,4 @@
-{{- $manual := .Stacks "manual"}}{{$ghStack := .Stacks "gh-stack" -}}
+{{- $manual := .Stacks "manual"}}{{$ghStack := .Stacks "gh-stack"}}{{$issues := and .Task .Task.GitHubIssues -}}
 ## Pull requests
 
 A `pr` repo is delivered as one PR per **layer** of the design's PR plan. A PR's base is the layer below it, or the default branch for the lowest. `mh task status` has the PRs, and what merges and restacks did to them: keep that out of `progress.md`.
@@ -9,9 +9,18 @@ A `pr` repo is delivered as one PR per **layer** of the design's PR plan. A PR's
 
 ### Open the PRs
 
-1. **Prepare.** Take out the worktrees of integrated steps, which would show as layers. Rebase the lowest layer onto a freshly fetched `origin/<default>`, restack the others, and run the repo's full checks on each.
+1. **Prepare.** Take out the worktrees of integrated steps, which would show as layers.{{if $issues}} Reword closing keywords in the layers' commit messages to a plain mention, such as `Part of <owner>/<repo>#12`, or to none for a private issue in a public repo: a squash merge puts the messages on the default branch, and a keyword there closes its issue at that layer's merge. Keep one only if the user asks for it, and only in the layer whose PR has the keyword. The same goes for later commits.{{end}} Rebase the lowest layer onto a freshly fetched `origin/<default>`, restack the others, and run the repo's full checks on each.
 2. **Preview:** run `mh task preview`, and fix what it reports. If it asks for a final review, run one over all layers as in "Running reviews", with `notes/final-review.md` as the findings file. If layers share a worktree, check out the top one first.
 3. **Show the PR plan** and wait for approval: each PR's branch, base, title and full description. The description is for people: what and why, how it was tested, and links to the sources, following the repo's PR template. In a public repo, nothing internal.
+{{- if $issues}}
+
+   **GitHub issues:** settle the verdicts first, as in "GitHub issues". The plan has a line for each issue: the verdict, the PRs it needs, by repo and branch, and what follows: closed by a keyword at the merge of `<repo>` `<branch>`, offered for closing after that merge, waits for `<repo>`, or stays open. Point out one that closes while rollout work is left. For an issue that needs several repos, the line also names what has to be merged or landed before the PR with the keyword, since the user may merge on GitHub. In the PRs' texts:
+   - **One PR per completed issue closes it:** the one that merges last of all that the issue needs, which in a stack is the highest layer it needs. It has `Fixes <owner>/<repo>#12` from the start, on a line of its own, always with the repo. It counts when that PR is merged into the default branch, alone or with the whole stack, not when those below it are, so in a lower PR it would close the issue too early. Put it in without being asked: the plan's approval covers it. If a landing by `merge` comes last, no PR gets one.
+   - **Every other PR that works on an issue** says `Part of <owner>/<repo>#12`, which closes nothing. So does each PR for an issue that the task only contributes to.
+   - **No title has a closing keyword:** a squash merge makes it the commit's subject, which closes the issue at that PR's merge.
+   - **A public repo's PR doesn't name an issue of a private repo,** by keyword or mention, in its title, description or commits, unless the user wants it in. Say so with the plan. If the task completes the issue, it's offered for closing after the merge.
+   - **Later changes** to these lines need the user's yes, and start from the PR's current description on GitHub, which may have changed since. Don't make one because GitHub doesn't show the PR as linked to the issue: before the merge, that says nothing.
+{{- end}}
 4. **Push the layers, then open the PRs** as drafts, bottom first, with the approved text:
 
    `gh pr create --draft --head <layer> --base <base> --title '<title>' --body-file <file>`
@@ -58,6 +67,11 @@ After a merge, a change to a layer, or a change on GitHub:
 
 Merging is the user's. Merge a PR only when asked to for that one, by the repo's merge method, after `gh pr ready <n>` if it's a draft: `gh pr merge <n> --squash`.
 {{- if $ghStack}} A PR in a `gh-stack` stack needs `gh stack merge <n> --yes --squash`, which also merges every open PR below it. If that exits with anything but 0, look at the default branch on GitHub first, whatever the message says: if it has the PR's commit while the PR is still open, stop and tell the user, since merging again adds an empty commit.{{end}} Then update the stack.
+{{- if $issues}}
+
+- **Before you merge a PR with a closing keyword**{{if $ghStack}}, or one above it in its stack{{end}}, check that everything the issue needs beyond this merge is on its default branch. If something isn't, tell the user that the merge would close the issue early, and offer to replace the keyword with the plain mention first. After their yes, do that in the current description (`gh pr view <n> --json body --jq .body`), with `gh pr edit <n> --body-file <file>`. If a commit of that PR has one too, reword it, push the layer as after a rebase, and update the stack before you merge.
+- **After each merge,** your own or one that you learn of from the user, `mh task status` or `mh task sync`, check the completed issues whose last PR has merged and that wait for nothing else, as in "GitHub issues". The comment names every PR of the task that the issue needed, always in full, which GitHub turns into links: `Landed in <owner>/<repo>#34.`, or `Landed in <owner>/<repo>#34 and <owner>/<repo>#35.`{{if .Delivers "merge"}} If the issue also needed `merge` repos, it names their landed commits too, each as after a landing: `Landed in <owner>/<repo>#34 and <owner>/<other>@<full commit ID>.`, or the repo and the short commit ID for one hosted elsewhere.{{end}} If the issue's repo is public and one of those repos is private{{if .Delivers "merge"}} or hosted elsewhere{{end}}, tell the user, and leave that repo's name out unless they want it in.
+{{- end}}
 
 Don't delete a merged layer's branch on GitHub before the PR above has its new base{{if $manual}} (with `manual`, by `gh pr edit <n> --base`){{end}}: that closes the PR. If a layer's PR is closed, tell the user.
 

@@ -1213,7 +1213,8 @@ For repos with `delivery = "pr"`, the coordinator plans the pull requests in `de
 so approving the design also approves how the work is split. Then:
 
 - **Before it opens any,** it shows you each one's branch, base, title and description, and
-  waits for your yes. They're opened as drafts.
+  waits for your yes. They're opened as drafts. For a task with GitHub issues, it also shows
+  [which one closes each issue](#closing-github-issues).
 - **When a review has arrived,** as `mh task status` [tells you](#new-reviews-and-comments),
   ask the coordinator to address it. It has what's clear fixed, asks you only about
   decisions, pushes, and reports what it did about each comment. It asks before it replies,
@@ -1301,8 +1302,29 @@ coordinator uses `gh`.
 - **An issue in a repo that you can't write to** can't be closed this way. The
   coordinator tells you, and leaves it to you.
 
-This covers landings by `merge`. For pull requests, closing keywords in their texts are
-still up to you.
+In a repo with `delivery = "pr"`, some of that is different:
+
+- **The plan of the pull requests** that you approve has the same for each issue: whether
+  the task completes it, which pull requests it needs, and what happens to it. For an
+  issue that needs several repos, it says what has to be merged or landed first, since a
+  merge on GitHub gets no warning from the coordinator.
+- **One pull request closes a completed issue:** the last to be merged of all that the
+  issue needs, which in a stack is the highest one that it needs. Its description has
+  `Fixes <owner>/<repo>#12` from the start, without you asking for it. GitHub acts on that
+  when this one is merged into the default branch, alone or with the whole stack, not when
+  those below it are. The others say
+  `Part of <owner>/<repo>#12`, which closes nothing. If a landing by `merge` comes last, no
+  pull request gets the keyword.
+- **Titles and commits get no closing keywords,** unless you ask for one in a commit. A
+  squash merge puts both on the default branch, where a keyword would close the issue before
+  the rest of the stack is merged.
+- **A private issue isn't named in a public repo's pull request,** or in its commits, unless
+  you want it in. The coordinator tells you with the plan.
+- **Before a merge that would close an issue too early,** because it still needs another
+  repo, the coordinator tells you and offers to take the keyword out first.
+- **After the last merge,** it looks at the issue, and offers to close one that's still open
+  with a comment such as `Landed in <owner>/<repo>#34.`, which names every pull request and
+  every landed commit that the issue needed.
 
 #### Splitting and combining tasks
 
@@ -1492,9 +1514,9 @@ with `delivery = "pr"`.
   `deliver` tells the coordinator to run `mh agent run reviewer`, which mh refuses then,
   and an older `role` tells the reviewer that its reply is saved as the findings, which
   it isn't.
-- **Upgrading to closing GitHub issues:** `deliver` and `delivered` now have the rules for
-  [closing a task's GitHub issues](#closing-github-issues), in a task that has any. If you
-  replaced one, compare it with the built-in text.
+- **Upgrading to closing GitHub issues:** `deliver`, `pull-requests` and `delivered` now
+  have the rules for [closing a task's GitHub issues](#closing-github-issues), in a task
+  that has any. If you replaced one, compare it with the built-in text.
 - **Upgrading to stacked pull requests:** `deliver` no longer has the part about repos
   with `delivery = "pr"`. The new section `pull-requests` has it, with the [layers and
   their stacking](#layers-in-a-preview). If you replaced `deliver`, take that part out of

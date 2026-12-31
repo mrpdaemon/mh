@@ -292,6 +292,9 @@ func TestGolden(t *testing.T) {
 	}
 	golden["coordinator-merge-all"] = mergeOnly(phaseData(PhaseAll, false))
 	golden["coordinator-merge-github-issue"] = withGitHubIssues(mergeOnly(phaseData(frontmatter.PhaseDelivering, true)), "acme/widgets#12")
+	for _, stacking := range []string{config.StackingManual, config.StackingGhStack} {
+		golden["coordinator-pr-"+stacking+"-github-issue"] = withGitHubIssues(deliveredBy(phaseData(frontmatter.PhaseDelivering, true), "pr", stacking, false), "acme/widgets#12")
+	}
 	warned := phaseData(PhaseAll, false)
 	warned.PhaseWarning = "`progress.md` has no front matter"
 	golden["coordinator-phase-unknown"] = warned
@@ -925,6 +928,50 @@ func TestGitHubIssueClosing(t *testing.T) {
 		}
 		if want := "On record for this task: `acme/widgets#12`, `acme/tools#3`. "; !strings.Contains(with, want) {
 			t.Errorf("tracker %s: lacks %q", kind, want)
+		}
+	}
+}
+
+// The rules for issues in pull requests need both a GitHub issue and a repo delivered by PR.
+func TestGitHubIssuesInPullRequests(t *testing.T) {
+	const (
+		always = iota
+		withGhStack
+		withMerge
+	)
+	texts := map[string]int{}
+	for _, text := range []string{
+		"or the PR plan, settle for each issue", "with the layers in a `pr` repo", "That's for landings by `merge`", "if a commit or a PR had a keyword",
+		"Reword closing keywords in the layers' commit messages", "The plan has a line for each issue", "**One PR per completed issue closes it:**",
+		"Part of <owner>/<repo>#12", "**Before you merge a PR with a closing keyword**", "**After each merge,**", "Landed in <owner>/<repo>#34.",
+		"or to none for a private issue in a public repo", "names what has to be merged or landed before the PR with the keyword", "**No title has a closing keyword:**",
+		"**A public repo's PR doesn't name an issue of a private repo,**", "gh pr view <n> --json body --jq .body",
+		"If a commit of that PR has one too, reword it, push the layer as after a rebase",
+	} {
+		texts[text] = always
+	}
+	texts[", or one above it in its stack, check"] = withGhStack
+	texts["If the issue also needed PRs, it names them too"] = withMerge
+	texts["If the issue also needed `merge` repos, it names their landed commits too"] = withMerge
+	texts["one of those repos is private or hosted elsewhere"] = withMerge
+	for name, tc := range map[string]struct {
+		deliver func(*Data) *Data
+		has     []int
+	}{
+		"merge":    {mergeOnly, nil},
+		"manual":   {func(d *Data) *Data { return deliveredBy(d, "pr", config.StackingManual, false) }, []int{always}},
+		"gh-stack": {func(d *Data) *Data { return deliveredBy(d, "pr", config.StackingGhStack, false) }, []int{always, withGhStack}},
+		"both":     {withBothStackings, []int{always, withGhStack, withMerge}},
+	} {
+		without := render(t, tc.deliver(phaseData(PhaseAll, false)))
+		with := render(t, withGitHubIssues(tc.deliver(phaseData(PhaseAll, false)), "acme/widgets#12"))
+		for text, needs := range texts {
+			if strings.Contains(without, text) {
+				t.Errorf("%s: has %q without a GitHub issue", name, text)
+			}
+			if want := slices.Contains(tc.has, needs); strings.Contains(with, text) != want {
+				t.Errorf("%s with a GitHub issue: has %q: %v, want %v", name, text, !want, want)
+			}
 		}
 	}
 }

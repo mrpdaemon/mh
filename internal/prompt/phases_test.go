@@ -174,6 +174,8 @@ func TestCrossReferences(t *testing.T) {
 			withProcesses(phaseData(phase, false), RoleBuilder, RoleExplorer),
 			withSubagentReviewer(phaseData(phase, false), "claude-code"),
 			withGitHubIssues(phaseData(phase, false), "acme/widgets#12"),
+			withGitHubIssues(deliveredBy(phaseData(phase, false), "pr", config.StackingManual, false), "acme/widgets#12"),
+			withGitHubIssues(withBothStackings(phaseData(phase, false)), "acme/widgets#12"),
 			mergeOnly(phaseData(phase, false)),
 			deliveredBy(phaseData(phase, false), "pr", config.StackingManual, false),
 			withBothStackings(phaseData(phase, false)),

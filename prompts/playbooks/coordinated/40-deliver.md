@@ -29,7 +29,7 @@ First integrate and take out the repo's extra worktrees: a rebase or squash hide
    - **If mh can't tell whether the push arrived,** run the same command again.
    - **`--unreviewed`** is only for when the user asked to skip the final review.
 {{- if and .Task .Task.GitHubIssues}}
-   - **After each landing,** check the completed issues that wait for no other repo, as in "GitHub issues". The comment is `Landed in <owner>/<repo>@<full commit ID>.`, with the landed repo's name on GitHub, which turns it into a link. For a repo hosted elsewhere, it names the repo and the short commit ID. If the issue's repo is public and the landed one is private or hosted elsewhere, tell the user, and leave the landed repo's name out unless they want it in.
+   - **After each landing,** check the completed issues that wait for no other repo, as in "GitHub issues". The comment is `Landed in <owner>/<repo>@<full commit ID>.`, with the landed repo's name on GitHub, which turns it into a link. For a repo hosted elsewhere, it names the repo and the short commit ID.{{if .Delivers "pr"}} If the issue also needed PRs, it names them too, as in "Pull requests".{{end}} If the issue's repo is public and the landed one is private or hosted elsewhere, tell the user, and leave the landed repo's name out unless they want it in.
 {{- end}}
 
    Don't copy landed commits into `progress.md`: `mh task status` has them.
