@@ -15,7 +15,7 @@ import (
 // RepoEntry is a new [repos.<name>] block. Empty fields are left out so their
 // defaults apply.
 type RepoEntry struct {
-	Name, Path, Label, Kind, Delivery, DefaultBranch string
+	Name, Path, Label, Kind, Delivery, Stacking, DefaultBranch string
 }
 
 // AddRepo appends a [repos.<name>] block to ReposFile, leaving the rest of the
@@ -44,7 +44,7 @@ func AppendRepo(text string, e RepoEntry) string {
 	fmt.Fprintf(&b, "[%s]\n", KeyPath("repos", e.Name))
 	for _, f := range []struct{ k, v string }{
 		{"path", e.Path}, {"label", e.Label}, {"kind", e.Kind},
-		{"delivery", e.Delivery}, {"default_branch", e.DefaultBranch},
+		{"delivery", e.Delivery}, {"stacking", e.Stacking}, {"default_branch", e.DefaultBranch},
 	} {
 		if f.v != "" {
 			fmt.Fprintf(&b, "%s = %s\n", f.k, tomlValue(f.v))

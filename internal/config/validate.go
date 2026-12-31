@@ -559,6 +559,10 @@ func (v *validator) repos(ctx context.Context) {
 		v.oneOf(key("kind"), r.Kind, "git", "github")
 		v.oneOf(key("delivery"), r.Delivery, "merge", "pr")
 		v.oneOf(key("merge_style"), r.MergeStyle, "squash", "rebase")
+		v.oneOf(key("stacking"), r.Stacking, StackingManual, StackingGhStack)
+		if r.Stacking == StackingGhStack && r.Kind != "github" {
+			v.errorf(key("stacking"), "%q needs kind = \"github\"", StackingGhStack)
+		}
 		if r.BranchTemplate != "" {
 			v.vars(key("branch_template"), r.BranchTemplate, "task", "name")
 		}

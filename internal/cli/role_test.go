@@ -236,6 +236,7 @@ reviews           implementing, delivering, rollout  built in
 parallelism       implementing                       built in
 deliver           delivering, rollout                built in
   commit-message  delivering, rollout                built in
+pull-requests     delivering, rollout                built in
 delivered         delivering, rollout, done          built in
 notes             core                               built in
 facts             core                               built in

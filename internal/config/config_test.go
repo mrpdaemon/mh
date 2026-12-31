@@ -201,6 +201,9 @@ code_dir = "/code"
 [repos.plain]
 [repos.gh]
 kind = "github"
+[repos.stacked]
+kind = "github"
+stacking = "gh-stack"
 [repos.custom]
 path = "~/src/custom"
 kind = "github"
@@ -215,11 +218,12 @@ delivery = "pr"
 	l := mustLoad(t)
 	home := os.Getenv("HOME")
 	for name, want := range map[string]config.Repo{
-		"plain":  {Path: "/code/plain", Label: "plain", Kind: "git", Delivery: "merge", FinalReview: true, MergeStyle: "squash", Scoping: true},
-		"gh":     {Path: "/code/gh", Label: "gh", Kind: "github", Delivery: "pr", MergeStyle: "squash", Scoping: true},
-		"custom": {Path: filepath.Join(home, "src", "custom"), Label: "custom", Kind: "github", Delivery: "merge", FinalReview: true, MergeStyle: "squash"},
-		"set":    {Path: "/code/set", Label: "set", Kind: "git", Delivery: "merge", MergeStyle: "rebase", Scoping: true},
-		"git-pr": {Path: "/code/git-pr", Label: "git-pr", Kind: "git", Delivery: "pr", MergeStyle: "squash", Scoping: true},
+		"plain":   {Path: "/code/plain", Label: "plain", Kind: "git", Delivery: "merge", FinalReview: true, MergeStyle: "squash", Stacking: "manual", Scoping: true},
+		"gh":      {Path: "/code/gh", Label: "gh", Kind: "github", Delivery: "pr", MergeStyle: "squash", Stacking: "manual", Scoping: true},
+		"stacked": {Path: "/code/stacked", Label: "stacked", Kind: "github", Delivery: "pr", MergeStyle: "squash", Stacking: "gh-stack", Scoping: true},
+		"custom":  {Path: filepath.Join(home, "src", "custom"), Label: "custom", Kind: "github", Delivery: "merge", FinalReview: true, MergeStyle: "squash", Stacking: "manual"},
+		"set":     {Path: "/code/set", Label: "set", Kind: "git", Delivery: "merge", MergeStyle: "rebase", Stacking: "manual", Scoping: true},
+		"git-pr":  {Path: "/code/git-pr", Label: "git-pr", Kind: "git", Delivery: "pr", MergeStyle: "squash", Stacking: "manual", Scoping: true},
 	} {
 		got := *l.Config.Repos[name]
 		got.Init = nil
@@ -234,7 +238,7 @@ delivery = "pr"
 
 func reflectEqual(a, b config.Repo) bool {
 	return a.Path == b.Path && a.Label == b.Label && a.Kind == b.Kind && a.Delivery == b.Delivery &&
-		a.FinalReview == b.FinalReview && a.MergeStyle == b.MergeStyle &&
+		a.FinalReview == b.FinalReview && a.MergeStyle == b.MergeStyle && a.Stacking == b.Stacking &&
 		a.DefaultBranch == b.DefaultBranch && a.SlowInit == b.SlowInit && a.Scoping == b.Scoping &&
 		a.BranchTemplate == b.BranchTemplate && a.Tracker == b.Tracker
 }
@@ -747,6 +751,8 @@ func TestValidation(t *testing.T) {
 		{[]string{"repos.r.kind=svn", "repos.r.path=/nonexistent/r"}, `repos.r.kind (from --set): "svn" must be one of git, github`},
 		{[]string{"repos.r.delivery=email", "repos.r.path=/nonexistent/r"}, "repos.r.delivery"},
 		{[]string{"repos.r.merge_style=merge", "repos.r.path=/nonexistent/r"}, `repos.r.merge_style (from --set): "merge" must be one of squash, rebase`},
+		{[]string{"repos.r.stacking=graphite", "repos.r.kind=github", "repos.r.path=/nonexistent/r"}, `repos.r.stacking (from --set): "graphite" must be one of manual, gh-stack`},
+		{[]string{"repos.r.stacking=gh-stack", "repos.r.delivery=pr", "repos.r.path=/nonexistent/r"}, `repos.r.stacking (from --set): "gh-stack" needs kind = "github"`},
 		{[]string{"repos.r.branch_template={project}/{task}", "repos.r.path=/nonexistent/r"}, "repos.r.branch_template"},
 		{[]string{"repos.-bad.path=/nonexistent/r"}, "invalid repo name"},
 		{[]string{"harnesses.claude-code.headless.argv=[]"}, "harnesses.claude-code.headless.argv (from --set): must not be empty"},

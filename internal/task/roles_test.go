@@ -99,7 +99,7 @@ func TestWritersKeepRoles(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if after.Schema != 3 || after.Profile != tc.profile || !reflect.DeepEqual(after.Roles, tc.roles) {
+				if after.Schema != 4 || after.Profile != tc.profile || !reflect.DeepEqual(after.Roles, tc.roles) {
 					t.Errorf("%s: written as schema %d, %q, %v", tc.name, after.Schema, after.Profile, after.Roles)
 				}
 				if len(after.Issues)+len(after.Worktrees) == 0 {
@@ -741,7 +741,7 @@ func TestChangeRolesSchema1(t *testing.T) {
 	if _, err := ChangeRoles(context.Background(), f.l, dir, ChangeOptions{Profile: "other", CheckHarness: noCoordinator}); err != nil {
 		t.Fatal(err)
 	}
-	if tf, err := Load(dir); err != nil || tf.Schema != 3 || tf.Profile != "other" || tf.Roles["coordinator"]["harness"] != "other" {
+	if tf, err := Load(dir); err != nil || tf.Schema != 4 || tf.Profile != "other" || tf.Roles["coordinator"]["harness"] != "other" {
 		t.Errorf("recorded %+v, %v", tf, err)
 	}
 }

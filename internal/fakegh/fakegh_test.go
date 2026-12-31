@@ -33,7 +33,17 @@ func TestRun(t *testing.T) {
 	if stdout, _, _ := gh("", "--version"); !strings.HasPrefix(stdout, "gh version 2.102.0 ") {
 		t.Errorf("another version: %q", stdout)
 	}
+	if stdout, _, code := gh("", "extension", "list"); code != 0 || stdout != "" {
+		t.Errorf("no extensions: %d, %q", code, stdout)
+	}
+	hub.SetExtensions("acme/gh-stack", "gh-local")
+	if stdout, _, code := gh("", "extension", "list"); code != 0 || stdout != "gh stack\tacme/gh-stack\tv1.0.0\ngh local\t\t\n" {
+		t.Errorf("extensions: %d, %q", code, stdout)
+	}
 	hub.LoggedOut()
+	if stdout, _, code := gh("", "extension", "list"); code != 4 || stdout != "" {
+		t.Errorf("extensions without a login: %d, %q", code, stdout)
+	}
 	if stdout, _, code := gh("", "auth", "token", "--no-refresh"); code != 1 || stdout != "" {
 		t.Errorf("auth token without a login: %d, %q", code, stdout)
 	}
@@ -162,6 +172,25 @@ func TestHubMerges(t *testing.T) {
 		}
 		m.hub.SquashMerge(m.up)
 		want(m, m.up, "MERGED", "main", up.Head, "up.txt")
+	})
+	t.Run("bottom of a stack of three", func(t *testing.T) {
+		m := setup(t)
+		clone := testutil.Clone(t, m.origin)
+		testutil.Git(t, clone, "switch", "--quiet", "-c", "top", "origin/up")
+		testutil.Commit(t, clone, "top.txt", "one\n", "top one")
+		m.hub.Push(clone, "top")
+		top := m.hub.Open(m.origin, "top", "up")
+		m.hub.Stack(m.low, m.up, top)
+		commit := m.hub.SquashMerge(m.low)
+		up := pr(m, m.up)
+		want(m, m.up, "OPEN", "main", up.Head, "")
+		want(m, top, "OPEN", "up", tip(m, "top"), "")
+		if log := testutil.Git(t, m.origin, "log", "--format=%s", commit+"..top"); log != "top one\nup two\nup one" || testutil.Git(t, m.origin, "rev-parse", "top~1") != up.Head {
+			t.Errorf("rebased onto main: %q", log)
+		}
+		m.hub.SquashMerge(m.up)
+		want(m, m.up, "MERGED", "main", up.Head, "up.txt")
+		want(m, top, "OPEN", "main", tip(m, "top"), "")
 	})
 	t.Run("whole stack at once", func(t *testing.T) {
 		m := setup(t)

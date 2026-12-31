@@ -121,6 +121,8 @@ func TestNewData(t *testing.T) {
 		{WorktreeRemovedData{Dir: "mh-x", Repo: "mh", Branch: "b-x"}, `{"dir":"mh-x","repo":"mh","branch":"b-x","branches":[],"forced":false}`},
 		{WorktreeRemovedData{Dir: "mh-x", Repo: "mh", Branch: "b-x", Branches: []DeletedBranch{{Name: "b-x", SHA: "3f2a"}}, DetachedHead: "4f2c", Autostash: "5f2c", Forced: true},
 			`{"dir":"mh-x","repo":"mh","branch":"b-x","branches":[{"name":"b-x","sha":"3f2a"}],"detached_head":"4f2c","autostash":"5f2c","forced":true}`},
+		{BranchAddedData{Repo: "mh", Dir: "mh", Branch: "b-x", Base: "b", BaseSHA: "3f2a"}, `{"repo":"mh","dir":"mh","branch":"b-x","base":"b","base_sha":"3f2a"}`},
+		{BranchMovedData{Repo: "mh", Branch: "b-x", From: "3f2a", To: "4f2c", Number: 7}, `{"repo":"mh","branch":"b-x","from":"3f2a","to":"4f2c","number":7}`},
 		{RunStartedData{Role: "builder", RunAs: "process", Worktree: "app", Step: 2, PID: 7},
 			`{"role":"builder","run_as":"process","harness":"","model":"","brief":"","out":"","resume":false,"worktree":"app","step":2,"pid":7}`},
 		{RunStartedData{Role: "explorer", RunAs: "process"},

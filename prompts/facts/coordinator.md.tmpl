@@ -8,7 +8,7 @@ From mh {{.Version}} and the user's mh config. The sections above refer to these
 {{- with .Source}} Recorded source: `{{.}}`.{{end}}
 - **Worktrees** in the task folder:
 {{- range .Worktrees}}
-  - `{{.Dir}}/`: repo `{{.Repo}}`, branch `{{.Branch}}`, cut from `{{.Base}}`; delivery `{{or .Delivery "unknown"}}`, default branch `{{or .DefaultBranch "unknown"}}`{{if .SlowInit}}; slow-init{{end}}
+  - `{{.Dir}}/`: repo `{{.Repo}}`, branch `{{.Branch}}`, cut from `{{.Base}}`; delivery `{{or .Delivery "unknown"}}`, default branch `{{or .DefaultBranch "unknown"}}`{{if .SlowInit}}; slow-init{{end}}{{if eq .Delivery "pr"}}; stacking `{{.Stacking}}`{{end}}{{with .Branches}}; more branches in this folder: {{.}}{{end}}
 {{- else}} none yet.
 {{- end}}
 {{- else -}}

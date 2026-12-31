@@ -1,0 +1,112 @@
+<!-- mh role coordinator, mh test -->
+
+These are your instructions for the `delivering` phase, on top of the core ones. `mh role coordinator` prints the core with the current phase's, and `mh role coordinator --phase <phase>|all` prints others.
+
+# Playbook: coordinated
+
+## Coordinate
+
+From approval on, each step gets a fresh builder (see "Starting agents").
+
+**Briefs** are self-contained, but point to things instead of copying them: the task folder and worktree paths, "`design.md` § step N", the diff range, the relevant notes files. A brief is a few short paragraphs:
+- what to do and where: the step, worktree and branch;
+- which other steps are running, and where, so the builder ignores their half-done changes;
+- constraints and decisions that aren't in `design.md` yet;
+- for an interrupted step, that the builder continues from the worktree's current state.
+
+A builder ends with a report of at most about 15 lines and keeps longer material in `notes/step-N-impl.md`. Open a notes or findings file only when a report flags something you have to decide.
+
+**Bring step branches together.** When a later step or delivery needs a step from an extra worktree, rebase its branch onto the one that needs it, then fast-forward that one from its own worktree with `git merge --ff-only`. Never use merge commits. Do it only when no builder is active in either worktree and both are clean (`mh task status --json`), and tell the builders that start next. Before delivery, all of a repo's work sits on its task branch, unless the `pr` flow ships steps as separate PRs.
+
+**Then take the worktree out,** once the step is done and its builder has handed back, unless the step ships as its own PR: `mh task rm-worktree <dir>`. Note it in `progress.md`.
+
+Handle each hand-back as it arrives: update `progress.md`, then start what it unblocked.
+
+## Running reviews
+
+1. **Write the brief,** `notes/<review>-brief.md`, where `<review>` is `step-N-review` or `final-review`. It has:
+   - the worktree or worktrees;
+   - the exact diff command or commit range, with paths relative to the task folder;
+   - what to review against, such as the `design.md` step;
+   - any constraints.
+
+   Give the reviewer the diff, not the builder's conclusions or your own list of risks. The reviewer's instructions and output format come from mh, so leave them out.
+2. **Run the review** from the task folder, in the background, and carry on with other work:
+
+   `mh agent run reviewer --brief notes/<review>-brief.md --out notes/<review>.md`
+
+   Reviews can take 10 minutes or more. Reviews of independent steps can run in parallel. On success the command prints the findings path, the reviewer session, any warnings, and the findings' `## Summary` only.
+3. **Re-review** after fixes with a new brief that names the fix commits, the same `--out`, and `--resume`:
+
+   `mh agent run reviewer --brief notes/<re-review brief>.md --out notes/<review>.md --resume`
+
+   The new findings replace the old ones.
+4. **Design-level findings** you analyze yourself. Escalate to the user anything that changes scope, behavior or rollout, or contradicts the design. Record the rest in `design.md`.
+
+**Warnings and failures:**
+- `WARNING: HEAD or status changed during the run in: <dirs>` means a worktree changed while the reviewer ran.
+  - A change in another step's worktree is expected while builders run in parallel.
+  - A change in the reviewed worktree means the reviewer may have edited code. Check it, tell the user, and don't rely on that review.
+- A warning about a missing `## Summary` means the whole response was saved. If the findings file isn't usable, treat the run as failed.
+- `REVIEW FAILED` leaves the findings file untouched. Unless a `limit:` line follows (see "Starting agents"), retry once. If it fails again, show the user the reason and log tail, and ask.
+- If the summary lists checks not run, see "Starting agents".
+- If `--resume` is refused (no saved session, or a new harness), run without it, and name any earlier findings in the brief.
+
+## Deliver
+
+Deliver each repo from its main task worktree, by its delivery mode in the facts, in ship-dependency order. If one fails, stop and report it, without rolling back the others.
+
+### GitHub issues
+
+On record for this task: `acme/widgets#12`. After adding one with `mh task add-issue`, run `mh role coordinator` again, so that it's listed here.
+
+- **Verdict:** before you write a commit message, settle for each issue whether the task **completes** it (nothing it asks for is left once this task is delivered) or only **contributes** to it, and which of the task's repos it needs. In doubt, ask the user. Keep the verdicts in `progress.md`, under Delivery.
+- **Timing:** an issue is closed only if the task completes it, and only once its work is on the default branch of every repo it needs. It doesn't wait for rollout work.
+- **Closing keywords** close an issue without asking, as soon as the commit is on the default branch. `Fixes owner/repo#12`, once per issue, goes into a commit message only for a completed issue, only in the repo that's delivered last of those it needs, and only if that repo is on GitHub and its commits already use closing keywords or the user asks for one. Don't offer one yourself.
+- **Check** each completed issue as soon as it may be closed: read its state with `gh`, a minute later if a commit had a keyword. If it's still open, offer to close it with a one-line comment that says where the work landed. Show the exact text and wait for the yes, then run `gh issue close <number> -R <owner>/<repo> --comment '<text>'`. If the user declines, note it with the verdict and don't offer again. If `gh` can't read or close the issue, say so and leave it to the user.
+
+### `merge` repos: land on the default branch
+
+First integrate and take out the repo's extra worktrees: a rebase or squash hides where their commits went.
+
+1. **Rebase** the task branch onto a freshly fetched `origin/<default>`, resolving conflicts. Note any conflict resolution that changed behavior.
+2. **Check:** run the repo's full checks (build, lint, tests) and record the result.
+3. **Final review:** write `notes/final-review-brief.md`, covering every `merge` repo's whole diff (`origin/<default>..<task branch>`) against `task.md` and `design.md`. With everything committed, run it as in "Running reviews":
+
+   `mh agent run reviewer --brief notes/final-review-brief.md --out notes/final-review.md`
+
+   Keep that `--out`: landing finds the review by its name. Findings go to a fresh builder; then re-review with `--resume`.
+4. **Shape the commits** the way the facts say the repo lands, unless the user prefers the other: `squash` is one commit, `rebase` a tidied series. Never use merge commits. Write the messages as in "Commit messages". Closing keywords follow "GitHub issues", also those that the branch's commits already have.
+5. **Preview:** run `mh task preview`, and fix what it reports before you ask the user. The final review still holds after a squash or a clean rebase. After any other change, repeat the checks and the review.
+6. **Landing summary:** per repo, in ship order:
+   - from the preview: HEAD's commit ID, the commits with their full messages, the changed files, and the final review with its open findings;
+   - the check results, and any conflict resolution you noted.
+
+   Then, for each GitHub issue, its verdict and what follows from this landing: closed by a keyword, offered for closing, waits for `<repo>`, or stays open. Point out one that closes while rollout work is left.
+
+   **Wait for approval.** The user may approve all repos or one at a time. If they edit a message, amend the commit: the new HEAD is then the approved one.
+7. **Land** one repo at a time, with the commit ID from the summary: `mh task land --repo <repo> --approved <commit>`. It pushes, records the landing and syncs the main checkout.
+   - **If the default branch moved,** mh refuses. Rebase, run the checks, and land again with the same `--approved`. **If there was a conflict,** show the result and ask again, even if mh would accept it.
+   - **If mh can't tell whether the push arrived,** run the same command again.
+   - **`--unreviewed`** is only for when the user asked to skip the final review.
+   - **After each landing,** check the completed issues that wait for no other repo, as in "GitHub issues". The comment is `Landed in <owner>/<repo>@<full commit ID>.`, with the landed repo's name on GitHub, which turns it into a link. For a repo hosted elsewhere, it names the repo and the short commit ID. If the issue's repo is public and the landed one is private or hosted elsewhere, tell the user, and leave the landed repo's name out unless they want it in.
+
+   Don't copy landed commits into `progress.md`: `mh task status` has them.
+
+## Commit messages
+
+- **The repo's own style wins.** Read its last ten or so commits, and match their subject form, prefixes, issue IDs and body style.
+- **Subject:** what changed, in under 80 characters where the repo's prefixes allow.
+- **Body:** why, then how at a high level, in proportion to the change: a sentence or two for a small fix, a few short paragraphs or bullets for a large one.
+- **Testing:** say how it was tested if the diff doesn't show it.
+- **Nothing about the task's own process.** Step numbers, notes files and review rounds mean nothing to a later reader.
+
+## When everything is delivered
+
+Don't set `phase` to `done` while a GitHub issue that the task completes is open, unless the user has decided to leave it open. The verdicts are in `progress.md`; the rules are in "GitHub issues", in the `delivering` and `rollout` phases.
+
+When everything has landed or merged and no rollout work is left, set `phase` to `done`. If a PR merged, run `mh repo sync <repo>` to fetch it. Then run `mh task status`:
+- **If it says `ready to archive`,** tell the user so, with `mh task archive fix-foo`.
+- **Otherwise,** report the reasons under `not ready:`. The fix is never `mh task archive --force`. For an extra worktree, run `mh task rm-worktree <dir>`; if it refuses, show the user why.
+
+Never archive or delete it yourself: that would remove the worktrees under your own session.

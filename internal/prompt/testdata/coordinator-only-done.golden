@@ -4,7 +4,7 @@ These are your instructions for the `done` phase, on top of the core ones. `mh r
 
 ## When everything is delivered
 
-When everything has landed or merged and no rollout work is left, set `phase` to `done`. If a PR merged, run `mh repo sync <repo>` to fetch it. Then run `mh task status`:
+When everything has landed or merged and no rollout work is left, set `phase` to `done`. If a PR merged, run `mh task sync`, which moves the local branches to where the PRs ended, then `mh repo sync <repo>`. Then run `mh task status`:
 - **If it says `ready to archive`,** tell the user so, with `mh task archive fix-foo`.
 - **Otherwise,** report the reasons under `not ready:`. The fix is never `mh task archive --force`. For an extra worktree, run `mh task rm-worktree <dir>`; if it refuses, show the user why.
 

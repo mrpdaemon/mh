@@ -41,6 +41,19 @@ var Issues = []Command{
 	{"gh", "issue", "artifact", "delete"},
 }
 
+// PRs change pull requests in a way that notifies people or can't be undone.
+// They're gated like Issues. Opening drafts and pushing follow-ups isn't, since
+// the approval of the PR plan in the conversation covers those.
+var PRs = []Command{
+	{"gh", "pr", "merge"},
+	{"gh", "pr", "ready"},
+	{"gh", "pr", "review"},
+	{"gh", "pr", "comment"},
+	{"gh", "pr", "close"},
+	{"gh", "pr", "reopen"},
+	{"gh", "stack", "merge"},
+}
+
 // Pushes are gated only in tasks for which GatesPushes holds.
 var Pushes = []Command{
 	{"git", "push"},

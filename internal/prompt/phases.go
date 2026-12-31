@@ -38,8 +38,12 @@ var sectionPhases = map[string][]string{
 	"playbooks/coordinated/25-reviews.md":     workPhases,
 	"playbooks/coordinated/30-parallelism.md": stepPhase,
 	"playbooks/coordinated/40-deliver.md":     deliverPhases,
+	pullRequests:                              deliverPhases,
 	"playbooks/coordinated/50-delivered.md":   append(slices.Clone(deliverPhases), frontmatter.PhaseDone),
 }
+
+// pullRequests is only printed for a task with a repo that's delivered by pull request.
+const pullRequests = "playbooks/coordinated/45-pull-requests.md"
 
 // protectedSections can't be replaced: they hold the approval points, or say what
 // mh parses and how a review is recorded (design M2 §7.2, M2.5 §7).

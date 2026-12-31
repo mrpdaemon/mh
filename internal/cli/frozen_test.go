@@ -282,7 +282,7 @@ func TestFrozenCompletion(t *testing.T) {
 	for want, commands := range map[string][][]string{
 		"t1\n": {{"task", "run"}, {"down"}, {"down", "t1"}, {"task", "freeze"}, {"task", "land"}, {"task", "add-repo"}},
 		// Without <task>, it's the one of the current directory.
-		"t1\napp\nlib\n":   {{"task", "add-worktree"}},
+		"t1\napp\nlib\n":   {{"task", "add-worktree"}, {"task", "add-branch"}},
 		"t2\nt3\nt4\n":     {{"task", "unfreeze"}},
 		"t1\nt2\nt3\nt4\n": {{"task", "status"}, {"task", "archive"}, {"task", "delete"}, {"task", "stop"}, {"task", "resolve"}, {"task", "roles"}},
 	} {

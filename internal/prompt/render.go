@@ -213,7 +213,8 @@ func withShared(tmpl *template.Template, shared map[string]*File) (*template.Tem
 
 func (f *File) render() string { return "<!-- from " + f.Label + " -->\n" + f.Text }
 
-// Render writes the assembled prompt for d.
+// Render writes the assembled prompt for d. Unlike Sections, it goes by how the
+// task's repos are delivered: one without a pull request has no use for pullRequests.
 func Render(w io.Writer, d *Data) error {
 	tmpl, _, err := templates()
 	if err != nil {
@@ -235,7 +236,7 @@ func Render(w io.Writer, d *Data) error {
 	for _, s := range sections {
 		var b bytes.Buffer
 		switch {
-		case s.Kind == KindShared:
+		case s.Kind == KindShared, s.template == pullRequests && !d.Delivers("pr"):
 			continue
 		case s.File != nil:
 			b.WriteString(s.File.render())

@@ -168,9 +168,10 @@ and waits for you to approve the design. It then has builders implement it step
 by step and has the reviewer check each step, all as [subagents or separate
 processes](#how-roles-run). For `merge` repos it lands the work on the default
 branch once you approve the landing, and offers to [close the GitHub
-issues](#closing-github-issues) that the task completes; for `pr` repos it opens pull
-requests (untested until a later milestone). `mh task run fix-login` reopens a task's
-coordinator, which picks up from its files. When it's done:
+issues](#closing-github-issues) that the task completes; for `pr` repos it [opens pull
+requests](#delivering-by-pull-request), which hasn't been tried in a real task yet.
+`mh task run fix-login` reopens a task's coordinator, which picks up from its files. When
+it's done:
 
 ```sh
 mh task archive fix-login
@@ -344,7 +345,7 @@ a `=` in it, as some models' names do, since bash would garble the line.
 
 ```sh
 mh repo add <path|url> [--name N] [--kind git|github] [--delivery merge|pr]
-                       [--label L] [--default-branch B]
+                       [--stacking manual|gh-stack] [--label L] [--default-branch B]
 mh repo list [--json]
 mh repo rm <name>
 mh repo sync [name...]
@@ -356,6 +357,8 @@ mh repo init
   The name defaults to the folder or URL basename, `kind` is detected from
   the origin URL (`github` for github.com), and the default branch is detected
   from `origin/HEAD` each time it's needed unless `--default-branch` is given.
+  [`--stacking gh-stack`](#configuration) is refused for a repo that isn't of kind
+  `github`, before anything is cloned.
 - `repo rm` removes the block again and never touches the checkout.
 - `repo sync` updates each repo's default branch: `git pull --ff-only` when it's
   checked out, `git fetch origin <b>:<b>` otherwise. It reports every failure
@@ -376,6 +379,7 @@ mh task run [--continue] [--here] [--profile <name>] [--<role> <harness>[,<model
             [--role <role>.<key>=<value>]... [<task>]
 mh task add-repo <task> <repo>
 mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [--json]
+mh task add-branch [<task>] <repo> --name <x> [--base <ref>] [--json]
 mh task rm-worktree [<task>] <dir> [--force] [--json]
 mh task add-issue [<task>] <issue>... [--json]
 mh task list [--frozen | --all] [--verbose] [--refresh | --cached] [--json]
@@ -388,6 +392,7 @@ mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
 mh task diff [<task>] [task|design|progress|notes|<path>]... [--since turn|approval|<rev>] [--stat]
 mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
 mh task preview [<task>] [--repo <r>]... [--json]
+mh task sync [<task>] [--repo <r>]... [--json]
 mh task land [<task>] --repo <r> --approved <sha> [--worktree <dir>] [--unreviewed]
 mh task stop [--force] <task>
 mh task freeze [--note <text>] [--wait <duration> | --now] <task>
@@ -398,7 +403,8 @@ mh task delete [--force] [--stop] <task>
 
 A task is the folder `{tasks_dir}/<name>`, holding one git worktree per repo and
 mh's own state in `.mh/task.toml`. Names use lowercase letters, digits, `.`, `_`
-and `-`, starting with a letter or digit.
+and `-`, starting with a letter or digit. Once this version of mh has written a task's
+`task.toml`, versions from before `task add-branch` refuse the task and ask you to upgrade.
 
 - `task new` creates the task, or adds to it when run again. Repos come from
   `--repos` (names or menu numbers) or, when stdin is a terminal, a menu. For
@@ -502,12 +508,30 @@ and `-`, starting with a letter or digit.
     changes, whatever the flags.
 - `task add-repo` does the same for one more repo of an existing task. While the task
   is [winding down](#winding-tasks-down) or [frozen](#setting-a-task-aside), this,
-  `task new` for an existing task and `task add-worktree` are refused.
+  `task new` for an existing task, `task add-worktree` and `task add-branch` are refused.
 - `task add-worktree` adds the parallel worktree `<repo>-<x>` on branch
   `<task branch>-<x>`, starting from the task's branch for that repo (else
   `origin/<default>`), with the same checks and init. It's refused for
   `slow_init` repos, and fails if the folder exists as anything but that same
   worktree.
+- `task add-branch` adds the branch `<task branch>-<x>` to the task without a worktree of
+  its own: it checks the branch out in `<task>/<repo>` and records it. That's for work in
+  several branches, each on top of the one before, in a repo where another worktree costs
+  too much, such as a `slow_init` one, though it works in any repo. `git switch` goes
+  from one to another afterwards.
+  - The branch starts from `--base`, or else from the branch that's checked out in
+    `<task>/<repo>`. Nothing is fetched, so `--base origin/main` is what the last fetch
+    left there. The name comes from the branch that the task records for the worktree,
+    whatever is checked out.
+  - A local branch of that name that no task records is taken as it is. If it's the one
+    that's checked out, `--base` has to say what it started from. A branch that's only on
+    `origin` isn't taken: the new one starts from the base, with a warning.
+  - It's refused, and changes nothing, if the worktree has uncommitted changes, untracked
+    files, or an unfinished operation such as a rebase, merge or bisect; if its branch has
+    no commits yet; while a builder that mh started as a process runs in it; and for a name
+    that `task add-worktree` would refuse.
+  - `--json` prints `repo`, `dir`, `path`, `branch`, `base`, `base_sha` and `created`,
+    `reused` if the branch existed, and `warnings` if there are any.
 - `task rm-worktree` takes such a worktree out of the task again: it removes the
   folder `<dir>`, deletes its branch and drops it from the task's records. The
   coordinator runs it once the worktree's commits are in the task's branch, without
@@ -528,7 +552,7 @@ and `-`, starting with a letter or digit.
     unfinished rebase set aside. Files that git ignores go with the worktree, and are
     listed afterwards.
   - The default branch, a branch checked out in another worktree, and one that the
-    task records for another worktree are kept.
+    task records for another worktree or that `task add-branch` recorded are kept.
   - If the folder is already gone, the branch and the record still go, with the
     same check. git may still have a record of that worktree with a detached `HEAD`,
     which is checked too, or with changes that an unfinished rebase set aside. Those
@@ -601,8 +625,9 @@ and `-`, starting with a letter or digit.
   applies:
   - `ready to archive`: the phase is `done`, and everything is clean and has
     landed, by the same rules as for `task archive`, except that a pushed branch
-    isn't enough. A recorded worktree whose folder is gone only counts by its
-    branch, if that still exists and `task archive` would delete it. Without a
+    isn't enough. That goes for every branch that the task records, also one that's
+    checked out nowhere. A recorded worktree whose folder is gone only counts by its
+    branches, if they still exist and `task archive` would delete them. Without a
     phase, the task must have had commits. For a merged pull request whose commits you
     don't have, it takes GitHub's word that your branch went into it. `task archive`
     fetches them and looks, so it can still refuse. Unlike `task archive`, it only knows the
@@ -680,6 +705,12 @@ and `-`, starting with a letter or digit.
   that the config doesn't have. `tracker` is `null` if `task.toml` can't be read.
   `worktrees[].landing` is the worktree's last recorded landing (`sha` and
   `landed`, the time), or `null`; without `--json`, it's the `landed:` line.
+  `branches` has the branches that `task add-branch` recorded, each with `repo`, `branch`,
+  `base`, `base_sha`, `created`, `exists` (whether there's still a local branch of that
+  name) and `worktree`, the task's folder that has it checked out, or `""`. If mh can't
+  look, `error` says why. Without `--json`, they're the `also has:` lines of their repo's
+  worktree, or listed as `<repo> (no worktree)` if the task has none. `worktrees` never
+  lists them.
 - `task resolve` finds a task by name, issue reference (an ID or URL of any configured
   tracker, or a GitHub issue as `owner/repo#12`, its URL or, in the default repo,
   [`'#12'`](#tasks)), or the current directory,
@@ -687,7 +718,9 @@ and `-`, starting with a letter or digit.
   directory point at different tasks). A tracker issue, whether an ID or URL, also
   matches a task folder starting with `<id>-`; a GitHub issue only matches the
   recorded `issues`. It exits 0 only for `found`. A `'#12'` that no default repo
-  settles is an error, not `none`.
+  settles is an error, not `none`. With `--json`, each of `matches` has the task's
+  `name`, `dir`, `issues`, `worktrees` and `branches`, the last with the `repo` and
+  `branch` of those that `task add-branch` recorded.
 - `task roles` shows or changes what each role of the task runs on (see
   [Profiles and per-task roles](#profiles-and-per-task-roles)). Without `--profile`,
   `--reset`, `--role` and the flags per role, it changes nothing, and prints a table with
@@ -819,7 +852,7 @@ and `-`, starting with a letter or digit.
 
     | Check | Problem |
     |---|---|
-    | `repo` | the task isn't managed by mh, the repo isn't in it or isn't configured, or it's delivered by pull request |
+    | `repo` | the task isn't managed by mh, the repo isn't in it or isn't configured, or, for a landing, it's delivered by pull request |
     | `worktree` | there's no worktree `<task>/<repo>` of the configured checkout, or it has uncommitted changes |
     | `fetch` | the default branch couldn't be fetched; the rest is then from local refs |
     | `landings` | `.mh/landings.toml` can't be read |
@@ -828,14 +861,88 @@ and `-`, starting with a letter or digit.
     | `merge-commit` | there's a merge commit among the commits to land |
     | `final-review` | the repo has `final_review` on, and the last final review is missing, hasn't finished, started with uncommitted changes, or doesn't cover HEAD |
 
-  - A `pr` repo is only listed as delivered by pull request.
+  - A `pr` repo has [layers](#layers-in-a-preview) instead: the branches that become
+    its pull requests.
   - `--json` prints `task` and `repos`. Each repo has `repo`, `delivery`,
     `worktree`, `branch`, `head`, `default_branch`, `ahead`, `behind`,
     `merge_style`, `commits` (`sha` and `message`, oldest first), `files` (`path`,
     `added` and `deleted`, which are `null` for a binary file),
-    `review_required`, `review` (or `null`), `landings`, `already_landed` and
-    `problems` (`check` and `message`). `review` has the fields of a run in
-    `task status --json`, plus `head`, `covers_head` and `warnings`.
+    `review_required`, `review` (or `null`), `landings`, `already_landed`,
+    `layers` (`[]` for a `merge` repo) and `problems` (`check` and `message`).
+    `review` has the fields of a run in `task status --json`, plus `head`,
+    `covers_head` and `warnings`.
+- `task sync` moves each local branch of the task that has a [pull request](#pull-requests)
+  to where the branch is on GitHub, in the repos with `kind = "github"` and
+  `delivery = "pr"` (or those given with `--repo`). When the bottom of a stack is merged,
+  GitHub rebases the pull requests above it, and the local branches don't follow by
+  themselves. It only compares commit IDs, and never rebases, pushes or prunes.
+  - The pull request is the one that `task status` shows for the branch, and has to be open
+    or merged. The target is `origin/<branch>` as fetched, or the head of the merged pull
+    request if the branch is gone from GitHub. An open pull request without its branch is
+    refused. The first of these that applies counts:
+
+    | Result | When | The branch |
+    |---|---|---|
+    | `current` | it's at the target | stays |
+    | `ahead` | it has the target and more commits: something to push, or with a merged pull request, work that needs a new one | stays |
+    | `none` | the target is the merged pull request's head, and the branch has no commit outside `origin/<default>`, or was begun after the merge, as when a name is used again | stays |
+    | `moved` | the target has all of it and more | moves to the target |
+    | `none` | it has no commit outside `origin/<default>` | stays |
+    | `moved` | each of its commits is in the target, or in one of the known heads below | moves to the target |
+    | `refused` | anything else | stays |
+
+    A branch without an open or merged pull request is `none` too.
+  - **Known heads:** if the branch is on GitHub, what `origin/<branch>` and its reflog had
+    before the command fetches, and the heads of the pull request that mh has recorded, in
+    its [`pr.changed`](docs/events.md) events and its last answer from GitHub. If the branch
+    is gone, only the recorded ones count, since a commit that was pushed after the merge
+    would be nowhere on GitHub. mh records a head when `task status`, `task list` or
+    `task sync` asks GitHub. So if you push, and the pull request is then rebased, merged
+    and its branch deleted without any of those in between, the branch is refused.
+  - A refusal lists the commits that are in no known head. If they're a simple run on top of
+    one that is, it also has the `git rebase --onto` command that puts them on the target.
+    If none is, mh can't tell whether they were in the pull request.
+  - A branch that was at the commit on `origin` before, as its own reflog shows, was rewritten
+    here and not pushed, as by a rebase or an amend. There's no rebase command for it, which
+    would put the new commits on top of those that they replace. Unless its pull request is
+    merged at that commit, the refusal has the `git push --force-with-lease
+    --force-if-includes` for when the local version is the right one.
+  - A note says if the pull request's head isn't what's on `origin/<branch>`: GitHub hasn't
+    caught up with a push or with its own rebase, or it's an older pull request of the same
+    name. A merged pull request whose head is in the history of `origin/<branch>` doesn't
+    get this note.
+  - A merged pull request takes no more commits, so a push of later ones delivers nothing.
+    A note says so if the branch has commits on top of the merged head that aren't in
+    `origin/<default>` either, whether they're pushed or not. They need a new pull request:
+    `git rebase --onto origin/<default> <merged head> <branch>` takes them off the merged
+    ones first.
+  - A branch that would move is refused too if its worktree has uncommitted changes,
+    untracked files or an unfinished operation such as a rebase, while a builder that mh
+    started works there, or if it's checked out outside the task. One that's checked out
+    nowhere moves without a worktree.
+  - Another note says if the pull request below is merged, and this one's branch on `origin`
+    doesn't have that merge yet. In a stack on GitHub that usually takes a few seconds, so run
+    the command again. If the note is still there after a minute, or without such a stack,
+    the branch needs a restack. A branch that's refused since it was rewritten here doesn't
+    get this note: the restack may be what isn't pushed yet.
+  - It asks GitHub once, for all branches of the task, records the answer as
+    `task status --refresh` does, and fetches the default branch, the task's branches and
+    any head that's missing. If GitHub can't be asked, it moves nothing and exits 1. If
+    the fetch fails, a branch only moves if the pull request's head has all of it, and what
+    isn't `current` or `ahead` of that head is refused.
+  - The fetch also updates what `git push --force-with-lease` compares with, so such a push
+    can then overwrite commits that someone else pushed. With `--force-if-includes` as well,
+    git refuses that.
+  - It works in a [frozen](#setting-a-task-aside) task and in one that's
+    [winding down](#winding-tasks-down) too.
+  - A move is logged as [`branch.moved`](docs/events.md), and the commit from before is in
+    the branch's reflog. It exits 1 if any branch was refused, which doesn't keep the
+    others from moving.
+  - `--json` prints `task`, `branches` and `warnings`. Each branch has `repo`, `branch`,
+    `worktree` (the folder that has it checked out, or `""`), `result`, `from` and `to`
+    (`""` unless it moved), `pr` (`number`, `url`, `state` and `head`, or `null`),
+    `reason`, `commits` (those of a refusal that are in no known head, with `sha` and
+    `message`), `command` and `note`.
 - `task land` **pushes** the HEAD of one repo's worktree to its default branch,
   records the landing in `.mh/landings.toml`, and syncs the main checkout as
   `repo sync` does. It never forces, and pushes only the commit it checked. The
@@ -886,10 +993,11 @@ and `-`, starting with a letter or digit.
     [`mh down`](#winding-tasks-down).
 - `task archive` and `task delete` tear a task down: they remove its worktrees
   (recorded ones and any other linked worktree in the folder) and their
-  branches, then archive moves the folder to `{tasks_dir}/.archived-tasks/<name>`
-  (adding a timestamp if that name is taken), and delete removes it. Last, they
-  close the tmux window mh opened for the task; a window that only shares the
-  task's name is left open.
+  branches, with those that `task add-branch` recorded, even if they're checked out
+  nowhere or their worktree is gone. Then archive moves the folder to
+  `{tasks_dir}/.archived-tasks/<name>` (adding a timestamp if that name is taken), and
+  delete removes it. Last, they close the tmux window mh opened for the task; a window
+  that only shares the task's name is left open.
   - First they fetch each repo's default branch and check, changing nothing,
     for uncommitted changes and for branches whose work would be lost. A branch
     is safe if any of these holds:
@@ -913,9 +1021,10 @@ and `-`, starting with a letter or digit.
     [pull request](#pull-requests), so it doesn't cover a local branch from before a
     rebase, by you or by GitHub, which rebases the rest of a stack once the bottom is
     merged. Nor does it cover commits that were amended or squashed in the pull request.
-    The problem then names the branch's pull request. If your branch has nothing that it
-    lacks, reset the branch to its head: run `git fetch origin pull/<n>/head` in the
-    worktree, and then `git reset --hard FETCH_HEAD`.
+    The problem then names the branch's pull request. In a repo with `delivery = "pr"`, run
+    `mh task sync`, which moves the branch if that loses nothing. In another one, if your
+    branch has nothing that the pull request lacks, reset it to the pull request's head: run
+    `git fetch origin pull/<n>/head` in the worktree, and then `git reset --hard FETCH_HEAD`.
   - It doesn't cover a pull request that was merged into another one's branch either, and
     a reset to its head doesn't change that. Once you've checked that the other one was
     merged, use `--force`.
@@ -1000,7 +1109,11 @@ pull requests:
   `kind = "github"`, whatever its `delivery`. They do so only if nothing else shows that
   a branch's work is safe, for the merged pull requests of all the task's branches in the
   repo, and fetch the heads that you don't have. If that fails, there's a warning, and
-  the pull requests don't count.
+  the pull requests don't count. If a merged pull request doesn't have all of a branch's
+  commits, the refusal says so. In a repo that `mh task sync` covers, it also names that
+  command, for a branch that's from before a rebase of its pull request.
+- **`mh task sync`** asks once, for all branches of the task, and [moves those with a pull
+  request](#tasks) to where they are on GitHub.
 - **[`mh cleanup`](#cleanup)** asks about leftover branches in every repo with
   `kind = "github"`, and shows their pull requests.
 - **A repo that `gh` can't see,** such as a private one of another account, has a warning
@@ -1039,6 +1152,74 @@ applies to one of them wins:
   [change](docs/events.md) of that pull request.
 - If the task's pull requests are in more than one repo, the text names the repo, as in
   `app PR #12 can be merged`.
+
+#### Delivering by pull request
+
+For repos with `delivery = "pr"`, the coordinator plans the pull requests in `design.md`,
+so approving the design also approves how the work is split. Then:
+
+- **Before it opens any,** it shows you each one's branch, base, title and description, and
+  waits for your yes. They're opened as drafts.
+- **When a review has arrived,** ask the coordinator to address it. It has what's clear
+  fixed, asks you only about decisions, pushes, and reports what it did about each comment.
+  It asks before it replies, marks a pull request ready or asks for another review.
+- **Merging is yours.** It merges a pull request only if you ask for that one. After a merge,
+  tell it, so that it updates those above.
+
+#### Layers in a preview
+
+For a repo with `delivery = "pr"`, `mh task preview` shows the layers: the task's branches
+that are or become pull requests, each after the one that it builds on. They're the
+branches that `task.toml` records or that a worktree of the task has checked out.
+
+```
+myapp: delivered by pull request
+  final review:  notes/final-review.md, finished, 2h ago
+                 covers every layer
+  fix-foo -> main:
+    pull request:  #12, open, draft, https://github.com/acme/myapp/pull/12
+    head:          3c4f0f3b7d3f0d3c54c0f8d8a4c9e5b1a2d6e7f8, 2 behind origin/main
+    commits:
+      3c4f0f3b7d3f Add an event log
+    files:
+      +40 -2  log.go
+    problems: none
+  fix-foo-api -> fix-foo:
+    ...
+```
+
+- **The base** is the one that the open pull request has, else the recorded one, else the
+  default branch. If the base's own pull request was merged, or the base has nothing to
+  deliver, the layer counts as based on what's below that. A base that's another branch of
+  the task is compared as it is locally, and any other one as it is on `origin`.
+- **Left out** are branches without an open pull request that have nothing to deliver: their
+  base already has their changes, or their merged pull request has all of their commits.
+- **Problems** are listed under the layer that they're about, and those of the whole repo
+  before the layers. Being behind the default branch isn't one.
+
+  | Check | Problem |
+  |---|---|
+  | `repo` | the repo isn't in the task or isn't configured, or its branches can't be read |
+  | `fetch` | `origin` couldn't be fetched, or doesn't have the default branch; the rest is then from local refs |
+  | `worktree` | the worktree has uncommitted changes, an unfinished operation such as a rebase or a merge, or no branch checked out, or the folder isn't a worktree of the configured checkout |
+  | `base` | the layer below has commits that this one lacks, so it needs a rebase |
+  | `remote` | `origin/<branch>` has commits that the layer lacks. `mh task sync` moves the branch if its pull request was changed on GitHub. After a rebase of your own, it's expected until you push. Or the layer's own pull request was closed without a merge. Or it was merged, and the layer has commits that aren't in its head, which need a new pull request, or that head isn't in the clone until `mh task sync` fetches it. One that only has the same name, from earlier work, doesn't count |
+  | `merge-commit` | with `merge_style = "rebase"`, there's a merge commit among the commits |
+  | `final-review` | with `final_review` on, the last final review is missing, hasn't finished, started with uncommitted changes, or doesn't cover the layer |
+
+- **What a final review covers:** mh knows the commit that each worktree had when the review
+  started, and that covers every layer in its history. So for layers that share a worktree,
+  check out the top one first. The same change after a clean rebase of all of them still
+  counts. After a rebase onto a merged lower one, those above it need a new review.
+- **It changes nothing** but what it fetches: the default branch, the task's branches and
+  their bases, as far as they're on `origin`. It asks GitHub once per run, for all branches
+  together, whatever `github.max_age` is, and neither saves the answer nor logs changes. So
+  it makes no difference to when `mh task status` asks. If GitHub can't be asked, there's a
+  warning, and it uses what `mh task status` last found.
+- **In `--json`,** the repo has `layers`, each with `branch`, `worktree` (`""` if it isn't
+  checked out), `base`, `head`, `commits`, `files`, `pr` (`number`, `url`, `state` and
+  `draft`, or `null`) and `problems`. The repo's own fields about a single worktree are
+  empty, and `covers_head` in its `review` says whether that covers all layers.
 
 #### Closing GitHub issues
 
@@ -1181,7 +1362,7 @@ can't be replaced, but additions still apply.
 
 | Role | Sections |
 |---|---|
-| coordinator | `locate`, `state`\*, `resume`, `gates`\*, `agents`, `sources`, `task-doc`, `design`, `approval`, `coordinate`, `steps`, `reviews`, `parallelism`, `deliver`, `delivered` |
+| coordinator | `locate`, `state`\*, `resume`, `gates`\*, `agents`, `sources`, `task-doc`, `design`, `approval`, `coordinate`, `steps`, `reviews`, `parallelism`, `deliver`, `pull-requests`, `delivered` |
 | builder | `role`, `brief-rules`, `handoff` |
 | explorer | `role`, `report` |
 | reviewer | `role`, `scope`, `read-only`\*, `format`\* |
@@ -1204,7 +1385,9 @@ house.md          core                               added from ~/.config/mh/rol
 ```
 
 It lists every phase, whatever the task's is, and can't be combined with `--phase`
-or `--step`. It doesn't make the session the task's coordinator.
+or `--step`. It doesn't make the session the task's coordinator. `pull-requests` is
+always listed, but the prompt only has it, or your replacement, if the task has a repo
+with `delivery = "pr"`.
 
 - **Order:** additions come last, after the facts, in file-name order. They belong
   to the coordinator's core, so `--phase <phase>` leaves them out. A replaced
@@ -1257,6 +1440,13 @@ or `--step`. It doesn't make the session the task's coordinator.
 - **Upgrading to closing GitHub issues:** `deliver` and `delivered` now have the rules for
   [closing a task's GitHub issues](#closing-github-issues), in a task that has any. If you
   replaced one, compare it with the built-in text.
+- **Upgrading to stacked pull requests:** `deliver` no longer has the part about repos
+  with `delivery = "pr"`. The new section `pull-requests` has it, with the [layers and
+  their stacking](#layers-in-a-preview). If you replaced `deliver`, take that part out of
+  your file, or the coordinator gets both. `design`, `resume`, `coordinate` and
+  `delivered` have new text for a task with such a repo too, and task-summary's `role` now
+  takes the state of pull requests from `mh task status`, since `progress.md` no longer has
+  it. Compare those that you replaced with the built-in text.
 - **Upgrading to GitHub as the tracker:** `locate`, `sources` and find-task-repos' `role`
   now also have a version for a [tracker of kind `github`](#the-tracker-of-a-task). If you
   use one and replaced such a section, compare it with the built-in text. What changes in
@@ -1627,7 +1817,7 @@ computer down. Without arguments, that's every task in which something runs, exc
 [frozen](#setting-a-task-aside) ones. For each:
 
 1. **It marks the task as winding down.** From then on, mh starts no agents and adds no
-   worktrees in it, and the [hooks](#hooks) tell the coordinator to start nothing new,
+   worktrees or branches in it, and the [hooks](#hooks) tell the coordinator to start nothing new,
    bring `progress.md` up to date and end its turn.
 2. **It waits** while the coordinator is in a turn or at a permission prompt, and while
    agents run. A line on stderr says what each task waits for.
@@ -1757,7 +1947,7 @@ and `mh up --resume` don't need them: they start a new one from the task's files
 
 mh starts nothing in a frozen task:
 
-- `mh task run`, `land`, `add-repo` and `add-worktree`, `mh task new` with its name,
+- `mh task run`, `land`, `add-repo`, `add-worktree` and `add-branch`, `mh task new` with its name,
   `mh agent run` and `mh agent begin` are refused (exit 1), and the error says since when
   the task is frozen.
 - So is `mh role coordinator`, so in a session that you start by hand in the task's folder,
@@ -1775,7 +1965,7 @@ These leave frozen tasks out:
 - `mh down` leaves them alone, also if you name one. If you reopened a conversation in one
   by hand, `mh task stop` ends it.
 - The shell doesn't complete their names for `mh down` and `mh task run`, `freeze`, `land`,
-  `add-repo` and `add-worktree`. For `unfreeze`, it completes only theirs.
+  `add-repo`, `add-worktree` and `add-branch`. For `unfreeze`, it completes only theirs.
 
 Everything else works as before, `mh task archive` and `mh task delete` included. For
 `mh cleanup`, `mh doctor` and `mh profile`, a frozen task is an active one: its branches and
@@ -1875,6 +2065,8 @@ differs, as described below):
 - `gh issue create` and its alias `gh issue new`, `gh issue edit`, `gh issue comment`,
   `gh issue close`, `gh issue reopen`, `gh issue delete`, `gh issue transfer` and
   `gh issue artifact delete`, also in a task without a GitHub issue;
+- `gh pr merge`, `gh pr ready`, `gh pr review`, `gh pr comment`, `gh pr close`,
+  `gh pr reopen` and `gh stack merge`, also in a task without a `pr` repo;
 - `git push` and `git -C <dir> push`, unless one of the task's repos has `pr`
   delivery, where every follow-up push would ask.
 
@@ -1882,7 +2074,13 @@ differs, as described below):
 conversation, where you can still change the commit message, and then in a prompt
 with the exact `mh task land` command.
 
-**In Claude Code,** these are permission rules in `<task>/.claude/settings.json`.
+**No rule covers** `gh pr create` and `gh pr edit`, `gh stack submit`, `gh stack sync`
+and `gh stack push`, or `git push` in a task with a `pr` repo. Before it opens pull
+requests, the coordinator asks you in the conversation to approve a PR plan. That also
+covers `git push --force-with-lease` to the task's own PR branches, and the force-pushes
+that `gh stack` makes to them. Any other force-push needs a yes of its own.
+
+**In Claude Code,** the gate rules are permission rules in `<task>/.claude/settings.json`.
 In a task with a Claude Code coordinator, a [headless](#headless-harnesses)
 Claude Code process also reads them; without a terminal, `ask` rules mean
 "refused" even with `permissions = "full"`, so commands the agent types itself
@@ -1892,10 +2090,10 @@ These commands run without a prompt: `mh role`, `mh task status`,
 `mh task preview`, `mh task diff` and `mh task transcript`, which only report, and
 `mh agent begin` and `mh agent finish`, with which a reviewer that's a subagent
 [records its review](#headless-agents). Of those that report, `preview` also fetches the
-default branches, and `status` asks GitHub about [pull requests](#pull-requests) and
-records the answer in the task's `.mh/`. mh allows them on the [command
-line](#running-the-coordinator) of each launch, not in the file, because Claude Code
-would then ask whether you trust every new task folder, even below one
+default branches and, in `pr` repos, the task's own. `preview` and `status` ask GitHub about
+[pull requests](#pull-requests), and `status` records the answer in the task's `.mh/`. mh
+allows them on the [command line](#running-the-coordinator) of each launch, not in the
+file, because Claude Code would then ask whether you trust every new task folder, even below one
 you already trust. So a session that you start by hand in a task folder has the
 gate rules, but may ask about these commands.
 
@@ -1942,10 +2140,10 @@ writes, and compare its text. They don't catch:
 - a command inside `bash -c`, a script or a git alias, or in agy, pi and fx behind
   another program, such as `env git push`;
 - options in other places, such as `mh --set … task land`, `git --no-pager push` or
-  `gh -R <owner>/<repo> issue close`;
+  `gh -R <owner>/<repo> pr merge`;
 - `mh`, `git` or `gh` run by its path;
-- other ways to do the same thing, such as deleting a branch with `git branch -D` or
-  closing an issue with `gh api`;
+- other ways to do the same thing, such as deleting a branch with `git branch -D`, or
+  closing an issue or merging a pull request with `gh api`;
 - in pi, what runs without the `bash` tool: commands of MCP servers and of other
   extensions' tools, and agents that another extension runs inside pi. Another
   extension can also change a command after mh has checked it.
@@ -2387,7 +2585,7 @@ tools
 | Group | Checks |
 |---|---|
 | `config` | the config files, `MH_SET` and `--set` are valid; no unknown or renamed keys; no model alias that names another alias, since mh resolves only one and leaves out the needs of the other; every repo that an active task uses is registered. It warns about keys that a [tracker's kind ignores](#configuration), if they're set, and about trackers of kind `github` with different default repos, since mh then refuses `'#12'` |
-| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs are on `PATH`. If a repo has `kind = "github"`, so is `gh`, which must be 2.103 or later and logged in. If only a [tracker](#configuration) is of kind `github`, `gh` just has to be on `PATH`, since then only the agents run it. fx's version is shown next to the one its adapter was tested with, and for a dev build the one its [hooks](#hooks-in-fx) were tested with, and any version is ok. [pi's](#pi) must be 1.1.0 or later, or 1.8.0 or later if it runs a [coordinator](#coordinators-in-pi), and its version is shown next to the one its adapter was tested with |
+| `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs are on `PATH`. If a repo has `kind = "github"`, so is `gh`, which must be 2.103 or later and logged in. If a repo has [`stacking = "gh-stack"`](#configuration), `gh stack` is GitHub's own extension and not another one of that name, which is only checked once `gh` is logged in. If only a [tracker](#configuration) is of kind `github`, `gh` just has to be on `PATH`, since then only the agents run it. fx's version is shown next to the one its adapter was tested with, and for a dev build the one its [hooks](#hooks-in-fx) were tested with, and any version is ok. [pi's](#pi) must be 1.1.0 or later, or 1.8.0 or later if it runs a [coordinator](#coordinators-in-pi), and its version is shown next to the one its adapter was tested with |
 | `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks) or, in an [fx without hooks](#what-mh-cant-see-in-fx), its sessions. It also warns about `permissions` or a `timeout` set for a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's. The [default profile](#the-default-profile) has a short line, `profile <name> (default)`, since the roles are its own |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; so is mh's extension for pi, if the config or an active task has a pi coordinator; whether fx has [hooks](#hooks-in-fx) and they're on, if a role, a profile or an active task has an fx coordinator, and whether fx trusts those tasks' folders; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
@@ -2498,8 +2696,9 @@ path           = "{code_dir}/mh"     # default
 label          = "mh"                # default: the repo name
 kind           = "git"               # git | github
 delivery       = "merge"             # merge | pr; default pr for github, else merge
-final_review   = true                # landing needs a final review; default true for merge, false for pr
+final_review   = true                # landing and mh task preview want a final review; default true for merge, false for pr
 merge_style    = "squash"            # squash | rebase: how the coordinator proposes to land the work
+stacking       = "manual"            # manual | gh-stack: how stacked pull requests are kept together; see below
 default_branch = ""                  # empty: detect from origin/HEAD, else main
 init           = []                  # shell commands run in each new worktree
 slow_init      = false
@@ -2591,6 +2790,20 @@ start         = "~/bin/start-llama.sh"   # runs it in the foreground; empty (def
 ready_timeout = "2m"                 # default; how long it may take to get ready
 max_parallel  = 1                    # default; how many processes may use it at once; 0: no limit
 ```
+
+`stacking` says how pull requests that build on each other are kept together, in a repo
+with `delivery = "pr"`. The facts in the coordinator's prompt have it for
+each worktree of such a repo, and its `pull-requests` section has the commands that go
+with it.
+
+- **`manual`,** the default, needs nothing but `gh`: each pull request's base branch is
+  set by hand.
+- **`gh-stack`** uses GitHub's own extension, [`gh stack`](https://github.com/github/gh-stack),
+  and GitHub then shows the pull requests as a stack. It's an error in a repo that isn't
+  `kind = "github"`. Install the extension with `gh extension install github/gh-stack`;
+  [`mh doctor`](#checking-the-setup) checks that it's there. Its `gh stack sync`, which the
+  coordinator runs to update a stack, also fast-forwards the default branch in the main
+  checkout.
 
 `unset_env` names variables that mh removes from a harness's environment when it
 starts a coordinator or a process (`mh agent run`) in it. Any harness can have
@@ -3377,8 +3590,9 @@ coordinator and its subagents:
 - `mh task status [<task>] [--json]` and
   `mh task preview [<task>] [--repo <repo>]... [--json]`, with the arguments in that
   order. These two rules are optional. Both commands only report, except that `preview`
-  also fetches the default branches, and `status` asks GitHub about
-  [pull requests](#pull-requests) and records the answer in the task's `.mh/`. The
+  also fetches the default branches and, in `pr` repos, the task's own, that both ask
+  GitHub about [pull requests](#pull-requests), and that `status` records the answer in the
+  task's `.mh/`. The
   coordinator checks the status after each review by a subagent, and without the rules
   agy's safety review took 13 to 17 seconds each time;
 - `mh role` for the coordinator, builder and explorer, with or without `--task`,
@@ -3409,7 +3623,7 @@ without it, after agy asked for permission. That was one harmless command, not
 **What the settings don't do:**
 
 - **They block nothing.** mh's [gate rules](#gate-rules) have agy ask you before a
-  landing, a deletion, a push, or one of the `gh issue` commands listed there. Any other
+  landing, a deletion, a push, or one of the `gh` commands listed there. Any other
   command, such as a review with `--set`, a redirect or a second command added, goes to
   agy's safety review, and that may approve it without asking you. It did approve
   harmless uses of `--set`. One that replaces the reviewer's command hasn't been tried.
@@ -3672,7 +3886,7 @@ conversation's first prompt, also after `/clear` or `/resume`.
 #### What isn't guarded in fx
 
 **With [hooks](#hooks-in-fx),** the [gate rules](#gate-rules) have fx ask you before the
-coordinator lands or deletes anything, or runs one of the `gh issue` commands listed
+coordinator lands or deletes anything, or runs one of the `gh` commands listed
 there, and refuse it to a subagent. They have gaps of their own in fx:
 
 - fx's prompt shows the command, but not mh's reason for asking.

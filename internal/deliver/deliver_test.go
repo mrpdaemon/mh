@@ -220,7 +220,6 @@ func TestProblems(t *testing.T) {
 		{"not configured", func(f *fixture) {
 			f.write(f.config, "[paths]\ntasks_dir = \""+f.tasks+"\"\n")
 		}, []string{CheckRepo}, "isn't configured"},
-		{"pull requests", func(f *fixture) { f.configure("delivery = \"pr\"\n") }, []string{CheckRepo}, "delivered by pull request"},
 
 		{"no main worktree", func(f *fixture) {
 			f.git("worktree", "move", f.wt, f.wt+"-step")
@@ -477,6 +476,35 @@ func TestInspectWorktree(t *testing.T) {
 	}
 }
 
+// state is everything that a preview must leave alone.
+func (f *fixture) state() map[string]string {
+	f.Helper()
+	s := map[string]string{
+		"remote": testutil.Git(f, f.origin, "for-each-ref"),
+		"heads":  testutil.Git(f, f.app, "for-each-ref", "refs/heads", "refs/tags", "refs/stash"),
+		"config": testutil.Git(f, f.app, "config", "--list", "--local"),
+		"main":   testutil.Git(f, f.app, "rev-parse", "HEAD"),
+		"status": testutil.Git(f, f.app, "status", "--porcelain"),
+	}
+	err := filepath.WalkDir(f.taskDir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			s[path] = read(f, path)
+		}
+		return err
+	})
+	if err != nil {
+		f.Fatal(err)
+	}
+	return s
+}
+
+func (f *fixture) wantState(before map[string]string) {
+	f.Helper()
+	if after := f.state(); !reflect.DeepEqual(before, after) {
+		f.Errorf("before: %v\nafter: %v", before, after)
+	}
+}
+
 func TestPreviewOnlyFetches(t *testing.T) {
 	f := newFixture(t)
 	f.work()
@@ -486,33 +514,11 @@ func TestPreviewOnlyFetches(t *testing.T) {
 	testutil.Git(t, f.origin, "tag", "main", f.base)
 	testutil.Git(t, f.origin, "branch", "other", f.base)
 
-	state := func() map[string]string {
-		s := map[string]string{
-			"remote": testutil.Git(t, f.origin, "for-each-ref"),
-			"heads":  testutil.Git(t, f.app, "for-each-ref", "refs/heads", "refs/tags", "refs/stash"),
-			"config": testutil.Git(t, f.app, "config", "--list", "--local"),
-			"main":   testutil.Git(t, f.app, "rev-parse", "HEAD"),
-			"status": testutil.Git(t, f.app, "status", "--porcelain"),
-		}
-		err := filepath.WalkDir(f.taskDir, func(path string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() {
-				s[path] = read(t, path)
-			}
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
-	before := state()
+	before := f.state()
 	if got := checks(f.one()); !slices.Equal(got, []string{CheckFastForward}) {
 		t.Errorf("problems %q", got)
 	}
-	after := state()
-	if !reflect.DeepEqual(before, after) {
-		t.Errorf("before: %v\nafter: %v", before, after)
-	}
+	f.wantState(before)
 	remotes := testutil.Git(t, f.app, "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes")
 	if want := "refs/remotes/origin/HEAD " + theirs + "\nrefs/remotes/origin/main " + theirs; remotes != want {
 		t.Errorf("remote-tracking refs:\n%s\nwant:\n%s", remotes, want)

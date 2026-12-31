@@ -153,6 +153,40 @@ func TestAddDetectsGitHub(t *testing.T) {
 	}
 }
 
+func TestAddStacking(t *testing.T) {
+	f := setup(t)
+	main := testutil.Clone(t, testutil.Origin(t))
+	testutil.Git(t, main, "remote", "set-url", "origin", "git@github.com:o/origin.git")
+	if _, err := Add(context.Background(), load(t), AddOptions{Source: main, Stacking: config.StackingGhStack}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.reposText(t); !strings.HasSuffix(got, "kind = \"github\"\nstacking = \"gh-stack\"\n") {
+		t.Errorf("repos.toml:\n%s", got)
+	}
+	if r := load(t).Config.Repos["origin"]; r == nil || r.Stacking != config.StackingGhStack {
+		t.Errorf("reloaded %+v", r)
+	}
+}
+
+// A URL's kind follows the user's insteadOf rules, as that of its clone does.
+func TestAddURLDetectsKindBeforeCloning(t *testing.T) {
+	f := setup(t)
+	origin := testutil.Origin(t)
+	testutil.Git(t, f.e.Root, "config", "--global", "url.file://"+filepath.Dir(origin)+"/.insteadOf", "https://github.com/o/")
+	source := "https://github.com/o/" + filepath.Base(origin)
+	_, err := Add(context.Background(), load(t), AddOptions{Source: source, Name: "app", Stacking: config.StackingGhStack})
+	if err == nil || !strings.HasSuffix(err.Error(), "app is of kind git (nothing was changed)") {
+		t.Errorf("gh-stack for a URL that isn't GitHub's: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.codeDir, "app")); err == nil {
+		t.Error("cloned despite the refusal")
+	}
+	a, err := Add(context.Background(), load(t), AddOptions{Source: source, Name: "app"})
+	if err != nil || a.Kind != KindGit || !a.Cloned {
+		t.Errorf("added %+v, %v", a, err)
+	}
+}
+
 func TestAddURL(t *testing.T) {
 	f := setup(t)
 	origin := testutil.Origin(t)

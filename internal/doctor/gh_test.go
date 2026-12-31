@@ -79,6 +79,52 @@ func TestGh(t *testing.T) {
 	}
 }
 
+func TestGhStack(t *testing.T) {
+	const (
+		stacked = "repos.b.stacking=gh-stack"
+		needed  = "; needed by the stacking of b"
+		install = "gh extension install github/gh-stack]"
+	)
+	_, bin := setup(t, "")
+	if got := toolLine(t, "gh stack", onGitHub, stacked); got != "" {
+		t.Errorf("without gh: %q", got)
+	}
+	hub := testutil.FakeGH(t)
+	if got := toolLine(t, "gh stack", onGitHub); got != "" {
+		t.Errorf("without a repo that uses it: %q", got)
+	}
+	if got := toolLine(t, "gh stack", onGitHub, "repos.a.kind=git", "repos.a.stacking=gh-stack"); got != "" {
+		t.Errorf("only on a repo that can't have it: %q", got)
+	}
+	for _, tc := range []struct {
+		name       string
+		extensions []string
+		want       string
+	}{
+		{"none", nil, "warn gh stack: the extension github/gh-stack isn't installed" + needed + " [run " + install},
+		{"others", []string{"github/gh-stacks", "stack/gh-dash"}, "warn gh stack: the extension github/gh-stack isn't installed" + needed + " [run " + install},
+		{"GitHub's", []string{"acme/gh-dash", "github/gh-stack"}, "ok gh stack: github/gh-stack v1.0.0"},
+		{"another owner's", []string{"acme/gh-stack"}, "warn gh stack: it's from acme/gh-stack, not github/gh-stack" + needed + " [run gh extension remove stack, then " + install},
+		{"local", []string{"gh-stack"}, "warn gh stack: it's from a local folder, not github/gh-stack" + needed + " [run gh extension remove stack, then " + install},
+	} {
+		hub.SetExtensions(tc.extensions...)
+		if got := toolLine(t, "gh stack", onGitHub, stacked); got != tc.want {
+			t.Errorf("%s:\ngot  %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+	hub.LoggedOut() // the finding about the login is enough
+	if got := toolLine(t, "gh stack", onGitHub, stacked); got != "" {
+		t.Errorf("without a login: %q", got)
+	}
+
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script(t, bin, "gh", "[ \"$1\" = extension ] && { echo broken >&2; exit 3; }\necho gh version 2.104.0")
+	want := "warn gh stack: can't tell whether github/gh-stack is installed: gh extension list failed: exit status 3: broken [check that gh extension list works]"
+	if got := toolLine(t, "gh stack", onGitHub, stacked); got != want {
+		t.Errorf("a list that fails:\ngot  %q\nwant %q", got, want)
+	}
+}
+
 // Trackers of kind github need gh too. It's checked once, and only run for a repo on GitHub.
 func TestGhForTrackers(t *testing.T) {
 	_, bin := setup(t, "[trackers.lib]\nkind = \"github\"\n[trackers.work]\nkind = \"linear\"\n[trackers.old]\n")
@@ -174,12 +220,12 @@ func TestGhTelemetryIsOff(t *testing.T) {
 	t.Setenv("GH_TELEMETRY", "enabled")
 	log := filepath.Join(t.TempDir(), "log")
 	script(t, bin, "gh", "echo \"$GH_TELEMETRY $*\" >> '"+log+"'\necho gh version 2.104.0")
-	run(onGitHub)
+	run(onGitHub, "repos.b.stacking=gh-stack")
 	b, err := os.ReadFile(log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(b); got != "false --version\nfalse auth token --no-refresh\n" {
+	if got := string(b); got != "false --version\nfalse auth token --no-refresh\nfalse extension list\n" {
 		t.Errorf("%q", got)
 	}
 }

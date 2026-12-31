@@ -20,23 +20,35 @@ type prRepo struct {
 
 func newPRRepo(t *testing.T) *prRepo {
 	t.Helper()
+	r := newPRTask(t)
+	r.pr = r.layer(r.wt, "t1", "main")
+	return r
+}
+
+// newPRTask is newPRRepo without the commits and the PR.
+func newPRTask(t *testing.T) *prRepo {
+	t.Helper()
 	e := testutil.Env(t)
 	r := &prRepo{T: t, hub: testutil.FakeGH(t), root: e.Root, origin: testutil.OriginFor(t, "acme", "app"), tasks: filepath.Join(e.Root, "tasks")}
 	r.app, r.wt = testutil.Clone(t, r.origin), filepath.Join(r.tasks, "t1", "app")
 	r.hub.DeleteBranches()
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+r.tasks+"\"\n[repos.app]\npath = \""+r.app+"\"\nkind = \"github\"\n[runner]\nkind = \"terminal\"\n")
 	mustMH(t, r.root, "task", "new", "t1", "--repos", "app", "--no-run")
-	r.pr = r.layer(r.wt, "t1", "main")
 	return r
 }
 
 // layer commits twice to a branch, pushes it and opens a PR.
 func (r *prRepo) layer(wt, branch, base string) int {
 	r.Helper()
-	testutil.Commit(r, wt, branch+".txt", "one\n", branch+" one")
-	testutil.Commit(r, wt, branch+".txt", "two\n", branch+" two")
+	r.commitTwice(wt, branch)
 	r.hub.Push(wt, branch)
 	return r.hub.Open(r.origin, branch, base)
+}
+
+func (r *prRepo) commitTwice(wt, branch string) {
+	r.Helper()
+	testutil.Commit(r, wt, branch+".txt", "one\n", branch+" one")
+	testutil.Commit(r, wt, branch+".txt", "two\n", branch+" two")
 }
 
 // upstream commits to the default branch of the origin.
@@ -53,11 +65,11 @@ func (r *prRepo) prune() {
 	testutil.Git(r, r.app, "fetch", "--quiet", "--prune", "origin")
 }
 
-// refused expects a teardown to need --force because of a branch, with the rest of that
+// refused expects a teardown to need --force because of one branch only, with the rest of that
 // line and a warning, or "" for either.
 func (r *prRepo) refused(verb, branch, pr, warning string) {
 	r.Helper()
-	want := "mh: problems:\n  app: branch " + branch + " has commits that aren't in origin/main or pushed to origin/" + branch + pr + "\n"
+	want := "mh: problems:\n  app: branch " + branch + " has commits that aren't in origin/main or pushed to origin/" + branch + pr + "\nmh: nothing was changed; "
 	if warning != "" {
 		want = "mh: warning: " + warning + "\n" + want
 	}
@@ -108,7 +120,7 @@ func TestArchiveSquashMerged(t *testing.T) {
 		r.upstream("t1.txt", "later\n")
 		testutil.Commit(t, r.wt, "more.txt", "more\n", "More")
 		r.prune()
-		r.refused("archive", "t1", "; pull request #1 was merged without some of them", "")
+		r.refused("archive", "t1", "; pull request #1 was merged without some of them"+syncHint, "")
 		testutil.Git(t, r.wt, "reset", "--quiet", "--hard", "HEAD~1")
 		r.done("archive", 1, "t1")
 	})
@@ -135,8 +147,8 @@ func TestArchiveReusedBranchName(t *testing.T) {
 	r.done("archive", 1, "t1")
 	mustMH(t, r.root, "task", "new", "t1", "--repos", "app", "--no-run")
 	testutil.Commit(t, r.wt, "new.txt", "new\n", "New work")
-	r.refused("archive", "t1", "; pull request #1 was merged without some of them", "")
-	r.refused("delete", "t1", "; pull request #1 was merged without some of them", "")
+	r.refused("archive", "t1", "; pull request #1 was merged without some of them"+syncHint, "")
+	r.refused("delete", "t1", "; pull request #1 was merged without some of them"+syncHint, "")
 }
 
 func TestArchiveStackMergedAtOnce(t *testing.T) {
@@ -165,10 +177,18 @@ func TestRmWorktreeMergedPR(t *testing.T) {
 		t.Errorf("offline: %+v, want %s", res, want)
 	}
 	r.hub.Online()
+	wt := filepath.Join(dir, "app-side")
+	testutil.Commit(t, wt, "more.txt", "more\n", "More")
+	if res := mh(t, dir, nil, "task", "rm-worktree", "app-side"); res.code != 1 || !strings.Contains(res.stderr, "pull request #2 was merged without some of them"+syncHint+"\n") {
+		t.Errorf("a commit after the merge: %+v", res)
+	}
+	testutil.Git(t, wt, "reset", "--quiet", "--hard", "HEAD~1")
 	if res := mustMH(t, dir, "task", "rm-worktree", "app-side"); res.stderr != "" || branchExists(t, r.app, "t1-side") {
 		t.Errorf("rm-worktree: %+v", res)
 	}
 }
+
+const syncHint = "; mh task sync moves a branch that's from before a rebase of its pull request"
 
 // GitHub rebases the upper branch once the lower one is merged. The user's branch from
 // before that is only covered after a sync.
@@ -178,17 +198,17 @@ func TestArchiveAfterRestack(t *testing.T) {
 	mustMH(t, filepath.Join(r.tasks, "t1"), "task", "add-worktree", "app", "--name", "up")
 	up := r.layer(wt, "t1-up", "t1")
 	r.hub.Stack(r.pr, up)
+	mustMH(t, r.root, "task", "status", "t1") // which logs the heads that are pruned below
 	r.hub.SquashMerge(r.pr)
 	r.hub.SquashMerge(up)
 	r.upstream("t1.txt", "later\n")
 	r.upstream("t1-up.txt", "later\n")
 	r.prune()
 	if res := mh(t, r.root, nil, "task", "archive", "t1"); res.code != 1 || strings.Contains(res.stderr, "app: ") ||
-		!strings.Contains(res.stderr, "app-up: branch t1-up has commits that aren't in origin/main or pushed to origin/t1-up; pull request #2 was merged without some of them\n") {
+		!strings.Contains(res.stderr, "app-up: branch t1-up has commits that aren't in origin/main or pushed to origin/t1-up; pull request #2 was merged without some of them"+syncHint+"\n") {
 		t.Errorf("before the sync: %+v", res)
 	}
-	testutil.Git(t, wt, "fetch", "--quiet", "origin", "pull/2/head")
-	testutil.Git(t, wt, "reset", "--quiet", "--hard", "FETCH_HEAD")
+	mustMH(t, r.root, "task", "sync", "t1")
 	r.done("archive", 1, "t1", "t1-up")
 }
 
@@ -205,7 +225,7 @@ func TestArchiveAfterRebase(t *testing.T) {
 	r.prune()
 	head := testutil.Git(t, r.wt, "rev-parse", "HEAD")
 	testutil.Git(t, r.wt, "reset", "--quiet", "--hard", old)
-	r.refused("archive", "t1", "; pull request #1 was merged without some of them", "")
+	r.refused("archive", "t1", "; pull request #1 was merged without some of them"+syncHint, "")
 	testutil.Git(t, r.wt, "reset", "--quiet", "--hard", head)
 	r.done("archive", 1, "t1")
 }

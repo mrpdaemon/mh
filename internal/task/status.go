@@ -35,10 +35,14 @@ type Info struct {
 	Source    string               `json:"source,omitempty"`
 	Tracker   *TrackerChoice       `json:"tracker"` // nil if task.toml can't be read
 	Worktrees []WorktreeInfo       `json:"worktrees"`
+	Branches  []BranchInfo         `json:"branches"` // the [[branches]] records
 
 	// LandingsErr says why the landing records couldn't be read.
 	LandingsErr error `json:"-"`
 	landings    []landing.Record
+	// homeless are the main worktrees of repos that have Branches but no main worktree,
+	// neither recorded nor on disk.
+	homeless []WorktreeInfo
 }
 
 // WorktreeInfo is one worktree of a task: recorded in task.toml, found on
@@ -66,6 +70,18 @@ type WorktreeInfo struct {
 	extra bool   // recorded as an extra worktree
 }
 
+// BranchInfo is a recorded branch that shares its repo's main worktree with others.
+type BranchInfo struct {
+	Repo     string     `json:"repo"`
+	Branch   string     `json:"branch"`
+	Base     string     `json:"base"`
+	BaseSHA  string     `json:"base_sha"`
+	Created  *time.Time `json:"created"`
+	Exists   bool       `json:"exists"`
+	Worktree string     `json:"worktree"` // the task's folder that has it checked out, or ""
+	Error    string     `json:"error,omitempty"`
+}
+
 // LandingInfo is what a landing pushed, and when.
 type LandingInfo struct {
 	SHA    string    `json:"sha"`
@@ -75,7 +91,7 @@ type LandingInfo struct {
 // Describe reads a task's record and the live state of its worktrees. Live
 // state uses local refs; nothing is fetched.
 func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
-	in := &Info{Name: e.FullName(), Dir: e.Dir, Managed: e.Managed(), Issues: []string{}, Worktrees: []WorktreeInfo{}}
+	in := &Info{Name: e.FullName(), Dir: e.Dir, Managed: e.Managed(), Issues: []string{}, Worktrees: []WorktreeInfo{}, Branches: []BranchInfo{}}
 	if e.Err != nil {
 		in.Error = e.Err.Error()
 	} else {
@@ -117,7 +133,89 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 		}
 		liveState(ctx, c, w)
 	}
+	in.describeBranches(ctx, c, e.File)
 	return in
+}
+
+// describeBranches fills in Branches. It needs the live state of the worktrees.
+func (in *Info) describeBranches(ctx context.Context, c *config.Config, f *File) {
+	if f == nil {
+		return
+	}
+	type result struct {
+		branches []TaskBranch
+		err      error
+	}
+	repos := map[string]result{}
+	for _, b := range f.Branches {
+		if in.home(b.Repo) == nil {
+			w := WorktreeInfo{Dir: b.Repo, Repo: b.Repo, Path: filepath.Join(in.Dir, b.Repo), Recorded: true}
+			if isFolderName(w.Dir) { // or it could be a folder outside the task
+				liveState(ctx, c, &w)
+			}
+			in.homeless = append(in.homeless, w)
+		}
+		found, ok := repos[b.Repo]
+		if !ok {
+			if main := in.mainOf(c, b.Repo); main == "" {
+				found.err = errors.New("mh can't find its repo")
+			} else {
+				found.branches, found.err = BranchesIn(ctx, c, in.Dir, f, b.Repo, main)
+			}
+			repos[b.Repo] = found
+		}
+		bi := BranchInfo{Repo: b.Repo, Branch: b.Branch, Base: b.Base, BaseSHA: b.BaseSHA}
+		if !b.Created.IsZero() {
+			bi.Created = &b.Created
+		}
+		if found.err != nil {
+			bi.Error = found.err.Error()
+		} else if i := slices.IndexFunc(found.branches, func(t TaskBranch) bool { return t.Name == b.Branch }); i >= 0 {
+			bi.Exists, bi.Worktree = found.branches[i].Exists, found.branches[i].Worktree
+		}
+		in.Branches = append(in.Branches, bi)
+	}
+}
+
+// mainOf returns the main checkout of the repo that the task records as repoName, or "":
+// that of its main worktree, or else the config's.
+func (in *Info) mainOf(c *config.Config, repoName string) string {
+	if w := in.home(repoName); w != nil && w.main != "" {
+		return w.main
+	}
+	if r := c.Repos[repoName]; r != nil {
+		return r.Path
+	}
+	return ""
+}
+
+// home returns the main worktree of the repo that the task records as repoName, or nil.
+func (in *Info) home(repoName string) *WorktreeInfo {
+	for _, list := range [][]WorktreeInfo{in.Worktrees, in.homeless} {
+		if i := slices.IndexFunc(list, func(w WorktreeInfo) bool { return w.Dir == repoName }); i >= 0 {
+			return &list[i]
+		}
+	}
+	return nil
+}
+
+// RepoOf returns the config's name for the repo of one of in's Branches, which can have
+// changed since it was recorded.
+func (in *Info) RepoOf(b BranchInfo) string {
+	if w := in.home(b.Repo); w != nil {
+		return w.Repo
+	}
+	return b.Repo
+}
+
+// sharedIn lists the names of the Branches that share the worktree dir.
+func (in *Info) sharedIn(dir string) (names []string) {
+	for _, b := range in.Branches {
+		if b.Repo == dir {
+			names = append(names, b.Branch)
+		}
+	}
+	return names
 }
 
 // FetchDefaults fetches the default branch of each repo that has a worktree in in
@@ -204,19 +302,18 @@ type KnownPRs func(repo, main, branch string) landing.PRs
 
 // Unlanded lists what keeps the task's work from having landed, in worktree
 // order. It's empty if every worktree that's there is clean, and the branches of
-// all of them are in origin/<default> or gone. A missing worktree's branch that an
-// archive would keep doesn't count. A task.toml that can't be read is a reason too,
-// since the recorded worktrees are then unknown. It uses local refs; nothing is
-// fetched. known may be nil. err is the first check that failed, which is also among
-// the reasons.
+// all of them, Branches included, are in origin/<default> or gone. A missing
+// worktree's branch that an archive would keep doesn't count. A task.toml that can't
+// be read is a reason too, since the recorded worktrees are then unknown. It uses
+// local refs; nothing is fetched. known may be nil. err is the first check that
+// failed, which is also among the reasons.
 func Unlanded(ctx context.Context, in *Info, known KnownPRs) (blockers []Blocker, err error) {
 	if in.Error != "" {
 		blockers = append(blockers, Blocker{Text: in.Error})
-	} else if len(in.Worktrees) == 0 {
+	} else if len(in.Worktrees)+len(in.homeless) == 0 {
 		blockers = append(blockers, Blocker{Text: "the task has no worktrees"})
 	}
-	for i := range in.Worktrees {
-		w := &in.Worktrees[i]
+	for _, w := range slices.Concat(in.Worktrees, in.homeless) {
 		if w.Recorded && !isFolderName(w.Dir) {
 			blockers = append(blockers, Blocker{Text: notAFolder(w.Dir)})
 			continue
@@ -239,9 +336,10 @@ func (w *WorktreeInfo) unlanded(ctx context.Context, in *Info, known KnownPRs) (
 	if w.Exists && w.Error != "" {
 		return append(reasons, w.Error), nil
 	}
+	recorded := distinct(append([]string{w.Branch}, in.sharedIn(w.Dir)...))
 	if w.main == "" {
 		if !w.Exists && w.Repo != "" {
-			return []string{fmt.Sprintf("folder is gone and repo %s isn't configured, so branch %s can't be checked", w.Repo, w.Branch)}, nil
+			return []string{uncheckable(w.Repo, recorded)}, nil
 		}
 		return append(reasons, "mh can't find its repo"), nil
 	}
@@ -277,14 +375,17 @@ func (w *WorktreeInfo) unlanded(ctx context.Context, in *Info, known KnownPRs) (
 			check("detached HEAD", head, nil)
 		}
 	}
-	if w.Branch != "" && w.Branch != w.CurrentBranch {
-		if local, _, err := gitx.BranchExists(ctx, w.main, w.Branch); err != nil {
+	for _, b := range recorded {
+		if b == w.CurrentBranch {
+			continue
+		}
+		if local, _, err := gitx.BranchExists(ctx, w.main, b); err != nil {
 			fail(err)
 		} else if local {
-			if kept, err := w.keptBranch(ctx, in); err != nil {
+			if kept, err := w.keptBranch(ctx, in, b); err != nil {
 				fail(err)
 			} else if !kept {
-				checkBranch(w.Branch)
+				checkBranch(b)
 			}
 		}
 	}
@@ -292,18 +393,19 @@ func (w *WorktreeInfo) unlanded(ctx context.Context, in *Info, known KnownPRs) (
 }
 
 // keptBranch reports whether w's folder is gone and archiving the task would keep
-// its recorded branch, as listLeaving does: it's the default one, or checked out in
+// b, a branch recorded for it, as listLeaving does: it's the default one, or checked out in
 // a worktree that isn't the task's.
-func (w *WorktreeInfo) keptBranch(ctx context.Context, in *Info) (bool, error) {
+func (w *WorktreeInfo) keptBranch(ctx context.Context, in *Info, b string) (bool, error) {
 	if w.Exists {
 		return false, nil
 	}
-	if "origin/"+w.Branch == w.Upstream {
+	if "origin/"+b == w.Upstream {
 		return true, nil
 	}
 	list, err := gitx.WorktreeList(ctx, w.main)
+	own := slices.Concat(in.Worktrees, in.homeless)
 	return slices.ContainsFunc(list, func(g gitx.Worktree) bool {
-		return g.Branch == w.Branch && !slices.ContainsFunc(in.Worktrees, func(t WorktreeInfo) bool { return samePath(g.Path, t.Path) })
+		return g.Branch == b && !slices.ContainsFunc(own, func(t WorktreeInfo) bool { return samePath(g.Path, t.Path) })
 	}), err
 }
 
@@ -311,23 +413,37 @@ func (w *WorktreeInfo) keptBranch(ctx context.Context, in *Info) (bool, error) {
 // was created from. Branches that are gone, and worktrees that were recorded
 // without a base, don't count.
 func PastBase(ctx context.Context, in *Info) (bool, error) {
+	past := func(dir, main, branch, baseSHA string) (bool, error) {
+		if branch == "" || baseSHA == "" || main == "" {
+			return false, nil
+		}
+		local, _, err := gitx.BranchExists(ctx, main, branch)
+		if err == nil && local {
+			var atBase bool
+			if atBase, err = gitx.IsAncestor(ctx, main, "refs/heads/"+branch, baseSHA); err == nil {
+				return !atBase, nil
+			}
+		}
+		if err != nil {
+			err = fmt.Errorf("%s: %w", dir, err)
+		}
+		return false, err
+	}
 	for _, w := range in.Worktrees {
-		if !w.Recorded || w.Branch == "" || w.BaseSHA == "" || w.main == "" {
+		if !w.Recorded {
 			continue
 		}
-		local, _, err := gitx.BranchExists(ctx, w.main, w.Branch)
-		if err != nil {
-			return false, fmt.Errorf("%s: %w", w.Dir, err)
+		if ok, err := past(w.Dir, w.main, w.Branch, w.BaseSHA); err != nil || ok {
+			return ok, err
 		}
-		if !local {
+	}
+	for _, b := range in.Branches {
+		w := in.home(b.Repo)
+		if w == nil {
 			continue
 		}
-		atBase, err := gitx.IsAncestor(ctx, w.main, "refs/heads/"+w.Branch, w.BaseSHA)
-		if err != nil {
-			return false, fmt.Errorf("%s: %w", w.Dir, err)
-		}
-		if !atBase {
-			return true, nil
+		if ok, err := past(b.Repo, w.main, b.Branch, b.BaseSHA); err != nil || ok {
+			return ok, err
 		}
 	}
 	return false, nil

@@ -347,6 +347,110 @@ func TestBranchOps(t *testing.T) {
 	}
 }
 
+func TestSwitch(t *testing.T) {
+	_, clone := setup(t)
+	wt := filepath.Join(filepath.Dir(clone), "wt")
+	testutil.Git(t, clone, "worktree", "add", "--quiet", "-b", "low", wt, "main")
+	if dir, err := gitx.GitDir(ctx, wt); err != nil || dir != filepath.Join(clone, ".git", "worktrees", "wt") {
+		t.Errorf("GitDir = %q, %v", dir, err)
+	}
+	on := func(want string) {
+		t.Helper()
+		if got, err := gitx.CurrentBranch(ctx, wt); err != nil || got != want {
+			t.Errorf("on %q, %v; want %s", got, err, want)
+		}
+	}
+	if err := gitx.SwitchCreate(ctx, wt, "top", "origin/main"); err != nil {
+		t.Fatal(err)
+	}
+	on("top")
+	if cfg := testutil.Git(t, clone, "config", "--list"); strings.Contains(cfg, "branch.top.") {
+		t.Errorf("top tracks its base:\n%s", cfg)
+	}
+	if err := gitx.Switch(ctx, wt, "low"); err != nil {
+		t.Fatal(err)
+	}
+	on("low")
+
+	testutil.Git(t, clone, "push", "--quiet", "origin", "main:remote")
+	for _, branch := range []string{"main", "remote", "none"} { // in use, only on origin, missing
+		if err := gitx.Switch(ctx, wt, branch); err == nil {
+			t.Errorf("switched to %s", branch)
+		}
+	}
+	if err := gitx.SwitchCreate(ctx, wt, "top", "main"); err == nil {
+		t.Error("created an existing branch")
+	}
+	if err := os.WriteFile(filepath.Join(wt, "file.txt"), []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.SwitchCreate(ctx, wt, "blocked", "main~1"); err == nil {
+		t.Error("switched over an uncommitted change")
+	}
+	if local, _, _ := gitx.BranchExists(ctx, clone, "blocked"); local {
+		t.Error("a failed switch left its branch")
+	}
+	on("low")
+}
+
+func TestOperation(t *testing.T) {
+	_, clone := setup(t)
+	wt := filepath.Join(filepath.Dir(clone), "wt")
+	testutil.Git(t, clone, "worktree", "add", "--quiet", "-b", "top", wt, "main")
+	testutil.Commit(t, wt, "a.txt", "a\n", "A")
+	testutil.Commit(t, wt, "b.txt", "b\n", "B")
+	testutil.Git(t, wt, "format-patch", "--quiet", "-1", "HEAD~1", "--output", filepath.Join(filepath.Dir(clone), "a.patch"))
+	testutil.Commit(t, clone, "a.txt", "other\n", "Conflict")
+	gitDir, err := gitx.GitDir(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		if got, err := gitx.Operation(gitDir); err != nil || got != want {
+			t.Errorf("Operation = %q, %v; want %q", got, err, want)
+		}
+	}
+	conflict := func(args ...string) {
+		t.Helper()
+		if err := exec.Command("git", append([]string{"-C", wt}, args...)...).Run(); err == nil {
+			t.Fatalf("git %v has no conflict", args)
+		}
+	}
+	check("")
+	for _, detached := range []bool{false, true} {
+		if detached {
+			testutil.Git(t, wt, "switch", "--quiet", "--detach")
+		}
+		for _, how := range []string{"--merge", "--apply"} {
+			conflict("rebase", "--quiet", how, "main")
+			check("rebase")
+			testutil.Git(t, wt, "rebase", "--abort")
+		}
+		testutil.Git(t, wt, "bisect", "start", "HEAD", "HEAD~2")
+		check("bisect")
+		testutil.Git(t, wt, "bisect", "reset")
+		conflict("merge", "--quiet", "main")
+		check("merge")
+		testutil.Git(t, wt, "merge", "--abort")
+		check("")
+	}
+	conflict("revert", "--no-edit", "main") // which isn't in the branch
+	check("revert")
+	testutil.Git(t, wt, "revert", "--abort")
+
+	testutil.Git(t, wt, "switch", "--quiet", "--create", "other", "main")
+	conflict("am", "--quiet", filepath.Join(filepath.Dir(clone), "a.patch"))
+	check("am")
+	testutil.Git(t, wt, "am", "--abort")
+	conflict("cherry-pick", "top~1", "top")
+	check("cherry-pick")
+	testutil.Commit(t, wt, "a.txt", "both\n", "Resolved")
+	check("cherry-pick or revert")
+	testutil.Git(t, wt, "cherry-pick", "--abort")
+	check("")
+}
+
 func TestIsAncestor(t *testing.T) {
 	_, clone := setup(t)
 	base := testutil.Git(t, clone, "rev-parse", "HEAD")
@@ -707,6 +811,80 @@ func TestWorktrees(t *testing.T) {
 	}
 	if list, _ := gitx.WorktreeList(ctx, clone); len(list) != 1 {
 		t.Errorf("after prune: %+v", list)
+	}
+}
+
+func TestMoveBranch(t *testing.T) {
+	_, clone := setup(t)
+	base := testutil.Git(t, clone, "rev-parse", "main")
+	testutil.Git(t, clone, "branch", "side")
+	next := testutil.Commit(t, clone, "x.txt", "x\n", "X")
+	at := func(want string) {
+		t.Helper()
+		if got := testutil.Git(t, clone, "rev-parse", "side"); got != want {
+			t.Errorf("side is at %s, want %s", got, want)
+		}
+	}
+	if err := gitx.MoveBranch(ctx, clone, "side", next, next, "moving"); err == nil {
+		t.Error("moved a branch that's somewhere else")
+	}
+	at(base)
+	if err := gitx.MoveBranch(ctx, clone, "side", base, next, "moving"); err != nil {
+		t.Fatal(err)
+	}
+	at(next)
+	if log, err := gitx.Reflog(ctx, clone, "side"); err != nil || len(log) != 2 || log[0] != (gitx.ReflogEntry{SHA: next, Message: "moving"}) {
+		t.Errorf("reflog %q, %v", log, err)
+	}
+
+	path := filepath.Join(clone, "x.txt")
+	if err := os.WriteFile(path, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.ResetKeep(ctx, clone, base); err == nil {
+		t.Error("reset over an uncommitted change")
+	}
+	if text, _ := os.ReadFile(path); string(text) != "mine\n" || testutil.Git(t, clone, "rev-parse", "main") != next {
+		t.Errorf("a failed reset left %q", text)
+	}
+	testutil.Git(t, clone, "checkout", "--quiet", "--", "x.txt")
+	if err := gitx.ResetKeep(ctx, clone, base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err == nil || testutil.Git(t, clone, "rev-parse", "main") != base {
+		t.Error("the reset didn't move the branch with its files")
+	}
+}
+
+// GitHub replaces a branch that was pushed from here.
+func TestRemoteReflog(t *testing.T) {
+	origin, clone := setup(t)
+	old := testutil.Commit(t, clone, "x.txt", "x\n", "X")
+	testutil.Git(t, clone, "push", "--quiet", "origin", "HEAD:refs/heads/a", "HEAD:refs/heads/b")
+	other := testutil.Clone(t, origin)
+	testutil.Git(t, other, "commit", "--quiet", "--allow-empty", "-m", "Other")
+	testutil.Git(t, other, "push", "--quiet", "--force", "origin", "HEAD:refs/heads/a", "HEAD:refs/heads/b")
+	testutil.Git(t, clone, "config", "fetch.prune", "true")
+	testutil.Git(t, clone, "update-ref", "refs/remotes/origin/gone", old)
+
+	if err := gitx.FetchBranches(ctx, clone, "a"); err != nil {
+		t.Fatal(err)
+	}
+	log, err := gitx.RemoteReflog(ctx, clone, "a")
+	if head := testutil.Git(t, other, "rev-parse", "HEAD"); err != nil || len(log) != 2 || log[0].SHA != head || log[1].SHA != old {
+		t.Errorf("a: %q, %v", log, err)
+	}
+	if log, err := gitx.RemoteReflog(ctx, clone, "b"); err != nil || len(log) != 1 || log[0].SHA != old {
+		t.Errorf("b was fetched too: %q, %v", log, err)
+	}
+	if _, remote, _ := gitx.BranchExists(ctx, clone, "gone"); !remote {
+		t.Error("the fetch pruned")
+	}
+	if log, err := gitx.RemoteReflog(ctx, clone, "none"); err != nil || log != nil {
+		t.Errorf("none: %q, %v", log, err)
+	}
+	if err := gitx.FetchBranches(ctx, clone, "a", "none"); !gitx.IsWarning(err) {
+		t.Errorf("a branch that's gone: %v", err)
 	}
 }
 

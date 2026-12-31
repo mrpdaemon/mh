@@ -7,7 +7,7 @@ import (
 )
 
 func TestMatch(t *testing.T) {
-	all := slices.Concat(Always, Issues, Pushes)
+	all := slices.Concat(Always, Issues, PRs, Pushes)
 	for _, tt := range []struct{ line, want string }{
 		{"mh task land", "mh task land"},
 		{"mh task land --repo app --approved 1234567", "mh task land"},
@@ -30,6 +30,14 @@ func TestMatch(t *testing.T) {
 		{"gh issue delete 12 --yes", "gh issue delete"},
 		{"gh issue transfer 12 owner/other", "gh issue transfer"},
 		{"gh issue artifact delete 12 2 --yes", "gh issue artifact delete"},
+		{"gh pr merge 12 --squash --match-head-commit 1234567", "gh pr merge"},
+		{"gh pr ready 12 -R owner/repo", "gh pr ready"},
+		{"gh pr ready 12 --undo", "gh pr ready"},
+		{"gh pr review 12 --approve", "gh pr review"},
+		{"gh pr comment 12 --body-file notes/comment.md", "gh pr comment"},
+		{"gh pr close 12", "gh pr close"},
+		{"gh pr reopen 12", "gh pr reopen"},
+		{"gh stack merge", "gh stack merge"},
 
 		{"", ""},
 		{"mh task preview", ""},
@@ -59,7 +67,18 @@ func TestMatch(t *testing.T) {
 		{"gh issue artifact list 12", ""},
 		{"gh issue artifact view 12 2", ""},
 		{"gh issue", ""},
-		{"gh pr close 12", ""},
+		{"gh pr create --draft --base main --title 'Fix it' --body-file notes/pr.md", ""},
+		{"gh pr edit 12 --base main", ""},
+		{"gh pr revert 12", ""},
+		{"gh pr view 12 --comments", ""},
+		{"gh pr checks 12 --watch", ""},
+		{"gh pr list --search 'gh pr merge'", ""},
+		{"gh pr", ""},
+		{"gh stack submit --auto --remote origin", ""},
+		{"gh stack unstack", ""},
+		{"gh stack sync --remote origin", ""},
+		{"gh stack push", ""},
+		{"gh stack view --json", ""},
 
 		// Separators.
 		{"cd app && git push", "git push"},
@@ -149,6 +168,8 @@ func TestMatch(t *testing.T) {
 		{"gh -R owner/repo issue close 12", ""},
 		{"gh -R owner/repo issue create --title 'Fix it'", ""},
 		{"gh api -X PATCH repos/owner/repo/issues/12 -f state=closed", ""},
+		{"gh -R owner/repo pr merge 12", ""},
+		{"gh api -X PUT repos/owner/repo/pulls/12/merge", ""},
 	} {
 		if got := strings.Join(Match(tt.line, all), " "); got != tt.want {
 			t.Errorf("%.200q matches %q, want %q", tt.line, got, tt.want)

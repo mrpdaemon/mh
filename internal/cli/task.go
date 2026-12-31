@@ -36,8 +36,8 @@ func newTaskCmd(version string) *cobra.Command {
 		Short: "Create, inspect and tear down tasks",
 	}
 	cmd.AddCommand(newTaskNewCmd(version), newTaskRunCmd(version), newTaskListCmd(), newTaskStatusCmd(), newTaskResolveCmd(),
-		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskRmWorktreeCmd(), newTaskFreezeCmd(), newTaskUnfreezeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd(),
-		newTaskTranscriptCmd(), newTaskStopCmd(), newTaskDiffCmd(), newTaskPreviewCmd(), newTaskLandCmd(), newTaskRolesCmd(version), newTaskTrackerCmd())
+		newTaskAddRepoCmd(), newTaskAddIssueCmd(), newTaskAddWorktreeCmd(), newTaskAddBranchCmd(), newTaskRmWorktreeCmd(), newTaskFreezeCmd(), newTaskUnfreezeCmd(), newTaskArchiveCmd(), newTaskDeleteCmd(), newTaskEventsCmd(),
+		newTaskTranscriptCmd(), newTaskStopCmd(), newTaskDiffCmd(), newTaskPreviewCmd(), newTaskSyncCmd(), newTaskLandCmd(), newTaskRolesCmd(version), newTaskTrackerCmd())
 	return cmd
 }
 
@@ -632,17 +632,8 @@ func newTaskAddWorktreeCmd() *cobra.Command {
 			"--branch is given. It branches from the task's branch for the repo unless --base is\n" +
 			"given, else from origin/<default branch>. <task> defaults to the task containing the\n" +
 			"current directory, else $MH_TASK. Refused for slow_init repos.",
-		Args: cobra.RangeArgs(1, 2),
-		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
-			switch len(args) {
-			case 0:
-				repos, _ := completeRepoNames(true)(cmd, args, toComplete)
-				return append(activeTaskNames(cmd), repos...), cobra.ShellCompDirectiveNoFileComp
-			case 1:
-				return completeRepoNames(true)(cmd, args, toComplete)
-			}
-			return nil, cobra.ShellCompDirectiveNoFileComp
-		},
+		Args:              cobra.RangeArgs(1, 2),
+		ValidArgsFunction: completeTaskAndRepo,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if o.Name == "" {
 				return Usagef("--name is required")
@@ -697,6 +688,81 @@ func newTaskAddWorktreeCmd() *cobra.Command {
 	f.StringVar(&o.Name, "name", "", "suffix for the folder and branch, e.g. step-2")
 	f.StringVar(&o.Base, "base", "", "ref to branch from (default: the task's branch for the repo)")
 	f.StringVar(&o.Branch, "branch", "", "branch name (default: <task branch>-<name>)")
+	f.BoolVar(&asJSON, "json", false, "print JSON")
+	return cmd
+}
+
+// completeTaskAndRepo completes [<task>] <repo>.
+func completeTaskAndRepo(cmd *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
+	switch len(args) {
+	case 0:
+		repos, _ := completeRepoNames(true)(cmd, args, toComplete)
+		return append(activeTaskNames(cmd), repos...), cobra.ShellCompDirectiveNoFileComp
+	case 1:
+		return completeRepoNames(true)(cmd, args, toComplete)
+	}
+	return nil, cobra.ShellCompDirectiveNoFileComp
+}
+
+func newTaskAddBranchCmd() *cobra.Command {
+	var o task.BranchOptions
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "add-branch [<task>] <repo> --name <x>",
+		Short: "Add a branch to a task's worktree, and check it out there",
+		Long: "Add the branch <task branch>-<x> to the task's worktree <task>/<repo>, record it and check\n" +
+			"it out there, for work that's stacked in one worktree. It starts from the branch that's\n" +
+			"checked out, unless --base is given. An existing local branch of that name is taken as it\n" +
+			"is, if no task records it. Nothing is fetched.\n\n" +
+			"Refused if the worktree has uncommitted changes or an unfinished rebase or merge, or while a\n" +
+			"builder that mh started works in it. git switch goes back to another branch. <task>\n" +
+			"defaults to the task containing the current directory, else $MH_TASK.",
+		Args:              cobra.RangeArgs(1, 2),
+		ValidArgsFunction: completeTaskAndRepo,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if o.Name == "" {
+				return Usagef("--name is required")
+			}
+			if err := task.ValidateName(o.Name); err != nil {
+				return &UsageError{Err: err}
+			}
+			if cmd.Flags().Changed("base") && o.Base == "" {
+				return Usagef("--base must not be empty")
+			}
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			hint := ""
+			o.Repo = args[len(args)-1]
+			if len(args) == 2 {
+				hint = args[0]
+			}
+			e, err := findTask(cmd, l.Config, hint)
+			if err != nil {
+				return err
+			}
+			b, err := task.AddBranch(cmd.Context(), l.Config, e, o)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return writeJSON(cmd.OutOrStdout(), b)
+			}
+			for _, w := range b.Warnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s: %s\n", b.Dir, w)
+			}
+			how := "new branch"
+			if b.Reused {
+				how = "existing branch"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s: on %s %s from %s (%s)\n", b.Dir, how, b.Branch, b.Base, shortSHA(b.BaseSHA))
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&o.Name, "name", "", "suffix for the branch, e.g. api")
+	f.StringVar(&o.Base, "base", "", "ref to branch from (default: the branch checked out in the worktree)")
 	f.BoolVar(&asJSON, "json", false, "print JSON")
 	return cmd
 }

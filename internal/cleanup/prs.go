@@ -195,8 +195,13 @@ func (inv *inventory) mergedPRs(e *task.Entry) task.KnownPRs {
 func (inv *inventory) branchesOf(e *task.Entry, r *Repo) (branches []string) {
 	if e.File != nil {
 		for _, w := range e.File.Worktrees {
-			if w.Repo == r.Repo && w.Branch != "" {
+			if w.Branch != "" && recordedFor(e, w.Dir, w.Repo, r.Repo, r.folders) {
 				branches = append(branches, w.Branch)
+			}
+		}
+		for _, b := range e.File.Branches {
+			if b.Branch != "" && recordedFor(e, b.Repo, b.Repo, r.Repo, r.folders) {
+				branches = append(branches, b.Branch)
 			}
 		}
 	}

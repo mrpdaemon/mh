@@ -33,9 +33,9 @@ const (
 // AddOptions are the inputs to Add. Empty fields are detected or left to the
 // config defaults.
 type AddOptions struct {
-	Source                                     string // a main checkout's path, or a URL to clone
-	Name, Label, Kind, Delivery, DefaultBranch string
-	Out                                        io.Writer // progress messages
+	Source                                               string // a main checkout's path, or a URL to clone
+	Name, Label, Kind, Delivery, Stacking, DefaultBranch string
+	Out                                                  io.Writer // progress messages
 }
 
 // Added describes a registered repo.
@@ -151,6 +151,15 @@ func add(ctx context.Context, l *config.Loaded, o AddOptions) (*Added, error) {
 			return nil, fmt.Errorf("invalid default branch %q", o.DefaultBranch)
 		}
 	}
+	kind := o.Kind
+	if kind == "" && clone {
+		kind = kindOf(gitx.ExpandURL(ctx, os.TempDir(), o.Source))
+	} else if kind == "" {
+		kind = detectKind(ctx, path)
+	}
+	if o.Stacking == config.StackingGhStack && kind != KindGitHub {
+		return nil, fmt.Errorf("stacking %s needs a repo of kind %s, and %s is of kind %s", o.Stacking, KindGitHub, name, kind)
+	}
 
 	if clone {
 		if o.Out != nil {
@@ -161,13 +170,9 @@ func add(ctx context.Context, l *config.Loaded, o AddOptions) (*Added, error) {
 		}
 	}
 
-	kind := o.Kind
-	if kind == "" {
-		kind = detectKind(ctx, path)
-	}
 	entry := config.RepoEntry{
 		Name: name, Path: path, Label: o.Label, Kind: kind,
-		Delivery: o.Delivery, DefaultBranch: o.DefaultBranch,
+		Delivery: o.Delivery, Stacking: o.Stacking, DefaultBranch: o.DefaultBranch,
 	}
 	if samePath(path, filepath.Join(c.Paths.CodeDir, name)) {
 		entry.Path = ""
@@ -186,7 +191,12 @@ func add(ctx context.Context, l *config.Loaded, o AddOptions) (*Added, error) {
 }
 
 func detectKind(ctx context.Context, path string) string {
-	if remote, err := gitx.RemoteURL(ctx, path, "origin"); err == nil && IsGitHub(remote) {
+	return kindOf(gitx.RemoteURL(ctx, path, "origin"))
+}
+
+// kindOf takes the result of looking up a remote's URL.
+func kindOf(remote string, err error) string {
+	if err == nil && IsGitHub(remote) {
 		return KindGitHub
 	}
 	return KindGit

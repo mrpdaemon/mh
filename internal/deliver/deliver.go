@@ -1,5 +1,6 @@
 // Package deliver lands a task's work on a repo's default branch, or shows what
 // that would push and everything that stands in its way (design M2 §5.3 to §5.5).
+// For a repo that's delivered by pull request, it shows the layers (design M3 §6).
 package deliver
 
 import (
@@ -13,9 +14,11 @@ import (
 	"github.com/mrpdaemon/mh/internal/agentrun"
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/github"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/landing"
 	"github.com/mrpdaemon/mh/internal/repo"
+	"github.com/mrpdaemon/mh/internal/status"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -30,6 +33,8 @@ const (
 	CheckMergeCommit = "merge-commit"
 	CheckApproval    = "approval" // Land only
 	CheckFinalReview = "final-review"
+	CheckBase        = "base"   // of a layer, like the next one
+	CheckRemote      = "remote" // not only for branches that have a pull request
 )
 
 const reviewAdvice = "run a final review of HEAD, with notes/final-review.md as its --out"
@@ -41,7 +46,8 @@ type Problem struct {
 }
 
 // Repo is what a landing in one repo of the task would do. After a problem with
-// the repo, or with finding the worktree, the fields after it are empty.
+// the repo, or with finding the worktree, the fields after it are empty. A repo that's
+// delivered by pull request has Layers instead of what's about a single worktree.
 type Repo struct {
 	Repo          string           `json:"repo"`
 	Delivery      string           `json:"delivery"`
@@ -58,20 +64,21 @@ type Repo struct {
 	Review        *Review          `json:"review"`
 	Landings      []landing.Record `json:"landings"` // earlier ones, oldest first
 	AlreadyLanded bool             `json:"already_landed"`
+	Layers        []*Layer         `json:"layers"` // the bottom of a stack first
 	Problems      []Problem        `json:"problems"`
 	Warnings      []string         `json:"-"` // for stderr
 	ByPR          bool             `json:"-"` // in the task, but delivered by pull request
 	Target        string           `json:"-"` // the commit origin/<default> is at, or "" if unknown
 
-	path     string // the worktree's
+	path     string // the worktree's, or the main checkout with Layers
 	inTarget bool   // HEAD is in origin/<default>
 }
 
-// Review is the task's last final review, as it applies to one worktree.
+// Review is the task's last final review, as it applies to one worktree or to all Layers.
 type Review struct {
 	agentrun.RunStatus
-	Head       string   `json:"head"` // the worktree's when the review started; "" if unknown
-	CoversHead bool     `json:"covers_head"`
+	Head       string   `json:"head"`        // the worktree's when the review started; "" if unknown, or with Layers
+	CoversHead bool     `json:"covers_head"` // with Layers, all of them
 	Warnings   []string `json:"warnings"`
 }
 
@@ -79,10 +86,13 @@ type Review struct {
 type Report struct {
 	Task  string  `json:"task"`
 	Repos []*Repo `json:"repos"`
+
+	Warnings []string `json:"-"` // for stderr
 }
 
 // Preview describes a landing in each of the named repos, or in all of the
-// task's. It fetches, and changes nothing else.
+// task's, and the layers of those that are delivered by pull request. It fetches, and
+// changes nothing else.
 func Preview(ctx context.Context, c *config.Config, e *task.Entry, repos []string) (*Report, error) {
 	in := task.Describe(ctx, c, e)
 	if len(repos) == 0 {
@@ -91,18 +101,33 @@ func Preview(ctx context.Context, c *config.Config, e *task.Entry, repos []strin
 				repos = append(repos, w.Repo)
 			}
 		}
+		for _, b := range in.Branches {
+			if name := in.RepoOf(b); byPR(c, name) {
+				repos = append(repos, name)
+			}
+		}
 		if len(repos) == 0 && in.Error != "" {
 			return nil, errors.New(in.Error)
 		}
 	}
 	rep := &Report{Task: in.Name, Repos: []*Repo{}}
+	var prs []github.PR
+	if in.Error == "" {
+		withPRs := slices.DeleteFunc(slices.Clone(repos), func(name string) bool { return !byPR(c, name) })
+		prs, rep.Warnings = status.LookUpPRs(ctx, c, in, withPRs)
+	}
 	for i, name := range repos {
 		if slices.Contains(repos[:i], name) {
 			continue
 		}
-		r, err := inspect(ctx, c, in, name, "")
-		if err == nil {
+		var r *Repo
+		var err error
+		if byPR(c, name) {
+			r, err = inspectLayers(ctx, c, e.File, in, name, prs)
+		} else if r, err = inspect(ctx, c, in, name, ""); err == nil {
 			r.checkReview(ctx, in.Dir, r.Required)
+		}
+		if err == nil {
 			err = ctx.Err()
 		}
 		if err != nil {
@@ -113,8 +138,39 @@ func Preview(ctx context.Context, c *config.Config, e *task.Entry, repos []strin
 	return rep, nil
 }
 
+func byPR(c *config.Config, name string) bool {
+	r := c.Repos[name]
+	return r != nil && r.Delivery == repo.DeliveryPR
+}
+
 func (r *Repo) problem(check, format string, args ...any) {
 	r.Problems = append(r.Problems, Problem{Check: check, Message: fmt.Sprintf(format, args...)})
+}
+
+// newRepo starts the description of a repo of the task. If there's nothing to describe, it
+// has a problem that says why, and rc is nil.
+func newRepo(c *config.Config, in *task.Info, name string) (r *Repo, rc *config.Repo) {
+	r = &Repo{Repo: name, Commits: []gitx.Commit{}, Files: []gitx.FileStat{}, Landings: []landing.Record{}, Layers: []*Layer{}, Problems: []Problem{}}
+	rc = c.Repos[name]
+	if rc != nil {
+		r.Delivery = rc.Delivery
+	}
+	// Recorded branches outlive the worktree that they shared.
+	known := slices.ContainsFunc(in.Worktrees, func(w task.WorktreeInfo) bool { return w.Repo == name }) ||
+		byPR(c, name) && slices.ContainsFunc(in.Branches, func(b task.BranchInfo) bool { return in.RepoOf(b) == name })
+	switch {
+	case !in.Managed:
+		r.problem(CheckRepo, "%s isn't managed by mh (no .mh/task.toml); adopt it with mh task new", in.Dir)
+	case in.Error != "":
+		r.problem(CheckRepo, "%s", in.Error)
+	case !known:
+		r.problem(CheckRepo, "%s has no worktree of repo %s; check the name with mh task status", in.Name, name)
+	case rc == nil:
+		r.problem(CheckRepo, "repo %s isn't configured; register it with mh repo add", name)
+	default:
+		return r, rc
+	}
+	return r, nil
 }
 
 // inspect gathers what a landing from a worktree of the repo would push, and
@@ -122,23 +178,9 @@ func (r *Repo) problem(check, format string, args ...any) {
 // the worktree's folder name, or "" for the repo's main one. HEAD is read once,
 // so everything is about the same commit.
 func inspect(ctx context.Context, c *config.Config, in *task.Info, name, dir string) (*Repo, error) {
-	r := &Repo{Repo: name, Commits: []gitx.Commit{}, Files: []gitx.FileStat{}, Landings: []landing.Record{}, Problems: []Problem{}}
-	rc := c.Repos[name]
-	if rc != nil {
-		r.Delivery = rc.Delivery
-	}
+	r, rc := newRepo(c, in, name)
 	switch {
-	case !in.Managed:
-		r.problem(CheckRepo, "%s isn't managed by mh (no .mh/task.toml); adopt it with mh task new", in.Dir)
-		return r, nil
-	case in.Error != "":
-		r.problem(CheckRepo, "%s", in.Error)
-		return r, nil
-	case !slices.ContainsFunc(in.Worktrees, func(w task.WorktreeInfo) bool { return w.Repo == name }):
-		r.problem(CheckRepo, "%s has no worktree of repo %s; check the name with mh task status", in.Name, name)
-		return r, nil
 	case rc == nil:
-		r.problem(CheckRepo, "repo %s isn't configured; register it with mh repo add", name)
 		return r, nil
 	case rc.Delivery != repo.DeliveryMerge:
 		r.ByPR = true
@@ -213,25 +255,31 @@ func (r *Repo) findWorktree(ctx context.Context, in *task.Info, main, dir string
 	}
 	r.Worktree, r.path = w.Dir, w.Path
 
-	// git would use a repo further up for a folder that isn't a worktree.
-	if linked, err := task.WorktreeDirs(in.Dir); err != nil || !slices.Contains(linked, w.Dir) {
-		r.problem(CheckWorktree, "%s is missing or isn't a git worktree; see mh task status", w.Path)
-		return nil
-	}
-	// The push goes to this worktree's origin, so it has to be the configured repo's.
-	common, err := gitx.CommonDir(ctx, w.Path)
-	if err != nil {
-		r.problem(CheckWorktree, "can't find the main checkout of %s: %v", w.Dir, err)
-		return nil
-	}
-	if want, err := gitx.CommonDir(ctx, main); err != nil {
-		r.problem(CheckWorktree, "can't read the main checkout of %s: %v", r.Repo, err)
-		return nil
-	} else if common != want {
-		r.problem(CheckWorktree, "%s belongs to the checkout at %s, not to repo %s at %s", w.Dir, filepath.Dir(common), r.Repo, main)
+	if why := notWorktreeOf(ctx, in.Dir, w, r.Repo, main); why != "" {
+		r.problem(CheckWorktree, "%s", why)
 		return nil
 	}
 	return w
+}
+
+// notWorktreeOf says why the folder of w isn't a worktree of the named repo, whose main
+// checkout is main, or returns "" if it is one.
+func notWorktreeOf(ctx context.Context, taskDir string, w *task.WorktreeInfo, repoName, main string) string {
+	// git would use a repo further up for a folder that isn't a worktree.
+	if linked, err := task.WorktreeDirs(taskDir); err != nil || !slices.Contains(linked, w.Dir) {
+		return w.Path + " is missing or isn't a git worktree; see mh task status"
+	}
+	// A push goes to this worktree's origin, so it has to be the configured repo's.
+	common, err := gitx.CommonDir(ctx, w.Path)
+	if err != nil {
+		return fmt.Sprintf("can't find the main checkout of %s: %v", w.Dir, err)
+	}
+	if want, err := gitx.CommonDir(ctx, main); err != nil {
+		return fmt.Sprintf("can't read the main checkout of %s: %v", repoName, err)
+	} else if common != want {
+		return fmt.Sprintf("%s belongs to the checkout at %s, not to repo %s at %s", w.Dir, filepath.Dir(common), repoName, main)
+	}
+	return ""
 }
 
 // compare fills in what HEAD has that the target doesn't, and checks that it
@@ -272,16 +320,21 @@ func (r *Repo) compare(ctx context.Context, base string, landingsKnown bool) err
 		r.problem(CheckFastForward, "%s moved from %s to %s since; rebase, run the checks, then land again with the same --approved",
 			r.DefaultBranch, short(mergeBase), short(r.Target))
 	}
+	if merges := mergesIn(r.Commits); merges != "" {
+		r.problem(CheckMergeCommit, "there are merge commits to land (%s); squash or rebase the branch", merges)
+	}
+	return nil
+}
+
+// mergesIn lists the merge commits among commits.
+func mergesIn(commits []gitx.Commit) string {
 	var merges []string
-	for _, c := range r.Commits {
+	for _, c := range commits {
 		if len(c.Parents) > 1 {
 			merges = append(merges, short(c.SHA))
 		}
 	}
-	if len(merges) > 0 {
-		r.problem(CheckMergeCommit, "there are merge commits to land (%s); squash or rebase the branch", strings.Join(merges, ", "))
-	}
-	return nil
+	return strings.Join(merges, ", ")
 }
 
 // checkLanded tells a landing, recorded or not, from a worktree without work.
@@ -326,27 +379,19 @@ func (r *Repo) checkReview(ctx context.Context, taskDir string, required bool) {
 			r.problem(CheckFinalReview, format, args...)
 		}
 	}
-	rv, err := finalReview(taskDir)
-	if err != nil {
-		if !matters {
-			r.Warnings = append(r.Warnings, "reading the final review: "+err.Error())
-		}
-		problem("the final review can't be read; %s: %v", reviewAdvice, err)
-		return
+	rv, why, err := lastReview(taskDir, reviewAdvice)
+	if err != nil && !matters {
+		r.Warnings = append(r.Warnings, "reading the final review: "+err.Error())
 	}
 	if rv == nil {
-		problem("there's no final review; %s", reviewAdvice)
+		problem("%s", why)
 		return
 	}
 	head, known := rv.Heads[r.Worktree]
 	r.Review = &Review{RunStatus: rv.RunStatus, Head: head.Head, Warnings: append([]string{}, rv.Warnings...)}
 	switch {
-	case rv.Active() && rv.RunAs == config.RunSubagent:
-		problem("the final review %s has begun, but the reviewer hasn't handed in its findings; wait for it, or run the review again if it's gone", rv.Out)
-	case rv.Active():
-		problem("the final review %s is still %s; wait for it", rv.Out, rv.Activity())
-	case rv.State != agentrun.StateFinished:
-		problem("the last final review, %s, didn't finish (%s); %s", rv.Out, rv.State, reviewAdvice)
+	case why != "":
+		problem("%s", why)
 	case !known:
 		problem("mh doesn't know which commit of %s the final review %s covered; %s", r.Worktree, rv.Out, reviewAdvice)
 	case head.Dirty:
@@ -366,12 +411,26 @@ func (r *Repo) checkReview(ctx context.Context, taskDir string, required bool) {
 	}
 }
 
-func finalReview(taskDir string) (*agentrun.Review, error) {
+// lastReview returns the task's last final review, or nil if there's none or it can't be
+// read. why says why it covers nothing, whatever it was about, or is "".
+func lastReview(taskDir, advice string) (rv *agentrun.Review, why string, err error) {
 	log, err := events.Read(taskDir, 0)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		rv, err = agentrun.FinalReview(taskDir, log.Events)
 	}
-	return agentrun.FinalReview(taskDir, log.Events)
+	switch {
+	case err != nil:
+		return nil, fmt.Sprintf("the final review can't be read; %s: %v", advice, err), err
+	case rv == nil:
+		why = "there's no final review; " + advice
+	case rv.Active() && rv.RunAs == config.RunSubagent:
+		why = fmt.Sprintf("the final review %s has begun, but the reviewer hasn't handed in its findings; wait for it, or run the review again if it's gone", rv.Out)
+	case rv.Active():
+		why = fmt.Sprintf("the final review %s is still %s; wait for it", rv.Out, rv.Activity())
+	case rv.State != agentrun.StateFinished:
+		why = fmt.Sprintf("the last final review, %s, didn't finish (%s); %s", rv.Out, rv.State, advice)
+	}
+	return rv, why, nil
 }
 
 func short(sha string) string { return sha[:min(12, len(sha))] }

@@ -19,11 +19,12 @@ func TestPrompts(t *testing.T) {
 	put("_all/sections/nope.md", "x")
 	put("coordinator/sections/design.md", "Mine.")
 	put("coordinator/sections/gates.md", "x")
+	put("coordinator/sections/pull-requests.md", "Mine.")
 	put("reviewer.md", "Mine.")
 	put("explorer.d/a.md", "x")
 	put("tester.md", "x")
 	wantIn(t, run(), "prompts",
-		"ok coordinator: replaces principles, design; 1 addition",
+		"ok coordinator: replaces principles, design, pull-requests; 1 addition",
 		"warn reviewer: roles/reviewer.md replaces the whole prompt (and has 1 addition), so improvements in new versions of mh don't reach it [use additions in roles/reviewer.d/ or replace single sections, unless you want this]",
 		"ok builder: replaces principles; 1 addition",
 		"ok explorer: 2 additions",

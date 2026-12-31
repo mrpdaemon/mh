@@ -9,7 +9,7 @@ From mh {{.Version}}.
 {{- else}}
 - **Worktrees** in the task folder:
 {{- range .Worktrees}}
-  - `{{.Dir}}/`: repo `{{.Repo}}`, branch `{{.Branch}}`, default branch `{{or .DefaultBranch "unknown"}}`
+  - `{{.Dir}}/`: repo `{{.Repo}}`, branch `{{.Branch}}`, default branch `{{or .DefaultBranch "unknown"}}`{{with .Branches}}; more branches in this folder: {{.}}{{end}}
 {{- else}} none.
 {{- end}}
 {{- end}}

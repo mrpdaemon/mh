@@ -52,7 +52,7 @@ func TestManifest(t *testing.T) {
 func TestSectionsByPhase(t *testing.T) {
 	core := []string{"10-locate.md", "15-state.md", "20-resume.md", "25-gates.md", "27-agents.md"}
 	notes := []string{"coordinator.md", "coordinator.md.tmpl"}
-	deliver := []string{"10-coordinate.md", "25-reviews.md", "40-deliver.md", "50-delivered.md"}
+	deliver := []string{"10-coordinate.md", "25-reviews.md", "40-deliver.md", "45-pull-requests.md", "50-delivered.md"}
 	for phase, want := range map[string][]string{
 		"outline":           {"30-sources.md", "40-task-doc.md"},
 		"design":            {"50-design.md", "60-approval.md"},
@@ -84,9 +84,10 @@ func TestSectionsByPhase(t *testing.T) {
 }
 
 // Design M1 §12.1. A phase alone has to fit in the reason of a blocked turn end, except
-// that a task with a GitHub issue gets the command instead when it's delivered (M3 §19).
+// that a task with a GitHub issue or a pr repo gets the command instead when it's
+// delivered (M3 §19).
 func TestCoordinatorLength(t *testing.T) {
-	longest, largest := 0, map[string]int{}
+	longest, largest, largestPR := 0, map[string]int{}, map[string]int{}
 	for _, phase := range append(Phases(), PhaseAll) {
 		limit := 400
 		if phase == PhaseAll {
@@ -94,31 +95,36 @@ func TestCoordinatorLength(t *testing.T) {
 		}
 		for _, processes := range [][]string{nil, {RoleBuilder}, {RoleExplorer}, {RoleBuilder, RoleExplorer}} {
 			for _, reviewer := range []string{config.RunProcess, config.RunSubagent} {
-				d := withProcesses(largeData(phase), processes...)
-				if reviewer == config.RunSubagent {
-					withSubagentReviewer(d, d.Harness)
+				data := func() *Data {
+					d := withProcesses(largeData(phase), processes...)
+					if reviewer == config.RunSubagent {
+						withSubagentReviewer(d, d.Harness)
+					}
+					return d
 				}
-				n := strings.Count(render(t, d), "\n")
-				if n >= limit {
-					t.Errorf("%s with processes %q and the reviewer as a %s renders to %d lines, want under %d", phase, processes, reviewer, n, limit)
-				}
-				longest = max(longest, n)
-				issues := withProcesses(withGitHubIssues(largeData(phase), "acme/widgets#12"), processes...)
-				if reviewer == config.RunSubagent {
-					withSubagentReviewer(issues, issues.Harness)
-				}
-				if n := strings.Count(render(t, issues), "\n"); n >= limit {
-					t.Errorf("%s with processes %q, the reviewer as a %s and a GitHub issue renders to %d lines, want under %d", phase, processes, reviewer, n, limit)
+				merge, pr := mergeOnly(data()), withBothStackings(data())
+				for name, d := range map[string]*Data{
+					"only merge repos":                    merge,
+					"pr repos":                            pr,
+					"only merge repos and a GitHub issue": withGitHubIssues(mergeOnly(data()), "acme/widgets#12"),
+					"pr repos and a GitHub issue":         withGitHubIssues(withBothStackings(data()), "acme/widgets#12"),
+				} {
+					n := strings.Count(render(t, d), "\n")
+					if n >= limit {
+						t.Errorf("%s with %s, processes %q and the reviewer as a %s renders to %d lines, want under %d", phase, name, processes, reviewer, n, limit)
+					}
+					longest = max(longest, n)
 				}
 				if phase == PhaseAll {
 					continue
 				}
-				d.PhaseOnly = true
-				n = len(render(t, d))
+				merge.PhaseOnly, pr.PhaseOnly = true, true
+				n := len(render(t, merge))
 				if n >= 8500 {
-					t.Errorf("%s alone with processes %q and the reviewer as a %s renders to %d bytes, want under 8500", phase, processes, reviewer, n)
+					t.Errorf("%s alone with only merge repos, processes %q and the reviewer as a %s renders to %d bytes, want under 8500", phase, processes, reviewer, n)
 				}
 				largest[reviewer] = max(largest[reviewer], n)
+				largestPR[reviewer] = max(largestPR[reviewer], len(render(t, pr)))
 			}
 		}
 	}
@@ -131,7 +137,7 @@ func TestCoordinatorLength(t *testing.T) {
 		t.Errorf("outline with a github tracker renders to %d lines, and alone to %d bytes, want under 400 and 8500", lines, size)
 	}
 	t.Logf("outline with a github tracker: %d lines, alone %d bytes", lines, size)
-	t.Logf("the longest is %d lines; the largest phase alone, by how the reviewer runs: %v bytes", longest, largest)
+	t.Logf("the longest is %d lines; the largest phase alone, by how the reviewer runs: %v bytes, and with pr repos %v", longest, largest, largestPR)
 }
 
 var (
@@ -168,6 +174,9 @@ func TestCrossReferences(t *testing.T) {
 			withProcesses(phaseData(phase, false), RoleBuilder, RoleExplorer),
 			withSubagentReviewer(phaseData(phase, false), "claude-code"),
 			withGitHubIssues(phaseData(phase, false), "acme/widgets#12"),
+			mergeOnly(phaseData(phase, false)),
+			deliveredBy(phaseData(phase, false), "pr", config.StackingManual, false),
+			withBothStackings(phaseData(phase, false)),
 			withSubagentReviewer(withProcesses(phaseData(phase, false), RoleBuilder, RoleExplorer), "claude-code"),
 		} {
 			out := render(t, d)

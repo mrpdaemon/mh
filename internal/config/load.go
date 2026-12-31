@@ -591,6 +591,7 @@ func (l *Loaded) fillDefaults(merged map[string]any) {
 		set(r, p("delivery"), delivery)
 		set(r, p("final_review"), r["delivery"] == "merge")
 		set(r, p("merge_style"), "squash")
+		set(r, p("stacking"), StackingManual)
 		set(r, p("default_branch"), "")
 		set(r, p("init"), []any{})
 		set(r, p("slow_init"), false)

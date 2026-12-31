@@ -18,7 +18,7 @@ import (
 )
 
 // SchemaVersion is the task.toml schema this mh writes.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 // Names of mh's files inside a task folder.
 const (
@@ -45,6 +45,7 @@ type File struct {
 	// Roles always has the coordinator's harness.
 	Roles     config.RoleOverrides `toml:"roles"`
 	Worktrees []Worktree           `toml:"worktrees"`
+	Branches  []Branch             `toml:"branches,omitempty"`
 }
 
 // DefaultProfile is a copy of the config's default profile, from when the task was
@@ -57,6 +58,16 @@ type DefaultProfile struct {
 // Worktree is one recorded worktree of a task.
 type Worktree struct {
 	Dir     string    `toml:"dir"` // relative to the task folder
+	Repo    string    `toml:"repo"`
+	Branch  string    `toml:"branch"`
+	Base    string    `toml:"base"`
+	BaseSHA string    `toml:"base_sha"`
+	Created time.Time `toml:"created"`
+}
+
+// Branch is a recorded branch of a task that has no worktree of its own: it takes turns
+// with others in the repo's main one (design M3 §6.2).
+type Branch struct {
 	Repo    string    `toml:"repo"`
 	Branch  string    `toml:"branch"`
 	Base    string    `toml:"base"`
@@ -90,6 +101,9 @@ func Load(taskDir string) (*File, error) {
 	}
 	if f.Schema < 3 {
 		f.DefaultProfile = nil
+	}
+	if f.Schema < 4 {
+		f.Branches = nil
 	}
 	switch {
 	case f.Schema > SchemaVersion:

@@ -78,6 +78,46 @@ func TestListPRs(t *testing.T) {
 	}
 }
 
+// However many layers a task has, each command asks GitHub at most once, and a preview
+// changes nothing about when the next status does.
+func TestLayerRequests(t *testing.T) {
+	hub, tasks := prTasks(t, 1)
+	dir := filepath.Join(tasks, "t0")
+	app := filepath.Join(dir, "app")
+	origin := testutil.Git(t, app, "remote", "get-url", "origin")
+	for _, l := range []struct{ name, base string }{{"api", "t0"}, {"ui", "t0-api"}} {
+		mustMH(t, tasks, "task", "add-branch", "t0", "app", "--name", l.name)
+		testutil.Commit(t, app, l.name+".txt", "one\n", "Add "+l.name)
+		hub.Push(app, "t0-"+l.name)
+		hub.Open(origin, "t0-"+l.name, l.base)
+	}
+	for _, tc := range []struct {
+		args string
+		want int
+	}{
+		{"status t0 --cached", 0},
+		{"preview t0", 1},
+		{"status t0", 1}, // the preview saved no answer
+		{"status t0", 0},
+		{"list", 0},
+		{"preview t0 --json", 1},
+		{"status t0", 0},
+		{"list --refresh", 1},
+		{"status t0 --refresh", 1},
+		{"list --cached", 0},
+	} {
+		before := len(hub.Requests())
+		r := mustMH(t, tasks, append([]string{"task"}, strings.Fields(tc.args)...)...)
+		if n := len(hub.Requests()) - before; n != tc.want || r.stderr != "" {
+			t.Errorf("mh task %s: %d requests, want %d; stderr %q", tc.args, n, tc.want, r.stderr)
+		}
+	}
+	var s struct{ PRs []struct{ Branch string } }
+	if err := json.Unmarshal([]byte(mustMH(t, tasks, "task", "status", "t0", "--json").stdout), &s); err != nil || len(s.PRs) != 3 {
+		t.Errorf("%v, PRs %+v", err, s.PRs)
+	}
+}
+
 // Whichever of two concurrent lookups comes first logs a change, and the other doesn't.
 func TestPRChangedOnce(t *testing.T) {
 	hub, tasks := prTasks(t, 1)

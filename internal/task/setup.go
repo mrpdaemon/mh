@@ -179,20 +179,8 @@ func adopt(ctx context.Context, c *config.Config, taskDir string, f *File, res *
 		res.Branch = w.Branch
 		return skip(alreadySetUp)
 	}
-	r := c.Repos[res.Repo]
-	if fi, err := os.Lstat(filepath.Join(res.Path, ".git")); err != nil || !fi.Mode().IsRegular() {
-		return skip("%s exists and isn't a worktree", res.Path)
-	}
-	top, err := gitx.TopLevel(ctx, res.Path)
-	if err != nil || !samePath(top, res.Path) {
-		return skip("%s exists and isn't a worktree", res.Path)
-	}
-	common, err := gitx.CommonDir(ctx, res.Path)
-	if err != nil {
-		return skip("%s exists and isn't a worktree: %v", res.Path, err)
-	}
-	if owner := filepath.Dir(common); !samePath(owner, r.Path) {
-		return skip("%s is a worktree of %s, not of %s's main checkout %s", res.Path, owner, res.Repo, r.Path)
+	if err := checkWorktreeOf(ctx, res.Path, res.Repo, c.Repos[res.Repo].Path); err != nil {
+		return skip("%v", err)
 	}
 	branch, err := gitx.CurrentBranch(ctx, res.Path)
 	if err != nil {
@@ -221,8 +209,28 @@ func adopt(ctx context.Context, c *config.Config, taskDir string, f *File, res *
 	return res
 }
 
+// checkWorktreeOf returns an error unless the existing folder at path is a worktree of
+// the named repo's main checkout, main.
+func checkWorktreeOf(ctx context.Context, path, repoName, main string) error {
+	if fi, err := os.Lstat(filepath.Join(path, ".git")); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s exists and isn't a worktree", path)
+	}
+	top, err := gitx.TopLevel(ctx, path)
+	if err != nil || !samePath(top, path) {
+		return fmt.Errorf("%s exists and isn't a worktree", path)
+	}
+	common, err := gitx.CommonDir(ctx, path)
+	if err != nil {
+		return fmt.Errorf("%s exists and isn't a worktree: %w", path, err)
+	}
+	if owner := filepath.Dir(common); !samePath(owner, main) {
+		return fmt.Errorf("%s is a worktree of %s, not of %s's main checkout %s", path, owner, repoName, main)
+	}
+	return nil
+}
+
 // guard is the collision guard (design §9.3): no task, this one included,
-// records branch in repo for another folder, and, when creating, no local
+// records branch in repo, except for the folder dir, and, when creating, no local
 // branch clashes with it as a ref directory. Unreadable tasks are warnings.
 func guard(ctx context.Context, c *config.Config, taskDir, repoName, dir, branch string, creating bool) ([]string, error) {
 	entries, err := List(c.Paths.TasksDir)
@@ -245,6 +253,15 @@ func guard(ctx context.Context, c *config.Config, taskDir, repoName, dir, branch
 			}
 			if self {
 				return warnings, fmt.Errorf("branch %s of %s is already used by this task's worktree %s", branch, repoName, w.Dir)
+			}
+			return warnings, fmt.Errorf("branch %s of %s belongs to task %s (%s)", branch, repoName, e.FullName(), e.Dir)
+		}
+		for _, b := range e.File.Branches {
+			if b.Repo != repoName || b.Branch != branch {
+				continue
+			}
+			if self {
+				return warnings, fmt.Errorf("branch %s of %s is already recorded in this task, for worktree %s", branch, repoName, b.Repo)
 			}
 			return warnings, fmt.Errorf("branch %s of %s belongs to task %s (%s)", branch, repoName, e.FullName(), e.Dir)
 		}

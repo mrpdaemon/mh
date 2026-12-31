@@ -95,6 +95,13 @@ func (h *Hub) SetVersion(version string) {
 	h.update(func(s *state) { s.Version = version })
 }
 
+// SetExtensions sets gh's installed extensions, each a repo such as github/gh-stack, or
+// only its name, such as gh-stack, for one from a local folder.
+func (h *Hub) SetExtensions(repos ...string) {
+	h.tb.Helper()
+	h.update(func(s *state) { s.Extensions = repos })
+}
+
 // SetReview sets a PR's reviewDecision: REVIEW_REQUIRED, APPROVED, CHANGES_REQUESTED,
 // or "" for null.
 func (h *Hub) SetReview(number int, decision string) {

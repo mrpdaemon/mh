@@ -57,9 +57,9 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 		Reviewer: Agent{"reviewer", "agy", "gemini-x", "process", "mh agent run reviewer", "30m"},
 		Tracker:  Tracker{Kind: trackerKind, IDPattern: "[A-Z][A-Z0-9]+-[0-9]+"},
 		Repos: []Repo{
-			{Name: "api", Label: "API", Path: "/code/api", Kind: "github", DefaultBranch: "main", Delivery: "pr", MergeStyle: "squash", Scoping: true},
+			{Name: "api", Label: "API", Path: "/code/api", Kind: "github", DefaultBranch: "main", Delivery: "pr", MergeStyle: "squash", Stacking: "manual", Scoping: true},
 			{Name: "lib", Label: "lib", Path: "/code/lib", Kind: "git", DefaultBranch: "main", Delivery: "merge",
-				MergeStyle: "squash", FinalReview: true, SlowInit: true, Scoping: true},
+				MergeStyle: "squash", Stacking: "manual", FinalReview: true, SlowInit: true, Scoping: true},
 		},
 		Resolution: Resolution{Status: "none", Cwd: "/home/pat"},
 		Harness:    "claude-code",
@@ -87,9 +87,9 @@ func sampleData(role string, withTask bool, trackerKind string) *Data {
 			Issues: []string{"ABC-12"}, Source: "ABC-12", Playbook: "coordinated",
 			Worktrees: []Worktree{
 				{Dir: "api", Path: "/code/tasks/fix-foo/api", Repo: "api", Branch: "fix-foo",
-					Base: "origin/main", Delivery: "pr", DefaultBranch: "main"},
+					Base: "origin/main", Delivery: "pr", DefaultBranch: "main", Stacking: "manual"},
 				{Dir: "lib", Path: "/code/tasks/fix-foo/lib", Repo: "lib", Branch: "fix-foo",
-					Base: "origin/main", Delivery: "merge", DefaultBranch: "main", SlowInit: true},
+					Base: "origin/main", Delivery: "merge", DefaultBranch: "main", Stacking: "manual", SlowInit: true},
 			},
 		}
 		if role == RoleBuilder {
@@ -145,6 +145,36 @@ func phaseData(phase string, only bool) *Data {
 func withGitHubIssues(d *Data, refs ...string) *Data {
 	d.Task.Issues = append(d.Task.Issues, refs...)
 	d.Task.GitHubIssues = refs
+	return d
+}
+
+// deliveredBy sets how the repo api is delivered, and whether the task has the repo lib,
+// which is delivered by merge.
+func deliveredBy(d *Data, delivery, stacking string, lib bool) *Data {
+	d.Repos[0].Delivery, d.Repos[0].Stacking = delivery, stacking
+	d.Task.Worktrees[0].Delivery, d.Task.Worktrees[0].Stacking = delivery, stacking
+	if !lib {
+		d.Repos, d.Task.Worktrees = d.Repos[:1], d.Task.Worktrees[:1]
+	}
+	return d
+}
+
+// mergeOnly turns d into a task without a repo that's delivered by pull request.
+func mergeOnly(d *Data) *Data { return deliveredBy(d, "merge", config.StackingManual, true) }
+
+// withBothStackings adds the repo web, delivered by pull request with gh-stack, to
+// api, with manual stacking, and lib, delivered by merge.
+func withBothStackings(d *Data) *Data {
+	d.Repos = append(d.Repos, Repo{Name: "web", Label: "web", Path: "/code/web", Kind: "github", DefaultBranch: "main", Delivery: "pr",
+		MergeStyle: "squash", Stacking: config.StackingGhStack, Scoping: true})
+	d.Task.Worktrees = append(d.Task.Worktrees, Worktree{Dir: "web", Path: "/code/tasks/fix-foo/web", Repo: "web", Branch: "fix-foo",
+		Base: "origin/main", Delivery: "pr", DefaultBranch: "main", Stacking: config.StackingGhStack})
+	return d
+}
+
+// withSharedWorktree records two more branches in the worktree lib.
+func withSharedWorktree(d *Data) *Data {
+	d.Task.Worktrees[1].Branches = "`fix-foo-api` from `fix-foo`, `fix-foo-ui` from `fix-foo-api`"
 	return d
 }
 
@@ -255,6 +285,13 @@ func TestGolden(t *testing.T) {
 	for _, phase := range []string{frontmatter.PhaseDelivering, frontmatter.PhaseRollout, frontmatter.PhaseDone} {
 		golden["coordinator-github-issue-"+phase] = withGitHubIssues(phaseData(phase, false), "acme/widgets#12")
 	}
+	for _, phase := range []string{frontmatter.PhaseDelivering, frontmatter.PhaseDesign} {
+		golden["coordinator-pr-manual-"+phase] = deliveredBy(phaseData(phase, false), "pr", config.StackingManual, false)
+		golden["coordinator-pr-gh-stack-"+phase] = deliveredBy(phaseData(phase, false), "pr", config.StackingGhStack, false)
+		golden["coordinator-both-deliveries-"+phase] = withBothStackings(phaseData(phase, false))
+	}
+	golden["coordinator-merge-all"] = mergeOnly(phaseData(PhaseAll, false))
+	golden["coordinator-merge-github-issue"] = withGitHubIssues(mergeOnly(phaseData(frontmatter.PhaseDelivering, true)), "acme/widgets#12")
 	warned := phaseData(PhaseAll, false)
 	warned.PhaseWarning = "`progress.md` has no front matter"
 	golden["coordinator-phase-unknown"] = warned
@@ -296,6 +333,8 @@ func TestGolden(t *testing.T) {
 	freeText.Tracker.DefaultRepo = ""
 	freeText.Task.Issues, freeText.Task.GitHubIssues, freeText.Task.Source = nil, nil, "Export photos as PNG"
 	golden["coordinator-task-github-no-default-repo"] = freeText
+	golden["coordinator-shared-worktree"] = withSharedWorktree(phaseData(frontmatter.PhaseDone, false))
+	golden["builder-shared-worktree"] = withSharedWorktree(sampleData(RoleBuilder, true, "none"))
 	for name, d := range golden {
 		t.Run(name, func(t *testing.T) {
 			out := render(t, d)
@@ -339,6 +378,17 @@ func templatePaths(t *testing.T, d *Data) []string {
 	return out
 }
 
+func TestSharedWorktreeFacts(t *testing.T) {
+	const want = "; more branches in this folder: `fix-foo-api` from `fix-foo`, `fix-foo-ui` from `fix-foo-api`"
+	for _, role := range []string{RoleCoordinator, RoleBuilder, RoleExplorer, RoleReviewer, RoleTaskSummary} {
+		before := render(t, sampleData(role, true, "none"))
+		after := render(t, withSharedWorktree(sampleData(role, true, "none")))
+		if strings.Count(after, want) != 1 || strings.Replace(after, want, "", 1) != before {
+			t.Errorf("%s: the facts have the branches wrong, or something else changed", role)
+		}
+	}
+}
+
 func TestSectionOrder(t *testing.T) {
 	d := sampleData(RoleCoordinator, true, "none")
 	got := templatePaths(t, d)
@@ -348,7 +398,7 @@ func TestSectionOrder(t *testing.T) {
 		"roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
 		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-steps.md",
 		"playbooks/coordinated/25-reviews.md", "playbooks/coordinated/30-parallelism.md",
-		"playbooks/coordinated/40-deliver.md", "playbooks/coordinated/50-delivered.md",
+		"playbooks/coordinated/40-deliver.md", "playbooks/coordinated/45-pull-requests.md", "playbooks/coordinated/50-delivered.md",
 		"harness/claude-code/coordinator.md", "facts/coordinator.md.tmpl",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -597,6 +647,83 @@ func TestLandingFacts(t *testing.T) {
 	}
 }
 
+// Only the worktree of a repo delivered by PR has its stacking.
+func TestStackingFacts(t *testing.T) {
+	d := sampleData(RoleCoordinator, true, "none")
+	d.Task.Worktrees[0].Stacking = config.StackingGhStack
+	const line = "  - `%s/`: repo `%[1]s`, branch `fix-foo`, cut from `origin/main`; delivery `%s`, default branch `main`%s\n"
+	want := fmt.Sprintf(line, "api", "pr", "; stacking `gh-stack`") + fmt.Sprintf(line, "lib", "merge", "; slow-init")
+	if out := render(t, d); !strings.Contains(out, want) || strings.Count(out, "; stacking ") != 1 {
+		t.Errorf("the facts lack\n%s", want)
+	}
+}
+
+// Each delivery and stacking has its text only in a task with such a repo.
+func TestDeliveryTexts(t *testing.T) {
+	texts := map[string]string{ // text: what needs it
+		"\n### `merge` repos: land on the default branch\n":   "merge",
+		"mh task land --repo":                                 "merge",
+		"\n## Pull requests\n":                                "pr",
+		"For `pr` repos, see \"Pull requests\".":              "pr",
+		"**PR plan.**":                                        "pr",
+		"mh task add-branch":                                  "pr",
+		"**Layers** are made":                                 "pr",
+		"which review comments are settled, and how.":         "pr",
+		"where the PRs ended":                                 "pr",
+		"gh pr edit <n> --base <default>":                     config.StackingManual,
+		"gh stack ":                                           config.StackingGhStack,
+		"Never run `gh stack sync --prune`":                   config.StackingGhStack,
+		"With `manual`, that's the restack you do next. With": "both",
+		"PR links and state. Landings":                        "no pr",
+		"PR state for `pr` repos":                             "no pr",
+	}
+	for name, tc := range map[string]struct {
+		data *Data
+		has  []string
+	}{
+		"merge":         {mergeOnly(phaseData(PhaseAll, false)), []string{"merge", "no pr"}},
+		"manual":        {deliveredBy(phaseData(PhaseAll, false), "pr", config.StackingManual, false), []string{"pr", config.StackingManual}},
+		"gh-stack":      {deliveredBy(phaseData(PhaseAll, false), "pr", config.StackingGhStack, false), []string{"pr", config.StackingGhStack}},
+		"merge and pr":  {phaseData(PhaseAll, false), []string{"merge", "pr", config.StackingManual}},
+		"every kind":    {withBothStackings(phaseData(PhaseAll, false)), []string{"merge", "pr", config.StackingManual, config.StackingGhStack, "both"}},
+		"merge stacked": {deliveredBy(phaseData(PhaseAll, false), "merge", config.StackingGhStack, true), []string{"merge", "no pr"}},
+	} {
+		out := render(t, tc.data)
+		for _, always := range []string{"\n## Deliver\n", "\n## Commit messages\n", "\n## When everything is delivered\n"} {
+			if !strings.Contains(out, always) {
+				t.Errorf("%s: lacks %q", name, always)
+			}
+		}
+		for text, needs := range texts {
+			if want := slices.Contains(tc.has, needs); strings.Contains(out, text) != want {
+				t.Errorf("%s: has %q: %v, want %v", name, text, !want, want)
+			}
+		}
+	}
+}
+
+func TestDelivers(t *testing.T) {
+	merge := Repo{Delivery: "merge", Stacking: config.StackingGhStack}
+	pr := Repo{Delivery: "pr", Stacking: config.StackingManual}
+	worktree := func(r Repo) Worktree { return Worktree{Delivery: r.Delivery, Stacking: r.Stacking} }
+	for name, tc := range map[string]struct {
+		data                       Data
+		merge, pr, manual, ghStack bool
+	}{
+		"nothing":                      {Data{}, false, false, false, false},
+		"no task":                      {Data{Repos: []Repo{merge, pr}}, true, true, true, false},
+		"no worktrees":                 {Data{Repos: []Repo{pr}, Task: &Task{}}, false, true, true, false},
+		"the task's repos":             {Data{Repos: []Repo{merge, pr}, Task: &Task{Worktrees: []Worktree{worktree(merge)}}}, true, false, false, false},
+		"a repo that isn't configured": {Data{Repos: []Repo{pr}, Task: &Task{Worktrees: []Worktree{{}}}}, false, true, true, false},
+		"one of them isn't configured": {Data{Repos: []Repo{pr}, Task: &Task{Worktrees: []Worktree{{}, worktree(merge)}}}, true, false, false, false},
+	} {
+		d := tc.data
+		if d.Delivers("merge") != tc.merge || d.Delivers("pr") != tc.pr || d.Stacks(config.StackingManual) != tc.manual || d.Stacks(config.StackingGhStack) != tc.ghStack {
+			t.Errorf("%s: merge %v, pr %v, manual %v, gh-stack %v", name, d.Delivers("merge"), d.Delivers("pr"), d.Stacks(config.StackingManual), d.Stacks(config.StackingGhStack))
+		}
+	}
+}
+
 func TestTrackerTextDependsOnKind(t *testing.T) {
 	none := render(t, sampleData(RoleCoordinator, true, "none"))
 	linear := render(t, sampleData(RoleCoordinator, true, "linear"))
@@ -813,7 +940,7 @@ func TestFileSet(t *testing.T) {
 		"harness/pi/coordinator.md",
 		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-steps.md",
 		"playbooks/coordinated/25-reviews.md", "playbooks/coordinated/30-parallelism.md",
-		"playbooks/coordinated/40-deliver.md", "playbooks/coordinated/50-delivered.md",
+		"playbooks/coordinated/40-deliver.md", "playbooks/coordinated/45-pull-requests.md", "playbooks/coordinated/50-delivered.md",
 		"roles/builder/10-role.md", "roles/builder/20-brief-rules.md", "roles/builder/30-handoff.md",
 		"roles/coordinator/10-locate.md", "roles/coordinator/15-state.md", "roles/coordinator/20-resume.md",
 		"roles/coordinator/25-gates.md", "roles/coordinator/27-agents.md", "roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md",

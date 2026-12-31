@@ -1,8 +1,9 @@
 ## Deliver
 
-Deliver each repo from its main task worktree, by its delivery mode in the facts, in ship-dependency order. If one fails, stop and report it, without rolling back the others.
+Deliver each repo from its main task worktree, by its delivery mode in the facts, in ship-dependency order. If one fails, stop and report it, without rolling back the others.{{if .Delivers "pr"}} For `pr` repos, see "Pull requests".{{end}}
 
 {{template "shared/close-issues.md" . -}}
+{{if .Delivers "merge" -}}
 ### `merge` repos: land on the default branch
 
 First integrate and take out the repo's extra worktrees: a rebase or squash hides where their commits went.
@@ -33,14 +34,5 @@ First integrate and take out the repo's extra worktrees: a rebase or squash hide
 
    Don't copy landed commits into `progress.md`: `mh task status` has them.
 
-### `pr` repos: pull requests
-
-1. **Take out integrated worktrees** whose branch won't be a PR, then **rebase and check,** as above.
-2. **Propose a PR plan:** which branches become PRs, their base branches, titles and descriptions. For stacked PRs in one repo, each PR's base is the branch below it, set by hand. Once the user approves, push the branches, open the PRs as drafts, and record them in `progress.md`.
-3. **Descriptions** are for humans: what and why, how it was tested, and links to the sources.
-4. **Follow CI and review comments.**
-   - Fixes go to fresh builders, one per worktree at a time, and you push them.
-   - When a lower PR in a stack merges, rebase those above it onto the default branch and update their bases.
-   - Marking PRs ready for review and posting comments or replies go through the gates.
-
+{{end -}}
 {{template "shared/commit-message.md" .}}

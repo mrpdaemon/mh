@@ -51,8 +51,8 @@ created = 2026-12-20T10:00:05Z
 		t.Errorf("loaded %+v", f)
 	}
 
-	writeTaskFile(t, dir, "schema = 4\nname = \"x\"\n")
-	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "schema 4") {
+	writeTaskFile(t, dir, "schema = 5\nname = \"x\"\n")
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "schema 5") {
 		t.Errorf("newer schema: %v", err)
 	}
 	if IsManaged(t.TempDir()) {

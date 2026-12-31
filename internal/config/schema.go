@@ -119,6 +119,7 @@ type Repo struct {
 	Delivery       string   `toml:"delivery"`
 	FinalReview    bool     `toml:"final_review"`
 	MergeStyle     string   `toml:"merge_style"`
+	Stacking       string   `toml:"stacking"`
 	DefaultBranch  string   `toml:"default_branch"`
 	Init           []string `toml:"init"`
 	SlowInit       bool     `toml:"slow_init"`
@@ -126,6 +127,12 @@ type Repo struct {
 	BranchTemplate string   `toml:"branch_template"`
 	Tracker        string   `toml:"tracker"` // see Config.TrackerNamed
 }
+
+// Values of Repo.Stacking (design M3 §6.4).
+const (
+	StackingManual  = "manual"
+	StackingGhStack = "gh-stack" // GitHub's extension for gh; only for repos on GitHub
+)
 
 type Roles struct {
 	Profile     string          `toml:"profile"` // the default profile, or empty

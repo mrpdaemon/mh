@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/task"
 )
@@ -57,6 +58,9 @@ func newRepoAddCmd() *cobra.Command {
 			if o.Delivery != "" && o.Delivery != repo.DeliveryMerge && o.Delivery != repo.DeliveryPR {
 				return Usagef("--delivery must be merge or pr")
 			}
+			if o.Stacking != "" && o.Stacking != config.StackingManual && o.Stacking != config.StackingGhStack {
+				return Usagef("--stacking must be manual or gh-stack")
+			}
 			l, err := loadConfig(cmd)
 			if err != nil {
 				return err
@@ -75,6 +79,7 @@ func newRepoAddCmd() *cobra.Command {
 	f.StringVar(&o.Name, "name", "", "repo name (default: the folder or URL basename)")
 	f.StringVar(&o.Kind, "kind", "", "git or github (default: detected from origin)")
 	f.StringVar(&o.Delivery, "delivery", "", "merge or pr (default: pr for github, else merge)")
+	f.StringVar(&o.Stacking, "stacking", "", "manual, or gh-stack for a GitHub repo: how its stacked pull requests are made (default: manual)")
 	f.StringVar(&o.Label, "label", "", "label shown in menus (default: the name)")
 	f.StringVar(&o.DefaultBranch, "default-branch", "", "default branch (default: detected from origin/HEAD at use time)")
 	return cmd

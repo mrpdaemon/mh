@@ -30,6 +30,8 @@ const (
 	TaskCreated         = "task.created"
 	WorktreeAdded       = "worktree.added"
 	WorktreeRemoved     = "worktree.removed"
+	BranchAdded         = "branch.added"
+	BranchMoved         = "branch.moved"
 	IssuesAdded         = "issues.added"
 	RolesChanged        = "roles.changed"
 	TrackerChanged      = "tracker.changed"

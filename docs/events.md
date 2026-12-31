@@ -63,6 +63,8 @@ These are the types for `v` 1.
 | `task.created` | `source`, `issues`, `playbook`, `tracker` (optional) | `mh task new`, when it creates the task |
 | `worktree.added` | `dir`, `repo`, `branch`, `base` (optional), `base_sha` (optional), `outcome` | `mh task new`, `add-repo`, `add-worktree` |
 | `worktree.removed` | `dir`, `repo`, `branch`, `branches`, `detached_head` (optional), `autostash` (optional), `forced` | `mh task rm-worktree`, once the worktree is gone and no longer recorded |
+| `branch.added` | `repo`, `dir`, `branch`, `base`, `base_sha` | `mh task add-branch`, once the branch is checked out and recorded |
+| `branch.moved` | `repo`, `branch`, `from`, `to`, `number` | `mh task sync`, for each branch that it moved after its pull request |
 | `issues.added` | `ids` | `mh task add-issue`, and `mh task new` when re-run with new issues |
 | `roles.changed` | `from`, `to` | `mh task roles`, or `mh task run` with `--profile`, `--role` or a per-role flag, when it changes the task's roles |
 | `tracker.changed` | `from`, `to` | `mh task tracker`, when it changes the tracker chosen for the task |
@@ -74,7 +76,7 @@ These are the types for `v` 1.
 | `winddown.lifted` | `by` | `mh up`, `mh task run`, or a hook or `mh role coordinator`, when it ends that |
 | `task.frozen` | `since`, `note` | `mh task freeze`, when it marks the task as frozen, or changes the note |
 | `task.unfrozen` | `since` (optional) | `mh task unfreeze`, when it removes that mark |
-| `pr.changed` | `repo`, `branch`, `number`, `url`, `changes` | `mh task status` or `mh task list`, when GitHub reports something new about a pull request |
+| `pr.changed` | `repo`, `branch`, `number`, `url`, `changes` | `mh task status`, `mh task list` or `mh task sync`, when GitHub reports something new about a pull request |
 | `landed` | `repo`, `worktree`, `branch`, `default_branch`, `before`, `sha`, `commits`, `approved`, `reviewed` | `mh task land`, once the work is on the default branch and recorded |
 | `archived` | `original_path`, `dest`, `absorbed_by` (optional) | `mh task archive`, appended in the moved folder |
 | `session.started` | `harness`, `role`, `source`, `transcript`, `pid`, `pane` | a hook, when a session starts, resumes or is compacted |
@@ -109,6 +111,15 @@ These are the types for `v` 1.
   had set aside, for a worktree whose folder was already gone. `forced` is `true` if
   `--force` was needed, since mh didn't find all the commits anywhere else.
   `mh task archive` and `delete` don't log this event.
+- **`branch.added`:** the task has another branch in an existing worktree. `dir` is that
+  worktree's folder, which has the branch checked out now. `base` is what the branch
+  started from, as given or else the branch that was checked out before, and `base_sha`
+  the commit it was at. The branch may have existed already, when no task recorded it.
+- **`branch.moved`:** a local branch of the task followed its pull request. `repo` is mh's
+  name for the repo. `from` and `to` are the commits it was at before and after, `to` being
+  where it is on GitHub, or the head of pull request `number` if it's gone there.
+  `git branch <name> <from>` brings the old commits back under another name, until git's
+  garbage collection drops them.
 - **`issues.added`:** `ids` are the newly added issue references, tracker IDs and
   `owner/repo#12` as recorded, in order.
 - **`roles.changed`:** `from` and `to` are what `task.toml` recorded before and
@@ -166,8 +177,8 @@ These are the types for `v` 1.
   `{"reset":"2026-01-15T23:09:46Z"}` has the time when its usage resets, in UTC,
   and `{}` means that the harness didn't say.
 - **`winddown.started`:** from here until `winddown.lifted` or `task.frozen`, mh starts no harness for
-  a run and adds no worktrees in the task. `since` is the time that mh recorded for it, in the
-  format of `ts`. Marking a task that's already winding down logs nothing.
+  a run and adds no worktrees or branches in the task. `since` is the time that mh recorded
+  for it, in the format of `ts`. Marking a task that's already winding down logs nothing.
 - **`winddown.lifted`:** `by` is `up` or `run` for `mh up` or `mh task run`, or
   `session` if a session became the task's coordinator. That session is the one of
   the `session.claimed` before it.

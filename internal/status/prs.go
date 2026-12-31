@@ -43,6 +43,7 @@ type prFacts struct {
 	refs     []github.Ref // theirs
 	cache    github.Cache
 	frozen   bool // only looked up with LookupAlways
+	locked   bool // the caller holds the task's lock
 }
 
 func (f *prFacts) path() string { return filepath.Join(f.s.Dir, task.MetaDir, "cache", "prs.json") }
@@ -72,22 +73,28 @@ func newPRFacts(ctx context.Context, c *config.Config, s *Status, repos origins)
 		return f
 	}
 	var failed []string
-	for _, w := range s.Worktrees {
-		r := c.Repos[w.Repo]
-		if r == nil || r.Kind != repo.KindGitHub || r.Delivery != repo.DeliveryPR || slices.Contains(failed, w.Repo) {
-			continue
+	add := func(name string, branches ...string) {
+		r := c.Repos[name]
+		if r == nil || r.Kind != repo.KindGitHub || r.Delivery != repo.DeliveryPR || slices.Contains(failed, name) {
+			return
 		}
-		slug, err := repos.of(ctx, c, w.Repo)
+		slug, err := repos.of(ctx, c, name)
 		if err != nil {
-			s.warn("pull requests of repo %s: %v", w.Repo, err)
-			failed = append(failed, w.Repo)
-			continue
+			s.warn("pull requests of repo %s: %v", name, err)
+			failed = append(failed, name)
+			return
 		}
-		for _, branch := range []string{w.Branch, w.CurrentBranch} {
+		for _, branch := range branches {
 			if branch != "" {
-				f.branches = append(f.branches, prBranch{w.Repo, github.Ref{Slug: slug, Branch: branch}})
+				f.branches = append(f.branches, prBranch{name, github.Ref{Slug: slug, Branch: branch}})
 			}
 		}
+	}
+	for _, w := range s.Worktrees {
+		add(w.Repo, w.Branch, w.CurrentBranch)
+	}
+	for _, b := range s.Branches {
+		add(s.RepoOf(b), b.Branch)
 	}
 	slices.SortFunc(f.branches, func(a, b prBranch) int {
 		return cmp.Or(cmp.Compare(a.repo, b.repo), cmp.Compare(a.Branch, b.Branch))
@@ -139,6 +146,40 @@ func lookUpPRs(ctx context.Context, tasks []*prFacts, how Lookup, maxAge time.Du
 	return "pull requests: " + reason + "; " + knownSince(failed, now)
 }
 
+// LookUpPRs asks GitHub, in one request, for the pull requests of in's branches in the
+// named repos, and returns the one that stands for each branch. It's for mh task preview:
+// it saves and logs nothing, and asks however recent the last answer is. If GitHub can't be
+// asked, they're the ones that were last known, with a warning.
+func LookUpPRs(ctx context.Context, c *config.Config, in *task.Info, repos []string) (prs []github.PR, warnings []string) {
+	only := *in
+	only.Worktrees, only.Branches = nil, nil
+	for _, w := range in.Worktrees {
+		if slices.Contains(repos, w.Repo) {
+			only.Worktrees = append(only.Worktrees, w)
+		}
+	}
+	for _, b := range in.Branches {
+		if slices.Contains(repos, in.RepoOf(b)) {
+			only.Branches = append(only.Branches, b)
+		}
+	}
+	s := &Status{Info: &only}
+	f := newPRFacts(ctx, c, s, origins{})
+	if len(f.refs) == 0 {
+		return nil, s.Warnings
+	}
+	f.cache = github.LoadCache(f.path())
+	answer, err := github.Lookup(ctx, github.Run, f.refs)
+	now := time.Now()
+	if err != nil {
+		s.warn("pull requests: %s; %s", github.Reason(err), knownSince([]*prFacts{f}, now))
+	} else {
+		f.cache = f.updated(f.cache, outcome{ended: now.UTC(), answer: answer})
+	}
+	f.show(c.GitHub.Limit(), now)
+	return s.PRs, s.Warnings
+}
+
 // outcome is how one lookup went.
 type outcome struct {
 	asked, ended time.Time
@@ -174,7 +215,7 @@ func askGitHub(ctx context.Context, tasks []*prFacts) (reason string) {
 // command holds the task's lock, it does neither, and the next call asks again.
 func (f *prFacts) record(o outcome) {
 	f.cache = f.updated(f.cache, o)
-	_, err := task.TryLocked(f.s.Dir, func() error {
+	err := f.withLock(func() error {
 		known := github.LoadCache(f.path())
 		// If another command got an answer after this one had asked, there's no telling
 		// which of the two is newer, and an older one would look like a change back.

@@ -7,7 +7,7 @@ From mh {{.Version}} and the user's mh config. The task and worktrees are this s
 {{- with .Issues}} Issues: {{range $i, $id := .}}{{if $i}}, {{end}}`{{$id}}`{{end}}.{{end}}
 - **Worktrees** in the task folder:
 {{- range .Worktrees}}
-  - `{{.Dir}}/`: repo `{{.Repo}}`, branch `{{.Branch}}`, delivery `{{or .Delivery "unknown"}}`
+  - `{{.Dir}}/`: repo `{{.Repo}}`, branch `{{.Branch}}`, delivery `{{or .Delivery "unknown"}}`{{with .Branches}}; more branches in this folder: {{.}}{{end}}
 {{- else}} none.
 {{- end}}
 {{- else -}}

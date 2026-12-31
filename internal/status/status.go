@@ -199,7 +199,7 @@ func (s *Status) finish(ctx context.Context, e *task.Entry, known task.KnownPRs,
 // looks at the task again and again: it runs no git, looks up no pull requests, and
 // doesn't say whether the task is ready to archive.
 func Activity(e *task.Entry, now time.Time) *Status {
-	s := &Status{Info: &task.Info{Name: e.FullName(), Dir: e.Dir, Managed: e.Managed(), Issues: []string{}, Worktrees: []task.WorktreeInfo{}},
+	s := &Status{Info: &task.Info{Name: e.FullName(), Dir: e.Dir, Managed: e.Managed(), Issues: []string{}, Worktrees: []task.WorktreeInfo{}, Branches: []task.BranchInfo{}},
 		Sessions: []Session{}, Runs: []agentrun.RunStatus{}, PRs: []github.PR{}, Warnings: []string{}, ArchiveBlockers: []string{}}
 	if e.Err != nil {
 		s.Error = e.Err.Error()

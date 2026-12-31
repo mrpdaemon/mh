@@ -40,7 +40,7 @@ func Settings(gatesPushes bool) ([]byte, error) {
 			Ask []string `json:"ask"`
 		} `json:"permissions"`
 	}
-	ask := slices.Concat(gates.Always, gates.Issues)
+	ask := slices.Concat(gates.Always, gates.Issues, gates.PRs)
 	if gatesPushes {
 		ask = slices.Concat(ask, gates.Pushes)
 	}

@@ -36,7 +36,14 @@ const (
       "Bash(gh issue reopen *)",
       "Bash(gh issue delete *)",
       "Bash(gh issue transfer *)",
-      "Bash(gh issue artifact delete *)"` + pushRules + `
+      "Bash(gh issue artifact delete *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh pr ready *)",
+      "Bash(gh pr review *)",
+      "Bash(gh pr comment *)",
+      "Bash(gh pr close *)",
+      "Bash(gh pr reopen *)",
+      "Bash(gh stack merge *)"` + pushRules + `
     ]
   }
 }

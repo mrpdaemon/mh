@@ -218,7 +218,7 @@ func CheckWorktree(ctx context.Context, adminDir, dir string) error {
 	if err != nil {
 		return err
 	}
-	got, err := runLine(ctx, dir, "rev-parse", "--absolute-git-dir")
+	got, err := GitDir(ctx, dir)
 	if err == nil {
 		got, err = filepath.EvalSymlinks(got)
 	}
@@ -266,6 +266,32 @@ func BranchesInUse(adminDir, checkedOut string) ([]string, error) {
 		add(strings.TrimPrefix(start, "refs/heads/"))
 	}
 	return used, errors.Join(errs...)
+}
+
+// operations are the files that show that one is unfinished, as git status looks for
+// them. A rebase comes first, since it can leave the others' files too.
+var operations = []struct{ file, name string }{
+	{"rebase-merge", "rebase"},
+	{"rebase-apply/applying", "am"},
+	{"rebase-apply", "rebase"},
+	{"MERGE_HEAD", "merge"},
+	{"CHERRY_PICK_HEAD", "cherry-pick"},
+	{"REVERT_HEAD", "revert"},
+	{"sequencer/todo", "cherry-pick or revert"}, // between two of its commits
+	{"BISECT_START", "bisect"},
+}
+
+// Operation names the unfinished operation, such as a rebase or a merge, of the worktree
+// whose GitDir is gitDir, or returns "" if there's none.
+func Operation(gitDir string) (string, error) {
+	for _, o := range operations {
+		if _, err := os.Lstat(filepath.Join(gitDir, o.file)); err == nil {
+			return o.name, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", nil
 }
 
 // Autostash returns the commit with the uncommitted changes that a rebase in the

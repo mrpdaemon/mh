@@ -58,6 +58,8 @@ type Repo struct {
 	target      string          // the ref of origin/<default>, or "" if there's none
 	prs         *pullRequests   // set once every repo has been classified
 	unknownUse  []Problem       // worktrees that may have more branches in use than mh could find
+
+	folders map[string]*task.Entry // active tasks by the resolved path of their worktrees of the repo
 }
 
 // Worktree is one of the repo's linked worktrees. With an Error, a false Dirty
@@ -281,9 +283,9 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 		r.target = "refs/remotes/origin/" + r.DefaultBranch
 	}
 
-	inUse := map[string][]string{}      // paths by branch
-	holder := map[string]*task.Entry{}  // the active task that has the branch in use in its folder
-	folders := map[string]*task.Entry{} // active tasks by the resolved path of their worktrees
+	inUse := map[string][]string{}     // paths by branch
+	holder := map[string]*task.Entry{} // the active task that has the branch in use in its folder
+	r.folders = map[string]*task.Entry{}
 	for i, g := range list {
 		path := gitx.RealPath(g.Path)
 		_, statErr := os.Lstat(g.Path)
@@ -321,7 +323,7 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 				w.Error = problem.Error()
 				r.warn("%s: %v", g.Path, problem)
 			}
-			folders[path] = e
+			r.folders[path] = e
 			for _, b := range used {
 				holder[b] = e
 			}
@@ -377,7 +379,7 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 			continue
 		}
 		b := Branch{Branch: g.Name, SHA: g.SHA, Worktrees: append([]string{}, inUse[g.Name]...)}
-		e, recorded := recorder(inv.active, r.Repo, g.Name, folders)
+		e, recorded := recorder(inv.active, r.Repo, g.Name, r.folders)
 		if e == nil {
 			e = holder[g.Name]
 		}
@@ -441,20 +443,32 @@ func (inv *inventory) check(ctx context.Context, r *Repo, b *Branch) error {
 }
 
 // recorder returns the first of entries whose task.toml records branch for the
-// repo, and the worktree it's recorded for. folders are the tasks' worktrees that git says are the repo's, which
-// also finds a task that recorded the repo under an earlier name.
+// repo, and the worktree it's recorded for, which is the main one for a [[branches]] record.
+// folders are the tasks' worktrees that git says are the repo's, which also finds a task that
+// recorded the repo under an earlier name.
 func recorder(entries []*task.Entry, repoName, branch string, folders map[string]*task.Entry) (*task.Entry, task.Worktree) {
 	for _, e := range entries {
 		if e.File == nil {
 			continue
 		}
 		for _, w := range e.File.Worktrees {
-			if w.Branch == branch && (w.Repo == repoName || folders[filepath.Join(e.Dir, w.Dir)] == e) {
+			if w.Branch == branch && recordedFor(e, w.Dir, w.Repo, repoName, folders) {
 				return e, w
+			}
+		}
+		for _, b := range e.File.Branches {
+			if b.Branch == branch && recordedFor(e, b.Repo, b.Repo, repoName, folders) {
+				return e, task.Worktree{Dir: b.Repo, Repo: b.Repo, Branch: b.Branch}
 			}
 		}
 	}
 	return nil, task.Worktree{}
+}
+
+// recordedFor reports whether what e records for its folder dir and a repo is about the
+// repo repoName, by that name or by the folder.
+func recordedFor(e *task.Entry, dir, recorded, repoName string, folders map[string]*task.Entry) bool {
+	return recorded == repoName || folders[filepath.Join(e.Dir, dir)] == e
 }
 
 // containing returns the entry whose folder has path, which is resolved.

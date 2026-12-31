@@ -21,7 +21,7 @@ The output of `mh task status` is the live check: the task's worktrees, front ma
 - **`design.md`:** its headings, and the sections `progress.md` points to.
 - **`notes/`:** only what you need to explain the current state.
 
-Take the state of pull requests from `progress.md`. Look one up only if the file is clearly stale and a single call settles it. If you leave a stale state unchecked, say so.
+Take the state of pull requests from `prs` in that output, not from `progress.md`. If the command warned that it couldn't ask GitHub, say how old the state is (`as_of`).
 
 ## Write the summary
 

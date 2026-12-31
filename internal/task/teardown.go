@@ -124,6 +124,8 @@ type tearWorktree struct {
 	isTree    bool   // the folder exists and is a linked worktree
 	current   string // checked-out branch
 	recorded  string
+	shared    []string // the repo's [[branches]] records, for its main worktree
+	syncs     bool     // mh task sync covers its repo
 	leaving   []string // branches that would be deleted, before checking them
 	branches  []string // to delete
 	problems  []string
@@ -193,7 +195,7 @@ func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, p
 	var s *survivor
 	if o.AbsorbedBy != nil {
 		var err error
-		if s, err = loadSurvivor(e, o.AbsorbedBy, res); err != nil {
+		if s, err = loadSurvivor(c, e, o.AbsorbedBy, res); err != nil {
 			state := "nothing was changed"
 			if res.StopResult != nil {
 				state = "nothing was removed"
@@ -229,7 +231,8 @@ func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, p
 }
 
 // discover lists the recorded worktrees plus unrecorded linked worktrees in
-// the folder, with the repo each belongs to.
+// the folder, with the repo each belongs to. A repo with recorded branches also has its
+// main worktree listed if both the folder and its record are gone.
 func discover(ctx context.Context, c *config.Config, taskDir string, f *File, res *TeardownResult) []*tearWorktree {
 	var wts []*tearWorktree
 	if f != nil {
@@ -241,6 +244,20 @@ func discover(ctx context.Context, c *config.Config, taskDir string, f *File, re
 			if !slices.ContainsFunc(wts, func(t *tearWorktree) bool { return t.dir == w.Dir }) {
 				wts = append(wts, &tearWorktree{dir: w.Dir, repo: w.Repo, recorded: w.Branch})
 			}
+		}
+		for _, b := range f.Branches {
+			if !isFolderName(b.Repo) {
+				if p := notAFolder(b.Repo) + "; ignoring it"; !slices.Contains(res.Problems, p) {
+					res.Problems = append(res.Problems, p)
+				}
+				continue
+			}
+			i := slices.IndexFunc(wts, func(t *tearWorktree) bool { return t.dir == b.Repo })
+			if i < 0 {
+				i = len(wts)
+				wts = append(wts, &tearWorktree{dir: b.Repo, repo: b.Repo})
+			}
+			wts[i].shared = append(wts[i].shared, b.Branch)
 		}
 	}
 	dirs, err := WorktreeDirs(taskDir)
@@ -279,13 +296,40 @@ func discover(ctx context.Context, c *config.Config, taskDir string, f *File, re
 			}
 			r := c.Repos[w.repo]
 			if r == nil {
-				problem("folder is gone and repo %s isn't configured, so branch %s can't be checked", w.repo, w.recorded)
+				problem("%s", uncheckable(w.repo, w.allRecorded()))
 				continue
 			}
 			w.main = r.Path
 		}
 	}
+	for _, w := range wts {
+		w.syncs = FollowsPRs(c.Repos[w.repo])
+	}
 	return wts
+}
+
+// allRecorded lists the branches that task.toml records for w, each once.
+func (w *tearWorktree) allRecorded() []string {
+	return distinct(append([]string{w.recorded}, w.shared...))
+}
+
+// distinct returns all without empty names and repetitions.
+func distinct(all []string) (names []string) {
+	for _, b := range all {
+		if b != "" && !slices.Contains(names, b) {
+			names = append(names, b)
+		}
+	}
+	return names
+}
+
+// uncheckable is the problem with branches whose repo mh can't find.
+func uncheckable(repo string, branches []string) string {
+	what := "branch"
+	if len(branches) > 1 {
+		what = "branches"
+	}
+	return fmt.Sprintf("folder is gone and repo %s isn't configured, so %s %s can't be checked", repo, what, strings.Join(branches, ", "))
 }
 
 // isFolderName reports whether dir names a folder directly in the task.
@@ -372,7 +416,7 @@ func (f *foundPRs) warnings() (all []string) {
 
 // mergedWithout names the merged PR of branch b for a problem with rev, its tip, which
 // that PR doesn't cover. It only informs, so errors don't matter.
-func mergedWithout(ctx context.Context, main, b, rev, target string, prs landing.PRs) string {
+func (w *tearWorktree) mergedWithout(ctx context.Context, b, rev, target string, prs landing.PRs) string {
 	if prs == nil {
 		return ""
 	}
@@ -381,14 +425,23 @@ func mergedWithout(ctx context.Context, main, b, rev, target string, prs landing
 	if i < 0 {
 		return ""
 	}
-	in, err := gitx.IsAncestor(ctx, main, rev, list[i].Head)
+	in, err := gitx.IsAncestor(ctx, w.main, rev, list[i].Head)
 	switch {
 	case err != nil:
 		return ""
 	case in: // it went elsewhere, or target is out of date
 		return fmt.Sprintf("; pull request #%d was merged, but its merge commit isn't in %s", list[i].Number, target)
 	}
-	return fmt.Sprintf("; pull request #%d was merged without some of them", list[i].Number)
+	why := fmt.Sprintf("; pull request #%d was merged without some of them", list[i].Number)
+	if w.syncs {
+		why += "; mh task sync moves a branch that's from before a rebase of its pull request"
+	}
+	return why
+}
+
+// FollowsPRs reports whether mh task sync covers a repo, which is nil if it isn't configured.
+func FollowsPRs(r *config.Repo) bool {
+	return r != nil && r.Kind == repo.KindGitHub && r.Delivery == repo.DeliveryPR
 }
 
 // branchesIn lists the recorded and checked-out branches of the repo at main.
@@ -397,13 +450,9 @@ func branchesIn(wts []*tearWorktree, main string) (names []string) {
 		if w.main == "" || !samePath(w.main, main) {
 			continue
 		}
-		for _, b := range []string{w.recorded, w.current} {
-			if b != "" && !slices.Contains(names, b) {
-				names = append(names, b)
-			}
-		}
+		names = append(names, append(w.allRecorded(), w.current)...)
 	}
-	return names
+	return distinct(names)
 }
 
 func (w *tearWorktree) problem(format string, a ...any) {
@@ -429,12 +478,15 @@ func listLeaving(ctx context.Context, w *tearWorktree, wts []*tearWorktree, def 
 			candidates = append(candidates, w.current)
 		}
 	}
-	if w.recorded != "" && w.recorded != w.current {
-		local, _, err := gitx.BranchExists(ctx, w.main, w.recorded)
+	for _, b := range w.allRecorded() {
+		if b == w.current {
+			continue
+		}
+		local, _, err := gitx.BranchExists(ctx, w.main, b)
 		if err != nil {
 			w.problem("%v", err)
 		} else if local {
-			candidates = append(candidates, w.recorded)
+			candidates = append(candidates, b)
 		}
 	}
 	if len(candidates) == 0 {
@@ -516,9 +568,9 @@ func checkSafe(ctx context.Context, w *tearWorktree, wts []*tearWorktree, target
 		if ok, err := safe("refs/heads/"+b, pushed, prs); err != nil {
 			w.problem("checking branch %s: %v", b, err)
 		} else if !ok && s != nil {
-			w.problem("branch %s has commits that aren't in %s, pushed to origin/%s, or in task %s%s", b, target, b, s.name, mergedWithout(ctx, w.main, b, "refs/heads/"+b, target, prs))
+			w.problem("branch %s has commits that aren't in %s, pushed to origin/%s, or in task %s%s", b, target, b, s.name, w.mergedWithout(ctx, b, "refs/heads/"+b, target, prs))
 		} else if !ok {
-			w.problem("branch %s has commits that aren't in %s or pushed to origin/%s%s", b, target, b, mergedWithout(ctx, w.main, b, "refs/heads/"+b, target, prs))
+			w.problem("branch %s has commits that aren't in %s or pushed to origin/%s%s", b, target, b, w.mergedWithout(ctx, b, "refs/heads/"+b, target, prs))
 		}
 		w.branches = append(w.branches, b)
 	}

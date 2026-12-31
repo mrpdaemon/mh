@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
@@ -220,6 +221,70 @@ func TestTaskWorktreesAndList(t *testing.T) {
 	code, out, _ = run(t, "__complete", "task", "add-repo", "t1", "")
 	if code != ExitOK || !strings.Contains(out, "app\nlib\n") {
 		t.Errorf("repo completion: %q", out)
+	}
+}
+
+func TestTaskAddBranch(t *testing.T) {
+	_, tasks := taskSetup(t)
+	if code, _, errOut := run(t, "task", "new", "t1", "--repos", "lib", "--no-run"); code != ExitOK {
+		t.Fatal(errOut)
+	}
+	wt := filepath.Join(tasks, "t1", "lib")
+	for _, args := range [][]string{{"t1", "lib"}, {"t1", "lib", "--name", "Bad"}, {"t1", "lib", "--name", "x", "--base", ""}, {"--name", "x"}} {
+		if code, _, errOut := run(t, append([]string{"task", "add-branch"}, args...)...); code != ExitUsage {
+			t.Errorf("%v: exit %d, %q", args, code, errOut)
+		}
+	}
+	sha := testutil.Git(t, wt, "rev-parse", "HEAD")
+	code, out, errOut := run(t, "task", "add-branch", "t1", "lib", "--name", "api")
+	if want := "lib: on new branch t1-api from t1 (" + sha[:12] + ")\n"; code != ExitOK || out != want || errOut != "" {
+		t.Errorf("exit %d, %q, %q; want %q", code, out, errOut, want)
+	}
+	testutil.Git(t, wt, "branch", "t1-old")
+	if code, out, _ = run(t, "task", "add-branch", "t1", "lib", "--name", "old"); code != ExitOK || !strings.HasPrefix(out, "lib: on existing branch t1-old from t1-api (") {
+		t.Errorf("an existing branch: exit %d, %q", code, out)
+	}
+	t.Chdir(wt) // which names the task, and may be the worktree itself
+	code, out, errOut = run(t, "task", "add-branch", "lib", "--name", "ui", "--base", "t1-api", "--json")
+	var added map[string]any
+	if code != ExitOK || errOut != "" || json.Unmarshal([]byte(out), &added) != nil {
+		t.Fatalf("--json: exit %d, %q, %q", code, out, errOut)
+	}
+	if _, err := time.Parse(time.RFC3339, added["created"].(string)); err != nil {
+		t.Error(err)
+	}
+	delete(added, "created")
+	if want := map[string]any{"repo": "lib", "dir": "lib", "path": wt, "branch": "t1-ui", "base": "t1-api", "base_sha": sha}; !reflect.DeepEqual(added, want) {
+		t.Errorf("--json: %v, want %v", added, want)
+	}
+	writeTestFile(t, filepath.Join(wt, "x.txt"), "x\n")
+	if code, out, errOut = run(t, "task", "add-branch", "lib", "--name", "more"); code != ExitFailure || out != "" ||
+		errOut != "mh: lib has uncommitted changes; commit them first (nothing was changed)\n" {
+		t.Errorf("a refusal: exit %d, %q, %q", code, out, errOut)
+	}
+
+	testutil.Git(t, wt, "branch", "--quiet", "-D", "t1-old")
+	short := sha[:12]
+	want := "    also has: t1-api from t1 (" + short + ")\n" +
+		"              t1-old from t1-api (" + short + "), deleted\n" +
+		"              t1-ui from t1-api (" + short + "), checked out\n"
+	if code, out, _ = run(t, "task", "status"); code != ExitOK || !strings.HasSuffix(out, want) {
+		t.Errorf("status: exit %d\n%s\nwant at the end:\n%s", code, out, want)
+	}
+
+	dir := filepath.Join(tasks, "t1")
+	if err := task.Update(dir, func(f *task.File) error { f.Worktrees = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	if err := os.RemoveAll(wt); err != nil {
+		t.Fatal(err)
+	}
+	want = "worktrees:\n  lib (no worktree)\n    has: t1-api from t1 (" + short + ")\n" +
+		"         t1-old from t1-api (" + short + "), deleted\n" +
+		"         t1-ui from t1-api (" + short + ")\n"
+	if code, out, _ = run(t, "task", "status"); code != ExitOK || !strings.HasSuffix(out, want) {
+		t.Errorf("status without the worktree: exit %d\n%s\nwant at the end:\n%s", code, out, want)
 	}
 }
 

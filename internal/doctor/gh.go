@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,7 +55,50 @@ func (c *checker) checkGh(ctx context.Context) {
 	f := checkTool(ctx, t)
 	c.add(f)
 	if len(repos) > 0 && f.Status == OK {
-		c.add(checkGhLogin(ctx, t))
+		login := checkGhLogin(ctx, t)
+		c.add(login)
+		if login.Status == OK { // gh lists its extensions only with a login
+			c.checkGhStack(ctx, t)
+		}
+	}
+}
+
+const ghStack = "github/gh-stack"
+
+// checkGhStack checks that the gh stack of the repos that use it is GitHub's:
+// other extensions have the same name.
+func (c *checker) checkGhStack(ctx context.Context, t tool) {
+	var repos []string
+	for _, name := range c.repoNames() {
+		// On another kind it's a config error, which the extension wouldn't fix.
+		if r := c.l.Config.Repos[name]; r.Kind == repo.KindGitHub && r.Stacking == config.StackingGhStack {
+			repos = append(repos, name)
+		}
+	}
+	if len(repos) == 0 {
+		return
+	}
+	f := Finding{Name: "gh stack", Status: Warn, Fix: "run gh extension install " + ghStack}
+	defer func() { c.add(f) }()
+	out, err := versionOutput(ctx, t, []string{"extension", "list"})
+	if err != nil {
+		f.Message = fmt.Sprintf("can't tell whether %s is installed: gh extension list failed: %v", ghStack, err)
+		f.Fix = "check that gh extension list works"
+		return
+	}
+	neededBy := "; needed by the stacking of " + list(repos)
+	f.Message = "the extension " + ghStack + " isn't installed" + neededBy
+	for line := range strings.Lines(out) {
+		fields := strings.Split(strings.TrimRight(line, "\r\n"), "\t") // command, repo, version
+		if len(fields) < 2 || fields[0] != "gh stack" {
+			continue
+		}
+		if strings.EqualFold(fields[1], ghStack) {
+			f.Status, f.Message, f.Fix = OK, strings.Join(fields[1:], " "), ""
+			return
+		}
+		f.Message = "it's from " + cmp.Or(fields[1], "a local folder") + ", not " + ghStack + neededBy
+		f.Fix = "run gh extension remove stack, then gh extension install " + ghStack // gh doesn't replace it
 	}
 }
 

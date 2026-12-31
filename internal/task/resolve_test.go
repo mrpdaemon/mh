@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -109,6 +110,15 @@ func TestResolve(t *testing.T) {
 	}
 	if w := r.Matches[0].Worktrees; len(w) != 1 || w[0].Repo != "app" || w[0].Branch != "legacy" || r.Matches[0].Entry.Managed() {
 		t.Errorf("unmanaged worktrees %+v", w)
+	}
+
+	writeFile(t, FilePath(filepath.Join(tasks, "layers")), "schema = 4\nname = \"layers\"\n[roles.coordinator]\nharness = \"claude-code\"\n"+
+		"[[branches]]\nrepo = \"app\"\nbranch = \"layers-api\"\n")
+	if r, err = Resolve(context.Background(), c, "layers", ""); err != nil || len(r.Matches) != 1 || !slices.Equal(r.Matches[0].Branches, []MatchBranch{{"app", "layers-api"}}) {
+		t.Errorf("recorded branches: %+v, %v", r, err)
+	}
+	if r, err = Resolve(context.Background(), c, "fix-foo", ""); err != nil || r.Matches[0].Branches == nil {
+		t.Errorf("no recorded branches: %+v, %v", r, err)
 	}
 
 	r, err = ResolveDir(context.Background(), c, filepath.Join(tasks, "fix-foo"))

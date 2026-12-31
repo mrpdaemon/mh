@@ -16,6 +16,13 @@ Write a design another agent could implement from without asking you, grounded i
 
 Size each step as one reviewable change. End with a **parallel plan**: waves of steps grouped by build dependency only, for example "wave 1: 1, 4; wave 2: 2, 3, 5".
 
+**PR plan.** For each `pr` repo, list its PRs from bottom to top, and for each what it's for and which steps go in it. Split so that each can be reviewed on its own; a small change is one PR. The branch behind a PR is its **layer**, and each step builds on its layer:
+- The lowest layer is the task branch.
+- Each one above gets a worktree: `mh task add-worktree fix-foo <repo> --name <x> --base <branch below>`.
+- In a slow-init repo, the layers share the one worktree: `mh task add-branch fix-foo <repo> --name <x>` starts the next one on top of the branch that's checked out there.
+
+Make the layers only after approval, which also approves the split.
+
 Investigate with explorers where the code is wide or unfamiliar (see "Starting agents"): shallow exploration makes a shallow design. Decisions that are the user's to make (behavior, scope, trade-offs, anything outward-facing) go to the user as numbered questions, each with the answer you recommend, if you have one. Don't guess them.
 
 ## Get the design approved

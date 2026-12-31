@@ -15,7 +15,7 @@ next: "start step 3 when step 2's review is clean"
 ---
 ```
 
-- **`phase`** (required), normally in this order: `outline` (read the source, write `task.md`), `design` (write `design.md`), `awaiting-approval`, `implementing` (build and review the steps), `delivering` (final checks, then landing or PRs), `rollout` (landed, with rollout work left) and `done`.
+- **`phase`** (required), normally in this order: `outline` (read the source, write `task.md`), `design` (write `design.md`), `awaiting-approval`, `implementing` (build and review the steps), `delivering` (final checks, then landing or PRs{{if .Delivers "pr"}}, until every PR is merged{{end}}), `rollout` (landed, with rollout work left) and `done`.
 - **`approved`:** the date the user approved the design. Leave it out until then; it's required from `implementing` on. If the design needs approval again, remove it and set the phase back until the user approves.
 - **`steps`:** `design.md`'s steps. Each has a unique `id`, a `status` (`todo`, `implementing`, `in-review`, `fixing` or `done`), the `worktree` folder it runs in, an optional `title` (60 characters) and `needs`, the IDs of its build dependencies.
 - **`waiting`:** set it whenever you stop for the user, and remove it once they answer. `kind` is `approval`, `decision` or `question`; `summary` (200 characters) says what you need.
@@ -28,7 +28,7 @@ The prose is short and factual, in these sections:
 - **Design approval:** the user's words and the answers they accepted.
 - **Step details:** for each started step, its branch, latest commit, notes files, and any dismissed findings with the reason.
 - **In flight:** each running builder, explorer or review, with its brief and its report or findings file.
-- **Delivery:** per repo, PR links and state. Landings are in `mh task status`.
+- **Delivery:** {{if .Delivers "pr"}}per PR, which review comments are settled, and how. PRs, their state and landings are in `mh task status`{{else}}per repo, PR links and state. Landings are in `mh task status`{{end}}.
 - **Open decisions:** numbered, so the user can answer by number.
 
 Only you write `progress.md`. Rewrite it in place, never append to it like a log. Update it before every spawn and after every hand-back, so a crash loses at most one step's in-flight state.

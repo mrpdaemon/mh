@@ -57,6 +57,25 @@ func (d WorktreeRemovedData) MarshalJSON() ([]byte, error) {
 	return marshal(plain(d))
 }
 
+// BranchAddedData is branch.added's data. Dir is the worktree that got the branch.
+type BranchAddedData struct {
+	Repo    string `json:"repo"`
+	Dir     string `json:"dir"`
+	Branch  string `json:"branch"`
+	Base    string `json:"base"`
+	BaseSHA string `json:"base_sha"`
+}
+
+// BranchMovedData is branch.moved's data. From and To are commit IDs, and Number is the
+// pull request's.
+type BranchMovedData struct {
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Number int    `json:"number"`
+}
+
 // DeletedBranch is a branch that mh deleted, and the commit it was at.
 type DeletedBranch struct {
 	Name string `json:"name"`

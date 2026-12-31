@@ -22,6 +22,7 @@ const (
 	comment = "gh issue comment"
 	create  = "gh issue create"
 	edit    = "gh issue edit"
+	merge   = "gh pr merge"
 )
 
 // gateFixture is a harness with a gate.
@@ -126,6 +127,16 @@ func TestGate(t *testing.T) {
 			"gh issue artifact delete 12 2 --yes":                   f.asks("gh issue artifact delete"),
 			"gh issue artifact view 12 2":                           f.pass,
 			"gh issue view 12 -R owner/repo --comments":             f.pass,
+			"gh pr merge 12 --squash":                               f.asks(merge),
+			"cd app && gh pr ready 12":                              f.asks("gh pr ready"),
+			"gh pr review 12 --approve":                             f.asks("gh pr review"),
+			"gh pr comment 12 -F notes/c.md":                        f.asks("gh pr comment"),
+			"gh pr close 12":                                        f.asks("gh pr close"),
+			"gh pr reopen 12":                                       f.asks("gh pr reopen"),
+			"gh stack merge":                                        f.asks("gh stack merge"),
+			"gh pr create --draft -t Fix -F notes/p.md":             f.pass,
+			"gh pr edit 12 --base main":                             f.pass,
+			"gh stack submit --auto --remote origin":                f.pass,
 		} {
 			f.wantAnswer(command, want)
 		}
@@ -192,6 +203,7 @@ func TestGatePushes(t *testing.T) {
 			f.wantAnswer("git -C m push", wantPushC)
 			f.wantAnswer("git push; mh task land", f.asks(land))
 			f.wantAnswer("gh issue close 12", f.asks(closes))
+			f.wantAnswer("gh pr merge 12", f.asks(merge))
 		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,6 +27,9 @@ const (
 )
 
 const defaultVersion = "2.104.0"
+
+const needsLogin = "To get started with GitHub CLI, please run:  gh auth login\n" +
+	"Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token."
 
 // What Hub's failures put in state.Failure.
 const (
@@ -43,6 +47,8 @@ type state struct {
 	Delete   bool     `json:"delete"` // the head branches of merged PRs
 	Last     int      `json:"last"`   // the last number that a PR or a stack got
 	PRs      []*PR    `json:"prs"`    // oldest first
+
+	Extensions []string `json:"extensions"` // see Hub.SetExtensions
 }
 
 // PR is a pull request, with the values as GitHub has them.
@@ -111,6 +117,18 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout, "fake-token")
 		return 0
+	case "extension list": // reads only local files, but gh wants a login for it
+		if s.Failure == loggedOut {
+			return fail(4, needsLogin)
+		}
+		for _, e := range s.Extensions {
+			repo, version := e, "v1.0.0"
+			if !strings.Contains(e, "/") {
+				repo, version = "", ""
+			}
+			fmt.Fprintf(stdout, "gh %s\t%s\t%s\n", strings.TrimPrefix(path.Base(e), "gh-"), repo, version)
+		}
+		return 0
 	case "api graphql --input -":
 	default:
 		return fail(1, "fake-gh: no answer for: gh %s", line)
@@ -131,8 +149,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case offline:
 		return fail(1, "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com")
 	case loggedOut:
-		return fail(4, "To get started with GitHub CLI, please run:  gh auth login\n"+
-			"Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.")
+		return fail(4, needsLogin)
 	case hang:
 		time.Sleep(time.Minute) // longer than mh waits, but not forever if nothing kills it
 		return 1

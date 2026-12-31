@@ -1,29 +1,41 @@
 package fakegh
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
 // SquashMerge merges an open PR into its base as one commit, which it returns. As on
-// GitHub, that commit becomes the head of the open PRs from the base branch, and the next
-// PR of a stack is rebased onto it and gets the same base. A PR above it whose base was
-// only set by hand stays as it is, unless DeleteBranches is on: then its base changes.
+// GitHub, that commit becomes the head of the open PRs from the base branch, and the open
+// PRs above it in a stack are rebased, the next one onto that commit and each other one
+// onto the one below. Only the next one's base changes. A PR above it whose base was only
+// set by hand stays as it is, unless DeleteBranches is on: then its base changes.
 func (h *Hub) SquashMerge(number int) (commit string) {
 	h.tb.Helper()
 	h.update(func(s *state) {
 		pr := h.find(s, number)
 		from := pr.Head
 		commit = h.squash(s, pr, pr.Base)
-		for _, next := range s.PRs {
-			if pr.Stack == 0 || next.Stack != pr.Stack || next.Position != pr.Position+1 || next.State != "OPEN" {
-				continue
+		var above []*PR
+		for _, other := range s.PRs {
+			if pr.Stack != 0 && other.Stack == pr.Stack && other.Position > pr.Position && other.State == "OPEN" {
+				above = append(above, other)
 			}
-			next.Base = pr.Base
-			h.setHead(next, h.rebase(next, from, commit))
+		}
+		slices.SortFunc(above, func(a, b *PR) int { return cmp.Compare(a.Position, b.Position) })
+		onto := commit
+		for i, next := range above {
+			if i == 0 {
+				next.Base = pr.Base
+			}
+			old := next.Head
+			h.setHead(next, h.rebase(next, from, onto))
 			h.git(next.Origin, "update-ref", "refs/heads/"+next.Branch, next.Head)
+			from, onto = old, next.Head
 		}
 		h.deleteBranch(s, pr)
 	})

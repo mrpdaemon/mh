@@ -124,6 +124,7 @@ type Match struct {
 	Dir       string          `json:"dir"`
 	Issues    []string        `json:"issues"`
 	Worktrees []MatchWorktree `json:"worktrees"`
+	Branches  []MatchBranch   `json:"branches"` // the [[branches]] records
 
 	Entry *Entry `json:"-"`
 }
@@ -133,6 +134,12 @@ type MatchWorktree struct {
 	Repo   string `json:"repo"`
 	Branch string `json:"branch"`
 	Path   string `json:"path"`
+}
+
+// MatchBranch is a recorded branch that shares its repo's main worktree with others.
+type MatchBranch struct {
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
 }
 
 // ResolveDir resolves a known task folder, such as the one `mh agent run`
@@ -240,11 +247,14 @@ func byIssue(c *config.Config, entries []*Entry, hint string) ([]*Entry, error) 
 }
 
 func newMatch(ctx context.Context, c *config.Config, e *Entry) *Match {
-	m := &Match{Name: e.FullName(), Dir: e.Dir, Issues: []string{}, Worktrees: []MatchWorktree{}, Entry: e}
+	m := &Match{Name: e.FullName(), Dir: e.Dir, Issues: []string{}, Worktrees: []MatchWorktree{}, Branches: []MatchBranch{}, Entry: e}
 	if e.File != nil {
 		m.Issues = append(m.Issues, e.File.Issues...)
 		for _, w := range e.File.Worktrees {
 			m.Worktrees = append(m.Worktrees, MatchWorktree{Dir: w.Dir, Repo: w.Repo, Branch: w.Branch, Path: filepath.Join(e.Dir, w.Dir)})
+		}
+		for _, b := range e.File.Branches {
+			m.Branches = append(m.Branches, MatchBranch{Repo: b.Repo, Branch: b.Branch})
 		}
 		return m
 	}

@@ -408,7 +408,7 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 		_ = tw.Flush()
 	}
 	printPRs(out, s, now)
-	printWorktrees(out, s.Worktrees, now)
+	printWorktrees(out, s.Worktrees, s.Branches, now)
 }
 
 func printPRs(out io.Writer, s *status.Status, now time.Time) {
@@ -468,8 +468,14 @@ func prChecks(pr github.PR) string {
 	return "checks " + pr.Checks
 }
 
-func printWorktrees(out io.Writer, worktrees []task.WorktreeInfo, now time.Time) {
-	if len(worktrees) == 0 {
+func printWorktrees(out io.Writer, worktrees []task.WorktreeInfo, branches []task.BranchInfo, now time.Time) {
+	var homeless []string // repos of branches without a worktree to list them under
+	for _, b := range branches {
+		if !slices.Contains(homeless, b.Repo) && !slices.ContainsFunc(worktrees, func(w task.WorktreeInfo) bool { return w.Dir == b.Repo }) {
+			homeless = append(homeless, b.Repo)
+		}
+	}
+	if len(worktrees)+len(homeless) == 0 {
 		fmt.Fprintln(out, "worktrees: none")
 		return
 	}
@@ -489,8 +495,41 @@ func printWorktrees(out io.Writer, worktrees []task.WorktreeInfo, now time.Time)
 		if l := w.Landing; l != nil {
 			fmt.Fprintf(tw, "    landed:\t%s, %s ago\n", shortSHA(l.SHA), age(l.Landed, now))
 		}
+		printShared(tw, "also has:", branches, w.Dir)
 		_ = tw.Flush()
 	}
+	for _, repo := range homeless {
+		fmt.Fprintf(out, "  %s (no worktree)\n", table.Printable(repo))
+		tw := tabwriter.NewWriter(out, 0, 0, 1, ' ', 0)
+		printShared(tw, "has:", branches, repo)
+		_ = tw.Flush()
+	}
+}
+
+// printShared prints a row for each of branches that shares the worktree dir.
+func printShared(tw io.Writer, label string, branches []task.BranchInfo, dir string) {
+	for _, b := range branches {
+		if b.Repo == dir {
+			fmt.Fprintf(tw, "    %s\t%s\n", label, sharedBranch(b, dir))
+			label = ""
+		}
+	}
+}
+
+// sharedBranch describes a recorded branch that shares the worktree dir, in one line.
+func sharedBranch(b task.BranchInfo, dir string) string {
+	s := fmt.Sprintf("%s from %s (%s)", b.Branch, b.Base, shortSHA(b.BaseSHA))
+	switch {
+	case b.Error != "":
+		s += ", error: " + b.Error
+	case !b.Exists:
+		s += ", deleted"
+	case b.Worktree == dir:
+		s += ", checked out"
+	case b.Worktree != "":
+		s += ", checked out in " + b.Worktree
+	}
+	return table.Printable(s)
 }
 
 func shortSHA(s string) string {

@@ -159,6 +159,12 @@ func lockUnused(taskDir, dir, cwd string) (unlock func(), err error) {
 	if cwd != "" && Within(filepath.Join(taskDir, dir), cwd) {
 		return nil, fmt.Errorf("the current directory is inside %s; run this from the task folder", dir)
 	}
+	return LockOutBuilders(taskDir, dir)
+}
+
+// LockOutBuilders checks that no builder process is in the worktree, and keeps builders
+// out until unlock.
+func LockOutBuilders(taskDir, dir string) (unlock func(), err error) {
 	path := BuilderLockPath(taskDir, dir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
@@ -179,7 +185,7 @@ type removal struct {
 	inGit    bool         // git has a record of it
 	def      string       // the repo's default branch
 	branches []string     // the task's branches in the repo, also those that are gone
-	others   []string     // those of other worktrees that exist
+	others   []string     // those that exist and stay, since the task records them for another worktree
 	tips     []leavingTip // go with the worktree
 	fetched  bool
 	prs      landing.PRs // may be nil
@@ -306,6 +312,7 @@ func (r *removal) checkRecord(ctx context.Context) error {
 // its repo, which stay.
 func (r *removal) findTips(ctx context.Context, c *config.Config, f *File) error {
 	w := r.w
+	w.syncs = FollowsPRs(c.Repos[w.repo])
 	configured := ""
 	if cfg := c.Repos[w.repo]; cfg != nil && samePath(cfg.Path, w.main) {
 		configured = cfg.DefaultBranch
@@ -319,40 +326,23 @@ func (r *removal) findTips(ctx context.Context, c *config.Config, f *File) error
 	r.res.Notes = notes.Notes
 	r.branches = branchesIn([]*tearWorktree{w}, w.main)
 
-	for _, o := range f.Worktrees {
-		cfg := c.Repos[o.Repo]
-		sameRepo := o.Repo == w.repo
-		if cfg != nil {
-			sameRepo = samePath(cfg.Path, w.main)
-		}
-		if o.Dir == w.dir || o.Branch == "" || !sameRepo {
-			continue
-		}
-		if !slices.Contains(r.branches, o.Branch) {
-			r.branches = append(r.branches, o.Branch)
-		}
-		local, _, err := gitx.BranchExists(ctx, w.main, o.Branch)
-		if err != nil {
-			return err
-		}
-		if !local {
-			continue
-		}
-		r.others = append(r.others, o.Branch)
-		if i := slices.Index(w.leaving, o.Branch); i >= 0 {
-			w.leaving = slices.Delete(w.leaving, i, i+1)
-			r.res.Notes = append(r.res.Notes, fmt.Sprintf("%s: keeping branch %s, which the task records for %s", w.dir, o.Branch, o.Dir))
-		}
-	}
-
-	// A branch that's only checked out in the task can be the one with the PR.
-	list, err := gitx.WorktreeList(ctx, w.main)
+	// Without w's own record, since another one for the same branch keeps it. One that's
+	// only checked out doesn't, but it can be the one with the PR.
+	rest := *f
+	rest.Worktrees = slices.DeleteFunc(slices.Clone(f.Worktrees), func(o Worktree) bool { return o.Dir == w.dir })
+	others, err := BranchesIn(ctx, c, filepath.Dir(w.path), &rest, w.repo, w.main)
 	if err != nil {
 		return err
 	}
-	for _, o := range list {
-		if o.Branch != "" && samePath(filepath.Dir(o.Path), filepath.Dir(w.path)) && !slices.Contains(r.branches, o.Branch) {
-			r.branches = append(r.branches, o.Branch)
+	for _, o := range others {
+		r.branches = distinct(append(r.branches, o.Name))
+		if o.RecordedFor == "" || !o.Exists {
+			continue
+		}
+		r.others = append(r.others, o.Name)
+		if i := slices.Index(w.leaving, o.Name); i >= 0 {
+			w.leaving = slices.Delete(w.leaving, i, i+1)
+			r.res.Notes = append(r.res.Notes, fmt.Sprintf("%s: keeping branch %s, which the task records for %s", w.dir, o.Name, o.RecordedFor))
 		}
 	}
 
@@ -463,7 +453,7 @@ func (r *removal) lost(ctx context.Context, t leavingTip, landed []landing.Recor
 	}
 	why := fmt.Sprintf("%s has %s in another branch of the task, landed or pushed", t, commits)
 	if t.branch != "" {
-		why += mergedWithout(ctx, main, t.branch, t.sha, "origin/"+r.def, prs)
+		why += r.w.mergedWithout(ctx, t.branch, t.sha, "origin/"+r.def, prs)
 	}
 	if b := r.onceIn(ctx, t.sha); b != "" {
 		why += fmt.Sprintf("\n%s in %s before it was rewritten", they, b)

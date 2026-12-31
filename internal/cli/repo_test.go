@@ -31,6 +31,7 @@ func TestRepoAddListRm(t *testing.T) {
 		{"repo", "add"},
 		{"repo", "add", main, "--kind", "svn"},
 		{"repo", "add", main, "--delivery", "push"},
+		{"repo", "add", main, "--stacking", "graphite"},
 		{"repo", "rm"},
 		{"repo", "list", "extra"},
 	} {
@@ -39,6 +40,10 @@ func TestRepoAddListRm(t *testing.T) {
 		}
 	}
 
+	if code, _, errOut := run(t, "repo", "add", main, "--stacking", "gh-stack"); code != ExitFailure ||
+		!strings.Contains(errOut, "stacking gh-stack needs a repo of kind github, and origin is of kind git (nothing was changed)") {
+		t.Errorf("gh-stack without GitHub: exit %d, stderr %q", code, errOut)
+	}
 	code, out, errOut := run(t, "repo", "add", main, "--name", "app", "--label", "App")
 	if code != ExitOK || !strings.Contains(out, "added repo app: "+main+" (git, delivery merge)") {
 		t.Fatalf("add: exit %d, stdout %q, stderr %q", code, out, errOut)

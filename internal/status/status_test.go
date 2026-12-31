@@ -726,7 +726,7 @@ func TestJSON(t *testing.T) {
 
 	s := f.describe("t1")
 	m := object(t, s)
-	wantKeys(t, "status", m, "name dir managed created playbook profile default_profile roles issues source tracker worktrees"+added)
+	wantKeys(t, "status", m, "name dir managed created playbook profile default_profile roles issues source tracker worktrees branches"+added)
 	wantKeys(t, "tracker", m["tracker"], "name kind from mixed unknown")
 	for k, v := range object(t, s.Info) {
 		if !reflect.DeepEqual(m[k], v) {
@@ -743,6 +743,14 @@ func TestJSON(t *testing.T) {
 	if want := map[string]any{"sha": strings.Repeat("1", 40), "landed": "2026-12-24T18:04:05Z"}; !reflect.DeepEqual(landed, want) {
 		t.Errorf("landing is %v, want %v", landed, want)
 	}
+	e, err := task.Find(context.Background(), f.l.Config, "t1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.AddBranch(context.Background(), f.l.Config, e, task.BranchOptions{Repo: "app", Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	wantKeys(t, "branch", object(t, f.describe("t1"))["branches"].([]any)[0], "repo branch base base_sha created exists worktree")
 	wantKeys(t, "front_matter", m["front_matter"], "state stale errors warnings phase approved steps waiting next")
 	wantKeys(t, "coordinator", m["coordinator"], "session activity since pid pane verified subagents prompt")
 	wantKeys(t, "session", first("sessions"), "id harness role live activity since ended")
@@ -793,12 +801,13 @@ func TestJSON(t *testing.T) {
 	// A folder mh knows nothing about: no list is null.
 	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "old", filepath.Join(f.tasks, "old", "app"), "origin/main")
 	m = object(t, f.describe("old"))
-	wantKeys(t, "unmanaged status", m, "name dir managed issues tracker worktrees"+added)
+	wantKeys(t, "unmanaged status", m, "name dir managed issues tracker worktrees branches"+added)
 	want := map[string]any{
 		"front_matter": map[string]any{"state": "none", "stale": false, "errors": []any{}, "warnings": []any{},
 			"phase": "", "approved": "", "steps": []any{}, "waiting": nil, "next": ""},
 		"coordinator": nil, "sessions": []any{}, "runs": []any{}, "prs": []any{}, "last_event": nil, "warnings": []any{},
 		"attention": map[string]any{"state": "unstructured", "summary": "", "since": nil}, "ready_to_archive": false, "archive_blockers": []any{},
+		"branches":  []any{},
 		"wind_down": nil,
 		"frozen":    nil,
 		"tracker":   map[string]any{"name": "default", "kind": "none", "from": "default", "mixed": []any{}, "unknown": ""},

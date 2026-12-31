@@ -100,6 +100,33 @@ func CheckRefFormatBranch(ctx context.Context, repo, name string) error {
 	return nil
 }
 
+// Switch checks out an existing local branch in the worktree at dir.
+func Switch(ctx context.Context, dir, branch string) error {
+	_, err := run(ctx, dir, "switch", "--quiet", "--no-guess", branch)
+	return err
+}
+
+// SwitchCreate creates branch from start, without tracking, and checks it out in the
+// worktree at dir. If it can't be checked out, it isn't created either.
+func SwitchCreate(ctx context.Context, dir, branch, start string) error {
+	_, err := run(ctx, dir, "switch", "--quiet", "--no-track", "--create", branch, start)
+	return err
+}
+
+// MoveBranch points a local branch that's checked out nowhere at commit to, unless it's no
+// longer at commit from. message goes into its reflog.
+func MoveBranch(ctx context.Context, repo, branch, from, to, message string) error {
+	_, err := run(ctx, repo, "update-ref", "-m", message, "refs/heads/"+branch, to, from)
+	return err
+}
+
+// ResetKeep moves the branch checked out in the worktree at dir to commit to, with its
+// files. It fails if that would overwrite an uncommitted change.
+func ResetKeep(ctx context.Context, dir, to string) error {
+	_, err := run(ctx, dir, "reset", "--quiet", "--keep", to)
+	return err
+}
+
 // DeleteBranch force-deletes a local branch (`branch -D`).
 func DeleteBranch(ctx context.Context, repo, name string) error {
 	_, err := run(ctx, repo, "branch", "--quiet", "-D", name)
@@ -126,7 +153,16 @@ type ReflogEntry struct {
 // Reflog returns the entries of a local branch's reflog, newest first, or nil
 // if the branch doesn't exist. git drops old entries.
 func Reflog(ctx context.Context, repo, branch string) ([]ReflogEntry, error) {
-	ref := "refs/heads/" + branch
+	return reflog(ctx, repo, "refs/heads/"+branch)
+}
+
+// RemoteReflog is Reflog for origin/<branch>: what the repo has pushed there or fetched
+// from there. git drops it with the ref, as a fetch with --prune does.
+func RemoteReflog(ctx context.Context, repo, branch string) ([]ReflogEntry, error) {
+	return reflog(ctx, repo, "refs/remotes/origin/"+branch)
+}
+
+func reflog(ctx context.Context, repo, ref string) ([]ReflogEntry, error) {
 	if ok, err := refExists(ctx, repo, ref); err != nil || !ok {
 		return nil, err
 	}
@@ -250,8 +286,14 @@ type Commit struct {
 
 // Log returns the commits in to but not in from, oldest first.
 func Log(ctx context.Context, repo, from, to string) ([]Commit, error) {
-	out, err := run(ctx, repo, "log", "-z", "--reverse", "--topo-order", "--no-show-signature", "--no-color", "--encoding=UTF-8",
-		"--format=%H%n%P%n%B", from+".."+to, "--")
+	return Missing(ctx, repo, to, from)
+}
+
+// Missing returns the commits of rev that none of refs has, oldest first.
+func Missing(ctx context.Context, repo, rev string, refs ...string) ([]Commit, error) {
+	args := append([]string{"log", "-z", "--reverse", "--topo-order", "--no-show-signature", "--no-color", "--encoding=UTF-8",
+		"--format=%H%n%P%n%B", rev, "--not"}, refs...)
+	out, err := run(ctx, repo, append(args, "--")...)
 	if err != nil {
 		return nil, err
 	}

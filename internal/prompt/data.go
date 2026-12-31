@@ -5,6 +5,7 @@ package prompt
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
@@ -85,8 +86,8 @@ type Tracker struct {
 }
 
 type Repo struct {
-	Name, Label, Path, Kind, DefaultBranch, Delivery, MergeStyle string
-	FinalReview, SlowInit, Scoping                               bool
+	Name, Label, Path, Kind, DefaultBranch, Delivery, MergeStyle, Stacking string
+	FinalReview, SlowInit, Scoping                                         bool
 }
 
 // Resolution is how mh looked for the task: Cwd is the working directory, and
@@ -105,8 +106,10 @@ type Task struct {
 }
 
 type Worktree struct {
-	Dir, Path, Repo, Branch, Base, Delivery, DefaultBranch string
-	SlowInit                                               bool
+	Dir, Path, Repo, Branch, Base, Delivery, DefaultBranch, Stacking string
+	SlowInit                                                         bool
+	// Branches are the recorded branches that share the folder with Branch, as text, or "".
+	Branches string
 }
 
 // Input is what NewData needs besides the config.
@@ -143,7 +146,7 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 		d.Repos = append(d.Repos, Repo{
 			Name: i.Name, Label: i.Label, Path: i.Path, Kind: i.Kind,
 			DefaultBranch: i.DefaultBranch, Delivery: i.Delivery,
-			MergeStyle: r.MergeStyle, FinalReview: r.FinalReview,
+			MergeStyle: r.MergeStyle, Stacking: r.Stacking, FinalReview: r.FinalReview,
 			SlowInit: r.SlowInit, Scoping: r.Scoping,
 		})
 	}
@@ -179,13 +182,26 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 			Branch: w.Branch, Base: w.Base, DefaultBranch: branches[w.Repo],
 		}
 		if r := c.Repos[w.Repo]; r != nil {
-			wt.Delivery, wt.SlowInit = r.Delivery, r.SlowInit
+			wt.Delivery, wt.Stacking, wt.SlowInit = r.Delivery, r.Stacking, r.SlowInit
 		}
+		wt.Branches = sharedBranches(f.Branches, w.Dir)
 		t.Worktrees = append(t.Worktrees, wt)
 	}
 	d.Task = t
 	d.setTrackers(c, f)
 	return d
+}
+
+// sharedBranches lists the recorded branches that share the worktree dir, oldest first,
+// as in "`b` from `a`, `c` from `b`".
+func sharedBranches(branches []task.Branch, dir string) string {
+	var list []string
+	for _, b := range branches {
+		if b.Repo == dir {
+			list = append(list, "`"+b.Branch+"` from `"+b.Base+"`")
+		}
+	}
+	return strings.Join(list, ", ")
 }
 
 // setTrackers sets the trackers for the task with the task.toml f, or for no task.
@@ -211,6 +227,31 @@ func newAgent(l *config.Loaded, role string) Agent {
 		Role: role, Harness: l.Config.RoleHarness(role), Model: l.Config.ResolveModel(r.Model),
 		RunAs: l.RunMode(role).As, Command: agentCommand + role, Timeout: r.Timeout,
 	}
+}
+
+// Delivers reports whether one of the task's repos has the delivery how. Without
+// a task, or a worktree whose repo is configured, it goes by the configured repos.
+func (d Data) Delivers(how string) bool {
+	return d.anyRepo(func(delivery, _ string) bool { return delivery == how })
+}
+
+// Stacks reports whether one of the repos that Delivers looks at is delivered by
+// pull request, with the stacking how.
+func (d Data) Stacks(how string) bool {
+	return d.anyRepo(func(delivery, stacking string) bool { return delivery == "pr" && stacking == how })
+}
+
+func (d Data) anyRepo(ok func(delivery, stacking string) bool) bool {
+	configured := false
+	if d.Task != nil {
+		for _, w := range d.Task.Worktrees {
+			if w.Delivery != "" && ok(w.Delivery, w.Stacking) {
+				return true
+			}
+			configured = configured || w.Delivery != ""
+		}
+	}
+	return !configured && slices.ContainsFunc(d.Repos, func(r Repo) bool { return ok(r.Delivery, r.Stacking) })
 }
 
 // Agents returns the roles that the coordinator starts.

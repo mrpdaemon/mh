@@ -216,8 +216,14 @@ func TestMergedWithout(t *testing.T) {
 		prs := func(context.Context) ([]landing.MergedPR, error) {
 			return []landing.MergedPR{{Number: 1, Branch: tc.branch, Head: tc.head}}, nil
 		}
-		if got := mergedWithout(context.Background(), f.app, "b", tip, "origin/main", prs); got != tc.want {
-			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		for _, syncs := range []bool{false, true} {
+			w, want := &tearWorktree{main: f.app, syncs: syncs}, tc.want
+			if syncs && tc.head == base && tc.want != "" {
+				want += "; mh task sync moves a branch that's from before a rebase of its pull request"
+			}
+			if got := w.mergedWithout(context.Background(), "b", tip, "origin/main", prs); got != want {
+				t.Errorf("%s, syncs %v: %q, want %q", tc.name, syncs, got, want)
+			}
 		}
 	}
 }

@@ -4,15 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/landing"
 )
 
 // survivor is the task that an archived one continues in (design M2 §9.3).
 type survivor struct {
+	c        *config.Config
 	name     string
 	entry    *Entry
 	landings []landing.Record
@@ -21,7 +22,7 @@ type survivor struct {
 // loadSurvivor reads the task folder of by again, since the task may have
 // changed or disappeared, and checks that it can absorb e. The survivor isn't
 // locked, as two locks could deadlock.
-func loadSurvivor(e, by *Entry, res *TeardownResult) (*survivor, error) {
+func loadSurvivor(c *config.Config, e, by *Entry, res *TeardownResult) (*survivor, error) {
 	if by.Dir == e.Dir {
 		return nil, errors.New("a task can't be absorbed by itself")
 	}
@@ -32,7 +33,7 @@ func loadSurvivor(e, by *Entry, res *TeardownResult) (*survivor, error) {
 	if err := requireManaged(cur); err != nil {
 		return nil, err
 	}
-	s := &survivor{name: cur.FullName(), entry: cur}
+	s := &survivor{c: c, name: cur.FullName(), entry: cur}
 	var err error
 	if s.landings, err = landing.Load(cur.Dir); err != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("task %s: %v; checking without its recorded landings", s.name, err))
@@ -64,46 +65,20 @@ func (s *survivor) has(ctx context.Context, main, repo, rev, target string, leav
 	return err == nil && v != landing.Unique, err
 }
 
-// branches lists the survivor's branches in the repo at main: the recorded ones
-// and those checked out in its worktrees, if they exist. A checked-out branch
-// without commits doesn't yet.
+// branches lists the survivor's branches in the repo at main that exist. A checked-out
+// branch without commits doesn't yet.
 func (s *survivor) branches(ctx context.Context, main, repo string) ([]string, error) {
-	var names []string
-	for _, w := range s.entry.File.Worktrees {
-		if w.Repo == repo && w.Branch != "" {
-			names = append(names, w.Branch)
-		}
-	}
-	dirs, err := WorktreeDirs(s.entry.Dir)
+	all, err := BranchesIn(ctx, s.c, s.entry.Dir, s.entry.File, repo, main)
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range dirs {
-		path := filepath.Join(s.entry.Dir, d)
-		// A broken worktree, perhaps of another repo, has nothing to offer.
-		common, err := gitx.CommonDir(ctx, path)
-		if err != nil || !samePath(filepath.Dir(common), main) {
-			continue
-		}
-		b, err := gitx.CurrentBranch(ctx, path)
-		if err != nil {
-			return nil, err
-		}
-		if b != "" && !slices.Contains(names, b) {
-			names = append(names, b)
+	var names []string
+	for _, b := range all {
+		if b.Exists {
+			names = append(names, b.Name)
 		}
 	}
-	var out []string
-	for _, b := range names {
-		local, _, err := gitx.BranchExists(ctx, main, b)
-		if err != nil {
-			return nil, err
-		}
-		if local {
-			out = append(out, b)
-		}
-	}
-	return out, nil
+	return names, nil
 }
 
 // missingIssues returns the issues of the task e, now in dest, that by lacks.

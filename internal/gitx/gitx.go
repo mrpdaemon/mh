@@ -120,6 +120,12 @@ func CommonDir(ctx context.Context, dir string) (string, error) {
 	return runLine(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 }
 
+// GitDir returns the absolute path of the folder with git's state of the working tree
+// at dir, which for a linked worktree is its admin folder.
+func GitDir(ctx context.Context, dir string) (string, error) {
+	return runLine(ctx, dir, "rev-parse", "--absolute-git-dir")
+}
+
 // TopLevel returns the root of the working tree containing dir.
 func TopLevel(ctx context.Context, dir string) (string, error) {
 	return runLine(ctx, dir, "rev-parse", "--show-toplevel")
@@ -169,6 +175,11 @@ func RemoteURL(ctx context.Context, repo, name string) (string, error) {
 	return runLine(ctx, repo, "remote", "get-url", "--", name)
 }
 
+// ExpandURL returns the URL that git uses for url, with the user's insteadOf rules applied.
+func ExpandURL(ctx context.Context, dir, url string) (string, error) {
+	return runLine(ctx, dir, "ls-remote", "--get-url", "--", url)
+}
+
 // RemoteURLs returns the URLs and push URLs of all remotes of the checkout at
 // dir as they are in git's config, without the user's insteadOf rules applied.
 func RemoteURLs(ctx context.Context, dir string) (urls, pushURLs []string, err error) {
@@ -214,6 +225,15 @@ func FetchAll(ctx context.Context, repo string) error {
 	return fetchOnly(ctx, repo, "origin", "+refs/heads/*:refs/remotes/origin/*")
 }
 
+// FetchBranches is FetchAll for the given branches, which origin must have.
+func FetchBranches(ctx context.Context, repo string, branches ...string) error {
+	var refspecs []string
+	for _, b := range branches {
+		refspecs = append(refspecs, "+refs/heads/"+b+":refs/remotes/origin/"+b)
+	}
+	return fetchOnly(ctx, repo, "origin", refspecs...)
+}
+
 // FetchCommit fetches ref, a full ref name or a commit ID, from remote without
 // writing any ref, so git may prune what it fetched later. Failures are returned
 // as *FetchError.
@@ -221,11 +241,12 @@ func FetchCommit(ctx context.Context, repo, remote, ref string) error {
 	return fetchOnly(ctx, repo, remote, ref)
 }
 
-// fetchOnly changes nothing that refspec doesn't name.
-func fetchOnly(ctx context.Context, repo, remote, refspec string) error {
+// fetchOnly changes nothing that the refspecs don't name.
+func fetchOnly(ctx context.Context, repo, remote string, refspecs ...string) error {
 	// Automatic maintenance would prune worktree records and loose objects.
-	if _, err := run(ctx, repo, "fetch", "--quiet", "--no-prune", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance",
-		"--no-write-fetch-head", "--refmap=", "--", remote, refspec); err != nil {
+	args := append([]string{"fetch", "--quiet", "--no-prune", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance",
+		"--no-write-fetch-head", "--refmap=", "--", remote}, refspecs...)
+	if _, err := run(ctx, repo, args...); err != nil {
 		return &FetchError{Err: err}
 	}
 	return nil

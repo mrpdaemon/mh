@@ -115,6 +115,10 @@ func TestWindDownRefusesWorktrees(t *testing.T) {
 			_, err := AddWorktree(ctx, f.c, e, WorktreeOptions{Repo: "app", Name: "s2"}, Stdio{})
 			return err
 		},
+		"add-branch": func() error {
+			_, err := AddBranch(ctx, f.c, e, BranchOptions{Repo: "app", Name: "x"})
+			return err
+		},
 		"new": func() error {
 			_, err := New(ctx, f.l, NewOptions{Name: "t1", Repos: []string{"lib"}, Issues: []string{"ABC-1"}})
 			return err

@@ -629,3 +629,71 @@ func TestListPRsOfFrozenTasks(t *testing.T) {
 	}
 	f.wantRequests(6)
 }
+
+// TestPRsOfLayers has three branches that share worktree app, with the top one checked out.
+func TestPRsOfLayers(t *testing.T) {
+	f := newPRFixture(t, "kind = \"github\"\n")
+	dir := f.new("t1")
+	wt := filepath.Join(dir, "app")
+	base := "main"
+	var numbers []int
+	layer := func(branch string) {
+		t.Helper()
+		testutil.Commit(t, wt, branch+".txt", "one\n", "Add "+branch)
+		f.hub.Push(wt, branch)
+		numbers = append(numbers, f.hub.Open(f.origin, branch, base))
+		base = branch
+	}
+	layer("t1")
+	for _, name := range []string{"api", "ui"} {
+		e, err := task.Find(context.Background(), f.l.Config, "t1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := task.AddBranch(context.Background(), f.l.Config, e, task.BranchOptions{Repo: "app", Name: name}); err != nil {
+			t.Fatal(err)
+		}
+		layer("t1-" + name)
+	}
+	progress(t, dir, "phase: done\napproved: 2026-12-18")
+	want := func(what string, blockers ...string) {
+		t.Helper()
+		s := f.look("t1", LookupAlways)
+		var got []string
+		for _, v := range object(t, s)["prs"].([]any) {
+			pr := v.(map[string]any)
+			got = append(got, fmt.Sprintf("%v %v", pr["repo"], pr["branch"]))
+		}
+		if want := []string{"app t1", "app t1-api", "app t1-ui"}; !slices.Equal(got, want) {
+			t.Errorf("%s: PRs %q, want %q", what, got, want)
+		}
+		for i, b := range blockers {
+			blockers[i] = "app: branch " + b + " has commits that haven't landed on origin/main"
+		}
+		if s.ReadyToArchive != (len(blockers) == 0) || !slices.Equal(s.ArchiveBlockers, blockers) || len(s.Warnings) > 0 {
+			t.Errorf("%s: ready %v, blockers %q, want %q; warnings %q", what, s.ReadyToArchive, s.ArchiveBlockers, blockers, s.Warnings)
+		}
+	}
+	want("open", "t1-ui", "t1", "t1-api")
+
+	// All merged, and then the same lines changed again.
+	f.hub.MergeStack(numbers...)
+	other := testutil.Clone(t, f.origin)
+	for _, b := range []string{"t1", "t1-api", "t1-ui"} {
+		testutil.Commit(t, other, b+".txt", "later\n", "Later")
+	}
+	testutil.Git(t, other, "push", "--quiet", "origin", "HEAD:main")
+	testutil.Git(t, f.app, "fetch", "--quiet", "origin", "main")
+	want("merged")
+	testutil.Git(t, wt, "switch", "--quiet", "t1-api")
+	testutil.Commit(t, wt, "more.txt", "more\n", "More")
+	testutil.Git(t, wt, "switch", "--quiet", "t1-ui")
+	want("a commit in the middle", "t1-api")
+
+	// The folder leads to the repo under its new name in the config.
+	f.l.Config.Repos["renamed"] = f.l.Config.Repos["app"]
+	delete(f.l.Config.Repos, "app")
+	if s := f.look("t1", LookupAlways); len(s.PRs) != 3 {
+		t.Errorf("renamed: %+v", s.PRs)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -133,7 +134,7 @@ func TestLoadLayersSymlinks(t *testing.T) {
 }
 
 func TestLayerProblems(t *testing.T) {
-	const names = "locate, resume, agents, sources, task-doc, design, approval, coordinate, steps, reviews, parallelism, deliver, delivered"
+	const names = "locate, resume, agents, sources, task-doc, design, approval, coordinate, steps, reviews, parallelism, deliver, pull-requests, delivered"
 	unknownRole := func(name string) string {
 		return fmt.Sprintf("there's no role %q; use one of coordinator, reviewer, builder, explorer, task-summary, find-task-repos, or _all", name)
 	}
@@ -236,7 +237,7 @@ func TestLayersUnreadable(t *testing.T) {
 func TestSectionNames(t *testing.T) {
 	table := map[string]string{
 		"coordinator": "locate, state*, resume, gates*, agents, sources, task-doc, design, approval, " +
-			"coordinate, steps, reviews, parallelism, deliver, delivered",
+			"coordinate, steps, reviews, parallelism, deliver, pull-requests, delivered",
 		"builder":         "role, brief-rules, handoff",
 		"explorer":        "role, report",
 		"reviewer":        "role, scope, read-only*, format*",
@@ -369,6 +370,7 @@ section reviews (implementing delivering rollout)
 section parallelism (implementing)
 section deliver (delivering rollout)
 shared commit-message in deliver (delivering rollout)
+section pull-requests (delivering rollout)
 section delivered (delivering rollout done) from roles/coordinator/sections/delivered.md
 notes notes
 facts facts
@@ -467,6 +469,37 @@ func TestRenderReplacedSection(t *testing.T) {
 	}
 }
 
+// Without a repo that's delivered by pull request, a user's text is left out like
+// mh's own, but it's still listed.
+func TestRenderReplacedPullRequests(t *testing.T) {
+	_, ls := customize(t, RoleCoordinator, map[string]string{"coordinator/sections/pull-requests.md": "PRs my way."})
+	if len(ls.Problems) > 0 {
+		t.Fatal(ls.Problems)
+	}
+	const mine = "\n\n<!-- from roles/coordinator/sections/pull-requests.md -->\nPRs my way.\n\n"
+	for _, pr := range []bool{true, false} {
+		for _, only := range []bool{false, true} {
+			d := phaseData("delivering", only)
+			if !pr {
+				mergeOnly(d)
+			}
+			plain := render(t, d)
+			d.Layers = ls
+			out := render(t, d)
+			if strings.Contains(out, mine) != pr || strings.Contains(out, "\n## Pull requests\n") || !pr && out != plain {
+				t.Errorf("a pr repo %v, only %v:\n%s", pr, only, out)
+			}
+			var list strings.Builder
+			if err := WriteSections(&list, d); err != nil {
+				t.Fatal(err)
+			}
+			if !regexp.MustCompile(`(?m)^pull-requests +delivering, rollout +replaced by .*/pull-requests\.md$`).MatchString(list.String()) {
+				t.Errorf("a pr repo %v: the list is\n%s", pr, list.String())
+			}
+		}
+	}
+}
+
 // LoadLayers drops these, but Layers can be made by hand.
 func TestProtectedSectionsInLayers(t *testing.T) {
 	_, files, err := templates()
@@ -539,7 +572,7 @@ func TestRenderReplacedPrinciples(t *testing.T) {
 
 func TestRenderReplacedCommitMessage(t *testing.T) {
 	dir, _ := customize(t, RoleBuilder, map[string]string{"_all/sections/commit-message.md": "My messages."})
-	for role, next := range map[string]string{RoleCoordinator: "## When everything is delivered", RoleBuilder: "## Working efficiently"} {
+	for role, next := range map[string]string{RoleCoordinator: "## Pull requests", RoleBuilder: "## Working efficiently"} {
 		d := sampleData(role, true, "none")
 		d.Layers = mustLoadLayers(t, dir, role)
 		out := render(t, d)

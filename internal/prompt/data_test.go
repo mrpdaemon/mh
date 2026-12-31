@@ -40,9 +40,10 @@ slow_init = true
 [repos.gh]
 path = "`+filepath.Join(e.Root, "missing")+`"
 kind = "github"
+stacking = "gh-stack"
 `)
 	taskDir := filepath.Join(tasks, "fix-foo")
-	writeFile(t, task.FilePath(taskDir), `schema = 1
+	writeFile(t, task.FilePath(taskDir), `schema = 4
 name = "fix-foo"
 issues = ["ABC-12"]
 source = "see ABC-12"
@@ -56,6 +57,16 @@ dir = "gone"
 repo = "gone"
 branch = "fix-foo"
 base = "origin/main"
+[[branches]]
+repo = "app"
+branch = "fix-foo-api"
+base = "fix-foo"
+[[branches]]
+repo = "app"
+branch = "fix-foo-ui"
+base = "fix-foo-api"
+[roles.coordinator]
+harness = "claude-code"
 `)
 	l, err := config.Load(context.Background(), config.Options{})
 	if err != nil {
@@ -78,8 +89,8 @@ base = "origin/main"
 	}
 	wantRepos := []Repo{
 		{Name: "app", Label: "app", Path: main, Kind: "git", DefaultBranch: "main", Delivery: "merge",
-			MergeStyle: "squash", FinalReview: true, SlowInit: true, Scoping: true},
-		{Name: "gh", Label: "gh", Path: filepath.Join(e.Root, "missing"), Kind: "github", Delivery: "pr", MergeStyle: "squash", Scoping: true},
+			MergeStyle: "squash", Stacking: "manual", FinalReview: true, SlowInit: true, Scoping: true},
+		{Name: "gh", Label: "gh", Path: filepath.Join(e.Root, "missing"), Kind: "github", Delivery: "pr", MergeStyle: "squash", Stacking: "gh-stack", Scoping: true},
 	}
 	if len(d.Repos) != 2 || d.Repos[0] != wantRepos[0] || d.Repos[1] != wantRepos[1] {
 		t.Errorf("repos %+v", d.Repos)
@@ -89,10 +100,11 @@ base = "origin/main"
 		t.Fatalf("task %+v", tk)
 	}
 	if w := tk.Worktrees[0]; w != (Worktree{Dir: "app", Path: filepath.Join(taskDir, "app"), Repo: "app", Branch: "fix-foo",
-		Base: "origin/main", Delivery: "merge", DefaultBranch: "main", SlowInit: true}) {
+		Base: "origin/main", Delivery: "merge", DefaultBranch: "main", Stacking: "manual", SlowInit: true,
+		Branches: "`fix-foo-api` from `fix-foo`, `fix-foo-ui` from `fix-foo-api`"}) {
 		t.Errorf("worktree %+v", w)
 	}
-	if w := tk.Worktrees[1]; w.Delivery != "" || w.DefaultBranch != "" {
+	if w := tk.Worktrees[1]; w.Delivery != "" || w.Stacking != "" || w.DefaultBranch != "" || w.Branches != "" {
 		t.Errorf("unregistered repo's worktree %+v", w)
 	}
 

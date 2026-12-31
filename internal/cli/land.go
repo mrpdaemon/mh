@@ -15,6 +15,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/agentrun"
 	"github.com/mrpdaemon/mh/internal/deliver"
 	"github.com/mrpdaemon/mh/internal/gates"
+	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
 )
@@ -27,8 +28,10 @@ func newTaskPreviewCmd() *cobra.Command {
 		Short: "Show what landing a task would push, and what stands in its way",
 		Long: "Show what landing a task would push to each repo's default branch: the commits, the\n" +
 			"changed files, what the final review covered, and every problem that would stop the\n" +
-			"landing. It fetches the default branches and changes nothing else, and it exits 0 even\n" +
-			"if there are problems.\n\n" +
+			"landing. For a repo with delivery = \"pr\", show each branch that is or becomes a pull\n" +
+			"request, with the branch below it first, and what's wrong with it.\n\n" +
+			"It asks GitHub about the pull requests, fetches the default branches and the task's own,\n" +
+			"and changes nothing else. It exits 0 even if there are problems.\n\n" +
 			"<task> defaults to the task containing the current directory, else $MH_TASK.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
@@ -47,6 +50,9 @@ func newTaskPreviewCmd() *cobra.Command {
 			rep, err := deliver.Preview(cmd.Context(), l.Config, e, repos)
 			if err != nil {
 				return err
+			}
+			for _, w := range rep.Warnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}
 			for _, r := range rep.Repos {
 				for _, w := range r.Warnings {
@@ -231,14 +237,11 @@ func printLanding(cmd *cobra.Command, res *deliver.Result, now time.Time) {
 
 func printPreview(out io.Writer, r *deliver.Repo, now time.Time) {
 	if r.ByPR {
-		fmt.Fprintf(out, "%s: delivered by pull request\n", r.Repo)
+		printLayers(out, r, now)
 		return
 	}
 	fmt.Fprintf(out, "%s:\n", r.Repo)
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	row := func(label, format string, args ...any) {
-		fmt.Fprintf(tw, "  %s\t%s\n", label, table.Printable(fmt.Sprintf(format, args...)))
-	}
+	row, flush := previewRows(out, "  ")
 	if r.Worktree != "" {
 		row("worktree:", "%s", r.Worktree)
 	}
@@ -258,46 +261,106 @@ func printPreview(out io.Writer, r *deliver.Repo, now time.Time) {
 	for _, l := range r.Landings {
 		row("landed:", "%s, %s ago", shortSHA(l.SHA), age(l.Landed, now))
 	}
-	_ = tw.Flush()
-
-	if len(r.Commits) > 0 {
-		fmt.Fprintln(out, "  commits to land:")
-	}
-	for _, c := range r.Commits {
-		subject, body, _ := strings.Cut(c.Message, "\n")
-		fmt.Fprintf(out, "    %s %s\n", shortSHA(c.SHA), table.Printable(subject))
-		if body == "" {
-			continue
-		}
-		for line := range strings.SplitSeq(body, "\n") {
-			fmt.Fprintln(out, strings.TrimRight("      "+table.Printable(line), " "))
-		}
-	}
-	if len(r.Files) > 0 {
-		fmt.Fprintln(out, "  files:")
-		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-		for _, f := range r.Files {
-			lines := "binary"
-			if f.Added != nil && f.Deleted != nil {
-				lines = fmt.Sprintf("+%d -%d", *f.Added, *f.Deleted)
-			}
-			fmt.Fprintf(tw, "    %s\t%s\n", lines, table.Printable(f.Path))
-		}
-		_ = tw.Flush()
-	}
+	flush()
+	previewChanges(out, "  ", "commits to land:", r.Commits, r.Files)
 
 	switch {
 	case len(r.Problems) > 0:
-		fmt.Fprintln(out, "  problems:")
-		for _, p := range r.Problems {
-			fmt.Fprintf(out, "    - %s: %s\n", p.Check, table.Printable(p.Message))
-		}
+		previewProblems(out, "  ", r.Problems)
 	case r.Recorded() != nil:
 		fmt.Fprintln(out, "  already landed")
 	case r.AlreadyLanded:
 		fmt.Fprintf(out, "  already in origin/%s, but no landing is recorded for it\n", r.DefaultBranch)
 	default:
 		fmt.Fprintln(out, "  problems: none")
+	}
+}
+
+// printLayers prints a repo that's delivered by pull request.
+func printLayers(out io.Writer, r *deliver.Repo, now time.Time) {
+	fmt.Fprintf(out, "%s: delivered by pull request\n", r.Repo)
+	if len(r.Layers) > 0 {
+		row, flush := previewRows(out, "  ")
+		previewReview(row, r, now)
+		flush()
+	}
+	if len(r.Problems) > 0 {
+		previewProblems(out, "  ", r.Problems)
+	} else if len(r.Layers) == 0 {
+		fmt.Fprintln(out, "  no branch has anything to deliver")
+	}
+	for _, l := range r.Layers {
+		fmt.Fprintf(out, "  %s -> %s:\n", table.Printable(l.Branch), table.Printable(l.Base))
+		row, flush := previewRows(out, "    ")
+		if l.Worktree != "" {
+			row("worktree:", "%s", l.Worktree)
+		}
+		if l.PR == nil {
+			row("pull request:", "none")
+		} else {
+			state := l.PR.State
+			if l.PR.Draft {
+				state += ", draft"
+			}
+			row("pull request:", "#%d, %s, %s", l.PR.Number, state, l.PR.URL)
+		}
+		behind := ""
+		if l.Behind > 0 {
+			behind = fmt.Sprintf(", %d behind origin/%s", l.Behind, l.Base)
+		}
+		row("head:", "%s%s", l.Head, behind)
+		flush()
+		previewChanges(out, "    ", "commits:", l.Commits, l.Files)
+		if len(l.Problems) > 0 {
+			previewProblems(out, "    ", l.Problems)
+		} else {
+			fmt.Fprintln(out, "    problems: none")
+		}
+	}
+}
+
+// previewRows returns a function that prints a row with a label, and one that ends them.
+func previewRows(out io.Writer, indent string) (row func(label, format string, args ...any), flush func()) {
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	row = func(label, format string, args ...any) {
+		fmt.Fprintf(tw, "%s%s\t%s\n", indent, label, table.Printable(fmt.Sprintf(format, args...)))
+	}
+	return row, func() { _ = tw.Flush() }
+}
+
+func previewChanges(out io.Writer, indent, heading string, commits []gitx.Commit, files []gitx.FileStat) {
+	if len(commits) > 0 {
+		fmt.Fprintln(out, indent+heading)
+	}
+	for _, c := range commits {
+		subject, body, _ := strings.Cut(c.Message, "\n")
+		fmt.Fprintf(out, "%s  %s %s\n", indent, shortSHA(c.SHA), table.Printable(subject))
+		if body == "" {
+			continue
+		}
+		for line := range strings.SplitSeq(body, "\n") {
+			fmt.Fprintln(out, strings.TrimRight(indent+"    "+table.Printable(line), " "))
+		}
+	}
+	if len(files) == 0 {
+		return
+	}
+	fmt.Fprintln(out, indent+"files:")
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	for _, f := range files {
+		lines := "binary"
+		if f.Added != nil && f.Deleted != nil {
+			lines = fmt.Sprintf("+%d -%d", *f.Added, *f.Deleted)
+		}
+		fmt.Fprintf(tw, "%s  %s\t%s\n", indent, lines, table.Printable(f.Path))
+	}
+	_ = tw.Flush()
+}
+
+func previewProblems(out io.Writer, indent string, problems []deliver.Problem) {
+	fmt.Fprintln(out, indent+"problems:")
+	for _, p := range problems {
+		fmt.Fprintf(out, "%s  - %s: %s\n", indent, p.Check, table.Printable(p.Message))
 	}
 }
 
@@ -314,6 +377,10 @@ func previewReview(row func(label, format string, args ...any), r *deliver.Repo,
 	row("final review:", "%s, %s", rv.Out, runText(rv.RunStatus, now))
 	switch {
 	case rv.State != agentrun.StateFinished: // it covers nothing
+	case r.ByPR:
+		if rv.CoversHead {
+			row("", "covers every layer")
+		}
 	case rv.Head == "":
 		row("", "covered commit unknown")
 	case rv.CoversHead:
