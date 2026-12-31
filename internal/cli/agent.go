@@ -59,7 +59,7 @@ run in each at a time. It can't push to the task's repos.`,
 			if role == prompt.RoleCoordinator {
 				return Usagef("the coordinator runs interactively, not through mh agent run")
 			}
-			if role == prompt.RoleTaskSummary || role == prompt.RoleFindTaskRepos {
+			if prompt.InAnySession(role) {
 				return Usagef("%s runs in the session that asks for it, not through mh agent run", role)
 			}
 			if brief == "" {

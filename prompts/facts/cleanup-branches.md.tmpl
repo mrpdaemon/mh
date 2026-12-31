@@ -1,0 +1,10 @@
+## Facts
+
+From mh {{.Version}} and the user's mh config.
+
+- **Repos** (main checkouts):
+{{- range .Repos}}
+  - `{{.Name}}`{{if ne .Label .Name}} ({{.Label}}){{end}}: `{{.Path}}`; {{.Kind}}, default branch `{{or .DefaultBranch "unknown"}}`
+{{- else}} none registered.
+{{- end}}
+- **Folders:** tasks `{{.Paths.TasksDir}}`, archived tasks `{{.Paths.TasksDir}}/.archived-tasks`.

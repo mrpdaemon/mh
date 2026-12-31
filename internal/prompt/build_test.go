@@ -83,7 +83,7 @@ func TestBuild(t *testing.T) {
 		t.Errorf("unmanaged MH_TASK: %v, %v", err, warnings)
 	}
 	for _, role := range Roles {
-		if role == RoleFindTaskRepos {
+		if TaskIndependent(role) {
 			continue
 		}
 		_, _, err = build(Request{Role: role, EnvTask: "nope", Cwd: filepath.Join(managed, "notes")})
@@ -122,6 +122,30 @@ func TestBuild(t *testing.T) {
 	}
 	if !strings.HasSuffix(out, "\n\n<!-- from roles/_all.d/house.md -->\nHouse rules.\n\n<!-- from roles/find-task-repos.d/local.md -->\nLocal rule.\n") {
 		t.Errorf("find-task-repos layers output:\n%s", out)
+	}
+	// cleanup-branches does both too, and its facts have every repo, whatever its scoping.
+	writeFile(t, filepath.Join(rolesDir, "cleanup-branches.d", "local.md"), "Local cleanup rule.\n")
+	writeFile(t, filepath.Join(rolesDir, "cleanup-branches", "sections", "nope.md"), "x\n")
+	for _, r := range []Request{
+		{Role: RoleCleanupBranches, Version: "v", EnvTask: "nope", Cwd: filepath.Join(managed, "notes")},
+		{Role: RoleCleanupBranches, Version: "v", Cwd: filepath.Join(legacy, "app")},
+	} {
+		out, warnings, err = build(r)
+		if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], `has no section "nope"`) {
+			t.Fatalf("%+v: %v, %q", r, err, warnings)
+		}
+		for _, want := range []string{
+			"`app` (The App): `" + main + "`; git, default branch `main`",
+			"`infra` (Infra): `" + filepath.Join(e.Root, "infra") + "`; ",
+			"archived tasks `" + filepath.Join(tasks, task.ArchivedDir) + "`.",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%+v lacks %q\n%s", r, want, out)
+			}
+		}
+		if !strings.HasSuffix(out, "\n\n<!-- from roles/_all.d/house.md -->\nHouse rules.\n\n<!-- from roles/cleanup-branches.d/local.md -->\nLocal cleanup rule.\n") {
+			t.Errorf("%+v layers output:\n%s", r, out)
+		}
 	}
 	if err := os.RemoveAll(rolesDir); err != nil {
 		t.Fatal(err)
@@ -240,7 +264,7 @@ func TestBuildRunMode(t *testing.T) {
 				for _, role := range Roles {
 					r := Request{Role: role, Cwd: e.Root}
 					if from == "task" {
-						if role == RoleFindTaskRepos {
+						if TaskIndependent(role) {
 							continue // never has a task
 						}
 						r = Request{Role: role, TaskDir: dir}

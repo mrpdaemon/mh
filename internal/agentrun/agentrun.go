@@ -551,9 +551,10 @@ func roleHarness(l *config.Loaded, role string) (string, *config.Headless, error
 			}
 			return "", nil, errors.New(why)
 		}
-	case prompt.RoleTaskSummary, prompt.RoleFindTaskRepos:
-		return "", nil, fmt.Errorf("%s runs in the session that asks for it, not through mh agent run", role)
 	default:
+		if prompt.InAnySession(role) {
+			return "", nil, fmt.Errorf("%s runs in the session that asks for it, not through mh agent run", role)
+		}
 		return "", nil, fmt.Errorf("unknown role %q", role)
 	}
 	name := c.RoleHarness(role)

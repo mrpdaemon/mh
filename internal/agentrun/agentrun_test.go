@@ -545,6 +545,7 @@ func TestValidation(t *testing.T) {
 		{"subagent role", "builder", "notes/brief.md", "notes/r.md", "the builder runs as a subagent (the coordinator's harness), so the coordinator starts it, not mh agent run; roles.builder.run_as = \"process\" makes it a separate process"},
 		{"prompt-only role", "task-summary", "notes/brief.md", "notes/r.md", "runs in the session that asks for it"},
 		{"find-task-repos role", "find-task-repos", "notes/brief.md", "notes/r.md", "runs in the session that asks for it"},
+		{"cleanup-branches role", "cleanup-branches", "notes/brief.md", "notes/r.md", "runs in the session that asks for it"},
 	} {
 		_, err := Run(context.Background(), f.l, Request{Role: tc.role, Brief: tc.brief, Out: tc.out, Cwd: f.taskDir})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

@@ -139,7 +139,7 @@ func TestLoadLayersSymlinks(t *testing.T) {
 
 func TestLayerProblems(t *testing.T) {
 	const names = "locate, resume, agents, sources, task-doc, design, approval, coordinate, steps, reviews, parallelism, deliver, pull-requests, delivered"
-	const roles = "coordinator, reviewer, builder, explorer, task-summary, find-task-repos"
+	const roles = "coordinator, reviewer, builder, explorer, task-summary, find-task-repos, cleanup-branches"
 	unknownRole := func(name string) string {
 		return fmt.Sprintf("there's no role %q; use one of %s, or _all", name, roles)
 	}
@@ -453,11 +453,12 @@ func TestSectionNames(t *testing.T) {
 	table := map[string]string{
 		"coordinator": "locate, state*, resume, gates*, agents, sources, task-doc, design, approval, " +
 			"coordinate, steps, reviews, parallelism, deliver, pull-requests, delivered",
-		"builder":         "role, brief-rules, handoff",
-		"explorer":        "role, report",
-		"reviewer":        "role, scope, read-only*, format*",
-		"task-summary":    "role",
-		"find-task-repos": "role",
+		"builder":          "role, brief-rules, handoff",
+		"explorer":         "role, report",
+		"reviewer":         "role, scope, read-only*, format*",
+		"task-summary":     "role",
+		"find-task-repos":  "role",
+		"cleanup-branches": "role",
 	}
 	if len(table) != len(Roles) {
 		t.Errorf("the table has %d roles, want %d", len(table), len(Roles))

@@ -103,7 +103,7 @@ kind = "screen"
 	if got := in(findings, "tools"); len(got) != 2 || !strings.HasPrefix(got[0], "ok git: ") || !strings.HasPrefix(got[1], "ok claude: ") {
 		t.Errorf("tools: %q", got)
 	}
-	if got := in(findings, "prompts"); len(got) != 6 {
+	if got := in(findings, "prompts"); len(got) != 7 {
 		t.Errorf("prompts: %q", got)
 	}
 }

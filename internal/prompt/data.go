@@ -16,16 +16,25 @@ import (
 
 // Roles mh prints prompts for.
 const (
-	RoleCoordinator   = "coordinator"
-	RoleReviewer      = "reviewer"
-	RoleBuilder       = "builder"
-	RoleExplorer      = "explorer"
-	RoleTaskSummary   = "task-summary"    // runs in whichever session asks for it
-	RoleFindTaskRepos = "find-task-repos" // runs in whichever session asks for it
+	RoleCoordinator     = "coordinator"
+	RoleReviewer        = "reviewer"
+	RoleBuilder         = "builder"
+	RoleExplorer        = "explorer"
+	RoleTaskSummary     = "task-summary"
+	RoleFindTaskRepos   = "find-task-repos"
+	RoleCleanupBranches = "cleanup-branches"
 )
 
 // Roles lists every role, in display order.
-var Roles = []string{RoleCoordinator, RoleReviewer, RoleBuilder, RoleExplorer, RoleTaskSummary, RoleFindTaskRepos}
+var Roles = []string{RoleCoordinator, RoleReviewer, RoleBuilder, RoleExplorer, RoleTaskSummary, RoleFindTaskRepos, RoleCleanupBranches}
+
+// TaskIndependent reports whether the role is about no task, so that mh looks for none.
+func TaskIndependent(role string) bool {
+	return role == RoleFindTaskRepos || role == RoleCleanupBranches
+}
+
+// InAnySession reports whether the role runs in whichever session asks for it.
+func InAnySession(role string) bool { return role == RoleTaskSummary || TaskIndependent(role) }
 
 // agentCommand is how the coordinator starts a role as a process (design M2.5 §6.1).
 const agentCommand = "mh agent run "
