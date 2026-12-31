@@ -1178,7 +1178,8 @@ pull requests:
 - **`mh task sync`** asks once, for all branches of the task, and [moves those with a pull
   request](#tasks) to where they are on GitHub.
 - **[`mh cleanup`](#cleanup)** asks about leftover branches in every repo with
-  `kind = "github"`, and shows their pull requests.
+  `kind = "github"`, and shows their pull requests. [`/mh:cleanup-branches`](#cleanup)
+  has an agent read the branches that are `unique` even so.
 - **A repo that `gh` can't see,** such as a private one of another account, has a warning
   of its own. Its pull requests stay as they were last known.
 - **Changes** in the state, draft, review, checks, base or head go to the event log as
@@ -1410,7 +1411,7 @@ squash drops the absorbed commits from the survivor's branch.
 ### Prompts
 
 ```sh
-mh role coordinator|reviewer|builder|explorer|task-summary|find-task-repos [--task <name|issue>] [--step N] [--phase <phase>|all]
+mh role coordinator|reviewer|builder|explorer|task-summary|find-task-repos|cleanup-branches [--task <name|issue>] [--step N] [--phase <phase>|all]
 mh role <role> --sections [--task <name|issue>]   # list the prompt's sections and where each comes from
 ```
 
@@ -1474,7 +1475,17 @@ makes the session a coordinator, and asks the agent to inspect the local main
 checkouts of registered repos where `scoping = true`, list any skipped repos
 (`scoping = false`), and end with a ready-to-run `mh task new` command without
 changing anything. In Claude Code, `/mh:find-task-repos [issue]` runs it, and in a
-pi coordinator `/mh-find-task-repos [issue]`. agy and fx have no command for either.
+pi coordinator `/mh-find-task-repos [issue]`.
+
+`cleanup-branches` is for any session too, and like `find-task-repos` it resolves no
+task and never makes the session a coordinator. It has the agent run
+[`mh cleanup`](#cleanup), explain in a line each branch and worktree that's `unique`,
+recommend what to do with everything that's listed, and delete only what you then name.
+In Claude Code, `/mh:cleanup-branches [repo...]` runs it, and in a pi coordinator
+`/mh-cleanup-branches [repo...]`. Without a repo, it's about all registered ones, also
+those with `scoping = false`.
+
+agy and fx have no command for any of these three.
 
 #### Customizing prompts
 
@@ -1491,7 +1502,7 @@ only one so far:
 | `roles/<type>/<role>.md` | replaces all of the role's sections in tasks of that type, except the protected ones |
 | `roles/_all/sections/principles.md` | replaces the principles, a text shared by the coordinator's `locate` and the builder's `role` |
 | `roles/_all/sections/commit-message.md` | replaces the commit-message rules, a text shared by the coordinator's `deliver` and the builder's `role` |
-| `roles/<role>/sections/<name>.md`, `roles/<role>.md` | the same as with `<type>/`, for tasks of every type, and only for `explorer`, `task-summary` and `find-task-repos` |
+| `roles/<role>/sections/<name>.md`, `roles/<role>.md` | the same as with `<type>/`, for tasks of every type, and only for `explorer`, `task-summary`, `find-task-repos` and `cleanup-branches` |
 
 The coordinator, the builder and the reviewer have prompts of their own in each type, so
 a replacement for one of them has to be in a type's folder. The explorer's prompt is the
@@ -1499,8 +1510,9 @@ same in every type, so you can replace it for all of them or for one: a section 
 type's folder is used instead of the same section outside it, and `roles/<type>/explorer.md`
 instead of every replacement outside it. While there's a `roles/explorer.md`, a section in
 a type's folder is ignored, so use `roles/<type>/explorer.md` for a type that should differ
-from it. `task-summary` and `find-task-repos` aren't roles of a type, so files for them in
-a type's folder are ignored. Without a task, a prompt is the one for a development task.
+from it. `task-summary`, `find-task-repos` and `cleanup-branches` aren't roles of a type, so
+files for them in a type's folder are ignored. Without a task, a prompt is the one for a
+development task.
 
 If you have files from before there were types, see [how to move
 them](#moving-replacements-into-a-types-folder).
@@ -1560,7 +1572,8 @@ with `delivery = "pr"`.
   Replacing the coordinator's `sources`, or find-task-repos' `role`, also drops
   the rules for reading GitHub issues with `gh` and issues of [other
   trackers](#the-tracker-of-a-task), and replacing `deliver` those for
-  [closing GitHub issues](#closing-github-issues).
+  [closing GitHub issues](#closing-github-issues). Replacing cleanup-branches' `role`
+  drops the rules to delete only what you named, and to ask before each use of `--force`.
   For a process, replacing `role` for a builder or explorer also drops the rules
   against starting agents and writing through MCP servers; for a reviewer, those
   live in the protected `read-only` section. For a reviewer that's a subagent, so
@@ -1629,7 +1642,7 @@ development task, so it goes to `roles/development/`:
 | `coordinator.md`, `builder.md` or `reviewer.md`, or a folder `coordinator/`, `builder/` or `reviewer/` with `sections/` | move it to `roles/development/`. Until then, that role has no prompt |
 | `coordinator.d/`, `builder.d/` or `reviewer.d/` | it keeps working, but applies to tasks of every type. Move what's only about development work, such as rules for landing, commits or issues, to the folder of the same name in `roles/development/` |
 | `explorer.md`, `explorer/` or `explorer.d/` | it keeps working, for tasks of every type. Move it if it's only for development tasks |
-| anything for `_all`, `task-summary` or `find-task-repos` | leave it |
+| anything for `_all`, `task-summary`, `find-task-repos` or `cleanup-branches` | leave it |
 
 With replacements for the coordinator and the reviewer, for example:
 
@@ -1656,9 +1669,9 @@ mh agent run reviewer --brief <file> --out <file> [--resume]
 Runs a role through its headless harness and saves its report or findings. The
 role is a builder, explorer or reviewer that runs
 [as a separate process](#how-roles-run), each with its own harness, model,
-effort, timeout, permissions and services. `coordinator`, `task-summary` and
-`find-task-repos` are usage errors (exit 2), since the coordinator runs
-interactively and the other two run in the session that asks for them. A role
+effort, timeout, permissions and services. `coordinator`, `task-summary`,
+`find-task-repos` and `cleanup-branches` are usage errors (exit 2), since the
+coordinator runs interactively and the others run in the session that asks for them. A role
 that runs as a subagent is refused (exit 1), naming
 `roles.<role>.run_as = "process"`, so the command never runs a role differently
 from what the prompts say. For a reviewer, the error also says to load the
@@ -1850,8 +1863,9 @@ run without a prompt, and add to those of an `--allowedTools` in your `launch_ar
 take the initial prompt for one more rule. The plugin is generated by mh, and
 regenerated whenever it's out of date. Its `/mh:new-task` command runs
 `mh role coordinator` and passes the source along; `/mh:task-summary` does the same with
-`mh role task-summary` and the task's name or issue reference, and `/mh:find-task-repos` does
-the same with `mh role find-task-repos` and an issue, URL or free-text request.
+`mh role task-summary` and the task's name or issue reference, `/mh:find-task-repos` with
+`mh role find-task-repos` and an issue, URL or free-text request, and `/mh:cleanup-branches`
+with `mh role cleanup-branches` and the names of repos.
 `mh task run --continue` puts `--resume <session>` in place of `/mh:new-task`.
 
 agy is launched as
@@ -1880,9 +1894,9 @@ pi [--model <model>] [--thinking <effort>] --no-approve [launch_args...] \
 
 with `harnesses.pi.launch_args`. `-e` loads mh's extension for pi, which mh writes
 at each launch if it's missing or not what this mh generates. It has the commands
-`/mh-new-task`, `/mh-task-summary` and `/mh-find-task-repos`, mh's [hooks](#hooks),
-and a tool that runs processes in the background. `--no-approve` keeps pi from
-asking whether you trust the task folder. `mh task run --continue` puts
+`/mh-new-task`, `/mh-task-summary`, `/mh-find-task-repos` and `/mh-cleanup-branches`,
+mh's [hooks](#hooks), and a tool that runs processes in the background. `--no-approve`
+keeps pi from asking whether you trust the task folder. `mh task run --continue` puts
 `--session <file>` in place of the prompt.
 [Coordinators in pi](#coordinators-in-pi) has the rest.
 
@@ -1991,8 +2005,8 @@ Generates the plugin and checks it with `claude plugin validate`. Sessions mh
 launches load the plugin with `--plugin-dir`, so they need nothing else. With
 `--global`, it also installs the plugin for your user, through a local
 marketplace named `mh`, so `/mh:new-task`, `/mh:task-summary`,
-`/mh:find-task-repos` and the hooks below work in Claude Code sessions you start
-yourself. Run it again after upgrading mh to update that copy.
+`/mh:find-task-repos`, `/mh:cleanup-branches` and the hooks below work in Claude Code
+sessions you start yourself. Run it again after upgrading mh to update that copy.
 
 #### Winding tasks down
 
@@ -2742,6 +2756,35 @@ then brings them back. That doesn't work forever: git drops commits that nothing
 refers to after a while, by default two weeks at the earliest. Ignored files can't be
 restored.
 
+**`/mh:cleanup-branches [repo...]`** has an agent judge what's `unique`, where mh can only
+count the commits, and clean up with you. It's a command in Claude Code, and
+`/mh-cleanup-branches` in a pi coordinator. Both run
+[`mh role cleanup-branches`](#prompts), for the repos you name or for all of them:
+
+1. **It lists** what `mh cleanup` finds, and passes on its warnings.
+2. **It reads what's `unique`:** the commits of each such branch or detached HEAD, its
+   pull request, and the `task.md` and `progress.md` of the archived task that owned it.
+   It also looks for the same work elsewhere: in the default branch under other commits,
+   in another branch, or in a pull request that replaced this one. Changes that a rebase
+   set aside in a worktree whose folder is gone are read too.
+3. **It shows mh's tables** with two more columns: a line on what it read, which keeps
+   facts and guesses apart, and a recommendation for each row. For a `unique` branch, that's
+   to delete it only if the work lives on elsewhere or was clearly thrown away. Otherwise
+   it's to keep it, with what would settle the question. A branch that's `pushed` is one to
+   keep too while mh can't reach the remote. For a task that's ready to archive, it's the
+   `mh task archive` command, which it leaves to you.
+4. **It asks what to delete,** and deletes only what you name, or what it recommended if you
+   say so. Each branch or worktree that needs `--force` takes a yes of its own, and goes in a
+   command apart from the rest, since the flag holds for a whole command.
+5. **It deletes with `mh cleanup delete`,** so everything above that this refuses stays, and
+   it passes on the commands that restore what's gone. In a task's Claude Code or pi
+   coordinator, the [gate rules](#gate-rules) also bring up a prompt before the command
+   runs. A Claude Code session outside a task has no such rules, so only the agent's
+   question and Claude Code's own permissions come before a deletion there.
+
+Until you've named something, it changes nothing in your checkouts beyond the fetch of
+`mh cleanup`, and it never changes a remote or posts anything.
+
 ### Checking the setup
 
 ```sh
@@ -2785,7 +2828,7 @@ tools
 | `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks) or, in an [fx without hooks](#what-mh-cant-see-in-fx), its sessions. It also warns about `permissions` or a `timeout` set for a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's. The [default profile](#the-default-profile) has a short line, `profile <name> (default)`, since the roles are its own |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
 | `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; so is mh's extension for pi, if the [default profile](#the-default-profile), one that a [type of task names](#a-profile-per-type-of-task) or an active task has a pi coordinator; whether fx has [hooks](#hooks-in-fx) and they're on, if a role, a profile or an active task has an fx coordinator, and whether fx trusts those tasks' folders; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
-| `prompts` | for each role of each type of task, such as `development builder`, and for `task-summary` and `find-task-repos`, which [customizations](#customizing-prompts) apply. It fails for a file that can't be read, and for a replacement that [has to be in a type's folder](#moving-replacements-into-a-types-folder). It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
+| `prompts` | for each role of each type of task, such as `development builder`, and for `task-summary`, `find-task-repos` and `cleanup-branches`, which [customizations](#customizing-prompts) apply. It fails for a file that can't be read, and for a replacement that [has to be in a type's folder](#moving-replacements-into-a-types-folder). It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
 | `repos` | each checkout exists, is a main checkout and has an `origin`; its default branch is known, and exists as `origin/<default>` |
 | `tasks` | each active task's `task.toml` can be read, and its roles fit the config; its generated [definitions](#subagent-definitions), [gate rules](#gate-rules), agy files and fx files are up to date (not checked for a [frozen](#setting-a-task-aside) task). It warns about a definition that an fx without hooks could still use though its role is a process now, if mh left it alone because it isn't as mh wrote it. A task with a pi coordinator has no generated files. It also warns about a [tracker chosen for the task](#the-tracker-of-a-task) that isn't in the config |
 | `models` | for each harness with a command that [lists its models](#lists-of-models), which are `agy`, `fx` and `pi`: the models that the roles, the profiles and the active tasks run on are in the list. It warns about one that isn't, with up to three similar names, who uses it and the key to correct: the alias's if the model comes from one in `[models]`. A profile or a task that has the model from the same key as the configured role isn't named. Left out if no such harness has a model to check |
