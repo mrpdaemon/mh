@@ -227,6 +227,7 @@ export default function (pi: ExtensionAPI) {
 		["mh-new-task", "coordinator", "Start or resume the mh coordinator for the current task"],
 		["mh-task-summary", "task-summary", "Summarize an mh task, by default the current one"],
 		["mh-find-task-repos", "find-task-repos", "Find which repos an issue touches before creating an mh task"],
+		["mh-cleanup-branches", "cleanup-branches", "Explain leftover branches and delete the ones you name"],
 	]) {
 		pi.registerCommand(name, {
 			description,

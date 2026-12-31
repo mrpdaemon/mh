@@ -60,9 +60,10 @@ func TestEnsurePlugin(t *testing.T) {
 	}
 	// The arguments must stay out of the shell command.
 	for name, role := range map[string]string{
-		"new-task.md":        "coordinator",
-		"task-summary.md":    "task-summary",
-		"find-task-repos.md": "find-task-repos",
+		"new-task.md":         "coordinator",
+		"task-summary.md":     "task-summary",
+		"find-task-repos.md":  "find-task-repos",
+		"cleanup-branches.md": "cleanup-branches",
 	} {
 		cmd, err := os.ReadFile(filepath.Join(dir, "commands", name))
 		if err != nil || !strings.Contains(string(cmd), "description: ") ||
@@ -70,6 +71,9 @@ func TestEnsurePlugin(t *testing.T) {
 			!strings.Contains(string(cmd), "allowed-tools: Bash(mh role:*)\ndisable-model-invocation: true\n---\n") ||
 			!strings.HasSuffix(string(cmd), "\n---\n!`mh role "+role+"`\n\n## Arguments\n$ARGUMENTS\n") {
 			t.Errorf("%s = %q, %v", name, cmd, err)
+		}
+		if command := "/mh:" + strings.TrimSuffix(name, ".md"); !strings.Contains(description, command) {
+			t.Errorf("the plugin's description doesn't name %s: %s", command, description)
 		}
 	}
 	manifest, err := os.ReadFile(filepath.Join(dir, ".claude-plugin", "plugin.json"))
