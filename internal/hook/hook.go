@@ -24,6 +24,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // maxText caps a block reason or added context, in bytes. Claude Code replaces
@@ -99,6 +100,8 @@ type run struct {
 	name  string          // see taskName
 	proc  *procx.Proc     // see harness
 	coord *bool           // see coordinator
+	typ   *tasktype.Type  // see taskType
+	typed bool            // typ is set, perhaps to nil
 	phase string          // the coordinator's, once checkFrontmatter found it valid
 }
 
@@ -352,6 +355,16 @@ func (r *run) taskName() string {
 		}
 	}
 	return r.name
+}
+
+// taskType is the task's type. It's nil if this mh doesn't know the type: then the steps
+// that check something against it do nothing.
+func (r *run) taskType() *tasktype.Type {
+	if !r.typed {
+		r.typ, _ = task.TypeOf(r.taskDir) // taskName reports the error
+		r.typed = true
+	}
+	return r.typ
 }
 
 // harness is the process the session runs in, or the zero Proc if unknown.

@@ -16,6 +16,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/session/sessiontest"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -328,6 +329,44 @@ func TestClaudeCodeSettings(t *testing.T) {
 	remove(t, user)
 	testutil.SetProfile(t, e, "coordinator.harness=agy")
 	check(`fail Claude Code settings: enabledPlugins["mh@inline"] is false in ` + local + why)
+}
+
+// New tasks of a type run on the profile that it names, so what its coordinator's harness needs
+// is checked before there's a task.
+func TestHooksOfATypesProfile(t *testing.T) {
+	const plugin, extension, settings = "warn plugin", "warn pi extension", "fail Claude Code settings"
+	for _, tc := range []struct {
+		configured, profile string   // the coordinators' harnesses
+		unnamed, named      []string // the findings without and with a type that names the profile
+	}{
+		{"pi", "claude-code", []string{extension}, []string{plugin, extension, settings}},
+		{"claude-code", "pi", []string{plugin, settings}, []string{plugin, extension, settings}},
+		{"agy", "claude-code", nil, []string{plugin, settings}},
+		{"agy", "pi", nil, []string{extension}},
+	} {
+		t.Run(tc.profile+" on "+tc.configured, func(t *testing.T) {
+			e, _ := setup(t, "[profiles.p.roles.coordinator]\nharness = \""+tc.profile+"\"\n", "coordinator.harness="+tc.configured)
+			survey := tasktypetest.Register(t)
+			write(t, filepath.Join(e.Home, ".claude", "settings.json"), `{"disableAllHooks": true}`)
+			findings := func(sets ...string) []string {
+				var got []string
+				for _, l := range in(run(sets...), "hooks") {
+					if name, _, _ := strings.Cut(l, ": "); name != "ok mh" && name != "ok global plugin" {
+						got = append(got, name)
+					}
+				}
+				return got
+			}
+			if got := findings(); !slices.Equal(got, tc.unnamed) {
+				t.Errorf("no type names the profile: %q, want %q", got, tc.unnamed)
+			}
+			for _, typ := range []string{"development", survey.Name} {
+				if got := findings("types." + typ + ".profile=p"); !slices.Equal(got, tc.named) {
+					t.Errorf("%s names it: %q, want %q", typ, got, tc.named)
+				}
+			}
+		})
+	}
 }
 
 func TestSessions(t *testing.T) {

@@ -101,12 +101,12 @@ func (c *Config) Needs(harness, model string) []string {
 	return slices.Compact(needs)
 }
 
-// CoordinatorNeeds is Needs for the coordinator and the roles that run as its
-// subagents. For a role that's a process, mh agent run starts the services.
-func (l *Loaded) CoordinatorNeeds() []string {
+// CoordinatorNeeds is Needs for the coordinator and those of the task's roles that run
+// as its subagents. For a role that's a process, mh agent run starts the services.
+func (l *Loaded) CoordinatorNeeds(roles []string) []string {
 	c := l.Config
 	var needs []string
-	for _, role := range RoleNames {
+	for _, role := range roles {
 		if role == roleCoordinator || l.RunMode(role).As == RunSubagent {
 			needs = append(needs, c.Needs(c.RoleHarness(role), c.Role(role).Model)...)
 		}

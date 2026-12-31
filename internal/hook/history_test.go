@@ -20,6 +20,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/history"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 func histGit(t testing.TB, f *fixture, args ...string) string {
@@ -209,7 +210,7 @@ func TestStopApprovalTagging(t *testing.T) {
 	// (e.g. frontmatter snapshot missing), HEAD is still tagged approval-3.
 	f.now = t0.Add(5 * time.Minute)
 	f.progress(strings.Replace(validFM, "approved: 2026-12-18", "approved: 2026-12-23", 1))
-	if _, err := history.Snapshot(t.Context(), f.dir, "pre-snapshot", history.SnapshotOptions{Now: f.now}); err != nil {
+	if _, err := history.Snapshot(t.Context(), f.dir, tasktype.Development, "pre-snapshot", history.SnapshotOptions{Now: f.now}); err != nil {
 		t.Fatal(err)
 	}
 	preSHA := histGit(t, f, "rev-parse", "HEAD")
@@ -881,11 +882,11 @@ func TestPromptSubmitTruncation(t *testing.T) {
 		for i := range maxDiffLines {
 			fmt.Fprintf(&b, "+line %03d\n", i+1)
 		}
-		got := formatUserEdits(&history.UserEdits{
+		got := limitUserEdits(tasktype.Development, &history.UserEdits{
 			Files:      []string{"design.md"},
 			Diff:       b.String(),
 			BaseCommit: "abc1234",
-		})
+		}, maxText)
 		if strings.Contains(got, "mh task diff") {
 			t.Errorf("150-line diff was unexpectedly truncated:\n%s", got)
 		}

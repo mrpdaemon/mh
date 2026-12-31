@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/task"
 )
 
 // rolesUnknown reports whether there's no default profile, or roles.profile names
@@ -193,16 +194,24 @@ func (c *checker) checkProfile(ctx context.Context, name string) {
 	if c.invalidProfile(name) {
 		return // config reports it
 	}
-	l, err := c.l.WithRoles(ctx, label, c.l.Config.Profiles[name].Roles)
+	l, err := c.l.WithRoles(ctx, label, c.checkedRoles(name))
 	errs := roleErrors(err)
 	switch {
 	case len(errs) > 0 && len(roleErrors(c.loadErrs...)) > 0:
 		return // from the configured roles, which config reports
 	case len(errs) > 0: // Load checks profiles without MH_SET and --set
-		c.warn(label, "change "+key+", MH_SET or --set", "doesn't work with MH_SET or --set: %s", joinErrors(errs))
+		report := c.warn
+		if slices.ContainsFunc(errs, func(ke *config.KeyError) bool { return c.newTasksRun(name, ke.Role) }) {
+			report = c.fail
+		}
+		report(label, "change "+key+", MH_SET or --set", "doesn't work with MH_SET or --set: %s", joinErrors(errs))
 		return
-	case l == nil:
-		c.warn(label, "correct "+key, "%s", oneLine(err))
+	case l == nil: // no task can have the profile, whatever its roles
+		report := c.warn
+		if c.newTasksRun(name, "coordinator") { // every type has one
+			report = c.fail
+		}
+		report(label, "correct "+key, "%s", oneLine(err))
 		return
 	}
 	var parts []string
@@ -218,6 +227,23 @@ func (c *checker) checkProfile(ctx context.Context, name string) {
 		}
 	}
 	c.report(label, parts, problems)
+}
+
+// checkedRoles returns the roles of a profile to check: its own, or what new tasks record of
+// them if they get it without --profile. Such a task has none of the profile's models that
+// were for a harness that MH_SET or --set replaces.
+func (c *checker) checkedRoles(profile string) config.RoleOverrides {
+	own := c.l.Config.Profiles[profile].Roles
+	if !c.newTasksRun(profile, "coordinator") { // every type has one
+		return own
+	}
+	roles := task.RolesToRecord(c.l, own, nil)
+	for role, keys := range roles {
+		if _, ok := own[role]["harness"]; !ok && !c.overridden(config.KeyPath("roles", role, "harness")) {
+			delete(keys, "harness") // it's what the role has without the profile, and errors should say so
+		}
+	}
+	return roles
 }
 
 // describeRole says what a role runs on, and what mh can't see or do for a coordinator there.

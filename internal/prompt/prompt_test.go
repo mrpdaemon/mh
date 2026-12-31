@@ -11,10 +11,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/prompts"
 )
 
@@ -178,6 +181,20 @@ func withSharedWorktree(d *Data) *Data {
 	return d
 }
 
+// surveyData is a task of the test-only type, which has no worktrees.
+func surveyData(role string) *Data {
+	d := sampleData(role, true, "none")
+	d.Type = tasktypetest.New()
+	d.Task = &Task{Name: "old-bugs", FullName: "old-bugs", Dir: "/code/tasks/old-bugs", Playbook: d.Type.DefaultPlaybook}
+	return d
+}
+
+func surveyPhase(phase string, only bool) *Data {
+	d := surveyData(RoleCoordinator)
+	d.Phase, d.PhaseOnly = phase, only
+	return d
+}
+
 // largeData is a coordinator's task with many repos and worktrees.
 func largeData(phase string) *Data {
 	d := sampleData(RoleCoordinator, true, "linear")
@@ -241,7 +258,7 @@ func TestGolden(t *testing.T) {
 		golden[v.name()] = sampleData(v.role, v.withTask, v.tracker)
 	}
 	golden["coordinator-task-none-pi"] = piSampleData(RoleCoordinator)
-	noModels := phaseData(frontmatter.PhaseDone, false)
+	noModels := phaseData("done", false)
 	noModels.Models, noModels.Builder.Model, noModels.Explorer.Model = Models{}, "", ""
 	golden["coordinator-no-models"] = noModels
 	for _, role := range []string{RoleBuilder, RoleExplorer, RoleReviewer} {
@@ -267,7 +284,7 @@ func TestGolden(t *testing.T) {
 			golden[role+"-definition"+suffix] = definitionData(base(role))
 			// The text about how roles run is in the core, so the shortest phase has all of it.
 			d := withProcesses(base(RoleCoordinator), role)
-			d.Phase = frontmatter.PhaseDone
+			d.Phase = "done"
 			golden["coordinator-process-"+role+suffix] = d
 		}
 		golden["coordinator-processes"+suffix] = withProcesses(base(RoleCoordinator), RoleBuilder, RoleExplorer)
@@ -275,25 +292,25 @@ func TestGolden(t *testing.T) {
 		golden["reviewer-definition"+suffix] = definitionData(withSubagentReviewer(base(RoleReviewer), harness))
 		golden["coordinator-subagents"+suffix] = withSubagentReviewer(base(RoleCoordinator), harness)
 		only := withSubagentReviewer(withProcesses(base(RoleCoordinator), RoleBuilder, RoleExplorer), harness)
-		only.Phase = frontmatter.PhaseDone
+		only.Phase = "done"
 		golden["coordinator-subagent-reviewer"+suffix] = only
 	}
-	for _, phase := range Phases() {
+	for _, phase := range tasktype.Development.Phases {
 		golden["coordinator-phase-"+phase] = phaseData(phase, false)
 		golden["coordinator-only-"+phase] = phaseData(phase, true)
 	}
-	for _, phase := range []string{frontmatter.PhaseDelivering, frontmatter.PhaseRollout, frontmatter.PhaseDone} {
+	for _, phase := range []string{"delivering", "rollout", "done"} {
 		golden["coordinator-github-issue-"+phase] = withGitHubIssues(phaseData(phase, false), "acme/widgets#12")
 	}
-	for _, phase := range []string{frontmatter.PhaseDelivering, frontmatter.PhaseDesign} {
+	for _, phase := range []string{"delivering", "design"} {
 		golden["coordinator-pr-manual-"+phase] = deliveredBy(phaseData(phase, false), "pr", config.StackingManual, false)
 		golden["coordinator-pr-gh-stack-"+phase] = deliveredBy(phaseData(phase, false), "pr", config.StackingGhStack, false)
 		golden["coordinator-both-deliveries-"+phase] = withBothStackings(phaseData(phase, false))
 	}
 	golden["coordinator-merge-all"] = mergeOnly(phaseData(PhaseAll, false))
-	golden["coordinator-merge-github-issue"] = withGitHubIssues(mergeOnly(phaseData(frontmatter.PhaseDelivering, true)), "acme/widgets#12")
+	golden["coordinator-merge-github-issue"] = withGitHubIssues(mergeOnly(phaseData("delivering", true)), "acme/widgets#12")
 	for _, stacking := range []string{config.StackingManual, config.StackingGhStack} {
-		golden["coordinator-pr-"+stacking+"-github-issue"] = withGitHubIssues(deliveredBy(phaseData(frontmatter.PhaseDelivering, true), "pr", stacking, false), "acme/widgets#12")
+		golden["coordinator-pr-"+stacking+"-github-issue"] = withGitHubIssues(deliveredBy(phaseData("delivering", true), "pr", stacking, false), "acme/widgets#12")
 	}
 	warned := phaseData(PhaseAll, false)
 	warned.PhaseWarning = "`progress.md` has no front matter"
@@ -336,8 +353,15 @@ func TestGolden(t *testing.T) {
 	freeText.Tracker.DefaultRepo = ""
 	freeText.Task.Issues, freeText.Task.GitHubIssues, freeText.Task.Source = nil, nil, "Export photos as PNG"
 	golden["coordinator-task-github-no-default-repo"] = freeText
-	golden["coordinator-shared-worktree"] = withSharedWorktree(phaseData(frontmatter.PhaseDone, false))
+	golden["coordinator-shared-worktree"] = withSharedWorktree(phaseData("done", false))
 	golden["builder-shared-worktree"] = withSharedWorktree(sampleData(RoleBuilder, true, "none"))
+	for _, phase := range append(tasktypetest.New().Phases, PhaseAll) {
+		golden["survey-coordinator-phase-"+phase] = surveyPhase(phase, false)
+		if phase != PhaseAll {
+			golden["survey-coordinator-only-"+phase] = surveyPhase(phase, true)
+		}
+	}
+	golden["survey-task-summary"] = surveyData(RoleTaskSummary)
 	for name, d := range golden {
 		t.Run(name, func(t *testing.T) {
 			out := render(t, d)
@@ -396,24 +420,24 @@ func TestSectionOrder(t *testing.T) {
 	d := sampleData(RoleCoordinator, true, "none")
 	got := templatePaths(t, d)
 	want := []string{
-		"roles/coordinator/10-locate.md", "roles/coordinator/15-state.md", "roles/coordinator/20-resume.md",
-		"roles/coordinator/25-gates.md", "roles/coordinator/27-agents.md", "roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md",
-		"roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
-		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-steps.md",
-		"playbooks/coordinated/25-reviews.md", "playbooks/coordinated/30-parallelism.md",
-		"playbooks/coordinated/40-deliver.md", "playbooks/coordinated/45-pull-requests.md", "playbooks/coordinated/50-delivered.md",
-		"harness/claude-code/coordinator.md", "facts/coordinator.md.tmpl",
+		"types/development/roles/coordinator/10-locate.md", "types/development/roles/coordinator/15-state.md", "types/development/roles/coordinator/20-resume.md",
+		"types/development/roles/coordinator/25-gates.md", "types/development/roles/coordinator/27-agents.md", "types/development/roles/coordinator/30-sources.md", "types/development/roles/coordinator/40-task-doc.md",
+		"types/development/roles/coordinator/50-design.md", "types/development/roles/coordinator/60-approval.md",
+		"types/development/playbooks/coordinated/10-coordinate.md", "types/development/playbooks/coordinated/20-steps.md",
+		"types/development/playbooks/coordinated/25-reviews.md", "types/development/playbooks/coordinated/30-parallelism.md",
+		"types/development/playbooks/coordinated/40-deliver.md", "types/development/playbooks/coordinated/45-pull-requests.md", "types/development/playbooks/coordinated/50-delivered.md",
+		"types/development/harness/claude-code/coordinator.md", "types/development/facts/coordinator.md.tmpl",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("sections:\n%s", strings.Join(got, "\n"))
 	}
 
 	d = sampleData(RoleReviewer, true, "none")
-	if got := templatePaths(t, d); got[len(got)-2] != "harness/agy/reviewer.md" {
+	if got := templatePaths(t, d); got[len(got)-2] != "types/development/harness/agy/reviewer.md" {
 		t.Errorf("reviewer (agy) lacks its harness notes: %v", got)
 	}
 	d.Harness = "claude-code"
-	if got := templatePaths(t, d); got[len(got)-2] != "roles/reviewer/40-format.md" {
+	if got := templatePaths(t, d); got[len(got)-2] != "types/development/roles/reviewer/40-format.md" {
 		t.Errorf("reviewer (Claude Code) got harness notes: %v", got)
 	}
 
@@ -425,6 +449,54 @@ func TestSectionOrder(t *testing.T) {
 	d.Role = "nope"
 	if _, err := Sections(d); err == nil {
 		t.Error("unknown role rendered")
+	}
+}
+
+// A type's own files win over the common ones, by role and by kind of file.
+func TestTypeFiles(t *testing.T) {
+	d := surveyPhase(PhaseAll, false)
+	want := []string{
+		"types/survey/roles/coordinator/10-state.md", "types/survey/roles/coordinator/20-rules.md", "types/survey/roles/coordinator/30-design.md",
+		"types/survey/playbooks/solo/10-order.md", "types/survey/playbooks/solo/20-shelve.md",
+		"types/survey/harness/claude-code/coordinator.md", "types/survey/facts/coordinator.md.tmpl",
+	}
+	if got := templatePaths(t, d); !slices.Equal(got, want) {
+		t.Errorf("sections %q, want %q", got, want)
+	}
+	d.Harness = "agy"
+	if got := templatePaths(t, d); !slices.Equal(got, slices.Delete(slices.Clone(want), 5, 6)) {
+		t.Errorf("without notes for the harness, sections %q", got)
+	}
+	d.Task.Playbook = "coordinated"
+	if _, err := Sections(d); err == nil || !strings.Contains(err.Error(), `unknown playbook "coordinated"`) {
+		t.Errorf("development's playbook: %v", err)
+	}
+
+	d = surveyData(RoleExplorer)
+	common := []string{"roles/explorer/10-role.md", "roles/explorer/20-report.md", "harness/claude-code/explorer.md", "facts/explorer.md.tmpl"}
+	if got := templatePaths(t, d); !slices.Equal(got, common) {
+		t.Errorf("a common role: %q, want %q", got, common)
+	}
+	d.Type.Prompts.Files = fstest.MapFS{
+		"types/survey/roles/explorer/10-look.md": {Data: []byte("Look.")},
+		"types/survey/facts/explorer.md.tmpl":    {Data: []byte("Own facts.")},
+		"harness/claude-code/explorer.md":        {Data: []byte("Laid over.")},
+	}
+	own := []string{"types/survey/roles/explorer/10-look.md", "harness/claude-code/explorer.md", "types/survey/facts/explorer.md.tmpl"}
+	if got := templatePaths(t, d); !slices.Equal(got, own) {
+		t.Errorf("a role of its own: %q, want %q", got, own)
+	}
+	if got, want := render(t, d), "<!-- mh role explorer, mh test -->\n\nLook.\n\nLaid over.\n\nOwn facts.\n"; got != want {
+		t.Errorf("rendered %q, want %q", got, want)
+	}
+	if got := render(t, sampleData(RoleExplorer, true, "none")); strings.Contains(got, "Laid over.") {
+		t.Error("a type's files changed the prompts of another type")
+	}
+
+	for _, role := range []string{RoleBuilder, RoleReviewer} {
+		if _, err := Sections(surveyData(role)); err == nil || !strings.Contains(err.Error(), "no prompt sections for role") {
+			t.Errorf("the %s of a type without one: %v", role, err)
+		}
 	}
 }
 
@@ -566,6 +638,11 @@ func TestRolesAs(t *testing.T) {
 	check("reviewers", "builders and explorers")
 	d.Builder.RunAs, d.Explorer.RunAs = config.RunSubagent, config.RunSubagent
 	check("builders, explorers and reviewers", "")
+	d.Type = tasktypetest.New()
+	check("explorers", "")
+	if got := d.SubagentNames(); got != "`mh-explorer`" {
+		t.Errorf("the subagents of a type with only an explorer: %s", got)
+	}
 }
 
 // The coordinator's prompt has the instructions for how each role runs, and only those.
@@ -979,26 +1056,30 @@ func TestGitHubIssuesInPullRequests(t *testing.T) {
 // Design §11.1.
 func TestFileSet(t *testing.T) {
 	want := []string{
-		"facts/builder.md.tmpl", "facts/coordinator.md.tmpl", "facts/explorer.md.tmpl", "facts/find-task-repos.md.tmpl",
-		"facts/reviewer.md.tmpl", "facts/task-summary.md.tmpl",
-		"harness/agy/builder.md", "harness/agy/coordinator.md", "harness/agy/explorer.md", "harness/agy/reviewer.md",
-		"harness/claude-code/builder.md", "harness/claude-code/coordinator.md", "harness/claude-code/explorer.md",
-		"harness/fx/builder.md", "harness/fx/coordinator.md", "harness/fx/explorer.md", "harness/fx/reviewer.md",
-		"harness/pi/coordinator.md",
-		"playbooks/coordinated/10-coordinate.md", "playbooks/coordinated/20-steps.md",
-		"playbooks/coordinated/25-reviews.md", "playbooks/coordinated/30-parallelism.md",
-		"playbooks/coordinated/40-deliver.md", "playbooks/coordinated/45-pull-requests.md", "playbooks/coordinated/50-delivered.md",
-		"roles/builder/10-role.md", "roles/builder/20-brief-rules.md", "roles/builder/30-handoff.md",
-		"roles/coordinator/10-locate.md", "roles/coordinator/15-state.md", "roles/coordinator/20-resume.md",
-		"roles/coordinator/25-gates.md", "roles/coordinator/27-agents.md", "roles/coordinator/30-sources.md", "roles/coordinator/40-task-doc.md",
-		"roles/coordinator/50-design.md", "roles/coordinator/60-approval.md",
+		"facts/explorer.md.tmpl", "facts/find-task-repos.md.tmpl", "facts/task-summary.md.tmpl",
+		"harness/agy/explorer.md",
+		"harness/claude-code/explorer.md",
+		"harness/fx/explorer.md",
 		"roles/explorer/10-role.md", "roles/explorer/20-report.md",
 		"roles/find-task-repos/10-role.md",
-		"roles/reviewer/10-role.md", "roles/reviewer/20-scope.md", "roles/reviewer/30-read-only.md", "roles/reviewer/40-format.md",
 		"roles/task-summary/10-role.md",
-		"shared/close-issues.md", "shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md", "shared/github-issues.md", "shared/github-tracker.md", "shared/other-trackers.md", "shared/phase.md", "shared/principles.md", "shared/process.md", "shared/stop-and-report.md", "shared/tracker-facts.md",
+		"shared/close-issues.md", "shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md",
+		"shared/github-issues.md", "shared/github-tracker.md", "shared/other-trackers.md", "shared/phase.md",
+		"shared/principles.md", "shared/process.md", "shared/stop-and-report.md", "shared/tracker-facts.md",
+		"types/development/facts/builder.md.tmpl", "types/development/facts/coordinator.md.tmpl", "types/development/facts/reviewer.md.tmpl",
+		"types/development/harness/agy/builder.md", "types/development/harness/agy/coordinator.md", "types/development/harness/agy/reviewer.md",
+		"types/development/harness/claude-code/builder.md", "types/development/harness/claude-code/coordinator.md",
+		"types/development/harness/fx/builder.md", "types/development/harness/fx/coordinator.md", "types/development/harness/fx/reviewer.md",
+		"types/development/harness/pi/coordinator.md",
+		"types/development/playbooks/coordinated/10-coordinate.md", "types/development/playbooks/coordinated/20-steps.md", "types/development/playbooks/coordinated/25-reviews.md", "types/development/playbooks/coordinated/30-parallelism.md",
+		"types/development/playbooks/coordinated/40-deliver.md", "types/development/playbooks/coordinated/45-pull-requests.md", "types/development/playbooks/coordinated/50-delivered.md",
+		"types/development/roles/builder/10-role.md", "types/development/roles/builder/20-brief-rules.md", "types/development/roles/builder/30-handoff.md",
+		"types/development/roles/coordinator/10-locate.md", "types/development/roles/coordinator/15-state.md", "types/development/roles/coordinator/20-resume.md", "types/development/roles/coordinator/25-gates.md",
+		"types/development/roles/coordinator/27-agents.md", "types/development/roles/coordinator/30-sources.md", "types/development/roles/coordinator/40-task-doc.md", "types/development/roles/coordinator/50-design.md",
+		"types/development/roles/coordinator/60-approval.md",
+		"types/development/roles/reviewer/10-role.md", "types/development/roles/reviewer/20-scope.md", "types/development/roles/reviewer/30-read-only.md", "types/development/roles/reviewer/40-format.md",
 	}
-	_, got, err := templates()
+	_, got, err := templates(tasktype.Development)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1013,6 +1094,8 @@ var toolNames = regexp.MustCompile(`\b(Agent tool|SendMessage|Bash|AskUserQuesti
 	`WaitMsBeforeAsync|NotificationTimeoutSeconds|mh_agent_run|fx|read_tool_result|grep_files|glob_files|install_skill|yield_time_ms|mh-(builder|explorer|reviewer|runner))\b|` +
 	`(^|[^\w/])/(clear|compact|new|(mh[:-])?(new-task|task-summary|find-task-repos))\b|\$mh-new-task\b`)
 
+var harnessNotes = regexp.MustCompile(`^(types/[^/]+/)?harness/`)
+
 func TestNoToolNamesOutsideHarness(t *testing.T) {
 	for _, bad := range []string{"use the Agent tool", "suggest `/clear`", "run /new-task", "call SendMessage.",
 		"run `/mh-new-task`", "run `/mh:new-task`", "run `/mh:task-summary`",
@@ -1024,12 +1107,12 @@ func TestNoToolNamesOutsideHarness(t *testing.T) {
 			t.Fatalf("toolNames misses %q", bad)
 		}
 	}
-	_, names, err := templates()
+	_, names, err := templates(tasktype.Development)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		if strings.HasPrefix(n, "harness/") {
+		if harnessNotes.MatchString(n) {
 			continue
 		}
 		b, _ := fs.ReadFile(prompts.FS, n)
@@ -1047,7 +1130,7 @@ func TestFrontMatterExample(t *testing.T) {
 	if !found || !closed {
 		t.Fatal("no yaml example in the coordinator prompt")
 	}
-	r := frontmatter.Parse([]byte(example))
+	r := frontmatter.Parse([]byte(example), tasktype.Development)
 	if r.State != frontmatter.OK {
 		t.Fatalf("example is %s: %v", r.State, r.Errors)
 	}

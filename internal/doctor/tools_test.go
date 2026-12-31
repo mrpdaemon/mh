@@ -12,6 +12,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -269,6 +270,67 @@ func TestTasksThatPickTheirHarness(t *testing.T) {
 	t.Setenv("MH_SET", agy)
 	if got := toolLine(t, "agy"); got != reviewerOnly+"roles.reviewer.harness]" {
 		t.Errorf("MH_SET: %s", got)
+	}
+}
+
+// New tasks of a type run on the profile that it names, so its agent CLIs count like those of
+// the default profile, but only for the type's roles.
+func TestToolsOfATypesProfile(t *testing.T) {
+	const cfg = `
+[profiles.a.roles.reviewer]
+harness = "agy"
+[profiles.p.roles.reviewer]
+harness = "agy"
+[profiles.q.roles.reviewer]
+harness = "pi"
+`
+	e, bin := setup(t, cfg, "reviewer.harness=claude-code")
+	survey := tasktypetest.Register(t)
+	remove(t, filepath.Join(bin, "agy"))
+	const (
+		missing = " agy: not found on PATH; needed by "
+		install = " [install agy 1.6.2 or later, or change "
+		both    = "warn" + missing + "profile a's reviewer and profile p's reviewer" + install + "profiles.a.roles.reviewer.harness and profiles.p.roles.reviewer.harness]"
+		named   = "fail" + missing + "profile p's reviewer" + install + "profiles.p.roles.reviewer.harness]"
+	)
+	check := func(when, more, want string) {
+		t.Helper()
+		write(t, e.ConfigFile, cfg+more)
+		if got := toolLine(t, "agy"); got != want {
+			t.Errorf("%s: %s\nwant %s", when, got, want)
+		}
+		if got := toolLine(t, "pi"); !strings.HasPrefix(got, "warn pi: not found on PATH; needed by profile q's reviewer ") {
+			t.Errorf("%s, another profile: %s", when, got)
+		}
+	}
+	check("no type names one", "", both)
+	check("development names p", "[types.development]\nprofile = \"p\"\n", named)
+	check("a survey has no reviewer", "[types."+survey.Name+"]\nprofile = \"p\"\n", both)
+
+	prints(t, bin, "agy", "1.6.1")
+	if got := toolLine(t, "agy", "types.development.profile=p"); !strings.HasPrefix(got, "fail agy: 1.6.1 is older than the 1.6.2 that mh needs; needed by profile p's reviewer ") {
+		t.Errorf("too old: %s", got)
+	}
+}
+
+// A task needs nothing for a role that its type lacks, whatever it recorded for it.
+func TestToolsAndModelsByType(t *testing.T) {
+	e, _, _ := setupModels(t, "", "reviewer.harness=claude-code")
+	survey := tasktypetest.Register(t)
+	roles := config.RoleOverrides{"coordinator": {"harness": "claude-code"}, "reviewer": {"harness": "pi", "model": "gtp-9"}}
+	newTask(t, e, "sur", task.File{Type: survey.Name, Roles: roles})
+	if got := toolLine(t, "pi"); got != "" {
+		t.Errorf("a survey needs its reviewer's harness: %s", got)
+	}
+	if got := in(run(), "models"); slices.ContainsFunc(got, func(l string) bool { return strings.Contains(l, "gtp-9") }) {
+		t.Errorf("a survey's reviewer has a model: %q", got)
+	}
+	newTask(t, e, "dev", task.File{Type: "development", Roles: roles})
+	if got := toolLine(t, "pi"); !strings.Contains(got, " pi: ") {
+		t.Errorf("a development task: %s", got)
+	}
+	if got := in(run(), "models"); len(got) == 0 || !strings.Contains(got[len(got)-1], "used by task dev's reviewer") {
+		t.Errorf("a development task's models: %q", got)
 	}
 }
 

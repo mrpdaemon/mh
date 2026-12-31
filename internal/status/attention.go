@@ -14,6 +14,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/internal/github"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // Attention states.
@@ -38,8 +39,9 @@ type Attention struct {
 }
 
 type inputs struct {
+	typ         *tasktype.Type // nil if mh doesn't know it
 	ready       bool
-	blockers    []string // why a task in phase done isn't ready
+	blockers    []string // why a task in the done phase isn't ready
 	unmanaged   bool
 	unreported  string // see the function
 	front       *FrontMatter
@@ -111,9 +113,9 @@ func attention(in inputs) Attention {
 }
 
 // prAttention applies the rules for open PRs in order (design M3 §5.4); the first
-// match wins. It returns false if none applies.
+// match wins. It returns false if none applies, as outside the type's phases for them.
 func (in *inputs) prAttention() (Attention, bool) {
-	if in.front.Phase != frontmatter.PhaseDelivering && in.front.Phase != frontmatter.PhaseRollout {
+	if in.typ == nil || !slices.Contains(in.typ.PRPhases, in.front.Phase) {
 		return Attention{}, false
 	}
 	var open, lowest []github.PR

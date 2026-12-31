@@ -27,7 +27,7 @@ func TestDiff(t *testing.T) {
 			`waiting.set {"kind":"decision","summary":"retry policy (open decision 2)"}`,
 		}},
 		{"everything", exampleFrontMatter(), &FrontMatter{
-			Phase:    PhaseDelivering,
+			Phase:    "delivering",
 			Approved: "2026-12-20",
 			Steps: []Step{
 				{ID: 4, Worktree: "mh", Status: StatusTodo},
@@ -53,7 +53,7 @@ func TestDiff(t *testing.T) {
 		{"same approval after removal", with(func(fm *FrontMatter) { fm.Approved = "" }), exampleFrontMatter(), []string{
 			`approval.recorded {"date":"2026-12-18"}`,
 		}},
-		{"waiting kind", exampleFrontMatter(), with(func(fm *FrontMatter) { fm.Waiting.Kind = WaitingQuestion }), []string{
+		{"waiting kind", exampleFrontMatter(), with(func(fm *FrontMatter) { fm.Waiting.Kind = "question" }), []string{
 			`waiting.set {"kind":"question","summary":"retry policy (open decision 2)"}`,
 		}},
 		{"waiting summary", exampleFrontMatter(), with(func(fm *FrontMatter) { fm.Waiting.Summary = "a <b> & c" }), []string{

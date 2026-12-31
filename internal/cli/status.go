@@ -22,6 +22,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/status"
 	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // lookupFlags are --refresh and --cached.
@@ -99,6 +100,7 @@ func newTaskStatusCmd() *cobra.Command {
 
 func newTaskListCmd() *cobra.Command {
 	var asJSON, verbose, frozen, all bool
+	var typeNames []string
 	var prs lookupFlags
 	cmd := &cobra.Command{
 		Use:   "list",
@@ -108,7 +110,9 @@ func newTaskListCmd() *cobra.Command {
 			"tasks together.\n\n" +
 			"Frozen tasks (mh task freeze) are only counted, in the last line. --frozen lists those\n" +
 			"instead, with since when and why they're set aside, and --all lists both. GitHub is only\n" +
-			"asked about their pull requests with --refresh.",
+			"asked about their pull requests with --refresh.\n\n" +
+			"--type lists and counts only tasks of the types given. The types are: " + strings.Join(tasktype.Names(), ", ") + ".\n" +
+			"A TYPE column shows each task's type if the listed ones have more than one.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			sel := status.SelectActive
@@ -120,6 +124,10 @@ func newTaskListCmd() *cobra.Command {
 			case all:
 				sel = status.SelectAll
 			}
+			types, err := typesNamed(typeNames)
+			if err != nil {
+				return err
+			}
 			how, err := prs.lookup()
 			if err != nil {
 				return err
@@ -129,7 +137,7 @@ func newTaskListCmd() *cobra.Command {
 				return err
 			}
 			now := time.Now()
-			list, err := status.List(cmd.Context(), l.Config, sel, how, now)
+			list, err := status.List(cmd.Context(), l.Config, sel, types, how, now)
 			if err != nil {
 				return err
 			}
@@ -150,38 +158,68 @@ func newTaskListCmd() *cobra.Command {
 			if asJSON {
 				return writeJSON(out, tasks)
 			}
-			return printListing(out, list, sel, verbose, l.Config.Paths.TasksDir, now)
+			return printListing(out, list, sel, types, verbose, l.Config.Paths.TasksDir, now)
 		},
 	}
 	cmd.Flags().BoolVar(&frozen, "frozen", false, "list the frozen tasks instead")
 	cmd.Flags().BoolVar(&all, "all", false, "list the frozen tasks too, in a section of their own")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON, one status object per task")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "list every worktree with its git state instead")
+	cmd.Flags().StringArrayVar(&typeNames, "type", nil, "list only tasks of this `type` (repeatable)")
+	_ = cmd.RegisterFlagCompletionFunc("type", func(*cobra.Command, []string, string) ([]cobra.Completion, cobra.ShellCompDirective) {
+		return tasktype.Names(), cobra.ShellCompDirectiveNoFileComp
+	})
 	prs.add(cmd)
 	return cmd
 }
 
+// typesNamed returns the types with those names.
+func typesNamed(names []string) ([]*tasktype.Type, error) {
+	var types []*tasktype.Type
+	for _, n := range names {
+		t, ok := tasktype.Get(n)
+		if !ok {
+			return nil, Usagef("--type: unknown type %q; the types are: %s", n, strings.Join(tasktype.Names(), ", "))
+		}
+		if !slices.Contains(types, t) {
+			types = append(types, t)
+		}
+	}
+	return types, nil
+}
+
 // printListing prints the selected tasks, and in the default list how many are frozen.
-func printListing(out io.Writer, l *status.Listing, sel status.Selection, verbose bool, tasksDir string, now time.Time) error {
+// types are those given with --type.
+func printListing(out io.Writer, l *status.Listing, sel status.Selection, types []*tasktype.Type, verbose bool, tasksDir string, now time.Time) error {
 	width := terminalWidth(out)
+	ofType, typeFlags := "", ""
+	if len(types) > 0 {
+		var names []string
+		for _, t := range types {
+			names = append(names, t.Name)
+		}
+		ofType = " of type " + strings.Join(names, " or ")
+		typeFlags = " --type " + strings.Join(names, " --type ")
+	}
 	list, listFrozen := printList, printFrozenList
 	if verbose {
-		list = func(out io.Writer, tasks []*status.Status, _ time.Time, width int) error {
-			return printWorktreeList(out, tasks, width)
+		list = func(out io.Writer, tasks []*status.Status, withType bool, _ time.Time, width int) error {
+			return printWorktreeList(out, tasks, withType, width)
 		}
 		listFrozen = list
 	}
+	withType := severalTypes(l)
 	if sel != status.SelectFrozen {
 		if len(l.Active) == 0 {
-			fmt.Fprintf(out, "no active tasks in %s\n", tasksDir)
-		} else if err := list(out, l.Active, now, width); err != nil {
+			fmt.Fprintf(out, "no active tasks%s in %s\n", ofType, tasksDir)
+		} else if err := list(out, l.Active, withType, now, width); err != nil {
 			return err
 		}
 	}
 	switch n := l.FrozenCount; {
 	case n == 0:
 		if sel == status.SelectFrozen {
-			fmt.Fprintf(out, "no frozen tasks in %s\n", tasksDir)
+			fmt.Fprintf(out, "no frozen tasks%s in %s\n", ofType, tasksDir)
 		}
 		return nil
 	case sel == status.SelectActive:
@@ -189,42 +227,64 @@ func printListing(out io.Writer, l *status.Listing, sel status.Selection, verbos
 		if n == 1 {
 			tasks = "task"
 		}
-		fmt.Fprintf(out, "%d frozen %s (mh task list --frozen)\n", n, tasks)
+		fmt.Fprintf(out, "%d frozen %s%s (mh task list --frozen%s)\n", n, tasks, ofType, typeFlags)
 		return nil
 	case sel == status.SelectAll:
 		fmt.Fprint(out, "\nfrozen:\n")
 	}
-	return listFrozen(out, l.Frozen, now, width)
+	return listFrozen(out, l.Frozen, withType, now, width)
 }
 
-func printList(out io.Writer, tasks []*status.Status, now time.Time, width int) error {
+// severalTypes reports whether the listed tasks differ in their type. One that this mh
+// doesn't know counts as another type.
+func severalTypes(l *status.Listing) bool {
+	tasks := slices.Concat(l.Active, l.Frozen)
+	return slices.ContainsFunc(tasks, func(s *status.Status) bool { return s.Type != tasks[0].Type })
+}
+
+func printList(out io.Writer, tasks []*status.Status, withType bool, now time.Time, width int) error {
 	rows := make([][]string, 0, len(tasks))
 	for _, s := range tasks {
 		last := "-"
 		if t := lastActivity(s); !t.IsZero() {
 			last = age(t, now)
 		}
-		rows = append(rows, append(listCells(s), table.Printable(last), table.Printable(listAttention(s, now))))
+		rows = append(rows, append(listCells(s, withType), table.Printable(last), table.Printable(listAttention(s, now))))
 	}
-	header := []string{"TASK", "PHASE", "STEPS", "LAST", "ATTENTION"}
+	header := append(taskHeader(withType), "PHASE", "STEPS", "LAST", "ATTENTION")
 	return table.Print(out, header, rows, width)
 }
 
-func printFrozenList(out io.Writer, tasks []*status.Status, now time.Time, width int) error {
+func printFrozenList(out io.Writer, tasks []*status.Status, withType bool, now time.Time, width int) error {
 	rows := make([][]string, 0, len(tasks))
 	for _, s := range tasks {
 		since, note := "-", "" // the mark can't be read
 		if f := s.Frozen; f != nil {
 			since, note = age(f.Since, now), f.Note
 		}
-		rows = append(rows, append(listCells(s), since, table.Printable(table.OrDash(note))))
+		rows = append(rows, append(listCells(s, withType), since, table.Printable(table.OrDash(note))))
 	}
-	header := []string{"TASK", "PHASE", "STEPS", "FROZEN", "NOTE"}
+	header := append(taskHeader(withType), "PHASE", "STEPS", "FROZEN", "NOTE")
 	return table.Print(out, header, rows, width)
 }
 
+// taskHeader and taskCells are the columns that every table begins with.
+func taskHeader(withType bool) []string {
+	if withType {
+		return []string{"TASK", "TYPE"}
+	}
+	return []string{"TASK"}
+}
+
+func taskCells(name string, s *status.Status, withType bool) []string {
+	if withType {
+		return []string{table.Printable(name), table.OrDash(s.Type)}
+	}
+	return []string{table.Printable(name)}
+}
+
 // listCells are the columns that both lists begin with.
-func listCells(s *status.Status) []string {
+func listCells(s *status.Status, withType bool) []string {
 	name := s.Name
 	if s.Error != "" {
 		name += " (broken)"
@@ -233,7 +293,7 @@ func listCells(s *status.Status) []string {
 	if n := len(s.FrontMatter.Steps); n > 0 {
 		steps = fmt.Sprintf("%d/%d", stepsDone(s), n)
 	}
-	return []string{table.Printable(name), table.Printable(listPhase(s)), steps}
+	return append(taskCells(name, s, withType), table.Printable(listPhase(s)), steps)
 }
 
 func listPhase(s *status.Status) string {
@@ -288,8 +348,8 @@ func lastActivity(s *status.Status) time.Time {
 	return last
 }
 
-func printWorktreeList(out io.Writer, tasks []*status.Status, width int) error {
-	header := []string{"TASK", "WORKTREE", "BRANCH", "STATE"}
+func printWorktreeList(out io.Writer, tasks []*status.Status, withType bool, width int) error {
+	header := append(taskHeader(withType), "WORKTREE", "BRANCH", "STATE")
 	rows := make([][]string, 0, len(tasks))
 	for _, s := range tasks {
 		name := s.Name
@@ -300,10 +360,10 @@ func printWorktreeList(out io.Writer, tasks []*status.Status, width int) error {
 			name += " (unmanaged)"
 		}
 		if len(s.Worktrees) == 0 {
-			rows = append(rows, []string{table.Printable(name), "-", "-", "-"})
+			rows = append(rows, append(taskCells(name, s, withType), "-", "-", "-"))
 		}
 		for _, w := range s.Worktrees {
-			rows = append(rows, []string{table.Printable(name), table.Printable(w.Dir), table.Printable(table.OrDash(w.Branch)), table.Printable(worktreeState(w))})
+			rows = append(rows, append(taskCells(name, s, withType), table.Printable(w.Dir), table.Printable(table.OrDash(w.Branch)), table.Printable(worktreeState(w))))
 		}
 	}
 	return table.Print(out, header, rows, width)
@@ -366,6 +426,9 @@ func printStatus(out io.Writer, s *status.Status, now time.Time) {
 	}
 	if s.Created != nil {
 		row("created:", "%s", s.Created.Format("2006-01-02 15:04:05 MST"))
+	}
+	if s.Type != "" {
+		row("type:", "%s", s.Type)
 	}
 	if s.Playbook != "" {
 		row("playbook:", "%s", s.Playbook)

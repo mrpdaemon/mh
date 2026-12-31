@@ -13,6 +13,7 @@ import (
 	"text/template"
 	"text/template/parse"
 
+	"github.com/mrpdaemon/mh/internal/tasktype"
 	"github.com/mrpdaemon/mh/prompts"
 )
 
@@ -23,29 +24,72 @@ var (
 	parseErr  error
 )
 
-// templates parses every file in prompts.FS, each named by its full path.
-// ParseFS would name them by base name, which collide.
-func templates() (*template.Template, []string, error) {
+// templates returns the prompt files for tasks of type t: the templates, each named
+// by its path, and the sorted paths. ParseFS would name them by base name, which collide.
+func templates(t *tasktype.Type) (*template.Template, []string, error) {
 	parseOnce.Do(func() {
-		root := template.New("").Option("missingkey=error")
-		parseErr = fs.WalkDir(prompts.FS, ".", func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
-			}
-			b, err := fs.ReadFile(prompts.FS, p)
-			if err != nil {
-				return err
-			}
-			if _, err := root.New(p).Parse(string(b)); err != nil {
-				return err
-			}
-			files = append(files, p)
-			return nil
-		})
-		slices.Sort(files)
-		parsed = root
+		parsed = template.New("").Option("missingkey=error")
+		files, parseErr = parseFiles(parsed, prompts.FS)
 	})
-	return parsed, files, parseErr
+	if parseErr != nil || t.Prompts.Files == nil {
+		return parsed, files, parseErr
+	}
+	tmpl, err := parsed.Clone() // the original is cached
+	if err != nil {
+		return nil, nil, err
+	}
+	own, err := parseFiles(tmpl, t.Prompts.Files)
+	if err != nil {
+		return nil, nil, err
+	}
+	all := slices.Concat(files, own)
+	slices.Sort(all)
+	return tmpl, slices.Compact(all), nil
+}
+
+// parseFiles adds every file of fsys to root, and returns their sorted paths.
+func parseFiles(root *template.Template, fsys fs.FS) ([]string, error) {
+	var names []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return err
+		}
+		if _, err := root.New(p).Parse(string(b)); err != nil {
+			return err
+		}
+		names = append(names, p)
+		return nil
+	})
+	slices.Sort(names)
+	return names, err
+}
+
+// typeDir has a type's own prompt files, laid out as the common ones.
+func typeDir(t *tasktype.Type) string { return "types/" + t.Name + "/" }
+
+// filesIn returns the files in the type's own folder dir, or else in the common one.
+func filesIn(all []string, t *tasktype.Type, dir string) []string {
+	for _, dir := range []string{typeDir(t) + dir, dir} {
+		in := func(f string) bool { return path.Dir(f) == dir }
+		if slices.ContainsFunc(all, in) {
+			return slices.DeleteFunc(slices.Clone(all), func(f string) bool { return !in(f) })
+		}
+	}
+	return nil
+}
+
+// fileFor returns the type's own version of a file, or else the common one, or "".
+func fileFor(all []string, t *tasktype.Type, name string) string {
+	for _, f := range []string{typeDir(t) + name, name} {
+		if slices.Contains(all, f) {
+			return f
+		}
+	}
+	return ""
 }
 
 // Kind says what a Section is.
@@ -79,32 +123,24 @@ type Section struct {
 // A replaceable shared text follows each built-in section that includes it. It's
 // there for listing: the section's own text contains it.
 func Sections(d *Data) ([]Section, error) {
-	tmpl, all, err := templates()
+	t := d.TaskType()
+	tmpl, all, err := templates(t)
 	if err != nil {
 		return nil, err
 	}
-	under := func(dir string) []string {
-		var out []string
-		for _, f := range all {
-			if path.Dir(f) == dir {
-				out = append(out, f)
-			}
-		}
-		return out
-	}
-	files := under("roles/" + d.Role)
+	files := filesIn(all, t, "roles/"+d.Role)
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no prompt sections for role %q", d.Role)
 	}
 	if d.Role == RoleCoordinator {
-		if !validPhase(d.Phase) {
+		if !validPhase(t, d.Phase) {
 			return nil, fmt.Errorf("unknown phase %q", d.Phase)
 		}
-		pb := DefaultPlaybook
+		pb := t.DefaultPlaybook
 		if d.Task != nil && d.Task.Playbook != "" {
 			pb = d.Task.Playbook
 		}
-		sections := under("playbooks/" + pb)
+		sections := filesIn(all, t, "playbooks/"+pb)
 		if len(sections) == 0 {
 			return nil, fmt.Errorf("unknown playbook %q", pb)
 		}
@@ -121,11 +157,12 @@ func Sections(d *Data) ([]Section, error) {
 	}
 	for _, f := range files {
 		name := sectionName(f)
-		protected := isProtected(d.Role, name)
-		if !included(d, f) || layers.Replacement != nil && !protected {
+		phases := t.Prompts.Phases[d.Role][name]
+		protected := isProtected(t, d.Role, name)
+		if !included(d, phases) || layers.Replacement != nil && !protected {
 			continue
 		}
-		s := Section{Name: name, Kind: KindSection, Phases: sectionPhases[f], Protected: protected, template: f}
+		s := Section{Name: name, Kind: KindSection, Phases: phases, Protected: protected, template: f}
 		if !protected {
 			s.File = layers.Sections[name]
 		}
@@ -140,11 +177,11 @@ func Sections(d *Data) ([]Section, error) {
 	if d.PhaseOnly {
 		return out, nil
 	}
-	if h := "harness/" + d.Harness + "/" + d.Role + ".md"; slices.Contains(all, h) {
+	if h := fileFor(all, t, "harness/"+d.Harness+"/"+d.Role+".md"); h != "" {
 		out = append(out, Section{Name: "notes", Kind: KindNotes, template: h})
 	}
-	facts := "facts/" + d.Role + ".md.tmpl"
-	if !slices.Contains(all, facts) {
+	facts := fileFor(all, t, "facts/"+d.Role+".md.tmpl")
+	if facts == "" {
 		return nil, fmt.Errorf("no facts template for role %q", d.Role)
 	}
 	out = append(out, Section{Name: "facts", Kind: KindFacts, template: facts})
@@ -216,7 +253,7 @@ func (f *File) render() string { return "<!-- from " + f.Label + " -->\n" + f.Te
 // Render writes the assembled prompt for d. Unlike Sections, it goes by how the
 // task's repos are delivered: one without a pull request has no use for pullRequests.
 func Render(w io.Writer, d *Data) error {
-	tmpl, _, err := templates()
+	tmpl, _, err := templates(d.TaskType())
 	if err != nil {
 		return err
 	}

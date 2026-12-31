@@ -7,6 +7,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 )
 
 // example is design M1 §7.1's.
@@ -26,14 +29,14 @@ next: start step 3 when step 2's review is clean
 
 func exampleFrontMatter() *FrontMatter {
 	return &FrontMatter{
-		Phase:    PhaseImplementing,
+		Phase:    "implementing",
 		Approved: "2026-12-18",
 		Steps: []Step{
 			{ID: 1, Title: "event log", Worktree: "mh", Status: StatusDone, Needs: []int{}},
 			{ID: 2, Title: "emitters", Worktree: "mh-step-2", Status: StatusInReview, Needs: []int{1}},
 			{ID: 3, Worktree: "mh", Status: StatusTodo, Needs: []int{2}},
 		},
-		Waiting: &Waiting{Kind: WaitingDecision, Summary: "retry policy (open decision 2)"},
+		Waiting: &Waiting{Kind: "decision", Summary: "retry policy (open decision 2)"},
 		Next:    "start step 3 when step 2's review is clean",
 	}
 }
@@ -42,7 +45,7 @@ func block(body string) []byte { return []byte("---\n" + body + "\n---\nprose\n"
 
 func mustParse(t *testing.T, b []byte) *Result {
 	t.Helper()
-	r := Parse(b)
+	r := Parse(b, tasktype.Development)
 	if r.State != OK {
 		t.Fatalf("state %s, errors %v", r.State, r.Errors)
 	}
@@ -87,17 +90,17 @@ func TestParseExample(t *testing.T) {
 func TestParseValues(t *testing.T) {
 	r := mustParse(t, block("phase: \"design\"\napproved: '2026-01-15'\nsteps:\n- id: 7\n  title: 2026\n  status: todo\n  worktree:\n  needs: ~\nwaiting:\nnext: null"))
 	want := &FrontMatter{
-		Phase:    PhaseDesign,
+		Phase:    "design",
 		Approved: "2026-01-15",
 		Steps:    []Step{{ID: 7, Title: "2026", Status: StatusTodo, Needs: []int{}}},
 	}
 	if !reflect.DeepEqual(r.FrontMatter, want) {
 		t.Errorf("got %+v\nwant %+v", r.FrontMatter, want)
 	}
-	for _, phase := range phases {
+	for _, phase := range tasktype.Development.Phases {
 		mustParse(t, block("phase: "+phase+"\napproved: 2026-01-15"))
 	}
-	for _, phase := range []string{PhaseOutline, PhaseDesign, PhaseAwaitingApproval} {
+	for _, phase := range []string{"outline", "design", "awaiting-approval"} {
 		mustParse(t, block("phase: "+phase))
 	}
 }
@@ -121,7 +124,7 @@ func TestStates(t *testing.T) {
 		{"ok", "---\nphase: design\n---\n", OK},
 		{"invalid", "---\nphase: x\n---\n", Invalid},
 	} {
-		if r := Parse([]byte(tc.text)); r.State != tc.want || (r.FrontMatter != nil) != (tc.want == OK) {
+		if r := Parse([]byte(tc.text), tasktype.Development); r.State != tc.want || (r.FrontMatter != nil) != (tc.want == OK) {
 			t.Errorf("%s: %+v, want state %s", tc.name, r, tc.want)
 		}
 	}
@@ -129,7 +132,7 @@ func TestStates(t *testing.T) {
 
 func TestUnclosed(t *testing.T) {
 	for _, text := range []string{"---", "---\n", "---\nphase: design\n", "---\nphase: design\n --- \n", "---\nphase: design\n---x"} {
-		r := Parse([]byte(text))
+		r := Parse([]byte(text), tasktype.Development)
 		if r.State != Invalid || format(r.Errors) != "  progress.md front matter has no closing `---` line" {
 			t.Errorf("%q: %s\n%s", text, r.State, format(r.Errors))
 		}
@@ -157,11 +160,11 @@ func TestMaxSize(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, FileName), []byte(tc.text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		loaded, err := Load(dir)
+		loaded, err := Load(dir, tasktype.Development)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, r := range []*Result{Parse([]byte(tc.text)), loaded} {
+		for _, r := range []*Result{Parse([]byte(tc.text), tasktype.Development), loaded} {
 			if tc.ok {
 				if r.State != OK {
 					t.Errorf("%s: %s\n%s", tc.name, r.State, format(r.Errors))
@@ -175,14 +178,14 @@ func TestMaxSize(t *testing.T) {
 
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
-	if r, err := Load(dir); err != nil || r.State != None {
+	if r, err := Load(dir, tasktype.Development); err != nil || r.State != None {
 		t.Errorf("no file: %+v, %v", r, err)
 	}
 	path := filepath.Join(dir, FileName)
 	if err := os.WriteFile(path, []byte(example), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := Load(dir); err != nil || !reflect.DeepEqual(r.FrontMatter, exampleFrontMatter()) {
+	if r, err := Load(dir, tasktype.Development); err != nil || !reflect.DeepEqual(r.FrontMatter, exampleFrontMatter()) {
 		t.Errorf("example: %+v, %v", r, err)
 	}
 	if err := os.Remove(path); err != nil {
@@ -191,7 +194,7 @@ func TestLoad(t *testing.T) {
 	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := Load(dir); err == nil {
+	if r, err := Load(dir, tasktype.Development); err == nil {
 		t.Errorf("directory: %+v, want an error", r)
 	}
 }
@@ -232,7 +235,7 @@ func TestSyntaxErrors(t *testing.T) {
 		{"phase: design\nnext: a\xffb\na: b", 3, "invalid leading UTF-8 octet"},
 	} {
 		for _, b := range [][]byte{block(tc.body), []byte(strings.ReplaceAll(string(block(tc.body)), "\n", "\r\n"))} {
-			r := Parse(b)
+			r := Parse(b, tasktype.Development)
 			if r.State != Invalid {
 				t.Errorf("%q: state %s", tc.body, r.State)
 			}
@@ -359,7 +362,7 @@ func TestErrors(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := Parse(block(tc.body))
+			r := Parse(block(tc.body), tasktype.Development)
 			if r.State != Invalid || r.FrontMatter != nil {
 				t.Errorf("state %s, front matter %+v", r.State, r.FrontMatter)
 			}
@@ -414,7 +417,7 @@ func TestWarnings(t *testing.T) {
 			wantProblems(t, mustParse(t, block(tc.body)).Warnings(worktrees), tc.want...)
 		})
 	}
-	if ps := Parse(block("phase: x")).Warnings(nil); ps != nil {
+	if ps := Parse(block("phase: x"), tasktype.Development).Warnings(nil); ps != nil {
 		t.Errorf("warnings for invalid front matter: %v", ps)
 	}
 }
@@ -438,5 +441,56 @@ func TestJSON(t *testing.T) {
 		if err != nil || string(b) != want {
 			t.Errorf("got %s, %v\nwant %s", b, err, want)
 		}
+	}
+}
+
+func TestOtherType(t *testing.T) {
+	survey := tasktypetest.New()
+	for _, tc := range []struct {
+		name, body string // body starts on line 2
+		want       []Problem
+	}{
+		{"every key", "phase: sort\napproved: 2026-01-15\nwaiting: {kind: question, summary: x}", nil},
+		{"before the approval", "phase: collect", nil},
+		{"no phase", "", []Problem{{0, "has no phase; use one of collect, sort, shelved"}}},
+		{"development's phase", "phase: design", []Problem{{2, `unknown phase "design"; use one of collect, sort, shelved`}}},
+		{"development's keys", "phase: collect\nsteps: []\nnext:", []Problem{
+			{3, `unknown key "steps"; the allowed keys are phase, approved and waiting`},
+			{4, `unknown key "next"; the allowed keys are phase, approved and waiting`},
+		}},
+		{"unapproved", "phase: sort", []Problem{{2, "phase sort needs `approved`, the date the user approved the design"}}},
+		{"development's kind of waiting", "phase: collect\nwaiting: {kind: decision, summary: x}", []Problem{{3, `unknown waiting kind "decision"; use one of question`}}},
+		{"no kind of waiting", "phase: collect\nwaiting: {summary: x}", []Problem{{3, "`waiting` has no kind; use one of question"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Parse(block(tc.body), survey)
+			if (r.State == OK) != (tc.want == nil) {
+				t.Errorf("state %s", r.State)
+			}
+			wantProblems(t, r.Errors, tc.want...)
+		})
+	}
+}
+
+func TestOtherTypeWarnings(t *testing.T) {
+	plain, stepped := tasktypetest.New(), tasktypetest.New()
+	stepped.Keys = append(stepped.Keys, tasktype.KeySteps)
+	stepped.StepPhases, stepped.DonePhase = []string{"sort"}, "shelved"
+	const steps = "\napproved: 2026-01-15\nsteps: [{id: 1, worktree: mh, status: fixing}]"
+	for _, tc := range []struct {
+		name, body string
+		typ        *tasktype.Type
+		want       []Problem
+	}{
+		{"no done phase", "phase: shelved\napproved: 2026-01-15\nwaiting: {kind: question, summary: x}", plain, nil},
+		{"done phase", "phase: shelved\napproved: 2026-01-15\nwaiting: {kind: question, summary: x}", stepped, []Problem{{4, "the phase is shelved but `waiting` is still set"}}},
+		{"step phase", "phase: sort" + steps, stepped, nil},
+		{"no step phase", "phase: collect" + steps, stepped, []Problem{{4, "step 1 is fixing while the phase is collect"}}},
+	} {
+		r := Parse(block(tc.body), tc.typ)
+		if r.State != OK {
+			t.Errorf("%s: %s\n%s", tc.name, r.State, format(r.Errors))
+		}
+		wantProblems(t, r.Warnings([]string{"mh"}), tc.want...)
 	}
 }

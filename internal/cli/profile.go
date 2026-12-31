@@ -479,7 +479,7 @@ func newProfileInfo(l *config.Loaded, loadErr error, tasks *profileUse, name str
 	if p.err != nil {
 		p.Error = p.err.Error()
 	} else {
-		p.Roles = rolesJSON(p.merged)
+		p.Roles = rolesJSON(p.merged, config.RoleNames)
 	}
 	return p
 }
@@ -619,7 +619,7 @@ func writeProfileVerbose(w io.Writer, l *config.Loaded, p *profileInfo) error {
 	writeProfileHeader(&b, l, p)
 	if p.merged != nil {
 		b.WriteString("\n")
-		writeRoleLines(&b, p.merged)
+		writeRoleLines(&b, p.merged, config.RoleNames)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err

@@ -15,9 +15,13 @@ Run `mh task status <name or ID> --json`. It fails if no task matches, or more t
 
 The output of `mh task status` is the live check: the task's worktrees, front matter, sessions and agent runs, and what it needs. It also gives the task's folder, `dir`. Read these files there, by absolute path, even if you've seen them before: the current folder and this session may hold another task's files with the same names.
 
-- **`task.md` and `progress.md`,** in full. Without `progress.md`, summarize `task.md` alone, and say that no progress is recorded. Without either, the task hasn't started: give its issues and source.
-- **`design.md`:** its headings, and the sections `progress.md` points to.
-- **`notes/`:** only what you need to explain the current state.
+{{$docs := .TaskType.Documents}}{{$main := (index $docs 0).Path -}}
+- **`{{$main}}` and `progress.md`,** in full. Without `progress.md`, summarize `{{$main}}` alone, and say that no progress is recorded. Without either, the task hasn't started: give its issues and source.
+{{- range $docs}}{{if .Dir}}
+- **`{{.Path}}/`:** only what you need to explain the current state.
+{{- else if and (ne .Path $main) (ne .Path "progress.md")}}
+- **`{{.Path}}`:** its headings, and the sections `progress.md` points to.
+{{- end}}{{end}}
 
 Take the state of pull requests from `prs` in that output, not from `progress.md`. If the command warned that it couldn't ask GitHub, say how old the state is (`as_of`).
 
@@ -25,7 +29,7 @@ Take the state of pull requests from `prs` in that output, not from `progress.md
 
 Keep it to one screen, in three parts:
 1. **What the task is,** in 2–4 sentences: the problem, and what will be different when it's done.
-2. **Where it stands:** the phase, a table of the steps or pull requests, and what's running now.
+2. **Where it stands:** the phase, a table of the {{if .HasSteps}}steps or pull requests{{else}}pull requests, if there are any{{end}}, and what's running now.
 3. **What's next:** the next action, then the decisions waiting for the user. Keep the numbers they have in `progress.md`, so the user can answer by number.
 
 - Give exact dates, not "yesterday" or "recently".

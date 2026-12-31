@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/fakegh"
+	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -367,4 +369,21 @@ func TestHeadNotFetched(t *testing.T) {
 	f.want(1, []string{"pull request #1: fetch failed"})
 	f.git("branch", "pr-1", "t1")
 	f.want(2, []string{"pull request #1: fetch failed"}, "pr-1 unique #1 merged")
+}
+
+// A task whose type has no pull requests is never ready because of one, so nothing asks for it.
+func TestTypeWithoutPRs(t *testing.T) {
+	f := newPRFixture(t)
+	res, err := task.New(ctx, f.l, task.NewOptions{Name: "sur", Type: tasktypetest.Register(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.branch("stray", "origin/main")
+	f.git("worktree", "add", "--quiet", filepath.Join(res.Dir, "app"), "stray")
+	f.write(filepath.Join(res.Dir, "progress.md"), "---\nphase: shelved\napproved: 2026-12-18\n---\n")
+	f.merge(f.open("stray"), "stray")
+	f.want(0, nil)
+	if p := f.check(Request{Branches: app("stray"), Force: true}); len(p.Problems) != 1 || p.Problems[0].Message != "belongs to active task sur" {
+		t.Errorf("problems: %+v", p.Problems)
+	}
 }

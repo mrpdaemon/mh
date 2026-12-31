@@ -20,6 +20,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/runner"
 	registry "github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -284,9 +285,8 @@ func TestServicesByRunMode(t *testing.T) {
 	}))
 	dir := t.TempDir()
 	in := harness.Launch{Task: "x", TaskDir: dir}
-	services := func(roles string) []string {
+	load := func() *config.Loaded {
 		t.Helper()
-		writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\n"+roles)
 		l, err := config.Load(ctx, config.Options{Sets: []string{
 			"services.s1.check=true", "services.s2.check=true", "services.fake.check=true", `harnesses.fake.needs=["fake"]`,
 			"models.m1.id=one", `models.m1.needs=["s1"]`, "models.m2.id=two", `models.m2.needs=["s2"]`,
@@ -294,7 +294,12 @@ func TestServicesByRunMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		spec, _, err := Coordinator(ctx, l, in, true)
+		return l
+	}
+	services := func(roles string) []string {
+		t.Helper()
+		writeTask(t, dir, "schema = 2\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\n"+roles)
+		spec, _, err := Coordinator(ctx, load(), in, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,6 +312,16 @@ func TestServicesByRunMode(t *testing.T) {
 	const builder = "[roles.builder]\nharness = \"fake\"\nmodel = \"m1\"\n[roles.reviewer]\nharness = \"\"\nmodel = \"m2\"\n"
 	if got := services(builder); !slices.Equal(got, []string{"s2"}) {
 		t.Errorf("a builder as a process and a reviewer as a subagent: %q", got)
+	}
+	survey := tasktypetest.Register(t)
+	writeTask(t, dir, "schema = 5\ntype = \""+survey.Name+"\"\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\n[roles.builder]\nmodel = \"m1\"\n[roles.explorer]\nmodel = \"m2\"\n")
+	spec, _, err := Coordinator(ctx, load(), in, true)
+	if err != nil || !slices.Equal(spec.Services, []string{"s2"}) {
+		t.Errorf("a type without a builder: %q, %v", spec.Services, err)
+	}
+	writeTask(t, dir, "schema = 5\ntype = \""+survey.Name+"\"\nname = \"x\"\n[roles.coordinator]\nharness = \"stub\"\n[roles.builder]\nharness = \"gone\"\n")
+	if _, _, err := Coordinator(ctx, load(), in, true); err != nil {
+		t.Errorf("a type without a builder, with one recorded whose harness is gone: %v", err)
 	}
 }
 
@@ -374,6 +389,43 @@ func TestDefinitionsOnlyForSubagents(t *testing.T) {
 		}
 		if !write("") {
 			t.Errorf("%s: the old definition wasn't replaced once the builder is a subagent", name)
+		}
+	}
+}
+
+// A role that the task's type lacks has no definition, whatever its configuration is, and
+// a misplaced replacement for it is in nobody's way.
+func TestDefinitionsByType(t *testing.T) {
+	e := testutil.Env(t)
+	survey := tasktypetest.Register(t)
+	ctx := context.Background()
+	l, err := config.Load(ctx, config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	misplaced := filepath.Join(filepath.Dir(e.ConfigFile), "roles", "builder.md")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(misplaced), 0o755), os.WriteFile(misplaced, []byte("x"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range withTaskFiles() {
+		dir := t.TempDir()
+		in := harness.Launch{Task: "x", TaskDir: dir, Version: "1.2.3"}
+		roles := "name = \"x\"\n[roles.coordinator]\nharness = \"" + name + "\"\n[roles.reviewer]\nharness = \"\"\n"
+		writeTask(t, dir, "schema = 5\ntype = \""+survey.Name+"\"\n"+roles)
+		if _, err := WriteTaskFiles(ctx, l, in); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for agent, want := range map[string]bool{"mh-builder": false, "mh-explorer": true, "mh-reviewer": false} {
+			if _, err := os.Stat(filepath.Join(dir, definitionFile(name, agent))); (err == nil) != want {
+				t.Errorf("%s: %s is there: %v, want %v", name, agent, !want, want)
+			}
+		}
+		if stale, _, err := CheckTaskFiles(ctx, l, in); err != nil || len(stale) > 0 {
+			t.Errorf("%s: stale after writing: %q, %v", name, stale, err)
+		}
+		writeTask(t, dir, "schema = 5\n"+roles)
+		if _, err := WriteTaskFiles(ctx, l, in); err == nil || !strings.Contains(err.Error(), misplaced) {
+			t.Errorf("%s: a development task: %v", name, err)
 		}
 	}
 }

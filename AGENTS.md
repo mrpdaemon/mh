@@ -75,6 +75,12 @@ maintainer's approval.
   that the test opens for bare repos from `testutil.OriginFor`. Without it, running
   `gh` fails. The fake answers only the queries of `internal/github`: change both
   together.
+- **Task types:** `tasktypetest.Register(t)` adds the type `survey` until the test ends. It
+  differs from `development` in everything that a description has, so a test of what
+  depends on the type covers both. In `internal/cli`, an mh that the test starts from its own
+  binary has it too; the one that `e2e/` builds never does. A test in `internal/tasktype`
+  fails if other code names a type or its phases, or uses `tasktype.Development` outside the
+  few places where that's the default: ask the task's type instead.
 - **Prompt output** is covered by golden files. Regenerate with `make golden`
   and review the diff.
 - **e2e** tests live in `e2e/`, build the binary once, and only run under
@@ -86,21 +92,25 @@ maintainer's approval.
 
 ## Prompt authoring rules (design §11.4)
 
-Prompt files live in `prompts/` and are embedded in the binary.
+Prompt files live in `prompts/` and are embedded in the binary. What belongs to one
+type of task is in `prompts/types/<type>/`: its roles, playbooks, facts and harness
+notes. mh looks there first, and then in the common folders, which have the roles
+that are the same in every type.
 
 - **Written fresh.** Don't copy text from other prompt
   collections, and keep anything specific to one workplace or person out.
 - **Base and playbook sections describe outcomes and constraints.** They never
   name a harness tool (Agent, SendMessage, Bash, …). Tool-specific guidance lives
-  only in `prompts/harness/`.
+  only in `prompts/harness/` and `prompts/types/<type>/harness/`.
 - **Procedural steps `mh` can do are `mh` commands.** The prompt names the
   command, not how to do it by hand.
 - **Keep each section short.** The whole coordinator prompt should stay under
   about 600 lines rendered.
-- **Coordinator and playbook sections belong to phases.** The manifest in
-  `internal/prompt/phases.go` maps each one to the core or to its phases. Refer to
-  another section by its name, never by a number, and only if it's in the core or
-  in the same phases; otherwise name the phase that has it.
+- **Coordinator and playbook sections belong to phases.** The type's description in
+  `internal/tasktype` (`Prompts`) maps each one to the core or to its phases, and says
+  which sections are protected. Refer to another section by its name, never by a
+  number, and only if it's in the core or in the same phases; otherwise name the phase
+  that has it.
 - **Section names are a stable interface.** A section's name is its file name
   without the number and the extension, and users' customizations refer to it
   (design M2 §7.2). Renaming a prompt file breaks them; changing its number

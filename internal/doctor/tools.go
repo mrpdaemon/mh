@@ -17,6 +17,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/harness/headless"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // Limits for a tool that prints its version: how long it may run, and how long
@@ -191,12 +192,13 @@ type use struct {
 	command     string
 	by          string
 	setting     string // the key that picks the harness; "" if it can't change
-	profile     bool   // only a profile has the role
+	optional    bool   // only a profile that no new task gets by itself has the role
 	coordinator bool
 }
 
 // harnessTools returns the agent CLIs that the configured roles, the active
-// tasks and the profiles run. They are optional if only profiles use them.
+// tasks and the profiles run. They are optional if only profiles use them that new tasks
+// don't get without --profile.
 func (c *checker) harnessTools() []tool {
 	var commands []string
 	uses := map[string][]use{}
@@ -226,14 +228,14 @@ func (c *checker) harnessTools() []tool {
 	return tools
 }
 
-// harnessTool returns the agent CLI that uses run. Those of profiles come last
-// in uses, and don't count if there are others.
+// harnessTool returns the agent CLI that uses run. Optional ones come last in uses, and
+// don't count if there are others.
 func harnessTool(command string, uses []use) tool {
-	t := tool{command: command, min: minimumFor(filepath.Base(command)), optional: uses[0].profile}
+	t := tool{command: command, min: minimumFor(filepath.Base(command)), optional: uses[0].optional}
 	var by, settings []string
 	fixed := false
 	for _, u := range uses {
-		if u.profile && !t.optional {
+		if u.optional && !t.optional {
 			break
 		}
 		by = append(by, u.by)
@@ -277,7 +279,7 @@ func (c *checker) harnessUses() []use {
 		if d := e.File.DefaultProfile; d != nil {
 			roles = l.Override(d.Roles, roles) // the task picks those too
 		}
-		for _, role := range config.RoleNames {
+		for _, role := range e.File.TaskType().Roles {
 			if !c.picksProgram(l, role, roles) {
 				continue
 			}
@@ -291,11 +293,29 @@ func (c *checker) harnessUses() []use {
 				continue
 			}
 			add(role, c.l.Harness(role, roles), use{
-				by: "profile " + name + "'s " + role, setting: config.KeyPath("profiles", name, "roles", role, "harness"), profile: true,
+				by: "profile " + name + "'s " + role, setting: config.KeyPath("profiles", name, "roles", role, "harness"), optional: !c.newTasksRun(name, role),
 			})
 		}
 	}
+	// harnessTool wants the optional ones last.
+	slices.SortStableFunc(uses, func(a, b use) int {
+		switch {
+		case a.optional == b.optional:
+			return 0
+		case a.optional:
+			return 1
+		}
+		return -1
+	})
 	return uses
+}
+
+// newTasksRun reports whether new tasks of some type get the profile without --profile,
+// and have the role.
+func (c *checker) newTasksRun(profile, role string) bool {
+	return slices.ContainsFunc(tasktype.All(), func(t *tasktype.Type) bool {
+		return t.HasRole(role) && c.l.Config.TypeProfile(t) == profile
+	})
 }
 
 // harnessSetting returns the key that picks a configured role's harness.

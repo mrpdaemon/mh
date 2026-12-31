@@ -490,6 +490,31 @@ trackers.github.default_repo = ""  # default
 	}
 }
 
+func TestConfigSetTypeProfile(t *testing.T) {
+	const quick = "[profiles.quick.roles]\nbuilder = { effort = \"low\" }\n"
+	c := newConfigSet(t, map[string]string{"config.toml": quick})
+	const key = "types.development.profile"
+	from := " (from " + c.path("config.toml") + "): "
+	c.refuses(t, ExitFailure, key+from+`no profile named "nope"; want one of quick, test`, key, "nope")
+	c.refuses(t, ExitFailure, "types.review"+from+`unknown type of task "review"; the types are: development`, "types.review.profile", "quick")
+	c.refuses(t, ExitFailure, "types.development is a table; set its keys instead", "types.development", "quick")
+	if code, out, _ := run(t, "config", "show"); code != ExitOK || strings.Contains(out, "types") {
+		t.Errorf("show without the key: exit %d\n%s", code, out)
+	}
+
+	c.set(t, "config.toml", quick+"\n[types.development]\nprofile = \"quick\"\n", key+` = "quick"`, key, "quick")
+	if code, out, errOut := run(t, "config", "get", "--source", key); code != ExitOK || out != "quick  # "+c.path("config.toml")+"\n" {
+		t.Errorf("get: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if code, out, _ := run(t, "config", "show"); code != ExitOK || !strings.Contains(out, "\n[types.development]\nprofile = \"quick\"  # "+c.path("config.toml")+"\n") {
+		t.Errorf("show: exit %d\n%s", code, out)
+	}
+	profileChange(t, ExitFailure, "", "mh: quick is the profile for new tasks in "+key+"; change that first, with mh config set "+key+" <name> (nothing was changed)\n", "rm", "quick")
+	c.check(t)
+	c.set(t, "config.toml", quick+"\n[types.development]\nprofile = \"\"\n", key+` = ""`, key, "")
+	profileChange(t, ExitOK, "removed profile quick from "+c.path("config.toml")+"\n", "", "rm", "quick")
+}
+
 func TestConfigSetAliasTable(t *testing.T) {
 	const services = "[services.a]\ncheck = \"true\"\n"
 	for _, text := range []string{

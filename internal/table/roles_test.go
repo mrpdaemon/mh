@@ -69,6 +69,10 @@ builder      claude-code  -        -       subagent
 explorer     claude-code  -        -       subagent
 reviewer     agy          a-model  high    process, auto
 `},
+		{"some roles", table.Roles{Names: []string{"coordinator", "reviewer"}}, 0, `ROLE         HARNESS      MODEL    EFFORT  RUNS AS
+coordinator  claude-code  -        -       -
+reviewer     agy          a-model  high    process, auto
+`},
 		{"empty cells", table.Roles{Empty: empty}, 0, `ROLE         HARNESS      MODEL          EFFORT         RUNS AS
 coordinator  claude-code  default        default        -
 builder      claude-code  coordinator's  coordinator's  subagent

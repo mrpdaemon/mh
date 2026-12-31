@@ -91,7 +91,7 @@ func TestNewCopiesDefaultProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"schema = 4\nprofile = \"\"\n", "[default_profile]\nname = \"main\"\n",
+	for _, want := range []string{"schema = 5\ntype = \"development\"\nprofile = \"\"\n", "[default_profile]\nname = \"main\"\n",
 		"[default_profile.roles.coordinator]\neffort = \"low\"\nharness = \"claude-code\"\nmodel = \"smart\"\n",
 		"[roles.coordinator]\nharness = \"claude-code\"\n"} {
 		if !strings.Contains(string(b), want) {
@@ -208,7 +208,7 @@ func TestTaskWithoutDefaultProfile(t *testing.T) {
 		if _, _, err := AddIssues(f.entry("t1"), []string{"ABC-1"}); err != nil {
 			t.Fatal(err)
 		}
-		if tf := f.entry("t1").File; tf.Schema != 4 || tf.DefaultProfile != nil {
+		if tf := f.entry("t1").File; tf.Schema != 5 || tf.DefaultProfile != nil {
 			t.Errorf("written as %+v", tf)
 		}
 	}

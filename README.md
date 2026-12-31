@@ -18,9 +18,9 @@ changes. The design is in
 [`docs/design/m2.md`](docs/design/m2.md),
 [`docs/design/m2.5.md`](docs/design/m2.5.md) and
 [`docs/design/m3.md`](docs/design/m3.md).
-[`docs/design/task-types.md`](docs/design/task-types.md) is the design for what
-comes after delivery by pull request, and isn't built yet: types of tasks, and
-tasks that review other people's pull requests.
+[`docs/design/task-types.md`](docs/design/task-types.md) is the design for
+[types of tasks](#types-of-tasks), which are built, and for tasks that review other
+people's pull requests, which aren't yet.
 
 ## Requirements
 
@@ -371,6 +371,36 @@ mh repo init
   `MH_REPO`, `MH_MAIN_CHECKOUT`, `MH_WORKTREE`, `MH_TASK` and `MH_TASK_DIR` set,
   and their output is appended to `<task>/.mh/init-<worktree>.log`.
 
+### Types of tasks
+
+Every task has a type, which says what kind of work it is. `development` is the only one
+so far: such a task has branches of its own, goes from a design to a landing or a merged
+pull request, and is done once its work has landed. Where this README names a phase, such
+as `delivering` or `done`, a document, such as `design.md`, or a step, it's about
+development tasks.
+
+The type decides what differs between kinds of work: the phases and the front matter of
+`progress.md`, the documents that mh keeps a history of, the roles and their prompts, the
+commands that fit, and when the task is ready to archive. The rest of mh is the same for
+every type.
+
+A type is part of mh, not of your config, and a task keeps the one that it was created
+with. `mh task new` creates development tasks. `task.toml` records the type. A task from
+before there were types is a development task, and gets it recorded the next time mh writes
+the file.
+
+- **What shows it:** `mh task status` has a `type:` line, and [`mh task list`](#tasks) can
+  list only some types, with `--type`.
+- **What refuses:** a command or a role that doesn't fit the type of a task [says
+  so](#tasks), and changes nothing.
+- **What you can set by type:** [customizations of the prompts](#customizing-prompts), for
+  which files from before there were types [have to
+  move](#moving-replacements-into-a-types-folder), and [the profile of new
+  tasks](#a-profile-per-type-of-task).
+- **A type that this version of mh doesn't know,** in the `task.toml` of a task that a newer
+  one created, is an error for most commands. mh then checks nothing that depends on the
+  type, such as the front matter at the end of a turn.
+
 ### Tasks
 
 ```sh
@@ -384,7 +414,7 @@ mh task add-worktree [<task>] <repo> --name <x> [--base <ref>] [--branch <b>] [-
 mh task add-branch [<task>] <repo> --name <x> [--base <ref>] [--json]
 mh task rm-worktree [<task>] <dir> [--force] [--json]
 mh task add-issue [<task>] <issue>... [--json]
-mh task list [--frozen | --all] [--verbose] [--refresh | --cached] [--json]
+mh task list [--type <type>]... [--frozen | --all] [--verbose] [--refresh | --cached] [--json]
 mh task status [<task>] [--refresh | --cached] [--json]     # also: mh task show
 mh task resolve [hint] [--json]
 mh task roles [<task>] [--profile <name>] [--reset <role>]... [--<role> <harness>[,<model>[,<effort>]]]...
@@ -406,7 +436,18 @@ mh task delete [--force] [--stop] <task>
 A task is the folder `{tasks_dir}/<name>`, holding one git worktree per repo and
 mh's own state in `.mh/task.toml`. Names use lowercase letters, digits, `.`, `_`
 and `-`, starting with a letter or digit. Once this version of mh has written a task's
-`task.toml`, versions from before `task add-branch` refuse the task and ask you to upgrade.
+`task.toml`, versions from before mh recorded the type of a task there refuse the task and
+ask you to upgrade.
+
+A command that doesn't fit the type of a task refuses it before it changes anything, and
+exits 1. So do `mh role`, `mh agent run`, `mh agent begin` and `mh agent finish` for a role
+that the type doesn't have. The message names the types that the command is for:
+
+```
+mh: <command> is for development tasks; <task> is a <type> task
+```
+
+Every command and every role fits a development task.
 
 - `task new` creates the task, or adds to it when run again. Repos come from
   `--repos` (names or menu numbers) or, when stdin is a terminal, a menu. For
@@ -445,7 +486,9 @@ and `-`, starting with a letter or digit. Once this version of mh has written a 
   - `--profile`, `--role` and the flags per role, such as `--reviewer agy,,high`,
     choose the task's harnesses, models and effort (see
     [Profiles and per-task roles](#profiles-and-per-task-roles)). For a new task,
-    it prints a line for each role that differs from what the config gives.
+    `types.development.profile` [can name a profile](#a-profile-per-type-of-task) to use
+    without `--profile`, and it prints a line for each role that differs from what the
+    config gives.
   - `--tracker` chooses the task's [tracker](#the-tracker-of-a-task) by its name in the
     config, whatever its repos name. For an existing task it must be the one that the
     task records; `task tracker` changes it. The output has a `tracker:` line if the task
@@ -591,7 +634,8 @@ and `-`, starting with a letter or digit. Once this version of mh has written a 
   - The phase is `unmanaged` for v2-style folders without `.mh/`, `unstructured`
     if `progress.md` has no front matter, and `-` if there's no `progress.md` yet.
     If the front matter has errors, it's the last valid phase, marked `(stale)`,
-    or else `invalid`.
+    or else `invalid`. A task's type decides its phases, so it's also `-` if this version
+    of mh doesn't know the type.
   - If you have [frozen](#setting-a-task-aside) tasks, a last line has their number, as in
     `2 frozen tasks (mh task list --frozen)`.
   - `--frozen` lists only those: their phase, the steps done, how long they've been frozen,
@@ -603,6 +647,11 @@ and `-`, starting with a letter or digit. Once this version of mh has written a 
     ```
 
   - `--all` lists the active tasks, then the frozen ones under `frozen:`.
+  - `--type <type>` lists and counts only the tasks of that type, and can be repeated.
+    `development` is the only type so far.
+  - If the listed tasks have more than one type, a `TYPE` column after `TASK` has each
+    one's. It's `-` for a task whose `task.toml` names a type that this version of mh
+    doesn't know. Such a task is `(broken)`, and `--type` leaves it out.
   - `--verbose` prints a line per worktree instead: its branch, uncommitted
     changes, and commits ahead and behind `origin/<default>`.
   - When the width is known — a terminal, or `COLUMNS` under `watch` — the
@@ -617,7 +666,8 @@ and `-`, starting with a letter or digit. Once this version of mh has written a 
 - `task status` (or `task show`) prints one task in full: what it needs, its phase
   and steps, its coordinator, the last run for each output file (under `runs:`,
   covering `mh agent run` and [reviews by subagents](#headless-agents), which are
-  marked `(subagent)`), its [pull requests](#pull-requests), and its worktrees. It also has the profile, the [default
+  marked `(subagent)`), its [pull requests](#pull-requests), and its worktrees. It also has the
+  task's `type:`, the profile, the [default
   profile](#the-default-profile) and the roles that `task.toml` records, as in
   `profile: quick, default profile main`. A `tracker:` line says which
   [tracker](#the-tracker-of-a-task) the task has and why, in the same cases as in
@@ -699,6 +749,9 @@ and `-`, starting with a letter or digit. Once this version of mh has written a 
   A review by a subagent has `run_as`, always `subagent`, and the `model` `inherit`
   if it runs on the coordinator's. A run that ended with warnings has them in
   `warnings`.
+  `type` is `development`, also for an unmanaged folder. It's left out if `task.toml` names a
+  type that this version of mh doesn't know. mh doesn't read the front matter then: its
+  `state` is `none`, as without a `progress.md`.
   `profile`, `default_profile` (only its name) and `roles` are left out if nothing is
   recorded.
   `tracker` has the `name` and `kind` of the task's tracker, and `from`: `task` if it was
@@ -785,16 +838,20 @@ and `-`, starting with a letter or digit. Once this version of mh has written a 
   events after that seq, and `--type` (repeatable) keeps only those types.
   `--json` prints JSON Lines, each event exactly as stored. It's refused for a
   task without `.mh/`.
-- `task diff` shows changes to the task's documents (`task.md`, `design.md`,
-  `progress.md` and `notes/`) since a snapshot in `.mh/history/`. If the first
-  argument isn't a document selector (`task`, `design`, `progress`, `notes`, or
-  a literal path relative to the task folder, such as `notes/plan.md`), it names
-  the task; otherwise it's the task containing the current directory, else
-  `$MH_TASK`. With no documents named, all four are diffed. Paths are literal (not
+- `task diff` shows changes to the task's documents since a snapshot in
+  `.mh/history/`. The documents and their selectors are those of the task's type: in a
+  `development` task, `task`, `design`, `progress` and `notes`, for `task.md`,
+  `design.md`, `progress.md` and `notes/`. If the first argument isn't a document (a
+  selector of any type, or a literal path relative to the task folder, such as
+  `notes/plan.md`), it names the task; otherwise it's the task containing the current
+  directory, else `$MH_TASK`. A document that the task's type doesn't have is a usage
+  error. With no documents named, all of the task's are diffed. Paths are literal (not
   globs), and a `notes/` path absent from both disk and the base snapshot prints
   nothing and exits 0. `--since` defaults to `turn` (the last snapshot), or
   takes `approval` (the latest recorded design approval; an error if there is
-  none) or any git revision in `.mh/history/`. `--stat` prints a diffstat
+  none, or if the task's type has no approval) or any git revision in `.mh/history/`.
+  If `task.toml` names a type that this version of mh doesn't know, the command fails
+  and says so. `--stat` prints a diffstat
   instead of a unified diff. When nothing changed (or a managed task has no
   snapshots yet with `--since turn`), it prints nothing and exits 0. It's
   refused for a task without `.mh/`.
@@ -1363,7 +1420,8 @@ and [your own additions](#customizing-prompts). The task is `--task` (a name or
 issue reference) if given, else `$MH_TASK`, else the task folder containing the current
 directory. A `--task` that matches no task, several tasks, or a folder mh
 doesn't manage is an error. So is a `$MH_TASK` that matches no task, which can
-mean that a sandbox hides mh's config. Other problems with `$MH_TASK` or the
+mean that a sandbox hides mh's config, and a role that [the task's type doesn't
+have](#tasks). Other problems with `$MH_TASK` or the
 current directory print a warning, and the prompt prints without a task.
 `--step` is for the builder and explorer.
 
@@ -1385,7 +1443,9 @@ small. By default it gets a core that's the same in every phase, plus the
 instructions for the current phase, which is the `phase` in the front matter of
 `progress.md`:
 
-- without a task or a `progress.md`, that's `outline`;
+- without a task, that's `outline`;
+- in a task without a `progress.md`, it's the first phase of the task's type, which is
+  `outline` for a development task;
 - if the front matter is missing or invalid, the prompt has every phase's
   instructions, and starts with a warning that gives the reason.
 
@@ -1394,7 +1454,8 @@ and the facts, for a coordinator that moves on to that phase. `--phase all`
 prints everything. Neither updates the [files that mh
 generates](#subagent-definitions) in the task folder. If those are out of date,
 for example after you upgraded mh, a note at the end tells the coordinator to
-run `mh role coordinator`, which does. The phases are `outline`, `design`,
+run `mh role coordinator`, which does. The phases are those of the task's type. For
+a development task, and without a task, they're `outline`, `design`,
 `awaiting-approval`, `implementing`, `delivering`, `rollout` and `done`.
 
 In a session with [mh's hooks](#hooks),
@@ -1418,16 +1479,31 @@ pi coordinator `/mh-find-task-repos [issue]`. agy and fx have no command for eit
 #### Customizing prompts
 
 Markdown files in `paths.roles_dir`, by default `roles/` next to `config.toml`,
-adapt the prompts to how you work:
+adapt the prompts to how you work. `<type>` is a type of task, and `development` is the
+only one so far:
 
 | File | Effect |
 |---|---|
-| `roles/_all.d/*.md` | added at the end of every role's prompt |
-| `roles/<role>.d/*.md` | added at the end of that role's prompt, after those from `_all.d` |
-| `roles/<role>/sections/<name>.md` | replaces one section of that role |
+| `roles/_all.d/*.md` | added at the end of every role's prompt, in tasks of every type |
+| `roles/<role>.d/*.md` | added at the end of that role's prompt in tasks of every type, after those from `_all.d` |
+| `roles/<type>/<role>.d/*.md` | added at the end of that role's prompt in tasks of that type, after those from `<role>.d` |
+| `roles/<type>/<role>/sections/<name>.md` | replaces one section of that role in tasks of that type |
+| `roles/<type>/<role>.md` | replaces all of the role's sections in tasks of that type, except the protected ones |
 | `roles/_all/sections/principles.md` | replaces the principles, a text shared by the coordinator's `locate` and the builder's `role` |
 | `roles/_all/sections/commit-message.md` | replaces the commit-message rules, a text shared by the coordinator's `deliver` and the builder's `role` |
-| `roles/<role>.md` | replaces all of the role's sections, except the protected ones |
+| `roles/<role>/sections/<name>.md`, `roles/<role>.md` | the same as with `<type>/`, for tasks of every type, and only for `explorer`, `task-summary` and `find-task-repos` |
+
+The coordinator, the builder and the reviewer have prompts of their own in each type, so
+a replacement for one of them has to be in a type's folder. The explorer's prompt is the
+same in every type, so you can replace it for all of them or for one: a section in the
+type's folder is used instead of the same section outside it, and `roles/<type>/explorer.md`
+instead of every replacement outside it. While there's a `roles/explorer.md`, a section in
+a type's folder is ignored, so use `roles/<type>/explorer.md` for a type that should differ
+from it. `task-summary` and `find-task-repos` aren't roles of a type, so files for them in
+a type's folder are ignored. Without a task, a prompt is the one for a development task.
+
+If you have files from before there were types, see [how to move
+them](#moving-replacements-into-a-types-folder).
 
 **Prefer additions.** A replacement doesn't get later improvements to the text it
 replaces. An addition can also change a rule: say which one, and what you want
@@ -1455,7 +1531,7 @@ locate            core                               built in
   principles      core                               built in
 state             core                               built in, protected
 …
-design            design, awaiting-approval          replaced by ~/.config/mh/roles/coordinator/sections/design.md
+design            design, awaiting-approval          replaced by ~/.config/mh/roles/development/coordinator/sections/design.md
 …
 facts             core                               built in
 house.md          core                               added from ~/.config/mh/roles/_all.d/house.md
@@ -1466,7 +1542,8 @@ or `--step`. It doesn't make the session the task's coordinator. `pull-requests`
 always listed, but the prompt only has it, or your replacement, if the task has a repo
 with `delivery = "pr"`.
 
-- **Order:** additions come last, after the facts, in file-name order. They belong
+- **Order:** additions come last, after the facts: those from `_all.d`, then `<role>.d`,
+  then `<type>/<role>.d`, and in file-name order within each folder. They belong
   to the coordinator's core, so `--phase <phase>` leaves them out. A replaced
   section keeps its place and its phases.
 - **Your files are plain text, not templates.** Braces have no special meaning, and
@@ -1488,15 +1565,17 @@ with `delivery = "pr"`.
   live in the protected `read-only` section. For a reviewer that's a subagent, so
   do the instructions to run `mh agent begin`, and those for `mh agent finish` are
   in the protected `format`.
-- **A full replacement** (`roles/<role>.md`) keeps only the protected sections, the
+- **A full replacement** (`<role>.md`) keeps only the protected sections, the
   harness notes, the facts and your additions. A full `coordinator.md` loses the
   whole workflow, playbook included, and has no phases: `--phase <phase>` only says
   that there's nothing more to load, the prompt doesn't warn about invalid front
   matter, and the [hooks](#hooks) don't remind the coordinator to load a phase's
   instructions.
 - **Ignored files get a warning:** a replacement for an unknown or protected
-  section, an empty replacement, section files next to a `<role>.md`, a top-level
-  `_all.md` (use `_all.d/`), and files or folders for a role that doesn't exist.
+  section, an empty replacement, section files next to a `<role>.md`, explorer
+  sections in a type's folder while there's a `roles/explorer.md`, a top-level `_all.md`
+  (use `_all.d/`), files or folders for a role that doesn't exist or that the type doesn't
+  have, and a folder for a type that doesn't exist.
 - **Builder, explorer and reviewer customizations** go into the
   [generated definitions](#subagent-definitions) (updated at each launch and
   each `/mh:new-task`) for subagents, and are read on each `mh agent run` for
@@ -1532,8 +1611,38 @@ with `delivery = "pr"`.
   `mh agent run` doesn't start, since skipping the file could drop a rule you rely
   on. A coordinator doesn't start either if the file is for its subagents. That
   includes a broken symlink, and a file where a folder belongs. Working symlinks
-  are followed.
+  are followed. A replacement that has to be in a type's folder and isn't is the same
+  kind of error, in a task of any type and without a task, and says where the file belongs.
+  A file for a section that no type lets you replace is only ignored, with a warning, since
+  it would have no effect in a type's folder either.
 - Only `*.md` files count. Hidden files and other subfolders are skipped.
+
+##### Moving replacements into a type's folder
+
+Before there were types of tasks, every customization was directly in `roles/`. After you
+upgrade mh, move what you have there once. All of it was written for what is now a
+development task, so it goes to `roles/development/`:
+
+| What you have | What to do |
+|---|---|
+| `coordinator.md`, `builder.md` or `reviewer.md`, or a folder `coordinator/`, `builder/` or `reviewer/` with `sections/` | move it to `roles/development/`. Until then, that role has no prompt |
+| `coordinator.d/`, `builder.d/` or `reviewer.d/` | it keeps working, but applies to tasks of every type. Move what's only about development work, such as rules for landing, commits or issues, to the folder of the same name in `roles/development/` |
+| `explorer.md`, `explorer/` or `explorer.d/` | it keeps working, for tasks of every type. Move it if it's only for development tasks |
+| anything for `_all`, `task-summary` or `find-task-repos` | leave it |
+
+With replacements for the coordinator and the reviewer, for example:
+
+```sh
+cd ~/.config/mh/roles
+mkdir -p development
+mv coordinator reviewer.md development/
+mh doctor
+```
+
+`mh doctor` fails for each replacement that's still in the wrong place, and says where it
+belongs. Additions are valid in both places, so it only says how many each role has, and
+`mh role <role> --sections` lists them. Until a replacement is moved, `mh role` and `mh agent run` fail for its role, and a coordinator
+doesn't start if the role is one of its subagents.
 
 ### Headless agents
 
@@ -1833,9 +1942,10 @@ safe to run again:
 2. one window per active task that isn't [frozen](#setting-a-task-aside), oldest first,
    unless a session already has a window with the task's name. The coordinator's `/mh:new-task` command
    (`/mh-new-task` in agy and pi, `$mh-new-task` in fx) is typed but not run, so pressing
-   Enter in its pane resumes the task; `--resume` runs it. A task whose `progress.md`
-   front matter says `phase: done` gets no command, even with `--resume`, and is listed with
-   `phase done`; `mh task status` says whether it's ready to archive. A task whose
+   Enter in its pane resumes the task; `--resume` runs it. In a phase that needs no session,
+   a task gets no command, even with `--resume`, and is listed with the phase, such as
+   `phase done`. The task's type says which phases these are: in a development task, only
+   `done`, where `mh task status` says whether it's ready to archive. A task whose
    coordinator is running is skipped. So is a task with the same name as a pinned
    window: rename the pinned window. mh can't see a coordinator in an [fx without
    hooks](#what-mh-cant-see-in-fx) that runs without a window, so for each window that it
@@ -1863,7 +1973,7 @@ and names the tasks where a real run would.
   Once the pane is free, the next `mh up` starts the coordinator there. In
   [fx](#what-mh-cant-see-in-fx), what runs in the pane may be the coordinator itself, so
   there the mark is lifted anyway, and `mh task run` starts a coordinator later.
-- **A task in phase `done`** gets no command here either.
+- **A task in a phase that needs no session,** such as `done`, gets no command here either.
 - **If the coordinator can't be started,** the task is listed as `FAILED` and stays marked,
   so the next `mh up` tries again. So does a task that's skipped since a pinned window has
   its name.
@@ -1912,7 +2022,8 @@ or `--wait`, such as `--wait 30m`. `--now` waits for nothing, like `--wait 0`.
 **If mh stopped the coordinator in its own turn,** it saves the task's documents to
 [their history](#hooks), as the end of the turn would have. Otherwise it leaves the history
 alone, so the next coordinator is still told what you've changed in `task.md` or
-`design.md` since the last turn.
+`design.md` since the last turn. If `task.toml` names a type that this version of mh
+doesn't know, it warns that it can't save them.
 
 **Ctrl-C** ends the command and stops nothing more. The tasks keep winding down: run
 `mh down` again to finish, or `mh up` to call it off.
@@ -2108,7 +2219,8 @@ role that runs as a separate process gets no definition, since it may use a mode
 a definition can't name; if a role later becomes a process, an older definition stays in
 place, unused, and `mh doctor` ignores it. In an fx without [hooks](#hooks-in-fx), mh
 removes it instead, if it's still as mh wrote it, since it can't tell a running
-coordinator about the change. Each definition
+coordinator about the change. A role that the task's type doesn't have gets no definition
+either. Each definition
 holds the role's full prompt for the task, [your
 customizations](#customizing-prompts) included, and the role's
 model, and in Claude Code and fx its `effort`, if set. For a role without
@@ -2349,7 +2461,9 @@ with a [coordinator there](#what-mh-cant-see-in-fx). In a task's folder, they:
   coordinate the task or edit its files;
 - check the front matter of `progress.md` when the coordinator ends its turn. If
   it's invalid, the turn continues once, with the errors, so that the coordinator
-  can fix them. A file without front matter is fine;
+  can fix them. A file without front matter is fine. The phases, keys and kinds of
+  `waiting` are those of the task's type, and mh checks nothing if `task.toml` names a
+  type that this version of mh doesn't know;
 - remind the coordinator to load its instructions. If it changed the phase
   without loading the new phase's, its turn continues once, with those
   instructions or the command that loads them. Like `mh role coordinator --phase`,
@@ -2370,7 +2484,8 @@ with a [coordinator there](#what-mh-cant-see-in-fx). In a task's folder, they:
   It comes again after a compaction, together with the reminder to load the
   instructions. Once the wind-down is called off, the next prompt says so. A turn that
   a hook has already continued can end without the notice, which then waits for the
-  next prompt;
+  next prompt. A task gets the notice even if `task.toml` names a type that this version
+  of mh doesn't know;
 - tell the coordinator with every prompt that its task is [frozen](#setting-a-task-aside),
   if it is: to start nothing and end its turn. Meanwhile, the reminders to load
   instructions wait, and so does the news that a wind-down was called off. Only right after
@@ -2380,12 +2495,15 @@ with a [coordinator there](#what-mh-cant-see-in-fx). In a task's folder, they:
   `<task>/.mh/history/` when the coordinator ends its turn (creating the private
   history repository on the first snapshot, without adding `.git` to the task
   folder or tracking worktrees), and tag `approval-<n>` / `approval` whenever
-  `progress.md` records a design approval;
+  `progress.md` records a design approval. These are the documents of a `development`
+  task: the task's type decides which ones it has, and whether there's an approval to tag;
 - check `task.md` and `design.md` for user edits when a prompt is submitted to
   the coordinator, surface the unified diff as added context (capped at 150
   lines with a pointer to `mh task diff`), log `docs.edited`, and snapshot those
   edits. Mid-turn background-task notifications and messages from agents are
-  skipped so the coordinator's own in-progress edits aren't treated as user edits;
+  skipped so the coordinator's own in-progress edits aren't treated as user edits.
+  The task's type decides which documents these are. If `task.toml` names a type that
+  this version of mh doesn't know, mh neither takes snapshots nor shows edits;
 - in agy, pi and fx, have it ask you before a command that the [gate rules](#gate-rules)
   cover. In fx, it asks you only about the coordinator's own command, and refuses the
   others. For any other command, mh's answer holds no decision. In pi, it also asks
@@ -2665,17 +2783,30 @@ tools
 | `tools` | git, tmux (with the tmux runner), Claude Code and `agy` are on `PATH` and meet the [requirements](#requirements); other agent CLIs are on `PATH`. If a repo has `kind = "github"`, so is `gh`, which must be 2.103 or later and logged in. If a repo has [`stacking = "gh-stack"`](#configuration), `gh stack` is GitHub's own extension and not another one of that name, which is only checked once `gh` is logged in. If only a [tracker](#configuration) is of kind `github`, `gh` just has to be on `PATH`, since then only the agents run it. fx's version is shown next to the one its adapter was tested with, and for a dev build the one its [hooks](#hooks-in-fx) were tested with, and any version is ok. [pi's](#pi) must be 1.1.0 or later, or 1.8.0 or later if it runs a [coordinator](#coordinators-in-pi), and its version is shown next to the one its adapter was tested with |
 | `roles` | for each role and [profile](#profiles-and-per-task-roles), the harness, model and effort, [how it runs](#how-roles-run) and why, a process's `permissions` (including when the harness lacks the role's usual default, or only `argv` decides), and what mh can't see in the coordinator's harness, such as [agy's permission prompts](#hooks) or, in an [fx without hooks](#what-mh-cant-see-in-fx), its sessions. It also warns about `permissions` or a `timeout` set for a subagent, about an `effort` that a [subagent can't have](#how-roles-run), and if Claude Code would run on a model that mh doesn't know as Claude's. The [default profile](#the-default-profile) has a short line, `profile <name> (default)`, since the roles are its own |
 | `services` | each [service](#services) is up, or mh can start it. It warns about one that's down and has no `start`. Left out if none are configured |
-| `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; so is mh's extension for pi, if the config or an active task has a pi coordinator; whether fx has [hooks](#hooks-in-fx) and they're on, if a role, a profile or an active task has an fx coordinator, and whether fx trusts those tasks' folders; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
-| `prompts` | for each role, which [customizations](#customizing-prompts) apply. It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
+| `hooks` | the `mh` on `PATH`, which agents and hooks run, is this one; the generated plugin, and the one from `mh install claude-code --global`, are up to date; so is mh's extension for pi, if the [default profile](#the-default-profile), one that a [type of task names](#a-profile-per-type-of-task) or an active task has a pi coordinator; whether fx has [hooks](#hooks-in-fx) and they're on, if a role, a profile or an active task has an fx coordinator, and whether fx trusts those tasks' folders; no Claude Code setting turns mh's hooks off; mh knows the session of each coordinator that runs in a task's window |
+| `prompts` | for each role of each type of task, such as `development builder`, and for `task-summary` and `find-task-repos`, which [customizations](#customizing-prompts) apply. It fails for a file that can't be read, and for a replacement that [has to be in a type's folder](#moving-replacements-into-a-types-folder). It warns about files that mh ignores and about a full replacement, which doesn't get later improvements |
 | `repos` | each checkout exists, is a main checkout and has an `origin`; its default branch is known, and exists as `origin/<default>` |
 | `tasks` | each active task's `task.toml` can be read, and its roles fit the config; its generated [definitions](#subagent-definitions), [gate rules](#gate-rules), agy files and fx files are up to date (not checked for a [frozen](#setting-a-task-aside) task). It warns about a definition that an fx without hooks could still use though its role is a process now, if mh left it alone because it isn't as mh wrote it. A task with a pi coordinator has no generated files. It also warns about a [tracker chosen for the task](#the-tracker-of-a-task) that isn't in the config |
 | `models` | for each harness with a command that [lists its models](#lists-of-models), which are `agy`, `fx` and `pi`: the models that the roles, the profiles and the active tasks run on are in the list. It warns about one that isn't, with up to three similar names, who uses it and the key to correct: the alias's if the model comes from one in `[models]`. A profile or a task that has the model from the same key as the configured role isn't named. Left out if no such harness has a model to check |
 
 - **Only the agent CLIs in use are checked:** those of the configured coordinator
-  and of roles that run as processes, also in active tasks and in profiles. If only a
-  profile other than the [default one](#the-default-profile) uses one, a problem with
-  it is a warning. If only such a profile has a coordinator in pi, so is a pi that's too
-  old just for that, even if other roles run in pi too.
+  and of roles that run as processes, also in active tasks and in profiles. If only
+  profiles use one that new tasks don't get without `--profile`, a problem with it is a
+  warning. New tasks get the [default profile](#the-default-profile) and the one that
+  [their type names](#a-profile-per-type-of-task), so there it's a failure, but in a
+  type's profile only for the roles that the type has. If only a profile that they don't
+  get has a coordinator in pi, a pi that's too old just for that is a warning, even if
+  other roles run in pi too.
+- **A profile that a [type of task names](#a-profile-per-type-of-task)** counts like the
+  default one in the other checks too, since new tasks get it. If its coordinator runs in
+  Claude Code, the generated plugin and the settings that turn hooks off are checked; if
+  it runs in pi, mh's extension is. It's a failure if new tasks can't run on the profile
+  with `MH_SET` or `--set`, unless that's only about roles that the type lacks. What's
+  checked is what a new task would [record](#what-a-task-records), so without the
+  profile's models for a harness that `MH_SET` or `--set` replaces. A profile that new
+  tasks don't get without `--profile` is checked as it is and only has a warning then,
+  and its coordinator alone doesn't have the plugin, the settings or the extension
+  checked.
 - **Problems with `gh`** are only warnings. The login check looks for `GH_TOKEN`,
   `GITHUB_TOKEN` or a login that `gh` has stored, and never shows the token. It doesn't
   ask GitHub, so it can't tell whether the login still works, or which repos it can see.
@@ -2809,6 +2940,9 @@ permissions = ""                     # auto | full; processes only; empty (defau
 
 [profiles.main.roles.reviewer]
 harness = "agy"                      # in the coordinator's harness, it's a subagent, except in pi
+
+[types.development]                  # for one type of task; development is the only type so far
+profile = ""                         # for its new tasks without --profile; empty (default): the default profile
 
 [tracker]
 kind         = "none"                # none | linear | github
@@ -3343,8 +3477,9 @@ mh profile rm quick
   `--unset` also removes a misspelled key or role, and only prints a note about what the
   profile doesn't set.
 - **`rm`** removes the profile from every config file that defines it. It refuses the
-  default profile; make another one the default first. If active tasks record the profile,
-  it names them.
+  default profile; make another one the default first. It also refuses a profile that
+  [a type of task](#a-profile-per-type-of-task) names, and says which key to change. If
+  active tasks record the profile, it names them.
 - **`default <name>`** sets `roles.profile`, in the file that sets it now or else in
   `config.toml`. The profile has to [stand alone](#the-default-profile), and the other
   profiles have to be valid on top of it.
@@ -3411,6 +3546,28 @@ roles.profile: the config has no default profile; run mh init to create one
 
 `mh config show` gives the default profile's values the source `profile <name>`.
 
+#### A profile per type of task
+
+New tasks of one type can run on a profile of their own. `development` is the only type
+so far:
+
+```toml
+[types.development]
+profile = "careful"
+```
+
+- **`mh task new` without `--profile` then works as with `--profile careful`.** The task
+  [records](#what-a-task-records) that profile, on top of a copy of the default one, and
+  the role flags go on top of it.
+- **`--profile` wins,** also with the default profile's name, which gives a task on that
+  one alone. Without the key, or with an empty one, new tasks run on the default profile.
+- **It only counts when a task is created.** Tasks that exist keep what they recorded,
+  also when `mh task new` adds a repo or an issue to one.
+- **The type and the profile have to exist.** Anything else is an error whenever mh loads
+  its config. `mh profile rm` refuses to remove the profile while the key names it.
+  `mh config set types.development.profile <name>` changes the key, and `""` as the name
+  goes back to the default profile.
+
 #### What a task records
 
 Choose a task's roles when you create it, with a profile, single values, or both:
@@ -3436,9 +3593,10 @@ The task's `task.toml` then has:
 
 - **a copy of the default profile.** So the task keeps running on it when you edit that
   profile, or name another one in `roles.profile`;
-- **the name and the values of the profile from `--profile`,** and those from `--role`
-  on top. Editing the profile later doesn't change the task. Without `--profile`, or
-  with the default profile's name, there's no profile name besides the copy's;
+- **the name and the values of the profile from `--profile`,** or else from
+  [the task's type](#a-profile-per-type-of-task), and those from `--role` on top. Editing
+  the profile later doesn't change the task. Without either, or with the default profile's
+  name, there's no profile name besides the copy's;
 - **the coordinator's harness,** always, and another role's whenever it records that
   role's model, since a model only suits its own harness. An empty one means the
   coordinator's.
@@ -3461,7 +3619,8 @@ recorded, `mh task roles` what each role runs on as a result, and `mh config sho
 the whole config.
 
 `mh task roles` prints the same table as [`mh profile show`](#managing-profiles), and
-takes `--verbose` too. Here, `*` marks what's set elsewhere than in the task. The task's
+takes `--verbose` too. It shows the roles of the task's type: a profile can have others,
+which the task records but never uses, so mh doesn't check whether they fit the config. Here, `*` marks what's set elsewhere than in the task. The task's
 copy of the default profile counts as recorded, so it's mostly a task without a copy that
 has marks:
 
@@ -3506,6 +3665,8 @@ mh task roles fix-login --profile main             # move it to the default prof
 - If a role ends up in another harness, its recorded model is dropped, unless you
   give one in the same command. That includes a role that follows the coordinator's
   harness.
+- Only the roles of the task's type can be changed. A flag for another one is a usage
+  error (exit 2).
 - mh checks the result like `task new` does. If it refuses a change, nothing was
   changed. This also works if the recorded roles no longer fit the config.
 - It prints a line per role that now runs on something else, and when that takes

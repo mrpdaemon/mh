@@ -45,15 +45,18 @@ func (c *checker) checkHooks(ctx context.Context) {
 	c.checkSessions(ctx)
 }
 
-// coordinators reports whether the config has a coordinator in harness, and
-// returns the folders of the active tasks that have one.
+// coordinators reports whether the default profile, or one that a type names, has a
+// coordinator in harness, and returns the folders of the active tasks that have one.
 func (c *checker) coordinators(harness string) (configured bool, dirs []string) {
 	for _, e := range c.tasks {
 		if e.File != nil && c.l.Harness("coordinator", e.File.Roles) == harness {
 			dirs = append(dirs, e.Dir)
 		}
 	}
-	return !c.rolesUnknown() && c.l.Harness("coordinator", nil) == harness, dirs
+	configured = !c.rolesUnknown() && c.l.Harness("coordinator", nil) == harness
+	return configured || slices.ContainsFunc(c.otherProfiles(), func(name string) bool {
+		return c.newTasksRun(name, "coordinator") && c.l.Harness("coordinator", c.l.Config.Profiles[name].Roles) == harness
+	}), dirs
 }
 
 // checkPath looks at the mh that agents and hooks run.

@@ -81,7 +81,7 @@ func Begin(ctx context.Context, l *config.Loaded, req Request) (*Begun, error) {
 		return nil, fmt.Errorf("mh agent begin is refused for a %s that's a process of its own (MH_ROLE=%s); it's for a subagent of the coordinator, and mh saves a process's final response itself", role, role)
 	}
 	r := &run{req: req}
-	l, err := r.open(ctx, l)
+	l, err := r.open(ctx, l, "mh agent begin "+req.Role, req.Role)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +186,7 @@ func (r *run) openReview() (*begunReview, error) {
 // finished. After an error the review is still open, and Finish can be called again.
 func Finish(ctx context.Context, l *config.Loaded, req Request, findings io.Reader) (*Outcome, error) {
 	r := &run{req: req}
-	if _, err := r.open(ctx, l); err != nil {
+	if _, err := r.open(ctx, l, "mh agent finish", prompt.RoleReviewer); err != nil {
 		return nil, err
 	}
 	b, err := r.openReview()

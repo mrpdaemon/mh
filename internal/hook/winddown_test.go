@@ -9,7 +9,10 @@ import (
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
+
+var windDownNotice = session.WindDownNotice(tasktype.Development)
 
 func (f *fixture) windDown() {
 	f.t.Helper()
@@ -95,7 +98,7 @@ func TestWindDownNotice(t *testing.T) {
 	f.now = t0.Add(1234 * time.Millisecond)
 	first := f.now
 	f.windDown()
-	if got := f.blockReason(); got != session.WindDownNotice {
+	if got := f.blockReason(); got != windDownNotice {
 		t.Errorf("reason %q", got)
 	}
 	f.wantTold(first)
@@ -122,7 +125,7 @@ func TestWindDownNotice(t *testing.T) {
 	f.windDown()
 	f.quiet("stop", continued)
 	f.wantTold(time.Time{})
-	if out := f.run("prompt-submit", prompt); out != promptContext(session.WindDownNotice) {
+	if out := f.run("prompt-submit", prompt); out != promptContext(windDownNotice) {
 		t.Errorf("a prompt printed %s", out)
 	}
 	f.wantTold(f.now)
@@ -132,7 +135,7 @@ func TestWindDownNotice(t *testing.T) {
 	f.liftWindDown()
 	f.now = t0.Add(2 * time.Hour)
 	f.windDown()
-	if out := f.run("prompt-submit", prompt); out != promptContext(session.WindDownNotice) {
+	if out := f.run("prompt-submit", prompt); out != promptContext(windDownNotice) {
 		t.Errorf("after another mark, a prompt printed %s", out)
 	}
 	f.wantTold(f.now)
@@ -191,13 +194,13 @@ func TestWindDownWithPhase(t *testing.T) {
 		f.load("design", recordedID)
 		f.windDown()
 		if atPrompt {
-			if out := f.run("prompt-submit", prompt); out != promptContext(session.WindDownNotice) {
+			if out := f.run("prompt-submit", prompt); out != promptContext(windDownNotice) {
 				t.Errorf("a prompt printed %s", out)
 			}
 			f.phase("implementing")
 		} else {
 			f.phase("implementing")
-			if got := f.blockReason(); got != session.WindDownNotice {
+			if got := f.blockReason(); got != windDownNotice {
 				t.Errorf("reason %q", got)
 			}
 			f.quiet("stop", f.payload("Stop-hook-active"))
@@ -224,7 +227,7 @@ func TestWindDownWithInvalid(t *testing.T) {
 	f.set(rolesChanged)
 	f.windDown()
 	f.progress("---\nphase: " + strings.Repeat("x", 2*maxText) + "\n---\n")
-	const want = "…\nFix the front matter in progress.md, then end your turn.\n\n" + session.RolesNotice + "\n\n" + session.WindDownNotice
+	want := "…\nFix the front matter in progress.md, then end your turn.\n\n" + session.RolesNotice + "\n\n" + windDownNotice
 	if got := f.blockReason(); len(got) > maxText || !strings.HasSuffix(got, want) {
 		t.Errorf("reason of %d bytes: %s", len(got), got[max(0, len(got)-1500):])
 	}
@@ -251,7 +254,7 @@ func TestAgyWindDown(t *testing.T) {
 
 	f.windDown()
 	f.quiet("PreInvocation-mid-turn")
-	if out, want := f.stop(agyMain, agyFirst), `{"decision":"continue","reason":"`+jsonText(session.WindDownNotice)+`"}`+"\n"; out != want {
+	if out, want := f.stop(agyMain, agyFirst), `{"decision":"continue","reason":"`+jsonText(windDownNotice)+`"}`+"\n"; out != want {
 		t.Errorf("stop printed %s", out)
 	}
 	f.wantState(agyMain, session.Working, true)
@@ -268,7 +271,7 @@ func TestAgyWindDown(t *testing.T) {
 	f.now = t0.Add(time.Minute)
 	f.windDown()
 	f.markRoles()
-	if out := f.turn(agyMain, "Go on again."); out != injected(jsonText(session.RolesNotice+"\n"+session.WindDownNotice)) {
+	if out := f.turn(agyMain, "Go on again."); out != injected(jsonText(session.RolesNotice+"\n"+windDownNotice)) {
 		t.Errorf("a turn's start printed %s", out)
 	}
 	f.silent(f.stop(agyMain, "Go on again."))
@@ -289,7 +292,7 @@ func TestPiWindDown(t *testing.T) {
 	f.edit("task.md", "one\n")
 	f.quiet("prompt-submit-user")
 	f.windDown()
-	f.wantOut("stop-completed", `{"block":"`+jsonText(session.WindDownNotice)+`"}`)
+	f.wantOut("stop-completed", `{"block":"`+jsonText(windDownNotice)+`"}`)
 	f.quiet("post-tool-agent-start")
 	f.quiet("stop-continued")
 	f.wantState(piMain, session.Idle, false)
@@ -305,7 +308,7 @@ func TestPiWindDown(t *testing.T) {
 	f.windDown()
 	f.edit("task.md", strings.Repeat("x", 2*maxText)+"\n")
 	out := f.call("prompt-submit-wake")
-	if !strings.HasPrefix(out, `{"context":"`+jsonText(session.WindDownNotice+"\nThe user changed task.md ")) ||
+	if !strings.HasPrefix(out, `{"context":"`+jsonText(windDownNotice+"\nThe user changed task.md ")) ||
 		!strings.Contains(out, "mh task diff task --since ") || strings.HasSuffix(out, "…\"}\n") {
 		t.Errorf("%d bytes: %.1200s", len(out), out)
 	}
@@ -327,12 +330,12 @@ func TestWindDownAfterCompact(t *testing.T) {
 	}
 	f.windDown()
 	first := f.now
-	compacted("before the coordinator was told", session.WindDownNotice)
+	compacted("before the coordinator was told", windDownNotice)
 	f.wantTold(first)
 	f.quiet("prompt-submit", f.payload("UserPromptSubmit"))
 	f.quiet("stop", f.payload("Stop"))
 	for range 2 {
-		compacted("once told", session.WindDownNotice)
+		compacted("once told", windDownNotice)
 		f.wantTold(first)
 	}
 	f.wantWindDown("after the compactions", true)
@@ -348,7 +351,7 @@ func TestWindDownAfterCompact(t *testing.T) {
 	compacted("once told of the call-off", "")
 
 	f.windDown()
-	if out := f.other(true).start("compact", "b"); strings.Contains(out, jsonText(session.WindDownNotice)) {
+	if out := f.other(true).start("compact", "b"); strings.Contains(out, jsonText(windDownNotice)) {
 		t.Errorf("an extra session got %s", out)
 	}
 }
@@ -365,7 +368,7 @@ func TestAgyWindDownAfterCompact(t *testing.T) {
 	f.windDown()
 	for _, when := range []string{"before the coordinator was told", "once told"} {
 		compact()
-		if out := f.turn(agyMain, when); out != injected(jsonText(reload+"\n"+session.WindDownNotice)) {
+		if out := f.turn(agyMain, when); out != injected(jsonText(reload+"\n"+windDownNotice)) {
 			t.Errorf("%s, the turn after a compaction printed %s", when, out)
 		}
 		f.silent(f.stop(agyMain, when))
@@ -390,8 +393,8 @@ func TestPiWindDownAfterCompact(t *testing.T) {
 	f.quiet("session-start-startup")
 	f.quiet("prompt-submit-user")
 	f.windDown()
-	f.wantOut("stop-completed", `{"block":"`+jsonText(session.WindDownNotice)+`"}`)
-	f.wantOut("session-start-compact", `{"context":"`+jsonText(reload+"\n"+session.WindDownNotice)+`"}`)
+	f.wantOut("stop-completed", `{"block":"`+jsonText(windDownNotice)+`"}`)
+	f.wantOut("session-start-compact", `{"context":"`+jsonText(reload+"\n"+windDownNotice)+`"}`)
 	f.quiet("stop-continued")
 }
 
@@ -399,7 +402,7 @@ func TestFxWindDown(t *testing.T) {
 	f := setupFx(t)
 	f.quiet("SessionStart-startup")
 	f.windDown()
-	if out := f.call("UserPromptSubmit"); out != fxContext("UserPromptSubmit", jsonText(session.WindDownNotice)) {
+	if out := f.call("UserPromptSubmit"); out != fxContext("UserPromptSubmit", jsonText(windDownNotice)) {
 		t.Errorf("a prompt printed %s", out)
 	}
 	f.quiet("Stop")
@@ -410,7 +413,7 @@ func TestFxWindDown(t *testing.T) {
 	}
 	f.now = t0.Add(time.Minute)
 	f.windDown()
-	if out, want := f.call("Stop"), `{"decision":"block","reason":"`+jsonText(session.WindDownNotice)+`"}`+"\n"; out != want {
+	if out, want := f.call("Stop"), `{"decision":"block","reason":"`+jsonText(windDownNotice)+`"}`+"\n"; out != want {
 		t.Errorf("stop printed %s", out)
 	}
 	f.quiet("Stop-after-block")
@@ -421,7 +424,7 @@ func TestFxWindDown(t *testing.T) {
 	f.quiet("Stop")
 	f.quiet("PostCompact")
 	f.quiet("PreModelRequest-subagent-report")
-	if out := f.call("PostToolUse"); out != fxContext("PostToolUse", reload+`\n`+jsonText(session.WindDownNotice)) {
+	if out := f.call("PostToolUse"); out != fxContext("PostToolUse", reload+`\n`+jsonText(windDownNotice)) {
 		t.Errorf("after /compact, a tool call printed %s", out)
 	}
 	f.quiet("PostToolUse")
@@ -434,7 +437,7 @@ func TestFxRestartInWindDown(t *testing.T) {
 		f.quiet("SessionStart-startup")
 		f.quiet("UserPromptSubmit")
 		f.windDown()
-		if out := f.call("Stop"); !strings.Contains(out, jsonText(session.WindDownNotice)) {
+		if out := f.call("Stop"); !strings.Contains(out, jsonText(windDownNotice)) {
 			t.Errorf("stop printed %s", out)
 		}
 		f.quiet("Stop-after-block")

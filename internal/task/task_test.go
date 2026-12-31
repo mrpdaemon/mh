@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 )
 
 func mkdir(t *testing.T, path string) {
@@ -51,12 +54,87 @@ created = 2026-12-20T10:00:05Z
 		t.Errorf("loaded %+v", f)
 	}
 
-	writeTaskFile(t, dir, "schema = 5\nname = \"x\"\n")
-	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "schema 5") {
+	writeTaskFile(t, dir, "schema = 6\nname = \"x\"\n")
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "schema 6") {
 		t.Errorf("newer schema: %v", err)
 	}
 	if IsManaged(t.TempDir()) {
 		t.Error("empty dir is managed")
+	}
+}
+
+func TestType(t *testing.T) {
+	survey := tasktypetest.Register(t)
+	const rest = "[roles.coordinator]\nharness = \"claude-code\"\n"
+	for _, tc := range []struct {
+		content  string
+		want     *tasktype.Type // nil for an unknown type
+		loadFail bool           // for another reason
+	}{
+		{"schema = 5\ntype = \"development\"\n" + rest, tasktype.Development, false},
+		{"schema = 5\ntype = \"survey\"\n" + rest, survey, false},
+		{"schema = 5\n" + rest, tasktype.Development, false},
+		{"schema = 5\ntype = \"\"\n" + rest, tasktype.Development, false},
+		{"schema = 4\n" + rest, tasktype.Development, false},
+		{"schema = 4\ntype = \"survey\"\n" + rest, tasktype.Development, false},
+		{"schema = 1\n", tasktype.Development, false},
+		{"schema = 5\ntype = \"review\"\n" + rest, nil, false},
+		{"schema = 5\ntype = \"review\"\nname = 7\n", nil, true},
+		{"schema = 6\ntype = \"review\"\n" + rest, nil, true},
+		{"schema = 6\ntype = \"survey\"\n" + rest, survey, true},
+		{"schema = 5\ntype = \"survey\"\n[roles.nope]\nharness = \"x\"\n", survey, true},
+		{"schema = 5\ntype = 7\n" + rest, tasktype.Development, true},
+		{"not toml [", tasktype.Development, true},
+	} {
+		dir := t.TempDir()
+		writeTaskFile(t, dir, tc.content)
+		unknown := FilePath(dir) + ` has the unknown type "review"; this mh knows: development, survey`
+
+		f, err := Load(dir)
+		switch {
+		case tc.loadFail:
+			if err == nil {
+				t.Errorf("%q: loaded", tc.content)
+			}
+		case tc.want == nil:
+			if err == nil || err.Error() != unknown {
+				t.Errorf("%q: Load: %v, want %s", tc.content, err, unknown)
+			}
+		case err != nil || f.TaskType() != tc.want || f.Type != tc.want.Name:
+			t.Errorf("%q: loaded %+v, %v", tc.content, f, err)
+		}
+
+		e, _ := entryAt(dir)
+		for what, typeOf := range map[string]func() (*tasktype.Type, error){"TypeOf": func() (*tasktype.Type, error) { return TypeOf(dir) }, "Entry.Type": e.Type} {
+			got, err := typeOf()
+			if tc.want == nil && (err == nil || err.Error() != unknown) || tc.want != nil && (err != nil || got != tc.want) {
+				t.Errorf("%q: %s: %v, %v", tc.content, what, got, err)
+			}
+		}
+	}
+
+	if got, err := TypeOf(t.TempDir()); err != nil || got != tasktype.Development {
+		t.Errorf("no task.toml: %v, %v", got, err)
+	}
+}
+
+func TestTypeWritten(t *testing.T) {
+	dir := t.TempDir()
+	writeTaskFile(t, dir, "schema = 4\nname = \"x\"\n[roles.coordinator]\nharness = \"claude-code\"\n")
+	if err := Update(dir, func(*File) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(FilePath(dir)); err != nil || !strings.HasPrefix(string(b), "schema = 5\ntype = \"development\"\n") {
+		t.Errorf("%v:\n%s", err, b)
+	}
+
+	const unknown = "schema = 5\ntype = \"review\"\nname = \"x\"\n"
+	writeTaskFile(t, dir, unknown)
+	if err := Update(dir, func(*File) error { return nil }); err == nil {
+		t.Error("changed a task whose type is unknown")
+	}
+	if b, err := os.ReadFile(FilePath(dir)); err != nil || string(b) != unknown {
+		t.Errorf("after the refusal, %v:\n%s", err, b)
 	}
 }
 

@@ -1,6 +1,7 @@
 package status
 
 import (
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/internal/github"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 )
 
 func TestAttention(t *testing.T) {
@@ -18,7 +21,7 @@ func TestAttention(t *testing.T) {
 
 	front := func(steps ...frontmatter.Step) *FrontMatter {
 		return &FrontMatter{State: frontmatter.OK, FrontMatter: frontmatter.FrontMatter{
-			Phase: frontmatter.PhaseImplementing, Steps: steps, Next: "start step 3"}}
+			Phase: "implementing", Steps: steps, Next: "start step 3"}}
 	}
 	step := func(id int, status string) frontmatter.Step { return frontmatter.Step{ID: id, Status: status} }
 	done, todo := step(1, frontmatter.StatusDone), step(4, frontmatter.StatusTodo)
@@ -270,11 +273,33 @@ func TestPRAttention(t *testing.T) {
 		{"the same names in another repo", []github.PR{pr(1, stack(9, 1), required), pr(2, inRepo("lib"), stack(9, 2), approved)}, NeedsYou, "lib PR #2 can be merged"},
 		{"the same branch in another repo", []github.PR{pr(1, required), pr(2, inRepo("lib"), base("b1"), approved)}, NeedsYou, "lib PR #2 can be merged"},
 	} {
-		for _, phase := range []string{frontmatter.PhaseDelivering, frontmatter.PhaseRollout} {
-			in := inputs{front: &FrontMatter{FrontMatter: frontmatter.FrontMatter{Phase: phase}}, prs: tc.prs}
+		for _, phase := range []string{"delivering", "rollout"} {
+			in := inputs{typ: tasktype.Development, front: &FrontMatter{FrontMatter: frontmatter.FrontMatter{Phase: phase}}, prs: tc.prs}
 			got, ok := in.prAttention()
 			if ok != (tc.state != "") || got.State != tc.state || got.Summary != tc.summary {
 				t.Errorf("%s, in %s: %v %s %q, want %s %q", tc.name, phase, ok, got.State, got.Summary, tc.state, tc.summary)
+			}
+		}
+	}
+}
+
+func TestPRAttentionByType(t *testing.T) {
+	other := tasktypetest.New()
+	other.PRPhases = []string{"sort"}
+	for name, tc := range map[string]struct {
+		typ    *tasktype.Type
+		phases []string
+	}{
+		"development":     {tasktype.Development, []string{"delivering", "rollout"}},
+		"without phases":  {tasktypetest.New(), nil},
+		"with its own":    {other, []string{"sort"}},
+		"an unknown type": {nil, nil},
+	} {
+		for _, phase := range append(slices.Concat(tasktype.Development.Phases, other.Phases), "") {
+			in := inputs{typ: tc.typ, front: &FrontMatter{FrontMatter: frontmatter.FrontMatter{Phase: phase}},
+				prs: []github.PR{{Repo: "app", Number: 12, State: github.Open}}}
+			if _, got := in.prAttention(); got != slices.Contains(tc.phases, phase) {
+				t.Errorf("%s, in %q: %v", name, phase, got)
 			}
 		}
 	}
@@ -315,11 +340,11 @@ func TestPRAttentionOrder(t *testing.T) {
 		{"never started", inputs{}, false, InReview, Stopped},
 	} {
 		for phase, want := range map[string]string{
-			frontmatter.PhaseDelivering: tc.state, frontmatter.PhaseRollout: tc.state,
-			frontmatter.PhaseDesign: tc.without, frontmatter.PhaseImplementing: tc.without, frontmatter.PhaseDone: tc.without, "": tc.without,
+			"delivering": tc.state, "rollout": tc.state,
+			"design": tc.without, "implementing": tc.without, "done": tc.without, "": tc.without,
 		} {
 			in := tc.in
-			in.now, in.front = now, &FrontMatter{State: frontmatter.OK, FrontMatter: frontmatter.FrontMatter{Phase: phase}}
+			in.typ, in.now, in.front = tasktype.Development, now, &FrontMatter{State: frontmatter.OK, FrontMatter: frontmatter.FrontMatter{Phase: phase}}
 			if tc.waiting {
 				in.front.Waiting = &frontmatter.Waiting{Kind: "decision", Summary: "retry policy"}
 			}

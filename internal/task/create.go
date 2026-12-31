@@ -11,18 +11,23 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // NewOptions are the inputs of `mh task new` (design §9.4). The caller
 // validates Name with ValidateName and Issues with NormalizeIssues.
 type NewOptions struct {
-	Name   string
+	Name string
+	// Type is a new task's, development if it's nil. For an existing one it must match
+	// what it records, or without it, that type has to take mh task new.
+	Type   *tasktype.Type
 	Repos  []string
 	Issues []string
 	Base   string
 	From   string
-	// Profile and Roles (the --role values) apply to a new task. For an
-	// existing one they must match what it records.
+	// Profile and Roles (the --role values) apply to a new task, whose profile is its
+	// type's in the config if this one is empty. For an existing one they must match
+	// what it records.
 	Profile string
 	Roles   config.RoleOverrides
 	// Tracker is the task's own choice, if any: a name that the config has. For an
@@ -41,7 +46,7 @@ type NewResult struct {
 	// SharedHarness is set for a new task whose coordinator and reviewer run
 	// in the same harness.
 	SharedHarness string
-	// Roles are set for a new task, for the roles that differ from the config's.
+	// Roles are set for a new task, for its type's roles that differ from the config's.
 	Roles []RoleLine
 	// Tracker is the task's once its worktrees are set up.
 	Tracker TrackerChoice
@@ -62,11 +67,15 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 		}
 	}
 	dir := filepath.Join(c.Paths.TasksDir, o.Name)
+	newType := cmp.Or(o.Type, tasktype.Development)
 	var roles *File
 	var merged *config.Loaded
 	if !IsManaged(dir) {
+		if err := checkRepos(newType, o); err != nil {
+			return nil, err
+		}
 		var err error
-		if roles, merged, err = newRoles(ctx, l, o); err != nil {
+		if roles, merged, err = newRoles(ctx, l, newType, o); err != nil {
 			return nil, err
 		}
 	} else if err := CheckWindDown(dir, o.Name); err != nil {
@@ -85,7 +94,7 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 		issues = append(issues, id)
 	}
 	var saved File
-	err = loadOrCreate(dir, o.Name, func(f *File, created bool) error {
+	err = loadOrCreate(dir, o.Name, newType, func(f *File, created bool) error {
 		res.Created = created
 		if created {
 			if roles == nil { // task.toml was there a moment ago
@@ -93,9 +102,9 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 			}
 			f.Profile, f.DefaultProfile, f.Roles = roles.Profile, roles.DefaultProfile, roles.Roles
 			f.Tracker = o.Tracker
-			res.SharedHarness = sharedHarness(merged)
-			res.Roles = changedRoles(l, merged)
-		} else if err := cmp.Or(checkRoles(dir, f, o), checkTracker(dir, f, o)); err != nil {
+			res.SharedHarness = sharedHarness(merged, newType)
+			res.Roles = changedRoles(l, merged, newType)
+		} else if err := cmp.Or(checkType(dir, f, o), checkRepos(f.TaskType(), o), checkRoles(dir, f, o), checkTracker(dir, f, o)); err != nil {
 			return err
 		}
 		res.Added = addIssues(f, issues)
@@ -111,7 +120,7 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 	switch {
 	case res.Created:
 		logWarning(&res.Warnings, dir, saved.FullName, events.TaskCreated,
-			events.TaskCreatedData{Source: saved.Source, Issues: saved.Issues, Playbook: saved.Playbook, Tracker: saved.Tracker})
+			events.TaskCreatedData{Type: saved.Type, Source: saved.Source, Issues: saved.Issues, Playbook: saved.Playbook, Tracker: saved.Tracker})
 	case len(res.Added) > 0:
 		logWarning(&res.Warnings, dir, saved.FullName, events.IssuesAdded, events.IssuesAddedData{IDs: res.Added})
 	}
@@ -131,9 +140,32 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 	return res, nil
 }
 
+// checkType refuses a type other than that of an existing task, whose file is f, and mh
+// task new, which names no type, for a task that it doesn't fit.
+func checkType(taskDir string, f *File, o NewOptions) error {
+	switch o.Type {
+	case nil:
+		return CheckCommand(&Entry{Name: filepath.Base(taskDir), Dir: taskDir, File: f}, "mh task new")
+	case f.TaskType():
+		return nil
+	}
+	return fmt.Errorf("%s is a %s task, not a %s task (nothing was changed)", f.nameIn(taskDir), f.TaskType().Name, o.Type.Name)
+}
+
+// checkRepos refuses repos for a task whose type has no worktrees.
+func checkRepos(t *tasktype.Type, o NewOptions) error {
+	if len(o.Repos) == 0 {
+		return nil
+	}
+	return requireWorktrees(t, o.Name)
+}
+
 // AddRepo is task new's per-repo step for one more repo of a managed task.
 func AddRepo(ctx context.Context, c *config.Config, e *Entry, repoName string, stdio Stdio) (*RepoResult, error) {
 	if err := requireStartable(e); err != nil {
+		return nil, err
+	}
+	if err := requireWorktrees(e.File.TaskType(), e.FullName()); err != nil {
 		return nil, err
 	}
 	if c.Repos[repoName] == nil {
@@ -153,6 +185,9 @@ type WorktreeOptions struct {
 // the repo, else origin/<default>.
 func AddWorktree(ctx context.Context, c *config.Config, e *Entry, o WorktreeOptions, stdio Stdio) (*RepoResult, error) {
 	if err := requireStartable(e); err != nil {
+		return nil, err
+	}
+	if err := requireWorktrees(e.File.TaskType(), e.FullName()); err != nil {
 		return nil, err
 	}
 	r := c.Repos[o.Repo]

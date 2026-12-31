@@ -346,7 +346,11 @@ func (t *target) stop(ctx context.Context, l look, cut bool) {
 		// Only the end of a coordinator's turn takes a snapshot, and this one didn't get
 		// there. In any other case, one would hide the user's edits since from the next prompt.
 		now := time.Now()
-		if _, err := history.Snapshot(context.WithoutCancel(ctx), t.e.Dir, "down "+now.UTC().Format(time.RFC3339), history.SnapshotOptions{Now: now}); err != nil {
+		typ, err := t.e.Type()
+		if err == nil {
+			_, err = history.Snapshot(context.WithoutCancel(ctx), t.e.Dir, typ, "down "+now.UTC().Format(time.RFC3339), history.SnapshotOptions{Now: now})
+		}
+		if err != nil {
 			t.warn("saving the documents to the history: %v", err)
 		}
 	}

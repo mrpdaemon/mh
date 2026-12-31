@@ -1,0 +1,7 @@
+<!-- mh role coordinator, mh test -->
+
+These are your instructions for the `collect` phase, on top of the core ones. `mh role coordinator` prints the core with the current phase's, and `mh role coordinator --phase <phase>|all` prints others.
+
+## Collect
+
+Write each find to `finds/`.

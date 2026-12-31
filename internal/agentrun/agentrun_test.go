@@ -211,7 +211,7 @@ func TestCustomizedPrompt(t *testing.T) {
 	f := newFixture(t, "")
 	roles := f.l.Config.Paths.RolesDir
 	write(t, filepath.Join(roles, "reviewer.d", "strict.md"), "Check the tests twice.\n")
-	write(t, filepath.Join(roles, "reviewer", "sections", "format.md"), "Reply in verse.\n")
+	write(t, filepath.Join(roles, "development", "reviewer", "sections", "format.md"), "Reply in verse.\n")
 	o := f.mustRun(`{}`, false)
 	if o.Failure != "" || len(o.Warnings) != 1 || !strings.Contains(o.Warnings[0], `section "format" is protected`) {
 		t.Errorf("failure %q, warnings %q", o.Failure, o.Warnings)
@@ -219,6 +219,18 @@ func TestCustomizedPrompt(t *testing.T) {
 	sent := read(t, f.record)
 	if !strings.Contains(sent, "\n\n<!-- from roles/reviewer.d/strict.md -->\nCheck the tests twice.\n\n\n## Brief\n") || strings.Contains(sent, "verse") {
 		t.Errorf("prompt:\n%s", sent)
+	}
+}
+
+func TestMisplacedReplacement(t *testing.T) {
+	f := newFixture(t, "")
+	write(t, filepath.Join(f.l.Config.Paths.RolesDir, "reviewer.md"), "Mine.\n")
+	_, err := f.run(`{}`, false)
+	if err == nil || !strings.Contains(err.Error(), "reviewer.md isn't in the folder of a type of task: move it to roles/development/reviewer.md") {
+		t.Errorf("error %v", err)
+	}
+	if _, err := os.Stat(f.record); err == nil {
+		t.Error("the agent started")
 	}
 }
 

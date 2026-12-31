@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/landing"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -45,7 +46,7 @@ func TestDescribe(t *testing.T) {
 	if w := legacy.Worktrees[0]; w.Recorded || w.Repo != "lib" || w.Branch != "old" || w.Upstream != "origin/main" {
 		t.Errorf("legacy worktree %+v", w)
 	}
-	if !t1i.Managed || t1i.Created == nil || t1i.Playbook != Playbook || len(t1i.Issues) != 1 || len(t1i.Worktrees) != 3 {
+	if !t1i.Managed || t1i.Created == nil || t1i.Type != "development" || t1i.Playbook != "coordinated" || len(t1i.Issues) != 1 || len(t1i.Worktrees) != 3 {
 		t.Fatalf("t1 %+v", t1i)
 	}
 	app, lib, extra := t1i.Worktrees[0], t1i.Worktrees[1], t1i.Worktrees[2]
@@ -367,6 +368,28 @@ func TestReadinessWithoutWorktrees(t *testing.T) {
 	}
 	if got, err := PastBase(ctx, in); err != nil || got {
 		t.Errorf("PastBase = %v, %v; want false", got, err)
+	}
+}
+
+func TestReadinessWithoutWorktreesByType(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "s1", Type: tasktypetest.Register(t)})
+	ctx := context.Background()
+	in := Describe(ctx, f.c, f.entry("s1"))
+	if got, err := Unlanded(ctx, in, nil); err != nil || len(got) != 0 {
+		t.Errorf("Unlanded = %+v, %v; want nothing", got, err)
+	}
+	if got, err := PastBase(ctx, in); err != nil || got {
+		t.Errorf("PastBase = %v, %v; want false", got, err)
+	}
+
+	// What's there all the same still counts.
+	wt := filepath.Join(f.tasks, "s1", "app")
+	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "stray", wt, "origin/main")
+	testutil.Commit(t, wt, "a.txt", "a\n", "A")
+	got, err := Unlanded(ctx, Describe(ctx, f.c, f.entry("s1")), nil)
+	if want := []string{"app: branch stray has commits that haven't landed on origin/main"}; err != nil || !slices.Equal(blockerTexts(got), want) {
+		t.Errorf("Unlanded = %+v, %v; want %q", got, err, want)
 	}
 }
 

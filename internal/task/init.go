@@ -47,6 +47,9 @@ func RunInit(ctx context.Context, c *config.Config, dir string, stdin io.Reader,
 	if err != nil {
 		return err
 	}
+	if err := CheckCommand(&Entry{Name: filepath.Base(taskDir), Dir: taskDir, File: tf}, "mh repo init"); err != nil {
+		return err
+	}
 	common, err := gitx.CommonDir(ctx, top)
 	if err != nil {
 		return err

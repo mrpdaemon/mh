@@ -16,6 +16,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/github"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // Status is a task's combined view. Its JSON is a public interface: lists are
@@ -31,7 +32,7 @@ type Status struct {
 	WindDown       *task.WindDown       `json:"wind_down"` // nil unless the task is winding down
 	Frozen         *task.Frozen         `json:"frozen"`    // nil unless the task is frozen
 	ReadyToArchive bool                 `json:"ready_to_archive"`
-	// ArchiveBlockers say why a task in phase done isn't ready to archive.
+	// ArchiveBlockers say why a task in its type's done phase isn't ready to archive.
 	ArchiveBlockers []string `json:"archive_blockers"`
 	// RemovableWorktree is the first worktree in ArchiveBlockers that
 	// mh task rm-worktree takes, or "".
@@ -45,7 +46,8 @@ type Status struct {
 }
 
 // FrontMatter is progress.md's. When it's invalid, the values are the last
-// valid ones, if mh has them.
+// valid ones, if mh has them. It's as without a progress.md if mh doesn't know the
+// task's type.
 type FrontMatter struct {
 	State    frontmatter.State `json:"state"`
 	Stale    bool              `json:"stale"` // the values are from the snapshot
@@ -110,16 +112,23 @@ const (
 // wasn't selected is empty.
 type Listing struct {
 	Active, Frozen []*Status
-	FrozenCount    int      // whatever was selected
+	FrozenCount    int      // of the types asked for, whatever was selected
 	Warnings       []string // about tasks that were left out, and about the lookup of pull requests
 }
 
 // List describes the selected tasks under tasks_dir as of now, with one lookup of pull
-// requests for all of them. Frozen tasks only take part in it with LookupAlways.
-func List(ctx context.Context, c *config.Config, sel Selection, how Lookup, now time.Time) (*Listing, error) {
+// requests for all of them. Frozen tasks only take part in it with LookupAlways. With
+// types, the others are left out, and so are tasks whose type this mh doesn't know.
+func List(ctx context.Context, c *config.Config, sel Selection, types []*tasktype.Type, how Lookup, now time.Time) (*Listing, error) {
 	entries, err := task.List(c.Paths.TasksDir)
 	if err != nil {
 		return nil, err
+	}
+	if len(types) > 0 {
+		entries = slices.DeleteFunc(entries, func(e *task.Entry) bool {
+			t, err := e.Type()
+			return err != nil || !slices.Contains(types, t)
+		})
 	}
 	active, frozen, errs := task.SplitFrozen(entries)
 	l := &Listing{FrozenCount: len(frozen)}
@@ -176,7 +185,7 @@ func describe(ctx context.Context, c *config.Config, active, frozen []*task.Entr
 
 // finish fills in what the task's agents do, and what the task needs.
 func (s *Status) finish(ctx context.Context, e *task.Entry, known task.KnownPRs, now time.Time) {
-	in := inputs{unmanaged: !s.Managed, now: now, last: s.readActivity()}
+	in := inputs{typ: s.TaskType(), unmanaged: !s.Managed, now: now, last: s.readActivity()}
 	in.unreported = s.unreported(e)
 	in.prs, in.prChanged = s.PRs, s.prChanged
 
@@ -204,8 +213,11 @@ func Activity(e *task.Entry, now time.Time) *Status {
 	if e.Err != nil {
 		s.Error = e.Err.Error()
 	}
+	if t, err := e.Type(); err == nil {
+		s.Type = t.Name
+	}
 	last := s.readActivity()
-	s.Attention = attention(inputs{unmanaged: !s.Managed, unreported: s.unreported(e), now: now, last: last,
+	s.Attention = attention(inputs{typ: s.TaskType(), unmanaged: !s.Managed, unreported: s.unreported(e), now: now, last: last,
 		front: &s.FrontMatter, coordinator: s.Coordinator, runs: s.Runs})
 	return s
 }
@@ -322,7 +334,13 @@ func (s *Status) readLog() {
 }
 
 func (s *Status) readFrontMatter() {
-	res, err := frontmatter.Load(s.Dir)
+	t := s.TaskType()
+	if t == nil { // Error says so, and there's nothing to check the file against
+		s.FrontMatter = FrontMatter{State: frontmatter.None, Errors: []string{}, Warnings: []string{},
+			FrontMatter: frontmatter.FrontMatter{Steps: []frontmatter.Step{}}}
+		return
+	}
+	res, err := frontmatter.Load(s.Dir, t)
 	if err != nil {
 		res = &frontmatter.Result{State: frontmatter.Invalid, Errors: []frontmatter.Problem{{Message: "can't be read: " + err.Error()}}}
 	}
@@ -347,12 +365,17 @@ func (s *Status) readFrontMatter() {
 	s.FrontMatter = fm
 }
 
-// readyToArchive says whether everything has landed and nothing is left to do,
-// and in phase done, what's missing. Without a phase to say so, not even a stale
-// one, the task must have had commits, or a fresh one would be ready.
+// readyToArchive says whether the task is ready by its type's rule. With ReadyLanded,
+// everything has landed and nothing is left to do; in the done phase, it also says what's
+// missing. Without a phase to say so, not even a stale one, the task must have had commits,
+// or a fresh one would be ready. A task whose type mh doesn't know is never ready.
 func readyToArchive(ctx context.Context, in *task.Info, fm *FrontMatter, known task.KnownPRs) (ready bool, blockers []task.Blocker, err error) {
+	t := in.TaskType()
+	if t == nil || t.Ready == tasktype.ReadyNever {
+		return false, nil, nil
+	}
 	switch fm.Phase {
-	case frontmatter.PhaseDone:
+	case t.DonePhase:
 		blockers, err := task.Unlanded(ctx, in, known)
 		return len(blockers) == 0, blockers, err
 	case "":

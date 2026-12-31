@@ -60,7 +60,7 @@ These are the types for `v` 1.
 
 | Type | `data` | Written by |
 |---|---|---|
-| `task.created` | `source`, `issues`, `playbook`, `tracker` (optional) | `mh task new`, when it creates the task |
+| `task.created` | `type` (optional), `source`, `issues`, `playbook`, `tracker` (optional) | `mh task new`, when it creates the task |
 | `worktree.added` | `dir`, `repo`, `branch`, `base` (optional), `base_sha` (optional), `outcome` | `mh task new`, `add-repo`, `add-worktree` |
 | `worktree.removed` | `dir`, `repo`, `branch`, `branches`, `detached_head` (optional), `autostash` (optional), `forced` | `mh task rm-worktree`, once the worktree is gone and no longer recorded |
 | `branch.added` | `repo`, `dir`, `branch`, `base`, `base_sha` | `mh task add-branch`, once the branch is checked out and recorded |
@@ -84,7 +84,7 @@ These are the types for `v` 1.
 | `session.ended` | `reason` | a hook, when a session ends; or mh, when it finds it gone or stops it |
 | `turn.ended` | — | a hook, when an agent's turn ends normally |
 | `permission.requested` | `message`, `tool` (optional), `agent_type` (optional) | a hook, when the harness says it's waiting for permission |
-| `docs.edited` | `files` | a hook, when the user changed `task.md` or `design.md` before a coordinator turn |
+| `docs.edited` | `files` | a hook, when the user changed a document whose edits the task's type shows, such as `task.md`, before a coordinator turn |
 | `frontmatter.invalid` | `errors` (at most 10) | a hook, when the coordinator ends a turn with invalid front matter |
 | `phase.changed` | `from`, `to` | a hook, when the coordinator ends a turn and the front matter's phase changed |
 | `approval.recorded` | `date` | the same, for a new or different `approved` date |
@@ -92,7 +92,9 @@ These are the types for `v` 1.
 | `waiting.set` | `kind`, `summary` | the same, when `waiting` was added or changed |
 | `waiting.cleared` | — | the same, when `waiting` was removed |
 
-- **`task.created`:** `source` is the task's initial `--from`, verbatim.
+- **`task.created`:** `type` is the task's type, such as `development`. Events from
+  before mh recorded it have none; they're a development task's.
+  `source` is the task's initial `--from`, verbatim.
   `issues` holds the issue references it starts with (an array, possibly empty):
   tracker IDs and GitHub issues as `owner/repo#12`. `playbook` names its playbook.
   `tracker` is the name given with `--tracker`, if any: a tracker of the config, or
@@ -282,7 +284,8 @@ and pi:
   couldn't check: `message` is mh's text, which says which of the two, `tool` is
   `bash`, and it's logged as soon as the question appears.
 - **`docs.edited`:** `files` lists the documents that changed since the last
-  snapshot — `task.md`, `design.md`, or both, in that order. `progress.md` and
+  snapshot, of those whose edits the task's type shows. In a development task
+  that's `task.md`, `design.md`, or both, in that order; `progress.md` and
   `notes/` don't trigger it, and neither do mid-turn background-task
   notifications and messages from agents. After an interrupted turn (where
   `Stop` did not run), the coordinator's own edits from that turn are included.

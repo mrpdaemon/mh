@@ -143,8 +143,26 @@ func (l *Loaded) checkProfileEdit(e ProfileEdit) error {
 		return l.Config.UnknownProfile(e.Name)
 	case e.Remove && l.Config.Roles.Profile == e.Name:
 		return fmt.Errorf("%s is the default profile; make another one the default first, with mh profile default <name>", e.Name)
+	case e.Remove:
+		if keys := l.Config.typeProfileKeys(e.Name); len(keys) > 0 {
+			return fmt.Errorf("%s is the profile for new tasks in %s; change that first, with mh config set %s <name>",
+				e.Name, strings.Join(keys, ", "), keys[0])
+		}
 	}
 	return nil
+}
+
+func typeProfileKey(name string) string { return KeyPath("types", name, "profile") }
+
+// typeProfileKeys returns the keys that name the profile for a type of task.
+func (c *Config) typeProfileKeys(profile string) []string {
+	var keys []string
+	for _, name := range sortedKeys(c.Types) {
+		if c.Types[name].Profile == profile {
+			keys = append(keys, typeProfileKey(name))
+		}
+	}
+	return keys
 }
 
 // CheckNewProfileName checks that name is valid and that no config file has such

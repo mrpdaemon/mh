@@ -44,6 +44,13 @@ type Config struct {
 	Harnesses map[string]*Harness `toml:"harnesses"`
 	// Services, like Trackers, is left out of what mh prints when there are none.
 	Services map[string]*Service `toml:"services,omitempty"`
+	// Types has what's configured for a type of task, by its name in tasktype.
+	Types map[string]*TypeConfig `toml:"types,omitempty"`
+}
+
+// TypeConfig is what a config says about a type of task.
+type TypeConfig struct {
+	Profile string `toml:"profile"` // for new tasks without --profile; empty: the default profile
 }
 
 type Paths struct {

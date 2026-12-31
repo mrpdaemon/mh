@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
+	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
 const (
@@ -181,6 +183,61 @@ func TestProfileErrorsNameTheProfile(t *testing.T) {
 	got = line(t, run(), "roles", "profile q")
 	if !strings.HasPrefix(got, "warn profile q: ") || strings.Contains(got, "task") {
 		t.Errorf("an invalid key: %s", got)
+	}
+}
+
+// New tasks of a type can't run on the profile that it names if that doesn't work with --set,
+// as with the default one, unless it's about a role that the type lacks.
+func TestATypesProfileThatDoesNotWork(t *testing.T) {
+	const cfg = "[profiles.p.roles.coordinator]\nharness = \"agy\"\n[profiles.q.roles.builder]\ntimeout = \"1h\"\n"
+	e, _ := setup(t, cfg)
+	survey := tasktypetest.Register(t)
+	check := func(profile, named, sets, want string) {
+		t.Helper()
+		all := strings.Split(sets, ";")
+		if named != "" {
+			all = append(all, "types."+named+".profile="+profile)
+		}
+		if got := line(t, run(all...), "roles", "profile "+profile); !strings.HasPrefix(got, want+" profile "+profile+": ") {
+			t.Errorf("%s with %q, named by %q: %s\nwant %s", profile, sets, named, got, want)
+		}
+	}
+	for _, tc := range []struct{ role, named, want string }{
+		{"builder", "", "warn"},
+		{"builder", "development", "fail"},
+		{"builder", survey.Name, "warn"},
+		{"explorer", survey.Name, "fail"},
+	} {
+		check("p", tc.named, "roles."+tc.role+".model=haiku", tc.want)
+	}
+
+	// Load leaves the profiles out while the config files' roles have errors.
+	write(t, e.ConfigFile, cfg+"[roles.reviewer]\ntimeout = \"soon\"\n")
+	check("q", "", "runner.kind=terminal", "warn")
+	check("q", survey.Name, "runner.kind=terminal", "fail")
+
+	// A new task drops the profile's model for a harness that --set replaces.
+	write(t, e.ConfigFile, "[profiles.p.roles]\ncoordinator = { harness = \"agy\" }\nbuilder = { model = \"flash\" }\n")
+	check("p", "", "roles.coordinator.harness=claude-code", "warn")
+	check("p", "development", "roles.coordinator.harness=claude-code", "ok")
+	// Then it can also get the default profile's model, which doesn't suit the new harness.
+	testutil.SetProfile(t, e, "builder.harness=claude-code", "reviewer.effort=")
+	check("p", "", "roles.builder.harness=agy", "ok")
+	check("p", "development", "roles.builder.harness=agy", "fail")
+
+	// A new task records harnesses that the profile doesn't set, but errors name where they're from.
+	write(t, e.ConfigFile, "[profiles.p.roles.explorer]\nmodel = \"haiku\"\nrun_as = \"process\"\n")
+	testutil.SetProfile(t, e, "builder.harness=", "coordinator.harness=agy")
+	for _, explorer := range []string{"", `; roles.explorer.harness = "agy" from profile test`} {
+		if explorer != "" {
+			testutil.SetProfile(t, e, "explorer.harness=agy")
+		}
+		got := line(t, run("roles.explorer.run_as=subagent", "types.development.profile=p"), "roles", "profile p")
+		want := `(roles.explorer.model = "haiku" from profile p` + explorer +
+			`; roles.explorer.run_as = "subagent" from --set; roles.coordinator.harness = "agy" from profile test)`
+		if !strings.HasPrefix(got, "fail ") || !strings.Contains(got, want) {
+			t.Errorf("got  %s\nwant …%s", got, want)
+		}
 	}
 }
 

@@ -100,7 +100,7 @@ func TestAddBranch(t *testing.T) {
 		t.Errorf("records %+v", recs)
 	}
 	file, err := os.ReadFile(FilePath(b.dir))
-	if err != nil || !strings.HasPrefix(string(file), "schema = 4\n") || !strings.Contains(string(file), "\n[[branches]]\nrepo = \"lib\"\nbranch = \"t1-api\"\nbase = \"t1\"\n") {
+	if err != nil || !strings.HasPrefix(string(file), "schema = 5\n") || !strings.Contains(string(file), "\n[[branches]]\nrepo = \"lib\"\nbranch = \"t1-api\"\nbase = \"t1\"\n") {
 		t.Errorf("task.toml, %v:\n%s", err, file)
 	}
 	evs := logged(t, b.dir)
@@ -352,7 +352,7 @@ func TestLoadBranches(t *testing.T) {
 	if err := Update(dir, func(*File) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if file, err := os.ReadFile(FilePath(dir)); err != nil || !strings.HasPrefix(string(file), "schema = 4\n") || strings.Contains(string(file), "branches") {
+	if file, err := os.ReadFile(FilePath(dir)); err != nil || !strings.HasPrefix(string(file), "schema = 5\n") || strings.Contains(string(file), "branches") {
 		t.Errorf("schema 3 written as, %v:\n%s", err, file)
 	}
 }

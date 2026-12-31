@@ -18,6 +18,9 @@ import (
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/session/sessiontest"
+	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -239,7 +242,7 @@ func TestRunZoom(t *testing.T) {
 			l := f.load(fmt.Sprintf("[[runner.tmux.pinned]]\nname = \"notes\"\ndir = %q\n", f.e.Home),
 				"runner.tmux.zoom=true", "runner.tmux.split="+split)
 			_, got := f.up(l, Options{})
-			f.equal("windows", got, []string{"notes home created", "active home created", "finished home created: " + doneReason, "v2 home created"})
+			f.equal("windows", got, []string{"notes home created", "active home created", "finished home created: phase done", "v2 home created"})
 			for name, zoom := range map[string]bool{"notes": false, "active": true, "finished": true, "v2": false} {
 				first, second, active := "", "", ""
 				lo, hi := 1<<30, -1
@@ -485,7 +488,7 @@ launch_args = ["--settings", '''{"allow": "it's \s+ $HOME"}''']
 	noFiles("dry run", "finished")
 
 	_, got := f.up(l, Options{})
-	f.equal("windows", got, []string{"finished home created: " + doneReason, "t1 home created"})
+	f.equal("windows", got, []string{"finished home created: phase done", "t1 home created"})
 	noFiles("up", "finished")
 	if _, err := os.Stat(filepath.Join(dir, ".agents", "skills", "mh-new-task", "SKILL.md")); err != nil {
 		t.Error(err)
@@ -678,5 +681,77 @@ func TestTerminalRunner(t *testing.T) {
 	check("terminal", "Tasks you can resume, each in its own terminal:\n  mh task run z-old\n  mh task run running"+others)
 	if after, err := os.ReadFile(record); err != nil || string(after) != string(before) {
 		t.Errorf("it changed the session record: %v\n%s", err, after)
+	}
+}
+
+func TestIdlePhase(t *testing.T) {
+	survey := tasktypetest.Register(t)
+	dir := t.TempDir()
+	for _, tc := range []struct{ typ, front, want string }{
+		{tasktype.Development.Name, "phase: done\napproved: 2026-01-01", "done"},
+		{tasktype.Development.Name, "phase: done", ""}, // invalid
+		{tasktype.Development.Name, "phase: rollout\napproved: 2026-01-01", ""},
+		{survey.Name, "phase: shelved\napproved: 2026-01-01", "shelved"},
+		{survey.Name, "phase: sort\napproved: 2026-01-01", ""},
+		{survey.Name, "phase: done\napproved: 2026-01-01", ""}, // invalid
+		{"review", "phase: done\napproved: 2026-01-01", ""},    // unknown
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "progress.md"), []byte("---\n"+tc.front+"\n---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, ".mh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(task.FilePath(dir), []byte(fmt.Sprintf("schema = 5\ntype = %q\n", tc.typ)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := idlePhase(&task.Entry{Dir: dir}); got != tc.want {
+			t.Errorf("%s, %q: %q, want %q", tc.typ, tc.front, got, tc.want)
+		}
+	}
+}
+
+// TestRunByType checks that a survey's window is idle in its own phase for that, and stays so
+// after mh down.
+func TestRunByType(t *testing.T) {
+	f := newFixture(t)
+	survey := tasktypetest.Register(t)
+	for i, name := range []string{"sorting", "shelved"} {
+		f.write("tasks/"+name+"/.mh/task.toml", fmt.Sprintf("schema = 5\ntype = %q\nname = %q\ncreated = 2026-01-%02dT00:00:00Z\n[roles.coordinator]\nharness = %q\n",
+			survey.Name, name, i+1, config.HarnessClaudeCode))
+	}
+	f.write("tasks/sorting/progress.md", "---\nphase: sort\napproved: 2026-01-01\n---\n")
+	f.write("tasks/shelved/progress.md", "---\nphase: shelved\napproved: 2026-01-01\n---\n")
+	l := f.load("")
+
+	_, err := Run(context.Background(), f.load("", "runner.kind=terminal"), f.r, Options{})
+	if err == nil || !strings.HasSuffix(err.Error(), ":\n  mh task run sorting") {
+		t.Errorf("the terminal runner: %v", err)
+	}
+	_, got := f.up(l, Options{DryRun: true})
+	f.equal("dry run", got, []string{"sorting home would create", "shelved home would create: phase shelved"})
+	res, got := f.up(l, Options{Resume: true})
+	f.equal("windows", got, []string{"sorting home created", "shelved home created: phase shelved"})
+	if !res.CommandTyped {
+		t.Error("CommandTyped isn't set")
+	}
+	f.ran("sorting", 1)
+
+	f.windDown("sorting", "shelved")
+	_, got = f.up(l, Options{Resume: true})
+	f.equal("after mh down", got, []string{"sorting home restarted", "shelved home open: phase shelved"})
+	f.wantMarked("after mh down")
+	f.ran("sorting", 2)
+	if got := f.read(f.log); strings.Contains(got, "ENV coordinator shelved\n") {
+		t.Errorf("claude ran in the idle window: %s", got)
+	}
+
+	f.tmux("kill-window", "-t", "=home:sorting")
+	f.tmux("kill-window", "-t", "=home:shelved")
+	f.write("tasks/sorting/progress.md", "---\nphase: shelved\napproved: 2026-01-01\n---\n")
+	res, got = f.up(l, Options{Resume: true})
+	f.equal("only idle windows", got, []string{"sorting home created: phase shelved", "shelved home created: phase shelved"})
+	if res.CommandTyped {
+		t.Error("CommandTyped is set for idle windows")
 	}
 }

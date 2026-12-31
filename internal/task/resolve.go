@@ -14,6 +14,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/repo"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // Entry is a task folder under tasks_dir. Managed tasks have File; unmanaged
@@ -34,6 +35,14 @@ func (e *Entry) FullName() string {
 		return e.File.FullName
 	}
 	return e.Name
+}
+
+// Type is TypeOf for the task's folder.
+func (e *Entry) Type() (*tasktype.Type, error) {
+	if e.File != nil {
+		return e.File.TaskType(), nil
+	}
+	return TypeOf(e.Dir)
 }
 
 // List returns the active task folders under tasksDir, sorted by name. A

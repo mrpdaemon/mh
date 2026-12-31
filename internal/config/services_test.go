@@ -323,17 +323,17 @@ d.check = "true"
 	}
 
 	// The reviewer's service isn't the coordinator's.
-	if got := l.CoordinatorNeeds(); !slices.Equal(got, []string{"b"}) {
+	if got := l.CoordinatorNeeds(config.RoleNames); !slices.Equal(got, []string{"b"}) {
 		t.Errorf("CoordinatorNeeds() = %q", got)
 	}
-	if got := mustLoad(t, "roles.builder.model=builder").CoordinatorNeeds(); !slices.Equal(got, []string{"a", "b", "c"}) {
+	if got := mustLoad(t, "roles.builder.model=builder").CoordinatorNeeds(config.RoleNames); !slices.Equal(got, []string{"a", "b", "c"}) {
 		t.Errorf("CoordinatorNeeds() with the builder's = %q", got)
 	}
-	if got := mustLoad(t, "roles.builder.model=builder", "harnesses.claude-code.needs=[]").CoordinatorNeeds(); !slices.Equal(got, []string{"a", "b", "c"}) {
+	if got := mustLoad(t, "roles.builder.model=builder", "harnesses.claude-code.needs=[]").CoordinatorNeeds(config.RoleNames); !slices.Equal(got, []string{"a", "b", "c"}) {
 		t.Errorf("CoordinatorNeeds() without the harness's = %q", got)
 	}
 	setup(t, nil)
-	if got := mustLoad(t).CoordinatorNeeds(); len(got) != 0 {
+	if got := mustLoad(t).CoordinatorNeeds(config.RoleNames); len(got) != 0 {
 		t.Errorf("CoordinatorNeeds() by default = %q", got)
 	}
 }
@@ -371,8 +371,11 @@ fake.needs = ["fake"]
 		t.Run(tt.name, func(t *testing.T) {
 			setup(t, map[string]string{"config.toml": cfg},
 				"coordinator.model=coordinator", "builder.model=builder", "explorer.model=explorer", "reviewer.harness=fake", "reviewer.model=rev")
-			if got := mustLoad(t, tt.sets...).CoordinatorNeeds(); !slices.Equal(got, tt.want) {
+			if got := mustLoad(t, tt.sets...).CoordinatorNeeds(config.RoleNames); !slices.Equal(got, tt.want) {
 				t.Errorf("CoordinatorNeeds() = %q, want %q", got, tt.want)
+			}
+			if got := mustLoad(t, tt.sets...).CoordinatorNeeds([]string{"coordinator"}); !slices.Equal(got, []string{"c", "cc"}) {
+				t.Errorf("CoordinatorNeeds() without other roles = %q", got)
 			}
 		})
 	}
@@ -409,7 +412,7 @@ reviewer  = {id = "x", needs = ["b"]}
 				l = withTask(t, l, tt.task)
 			}
 			c := l.Config
-			if got := l.CoordinatorNeeds(); !slices.Equal(got, tt.coordinator) {
+			if got := l.CoordinatorNeeds(config.RoleNames); !slices.Equal(got, tt.coordinator) {
 				t.Errorf("CoordinatorNeeds() = %q, want %q", got, tt.coordinator)
 			}
 			if got := c.Needs(c.RoleHarness("reviewer"), c.Roles.Reviewer.Model); !slices.Equal(got, tt.reviewer) {

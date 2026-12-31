@@ -23,6 +23,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 const (
@@ -333,7 +334,7 @@ func remindFrozen(r *run) error {
 	}
 	mark, err := task.ReadFrozen(r.taskDir)
 	if mark != nil || err != nil {
-		r.addContext(session.FrozenNotice(r.taskName()))
+		r.addContext(session.FrozenNotice(r.taskName(), r.taskType()))
 	}
 	return err
 }
@@ -370,15 +371,15 @@ func (r *run) takeWindDown(calledOff, repeat bool) (notice string, err error) {
 	case since.IsZero():
 		notice = session.WindDownLiftedNotice
 	default:
-		notice = session.WindDownNotice
+		notice = session.WindDownNotice(r.taskType())
 	}
 	r.change(func(rec *session.Record) error { rec.WindDown = since; return nil })
 	return notice, nil
 }
 
-// surfaceEdits checks whether the user edited task.md or design.md since the
-// last snapshot, surfaces the diff as added context, logs docs.edited, and
-// snapshots those edits as "user-edit".
+// surfaceEdits checks whether the user edited task.md, design.md or what the task's
+// type has in their place since the last snapshot, surfaces the diff as added context,
+// logs docs.edited, and snapshots those edits as "user-edit".
 func surfaceEdits(r *run) error {
 	if !r.coordinator() {
 		return nil
@@ -400,7 +401,11 @@ func surfaceEdits(r *run) error {
 			return nil
 		}
 	}
-	edits, err := history.CheckUserEdits(r.ctx, r.taskDir, r.in.Now)
+	t := r.taskType()
+	if t == nil {
+		return nil
+	}
+	edits, err := history.CheckUserEdits(r.ctx, r.taskDir, t, r.in.Now)
 	if edits == nil {
 		return err
 	}
@@ -409,13 +414,11 @@ func surfaceEdits(r *run) error {
 	for _, line := range r.context {
 		limit -= len(line) + 1
 	}
-	r.addContext(limitUserEdits(edits, limit))
+	r.addContext(limitUserEdits(t, edits, limit))
 	return r.emit(events.DocsEdited, events.DocsEditedData{Files: edits.Files})
 }
 
-func formatUserEdits(edits *history.UserEdits) string { return limitUserEdits(edits, maxText) }
-
-func limitUserEdits(edits *history.UserEdits, limit int) string {
+func limitUserEdits(t *tasktype.Type, edits *history.UserEdits, limit int) string {
 	header := fmt.Sprintf("The user changed %s since your last completed turn:\n\n", strings.Join(edits.Files, ", "))
 	body := strings.TrimSuffix(edits.Diff, "\n")
 	lines := strings.Split(body, "\n")
@@ -425,24 +428,27 @@ func limitUserEdits(edits *history.UserEdits, limit int) string {
 		more := len(lines) - maxDiffLines
 		body = strings.Join(lines[:maxDiffLines], "\n")
 		footer = fmt.Sprintf("\n... (%d more lines; run `mh task diff %s --since %s` for the rest)",
-			more, docShorthands(edits.Files), edits.BaseCommit)
+			more, selectors(t, edits.Files), edits.BaseCommit)
 	}
 	if len(header)+len(body)+len(footer) <= limit {
 		return header + body + footer
 	}
 	// Preserve the diff pointer even when long lines push the text past the limit.
 	footer = fmt.Sprintf("\n... (truncated; run `mh task diff %s --since %s` for the rest)",
-		docShorthands(edits.Files), edits.BaseCommit)
+		selectors(t, edits.Files), edits.BaseCommit)
 	avail := max(limit-len(header)-len(footer), 0)
 	return header + events.Truncate(body, avail) + footer
 }
 
-func docShorthands(files []string) string {
-	short := make([]string, len(files))
-	for i, f := range files {
-		short[i] = strings.TrimSuffix(f, ".md")
+// selectors names the documents as arguments of mh task diff.
+func selectors(t *tasktype.Type, files []string) string {
+	var out []string
+	for _, d := range t.Documents {
+		if slices.Contains(files, d.Path) {
+			out = append(out, d.Selector)
+		}
 	}
-	return strings.Join(short, " ")
+	return strings.Join(out, " ")
 }
 
 // checkFrontmatter blocks on invalid front matter, and logs what changed in
@@ -451,7 +457,11 @@ func checkFrontmatter(r *run) error {
 	if !r.coordinator() {
 		return nil
 	}
-	res, err := frontmatter.Load(r.taskDir)
+	t := r.taskType()
+	if t == nil {
+		return nil
+	}
+	res, err := frontmatter.Load(r.taskDir, t)
 	if err != nil {
 		return err
 	}
@@ -466,7 +476,7 @@ func checkFrontmatter(r *run) error {
 		}
 		const fix = "\nFix the front matter in progress.md, then end your turn."
 		// blockForRoles and blockForWindDown can add their texts.
-		const room = maxText - len(fix) - len("\n\n"+session.RolesNotice) - len("\n\n"+session.WindDownNotice)
+		room := maxText - len(fix) - len("\n\n"+session.RolesNotice) - len("\n\n"+session.WindDownNotice(t))
 		r.block(events.Truncate(strings.Join(all, "\n"), room) + fix)
 		return r.emit(events.FrontmatterInvalid, events.FrontmatterInvalidData{Errors: logged})
 	case frontmatter.OK:
@@ -487,13 +497,8 @@ func (r *run) diffFrontmatter(cur *frontmatter.FrontMatter) error {
 	if err != nil {
 		return err
 	}
-	approved := false
-	for _, ev := range evs {
-		if ev.Type == events.ApprovalRecorded {
-			approved = true
-			break
-		}
-	}
+	approved := r.taskType().ApprovalSnapshot &&
+		slices.ContainsFunc(evs, func(ev events.Event) bool { return ev.Type == events.ApprovalRecorded })
 	r.events = append(r.events, evs...)
 	r.saves = append(r.saves, func() error {
 		if err := frontmatter.SaveSnapshot(r.taskDir, cur); err != nil {
@@ -515,17 +520,21 @@ func (r *run) diffFrontmatter(cur *frontmatter.FrontMatter) error {
 	return nil
 }
 
-// snapshotHistory snapshots the task's tracked documents after commit, tagging
+// snapshotHistory snapshots the documents of the task's type after commit, tagging
 // approvals whenever a pending approval marker is present (or was flagged in
 // memory if writing the marker failed).
 func snapshotHistory(r *run) error {
 	if !r.coordinator() {
 		return nil
 	}
+	t := r.taskType()
+	if t == nil {
+		return nil
+	}
 	r.after = append(r.after, func() error {
 		msg := fmt.Sprintf("turn %s %s", r.payload.SessionID, r.in.Now.UTC().Format(time.RFC3339))
 		runSnapshot := func(tag bool) (history.SnapshotResult, error) {
-			return history.Snapshot(r.ctx, r.taskDir, msg, history.SnapshotOptions{
+			return history.Snapshot(r.ctx, r.taskDir, t, msg, history.SnapshotOptions{
 				Now:         r.in.Now,
 				TagApproval: tag,
 			})
@@ -616,7 +625,11 @@ func remindPhase(r *run) error {
 	remind := func(phase string) {
 		r.change(func(rec *session.Record) error { rec.RemindedPhase = phase; return nil })
 	}
-	if prompt.Covers(loaded.Phase, r.phase) {
+	t := r.taskType()
+	if t == nil {
+		return nil
+	}
+	if prompt.Covers(t, loaded.Phase, r.phase) {
 		remind("") // so that coming back to an earlier phase can remind again
 		return nil
 	}
@@ -628,7 +641,7 @@ func remindPhase(r *run) error {
 	if r.payload.StopHookActive || r.blocked() || r.record != nil && r.record.RemindedPhase == r.phase {
 		return nil
 	}
-	if fullyReplaced() {
+	if fullyReplaced(t) {
 		remind("")
 		return nil
 	}
@@ -649,14 +662,15 @@ func remindPhase(r *run) error {
 }
 
 // fullyReplaced reports whether the user has replaced all of the coordinator's
-// sections, perhaps since they were loaded: then no phase has its own. When mh
-// can't tell, the reminder goes ahead, and rendering it runs into the same error.
-func fullyReplaced() bool {
+// sections in tasks of type t, perhaps since they were loaded: then no phase has its
+// own. When mh can't tell, the reminder goes ahead, and rendering it runs into the same
+// error.
+func fullyReplaced(t *tasktype.Type) bool {
 	paths, err := loadPaths()
 	if err != nil {
 		return false
 	}
-	yes, err := prompt.HasReplacement(paths.RolesDir, prompt.RoleCoordinator)
+	yes, err := prompt.HasReplacement(paths.RolesDir, t, prompt.RoleCoordinator)
 	return err == nil && yes
 }
 

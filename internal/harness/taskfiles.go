@@ -12,6 +12,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/prompt"
+	"github.com/mrpdaemon/mh/internal/task"
 )
 
 // The generated subagents' names and descriptions.
@@ -29,7 +30,8 @@ const (
 type Subagent struct{ Model, Effort, Prompt string }
 
 // Subagents are the roles that run as the coordinator's subagents. One that's a
-// process is nil: a definition may not be able to name its model.
+// process is nil, since a definition may not be able to name its model, and so is one
+// that the task's type doesn't have.
 type Subagents struct{ Builder, Explorer, Reviewer *Subagent }
 
 // EverySubagent returns an empty subagent for each role that can be one, for the
@@ -39,9 +41,13 @@ func EverySubagent() Subagents { return Subagents{&Subagent{}, &Subagent{}, &Sub
 // LoadSubagents returns the task's subagents with their full prompts
 // (design M2 §8.1), and warnings for the user. l has the task's roles.
 func LoadSubagents(ctx context.Context, l *config.Loaded, in Launch) (Subagents, []string, error) {
+	t, err := task.TypeOf(in.TaskDir)
+	if err != nil {
+		return Subagents{}, nil, err
+	}
 	var warnings []string
 	load := func(role, model, effort string) (*Subagent, error) {
-		if l.RunMode(role).As != config.RunSubagent {
+		if !t.HasRole(role) || l.RunMode(role).As != config.RunSubagent {
 			return nil, nil
 		}
 		d, ws, err := prompt.Build(ctx, l, prompt.Request{Role: role, Version: in.Version, TaskDir: in.TaskDir, HasRoles: true, Definition: true})
@@ -58,7 +64,6 @@ func LoadSubagents(ctx context.Context, l *config.Loaded, in Launch) (Subagents,
 		return &Subagent{Model: model, Effort: effort, Prompt: b.String()}, err
 	}
 	var s Subagents
-	var err error
 	roles, models := l.Config.Roles, l.DefinitionModels
 	if s.Builder, err = load(prompt.RoleBuilder, models.Builder, roles.Builder.Effort); err != nil {
 		return s, warnings, err

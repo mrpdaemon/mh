@@ -16,6 +16,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // Names inside <taskDir>/.mh/ and symbolic --since selectors.
@@ -37,8 +38,8 @@ var (
 )
 
 // WarningError is a non-fatal error returned alongside a usable result, such as
-// when an unaddable entry under notes/ was skipped while the remaining documents
-// were still snapshotted or diffed.
+// when an unaddable entry in a folder such as notes/ was skipped while the remaining
+// documents were still snapshotted or diffed.
 type WarningError struct{ Err error }
 
 func (e *WarningError) Error() string { return e.Err.Error() }
@@ -71,10 +72,10 @@ type SnapshotResult struct {
 	ApprovalTag string // e.g. "approval-1" when TagApproval tagged HEAD
 }
 
-// UserEdits describes changes the user made to task.md and/or design.md since
-// the previous snapshot.
+// UserEdits describes changes since the previous snapshot that the user made to the
+// documents whose edits are shown.
 type UserEdits struct {
-	Files      []string // changed subset of ["task.md", "design.md"], in that order
+	Files      []string // the changed documents, in the order of the type
 	Diff       string   // unified diff from pre-edit snapshot to working tree
 	BaseCommit string   // short SHA of the pre-edit snapshot (for truncation pointer)
 }
@@ -82,18 +83,18 @@ type UserEdits struct {
 // DiffOptions configures Diff.
 type DiffOptions struct {
 	Since string   // "", "turn", "approval", or a git revision
-	Docs  []string // canonical paths; empty defaults to all four trackedPaths
+	Docs  []string // canonical paths; empty defaults to all of the type's documents
 	Stat  bool
 }
 
-// Snapshot stages and commits any changes to the task's tracked documents,
+// Snapshot stages and commits any changes to the documents of the task's type,
 // initializing .mh/history lazily. If opts.TagApproval is set and HEAD exists,
 // it tags HEAD as approval-<n> and moves the approval tag to HEAD.
 //
-// If an unaddable entry under notes/ causes git add --ignore-errors to fail,
+// If an unaddable entry in a folder causes git add --ignore-errors to fail,
 // Snapshot still commits the remaining tracked documents and tags approval,
 // returning that warning error alongside the SnapshotResult.
-func Snapshot(ctx context.Context, taskDir, message string, opts SnapshotOptions) (SnapshotResult, error) {
+func Snapshot(ctx context.Context, taskDir string, t *tasktype.Type, message string, opts SnapshotOptions) (SnapshotResult, error) {
 	absDir, err := filepath.Abs(taskDir)
 	if err != nil {
 		return SnapshotResult{}, err
@@ -104,24 +105,28 @@ func Snapshot(ctx context.Context, taskDir, message string, opts SnapshotOptions
 	var res SnapshotResult
 	err = fsx.WithLock(lockPath(absDir), func() error {
 		var err error
-		res, err = snapshotLocked(ctx, absDir, message, opts)
+		res, err = snapshotLocked(ctx, absDir, t, message, opts)
 		return err
 	})
 	return res, err
 }
 
-// CheckUserEdits checks whether task.md or design.md changed since the last
-// snapshot. If either changed, it returns the canonical file list, unified
-// diff, and pre-edit short SHA, and commits the exact staged changes as
+// CheckUserEdits checks whether a document of the type whose edits by the user are
+// shown changed since the last snapshot. If one did, it returns the canonical file
+// list, unified diff, and pre-edit short SHA, and commits the exact staged changes as
 // "user-edit" from the same temporary index. If that commit fails, both the
 // computed UserEdits and the commit error are returned so the caller can still
 // surface the edits while logging the error.
-func CheckUserEdits(ctx context.Context, taskDir string, now time.Time) (*UserEdits, error) {
+func CheckUserEdits(ctx context.Context, taskDir string, t *tasktype.Type, now time.Time) (*UserEdits, error) {
 	absDir, err := filepath.Abs(taskDir)
 	if err != nil {
 		return nil, err
 	}
 	if !repoHEADExists(absDir) {
+		return nil, nil
+	}
+	docs := userEditPaths(t)
+	if len(docs) == 0 {
 		return nil, nil
 	}
 	var edits *UserEdits
@@ -148,10 +153,10 @@ func CheckUserEdits(ctx context.Context, taskDir string, now time.Time) (*UserEd
 		if _, err := runGit(ctx, absDir, tmpEnv, "read-tree", headSHA); err != nil {
 			return err
 		}
-		if _, err := stageDocs(ctx, absDir, tmpEnv, userEditPaths); err != nil {
+		if _, err := stageDocs(ctx, absDir, t, tmpEnv, docs); err != nil {
 			return err
 		}
-		nameArgs := append([]string{"diff", "--cached", "--no-renames", "--name-only", "-z", headSHA, "--"}, userEditPaths...)
+		nameArgs := append([]string{"diff", "--cached", "--no-renames", "--name-only", "-z", headSHA, "--"}, docs...)
 		namesOut, err := runGit(ctx, absDir, tmpEnv, nameArgs...)
 		if err != nil {
 			return err
@@ -161,7 +166,7 @@ func CheckUserEdits(ctx context.Context, taskDir string, now time.Time) (*UserEd
 			changed[p] = true
 		}
 		var files []string
-		for _, p := range userEditPaths {
+		for _, p := range docs {
 			if changed[p] {
 				files = append(files, p)
 			}
@@ -197,8 +202,9 @@ func CheckUserEdits(ctx context.Context, taskDir string, now time.Time) (*UserEd
 
 // Diff returns a unified diff (or diffstat when opts.Stat is true) from the
 // snapshot named by opts.Since to the current tracked files on disk without
-// modifying .mh/history's index.
-func Diff(ctx context.Context, taskDir string, opts DiffOptions) (string, error) {
+// modifying .mh/history's index. It refuses SinceApproval for a type without
+// approval snapshots.
+func Diff(ctx context.Context, taskDir string, t *tasktype.Type, opts DiffOptions) (string, error) {
 	absDir, err := filepath.Abs(taskDir)
 	if err != nil {
 		return "", err
@@ -210,15 +216,18 @@ func Diff(ctx context.Context, taskDir string, opts DiffOptions) (string, error)
 	if strings.HasPrefix(since, "-") || strings.HasPrefix(since, "^") {
 		return "", fmt.Errorf("invalid revision %q", since)
 	}
+	if since == SinceApproval && !t.ApprovalSnapshot {
+		return "", fmt.Errorf("tasks of type %s have no approval to compare with", t.Name)
+	}
 	docs := opts.Docs
 	if len(docs) == 0 {
-		docs = trackedPaths
+		docs = trackedPaths(t)
 	}
 	if !repoHEADExists(absDir) {
 		return "", missingHistoryErr(since)
 	}
 	var diffOut string
-	var notesWarn error
+	var folderWarn error
 	err = fsx.WithLock(lockPath(absDir), func() error {
 		if !repoHEADExists(absDir) {
 			return missingHistoryErr(since)
@@ -239,7 +248,7 @@ func Diff(ctx context.Context, taskDir string, opts DiffOptions) (string, error)
 		if _, err := runGit(ctx, absDir, tmpEnv, "read-tree", revSHA); err != nil {
 			return err
 		}
-		notesWarn, err = stageDocs(ctx, absDir, tmpEnv, docs)
+		folderWarn, err = stageDocs(ctx, absDir, t, tmpEnv, docs)
 		if err != nil {
 			return err
 		}
@@ -255,15 +264,15 @@ func Diff(ctx context.Context, taskDir string, opts DiffOptions) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return diffOut, notesWarn
+	return diffOut, folderWarn
 }
 
-func snapshotLocked(ctx context.Context, taskDir, message string, opts SnapshotOptions) (SnapshotResult, error) {
+func snapshotLocked(ctx context.Context, taskDir string, t *tasktype.Type, message string, opts SnapshotOptions) (SnapshotResult, error) {
 	if err := checkMeta(taskDir); err != nil {
 		return SnapshotResult{}, err
 	}
 	if !repoHEADExists(taskDir) {
-		hasFiles, err := hasAnyDiskFile(taskDir, trackedPaths)
+		hasFiles, err := hasAnyDocument(taskDir, t)
 		if err != nil {
 			return SnapshotResult{}, err
 		}
@@ -291,7 +300,7 @@ func snapshotLocked(ctx context.Context, taskDir, message string, opts SnapshotO
 			return SnapshotResult{}, err
 		}
 	}
-	notesWarn, err := stageDocs(ctx, taskDir, tmpEnv, trackedPaths)
+	folderWarn, err := stageDocs(ctx, taskDir, t, tmpEnv, trackedPaths(t))
 	if err != nil {
 		return SnapshotResult{}, err
 	}
@@ -323,7 +332,7 @@ func snapshotLocked(ctx context.Context, taskDir, message string, opts SnapshotO
 		return SnapshotResult{}, err
 	}
 	if !hasHead {
-		return SnapshotResult{}, notesWarn
+		return SnapshotResult{}, folderWarn
 	}
 	res.Commit = headSHA
 
@@ -335,7 +344,7 @@ func snapshotLocked(ctx context.Context, taskDir, message string, opts SnapshotO
 		}
 		res.ApprovalTag = tag
 	}
-	return res, notesWarn
+	return res, folderWarn
 }
 
 func tagApproval(ctx context.Context, taskDir, headSHA string) (string, error) {
@@ -429,10 +438,10 @@ func cleanStaleRefLocks(taskDir string) {
 	}
 }
 
-// stageDocs stages top-level documents separately from notes/ paths. Notes are
-// staged with --ignore-errors so a single unaddable entry under notes/ returns
+// stageDocs stages single files separately from paths in the type's folders. Those are
+// staged with --ignore-errors so a single unaddable entry in a folder returns
 // a non-fatal warning rather than blocking commits, approvals, or diffs.
-func stageDocs(ctx context.Context, taskDir string, extraEnv []string, docs []string) (warn error, err error) {
+func stageDocs(ctx context.Context, taskDir string, t *tasktype.Type, extraEnv []string, docs []string) (warn error, err error) {
 	if len(docs) == 0 {
 		return nil, nil
 	}
@@ -443,10 +452,10 @@ func stageDocs(ctx context.Context, taskDir string, extraEnv []string, docs []st
 	}
 	tracked := parseNulList(out)
 
-	var topPaths, notesPaths []string
+	var topPaths, folderPaths []string
 	for _, p := range docs {
-		if isNotesPath(p) {
-			notesPaths = append(notesPaths, p)
+		if inFolder(t, p) {
+			folderPaths = append(folderPaths, p)
 		} else {
 			topPaths = append(topPaths, p)
 		}
@@ -463,12 +472,12 @@ func stageDocs(ctx context.Context, taskDir string, extraEnv []string, docs []st
 		}
 	}
 
-	notesStage, notesWalkErr := filterStageable(taskDir, notesPaths, tracked)
-	if notesWalkErr != nil {
-		warn = &WarningError{Err: notesWalkErr}
+	folderStage, folderWalkErr := filterStageable(taskDir, folderPaths, tracked)
+	if folderWalkErr != nil {
+		warn = &WarningError{Err: folderWalkErr}
 	}
-	if len(notesStage) > 0 {
-		addArgs := append([]string{"add", "-A", "-f", "--ignore-errors", "--"}, notesStage...)
+	if len(folderStage) > 0 {
+		addArgs := append([]string{"add", "-A", "-f", "--ignore-errors", "--"}, folderStage...)
 		if _, addErr := runGit(ctx, taskDir, extraEnv, addArgs...); addErr != nil {
 			if ctx.Err() != nil {
 				return nil, addErr
@@ -496,10 +505,6 @@ func filterStageable(taskDir string, paths, tracked []string) ([]string, error) 
 		}
 	}
 	return out, firstErr
-}
-
-func isNotesPath(p string) bool {
-	return p == "notes" || strings.HasPrefix(p, "notes/")
 }
 
 func makeTempIndex() (env []string, cleanup func(), err error) {
@@ -724,13 +729,13 @@ func hasDiskFile(taskDir, rel string) (bool, error) {
 	return false, firstErr
 }
 
-func hasAnyDiskFile(taskDir string, paths []string) (bool, error) {
-	for _, p := range paths {
-		ok, err := hasDiskFile(taskDir, p)
+func hasAnyDocument(taskDir string, t *tasktype.Type) (bool, error) {
+	for _, d := range t.Documents {
+		ok, err := hasDiskFile(taskDir, d.Path)
 		if ok {
 			return true, nil
 		}
-		if err != nil && !isNotesPath(p) {
+		if err != nil && !d.Dir {
 			return false, err
 		}
 	}

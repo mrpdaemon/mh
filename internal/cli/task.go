@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 	"github.com/mrpdaemon/mh/internal/transcript"
 )
 
@@ -98,7 +101,8 @@ func completeArgs(fns ...cobra.CompletionFunc) cobra.CompletionFunc {
 }
 
 // findTask looks up a command's <task> argument. When it's empty, that's the
-// task containing the working directory, else $MH_TASK.
+// task containing the working directory, else $MH_TASK. It refuses a task that the
+// command doesn't fit.
 func findTask(cmd *cobra.Command, c *config.Config, hint string) (*task.Entry, error) {
 	if hint != "" {
 		return findNamedTask(cmd, c, hint)
@@ -109,18 +113,29 @@ func findTask(cmd *cobra.Command, c *config.Config, hint string) (*task.Entry, e
 	}
 	e, err := task.Find(cmd.Context(), c, "", cwd)
 	env := os.Getenv("MH_TASK")
-	if err == nil || env == "" {
-		return e, err
+	if err != nil && env != "" {
+		if e, err = task.Find(cmd.Context(), c, env, ""); err != nil {
+			return nil, fmt.Errorf("not inside a task folder, and $MH_TASK: %w", err)
+		}
 	}
-	if e, err = findNamedTask(cmd, c, env); err != nil {
-		return nil, fmt.Errorf("not inside a task folder, and $MH_TASK: %w", err)
-	}
-	return e, nil
+	return fitting(cmd, e, err)
 }
 
-// findNamedTask looks up a task by name or issue reference only.
+// findNamedTask is findTask by name or issue reference only.
 func findNamedTask(cmd *cobra.Command, c *config.Config, hint string) (*task.Entry, error) {
-	return task.Find(cmd.Context(), c, hint, "")
+	e, err := task.Find(cmd.Context(), c, hint, "")
+	return fitting(cmd, e, err)
+}
+
+// fitting returns what a lookup found, unless the command isn't for tasks of its type.
+func fitting(cmd *cobra.Command, e *task.Entry, err error) (*task.Entry, error) {
+	if err != nil {
+		return nil, err
+	}
+	if err := task.CheckCommand(e, cmd.CommandPath()); err != nil {
+		return nil, err
+	}
+	return e, nil
 }
 
 // taskArgs requires n arguments, the first a <task>. An empty one, such as an
@@ -1181,29 +1196,66 @@ func callingSession(recs []*session.Record) string {
 	return os.Getenv("CLAUDE_CODE_SESSION_ID")
 }
 
-var diffDocCompletions = []cobra.Completion{"task", "design", "progress", "notes"}
+// diffDocs returns the selectors and the folders of the types' documents, each once.
+func diffDocs(types ...*tasktype.Type) (selectors, folders []string) {
+	for _, t := range types {
+		for _, d := range t.Documents {
+			if !slices.Contains(selectors, d.Selector) {
+				selectors = append(selectors, d.Selector)
+			}
+			if d.Dir && !slices.Contains(folders, d.Path+"/") {
+				folders = append(folders, d.Path+"/")
+			}
+		}
+	}
+	return selectors, folders
+}
+
+func unknownDoc(what string, types ...*tasktype.Type) error {
+	selectors, folders := diffDocs(types...)
+	want := strings.Join(selectors, ", ")
+	if len(folders) > 0 {
+		want += ", or a path under " + strings.Join(folders, " or ")
+	}
+	return Usagef("unknown document %s (expected %s)", what, want)
+}
+
+// isDiffDoc reports whether arg names a document in any type of task.
+func isDiffDoc(arg string) bool {
+	return slices.ContainsFunc(tasktype.All(), func(t *tasktype.Type) bool {
+		_, ok := history.ResolveDoc(t, arg)
+		return ok
+	})
+}
 
 func newTaskDiffCmd() *cobra.Command {
 	var since string
 	var stat bool
+	var perType strings.Builder
+	for _, t := range tasktype.All() {
+		fmt.Fprintf(&perType, "  %s: %s\n", t.Name, strings.Join(t.Selectors(), ", "))
+	}
+	all, _ := diffDocs(tasktype.All()...)
 	cmd := &cobra.Command{
-		Use:   "diff [<task>] [task|design|progress|notes|<path>]...",
+		Use:   "diff [<task>] [" + strings.Join(all, "|") + "|<path>]...",
 		Short: "Show changes to a task's documents since a snapshot",
-		Long: "Show changes to a task's documents (task.md, design.md, progress.md and notes/)\n" +
-			"since a snapshot in .mh/history/.\n\n" +
-			"If the first argument isn't a document selector (task, design, progress, notes, or a\n" +
-			"literal path relative to the task folder, such as notes/plan.md), it names the task;\n" +
-			"otherwise it's the task containing the current directory, else $MH_TASK. Paths are\n" +
-			"literal (not globs), and a notes/ path absent from both disk and the base snapshot\n" +
-			"prints nothing and exits 0. With no documents named, all four are diffed.\n\n" +
+		Long: "Show changes to a task's documents since a snapshot in .mh/history/. The task's type\n" +
+			"decides which documents it has, and so which selectors it takes:\n\n" + perType.String() + "\n" +
+			"If the first argument isn't a document (a selector of any type, or a literal path\n" +
+			"relative to the task folder, such as notes/plan.md), it names the task; otherwise\n" +
+			"it's the task containing the current directory, else $MH_TASK. Paths are literal\n" +
+			"(not globs), and a path in a folder such as notes/ that's absent from both disk and\n" +
+			"the base snapshot prints nothing and exits 0. With no documents named, all of the\n" +
+			"task's are diffed.\n\n" +
 			"--since defaults to turn (the last snapshot). Use --since approval for the latest\n" +
-			"recorded approval, or any git revision in .mh/history/. Prints nothing and exits 0\n" +
-			"when nothing changed.",
+			"recorded approval, which is an error in a type of task that has none, or any git\n" +
+			"revision in .mh/history/. Prints nothing and exits 0 when nothing changed.",
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
+			selectors, _ := diffDocs(tasktype.All()...)
 			if len(args) == 0 {
-				return append(taskNames(cmd), diffDocCompletions...), cobra.ShellCompDirectiveNoFileComp
+				return append(taskNames(cmd), selectors...), cobra.ShellCompDirectiveNoFileComp
 			}
-			return diffDocCompletions, cobra.ShellCompDirectiveNoFileComp
+			return selectors, cobra.ShellCompDirectiveNoFileComp
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("since") && since == "" {
@@ -1213,31 +1265,38 @@ func newTaskDiffCmd() *cobra.Command {
 				return Usagef("invalid revision %q", since)
 			}
 			hint, docArgs := "", args
-			if len(args) > 0 {
-				if _, isDoc := history.ResolveDoc(args[0]); !isDoc {
-					hint, docArgs = args[0], args[1:]
-				}
+			if len(args) > 0 && !isDiffDoc(args[0]) {
+				hint, docArgs = args[0], args[1:]
 			}
-			var docs []string
-			for _, a := range docArgs {
-				p, ok := history.ResolveDoc(a)
-				if !ok {
-					return Usagef("unknown document %q (expected task, design, progress, notes, or a path under notes/)", a)
-				}
-				docs = append(docs, p)
+			// The error for a document that no type has, unless the task's type can tell more.
+			var unknown error
+			if i := slices.IndexFunc(docArgs, func(a string) bool { return !isDiffDoc(a) }); i >= 0 {
+				unknown = unknownDoc(strconv.Quote(docArgs[i]), tasktype.All()...)
 			}
 			l, err := loadConfig(cmd)
 			if err != nil {
-				return err
+				return cmp.Or(unknown, err)
 			}
 			e, err := findTask(cmd, l.Config, hint)
 			if err != nil {
-				return err
+				return cmp.Or(unknown, err)
 			}
 			if !e.Managed() {
-				return fmt.Errorf("%s isn't managed by mh (no %s/), so it has no document history", e.Dir, task.MetaDir)
+				return cmp.Or(unknown, fmt.Errorf("%s isn't managed by mh (no %s/), so it has no document history", e.Dir, task.MetaDir))
 			}
-			out, err := history.Diff(cmd.Context(), e.Dir, history.DiffOptions{
+			t, err := e.Type()
+			if err != nil {
+				return err
+			}
+			var docs []string
+			for _, a := range docArgs {
+				p, ok := history.ResolveDoc(t, a)
+				if !ok {
+					return unknownDoc(fmt.Sprintf("%q in a task of type %s", a, t.Name), t)
+				}
+				docs = append(docs, p)
+			}
+			out, err := history.Diff(cmd.Context(), e.Dir, t, history.DiffOptions{
 				Since: since,
 				Docs:  docs,
 				Stat:  stat,

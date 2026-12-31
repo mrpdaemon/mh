@@ -15,6 +15,8 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -99,7 +101,7 @@ func TestWritersKeepRoles(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if after.Schema != 4 || after.Profile != tc.profile || !reflect.DeepEqual(after.Roles, tc.roles) {
+				if after.Schema != 5 || after.Profile != tc.profile || !reflect.DeepEqual(after.Roles, tc.roles) {
 					t.Errorf("%s: written as schema %d, %q, %v", tc.name, after.Schema, after.Profile, after.Roles)
 				}
 				if len(after.Issues)+len(after.Worktrees) == 0 {
@@ -342,6 +344,70 @@ func TestNewRecordsOverrides(t *testing.T) {
 		if res := f.new(o); res.Created {
 			t.Errorf("%s: the re-run created the task", tc.name)
 		}
+	}
+}
+
+func TestNewTypeProfile(t *testing.T) {
+	f := rolesFixture(t)
+	survey := tasktypetest.Register(t)
+	t.Setenv("MH_SET", "types.development.profile=quick;types.survey.profile=other")
+	f.reload()
+	type roles = config.RoleOverrides
+	quick := roles{
+		"coordinator": {"harness": "claude-code", "model": "sonnet"},
+		"reviewer":    {"harness": "agy", "model": "reviewer", "effort": "low"},
+	}
+	for i, tc := range []struct {
+		name        string
+		typ         *tasktype.Type
+		profile     string
+		given       roles
+		wantProfile string
+		want        roles
+	}{
+		{name: "development", wantProfile: "quick", want: quick},
+		{name: "development, by its type", typ: tasktype.Development, wantProfile: "quick", want: quick},
+		{name: "survey", typ: survey, wantProfile: "other", want: roles{
+			"coordinator": {"harness": "other", "model": "big", "effort": "max"},
+			"builder":     {"harness": "", "model": "small"},
+			"reviewer":    {"harness": "fake"},
+		}},
+		{name: "--profile wins", typ: survey, profile: "quick", wantProfile: "quick", want: quick},
+		{name: "the default profile wins", profile: "test", want: claudeOnly()},
+		{name: "--role wins", given: roles{"coordinator": {"model": "haiku"}}, wantProfile: "quick", want: roles{
+			"coordinator": {"harness": "claude-code", "model": "haiku"},
+			"reviewer":    {"harness": "agy", "model": "reviewer", "effort": "low"},
+		}},
+	} {
+		res := f.new(NewOptions{Name: "t" + strconv.Itoa(i), Type: tc.typ, Profile: tc.profile, Roles: tc.given})
+		tf, err := Load(res.Dir)
+		if err != nil || tf.Profile != tc.wantProfile || !reflect.DeepEqual(tf.Roles, tc.want) || tf.DefaultProfile.Name != "test" {
+			t.Errorf("%s: %+v, %v\nwant profile %q, %v", tc.name, tf, err, tc.wantProfile, tc.want)
+		}
+	}
+}
+
+func TestNewTypeProfileOnExistingTask(t *testing.T) {
+	f := rolesFixture(t)
+	for _, name := range []string{"plain", "quick"} {
+		profile := ""
+		if name == "quick" {
+			profile = "quick"
+		}
+		before, err := Load(f.new(NewOptions{Name: name, Repos: []string{"app"}, Profile: profile}).Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("MH_SET", "types.development.profile=other")
+		f.reload()
+		res := f.new(NewOptions{Name: name, Repos: []string{"lib"}})
+		after, err := Load(res.Dir)
+		if err != nil || res.Failed() || len(after.Worktrees) != 2 || res.Roles != nil ||
+			after.Profile != profile || !reflect.DeepEqual(after.Roles, before.Roles) {
+			t.Errorf("%s: %+v, %v\nwas %+v", name, after, err, before)
+		}
+		t.Setenv("MH_SET", "")
+		f.reload()
 	}
 }
 
@@ -741,7 +807,7 @@ func TestChangeRolesSchema1(t *testing.T) {
 	if _, err := ChangeRoles(context.Background(), f.l, dir, ChangeOptions{Profile: "other", CheckHarness: noCoordinator}); err != nil {
 		t.Fatal(err)
 	}
-	if tf, err := Load(dir); err != nil || tf.Schema != 4 || tf.Profile != "other" || tf.Roles["coordinator"]["harness"] != "other" {
+	if tf, err := Load(dir); err != nil || tf.Schema != 5 || tf.Profile != "other" || tf.Roles["coordinator"]["harness"] != "other" {
 		t.Errorf("recorded %+v, %v", tf, err)
 	}
 }

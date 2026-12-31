@@ -11,27 +11,35 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
-// newRoles returns what to record about roles for a new task, in a File with nothing
+// newRoles returns what to record about roles for a new task of the type, in a File with nothing
 // else, and the config merged with it. It changes nothing on disk, and its errors
 // say so.
-func newRoles(ctx context.Context, l *config.Loaded, o NewOptions) (*File, *config.Loaded, error) {
-	name, profile, err := profileRoles(l, o.Profile)
+func newRoles(ctx context.Context, l *config.Loaded, t *tasktype.Type, o NewOptions) (*File, *config.Loaded, error) {
+	name, profile, err := profileRoles(l, cmp.Or(o.Profile, l.Config.TypeProfile(t)))
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w (nothing was changed)", err)
 	}
-	// The effective harness goes on top of the profile, so that one from --set
-	// also drops the profile's models for another harness.
-	over := l.Override(o.Roles, nil)
-	over.Set("coordinator", "harness", l.Harness("coordinator", l.Override(profile, o.Roles)))
-	roles := l.Override(profile, over)
-	recordHarnesses(l, roles, o.Roles)
-	merged, err := l.WithTask(ctx, o.Name, roles)
+	roles := RolesToRecord(l, profile, o.Roles)
+	merged, err := withRoles(ctx, l, o.Name, t, roles)
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid roles for the new task (nothing was changed):\n%w", err)
 	}
 	return &File{Profile: name, DefaultProfile: copyDefault(l), Roles: roles}, merged, nil
+}
+
+// RolesToRecord returns what a new task records of a profile's roles with the given ones on
+// top. It doesn't check the result.
+func RolesToRecord(l *config.Loaded, profile, given config.RoleOverrides) config.RoleOverrides {
+	// The effective harness goes on top of the profile, so that one from --set
+	// also drops the profile's models for another harness.
+	over := l.Override(given, nil)
+	over.Set("coordinator", "harness", l.Harness("coordinator", l.Override(profile, given)))
+	roles := l.Override(profile, over)
+	recordHarnesses(l, roles, given)
+	return roles
 }
 
 // copyDefault returns a copy of the config's default profile.
@@ -79,9 +87,9 @@ func recordHarnesses(l *config.Loaded, roles, given config.RoleOverrides) {
 }
 
 // sharedHarness returns the harness that the coordinator and the reviewer both
-// run in, or "" if they run in different ones.
-func sharedHarness(l *config.Loaded) string {
-	if h := l.Config.Roles.Coordinator.Harness; h == l.Config.RoleHarness("reviewer") {
+// run in, or "" if they run in different ones or the type has no reviewer.
+func sharedHarness(l *config.Loaded, t *tasktype.Type) string {
+	if h := l.Config.Roles.Coordinator.Harness; t.HasRole("reviewer") && h == l.Config.RoleHarness("reviewer") {
 		return h
 	}
 	return ""
@@ -90,11 +98,11 @@ func sharedHarness(l *config.Loaded) string {
 // RoleLine says what a role of a new task runs on.
 type RoleLine struct{ Role, Text string }
 
-// changedRoles describes the roles that a new task's profile and --role changed.
-// l is the config without them, and merged has them.
-func changedRoles(l, merged *config.Loaded) []RoleLine {
+// changedRoles describes the roles of the type that a new task's profile and --role
+// changed. l is the config without them, and merged has them.
+func changedRoles(l, merged *config.Loaded, t *tasktype.Type) []RoleLine {
 	var lines []RoleLine
-	for _, role := range config.RoleNames {
+	for _, role := range t.Roles {
 		if text := merged.DescribeRole(role); text != l.DescribeRole(role) {
 			lines = append(lines, RoleLine{role, text})
 		}
@@ -127,7 +135,7 @@ type ChangeResult struct {
 	Old, New *config.Loaded
 	// OldHarness is the coordinator's harness from before, if it changed.
 	OldHarness string
-	// Roles has the roles whose description changed, which can be none.
+	// Roles has the roles of the task's type whose description changed, which can be none.
 	Roles         []RoleChange
 	SharedHarness string // as in NewResult
 	Warnings      []string
@@ -161,7 +169,7 @@ func ChangeRoles(ctx context.Context, l *config.Loaded, taskDir string, o Change
 		if sameRoles(l, f, changed) {
 			return errUnchanged
 		}
-		if res.New, err = Base(l, taskDir, changed).WithTask(ctx, f.nameIn(taskDir), changed.Roles); err != nil {
+		if res.New, err = withRoles(ctx, Base(l, taskDir, changed), f.nameIn(taskDir), f.TaskType(), changed.Roles); err != nil {
 			return fmt.Errorf("invalid roles for %s:\n%w", f.nameIn(taskDir), err)
 		}
 		if res.Old, _ = Config(ctx, l, taskDir, f); res.Old == nil {
@@ -187,12 +195,13 @@ func ChangeRoles(ctx context.Context, l *config.Loaded, taskDir string, o Change
 		return nil, err
 	}
 	res.Changed = true
-	for _, role := range config.RoleNames {
+	t := res.File.TaskType()
+	for _, role := range t.Roles {
 		if before, after := res.Old.DescribeRole(role), res.New.DescribeRole(role); before != after {
 			res.Roles = append(res.Roles, RoleChange{role, before, after})
 		}
 	}
-	res.SharedHarness = sharedHarness(res.New)
+	res.SharedHarness = sharedHarness(res.New, t)
 	logWarning(&res.Warnings, taskDir, res.File.FullName, events.RolesChanged,
 		events.RolesChangedData{From: from, To: recordedRoles(res.File)})
 	return res, nil

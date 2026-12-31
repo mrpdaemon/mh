@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,8 @@ import (
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/session/sessiontest"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -315,7 +318,7 @@ func TestSnapshot(t *testing.T) {
 	snapshots := map[string]bool{"extra": false, "idle": false, "subagent": false, "turn": true}
 	for name := range snapshots {
 		f.write(filepath.Join(f.dir(name), "task.md"), "Build it.\n")
-		if _, err := history.Snapshot(context.Background(), f.dir(name), "turn s1", history.SnapshotOptions{}); err != nil {
+		if _, err := history.Snapshot(context.Background(), f.dir(name), tasktype.Development, "turn s1", history.SnapshotOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		f.write(filepath.Join(f.dir(name), "task.md"), "Build it in blue.\n")
@@ -327,9 +330,30 @@ func TestSnapshot(t *testing.T) {
 		if got := strings.HasPrefix(msg, "down 20"); got != want {
 			t.Errorf("%s: the last snapshot is %q", name, msg)
 		}
-		if edits, err := history.CheckUserEdits(context.Background(), f.dir(name), time.Now()); err != nil || (edits == nil) != want {
+		if edits, err := history.CheckUserEdits(context.Background(), f.dir(name), tasktype.Development, time.Now()); err != nil || (edits == nil) != want {
 			t.Errorf("%s: the user's edits: %+v, %v", name, edits, err)
 		}
+	}
+}
+
+func TestSnapshotByType(t *testing.T) {
+	f := newFixture(t, "next", "sur")
+	survey := tasktypetest.Register(t)
+	for name, typ := range map[string]string{"next": "review", "sur": survey.Name} {
+		f.write(task.FilePath(f.dir(name)), fmt.Sprintf("schema = 5\ntype = %q\nname = %q\n[roles.coordinator]\nharness = %q\n", typ, name, config.HarnessClaudeCode))
+		f.write(filepath.Join(f.dir(name), "task.md"), "Not a survey's.\n")
+		f.write(filepath.Join(f.dir(name), "survey.md"), "Ask them.\n")
+		f.session(name, "s1", session.RoleCoordinator, session.Working, 0)
+	}
+	f.down(0, "next: interrupted: stopped in a turn", "sur: interrupted: stopped in a turn")
+	if got := testutil.Git(t, filepath.Join(f.dir("sur"), ".mh", "history"), "ls-tree", "--name-only", "HEAD"); strings.TrimSpace(got) != "survey.md" {
+		t.Errorf("the snapshot of a survey has %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir("next"), ".mh", "history")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a snapshot of an unknown type: %v", err)
+	}
+	if got := f.out.String(); !strings.Contains(got, "mh: warning: next: saving the documents to the history: ") || !strings.Contains(got, `unknown type "review"`) {
+		t.Errorf("progress:\n%s", got)
 	}
 }
 

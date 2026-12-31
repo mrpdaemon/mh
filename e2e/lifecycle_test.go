@@ -216,7 +216,7 @@ func TestLifecycle(t *testing.T) {
 			t.Errorf("event %d is for task %q", ev.Seq, ev.Task)
 		}
 	}
-	if !strings.Contains(string(evs[0].Data), `"issues":["ABC-12"]`) || !strings.Contains(string(evs[3].Data), `"dir":"app-x"`) ||
+	if !strings.Contains(string(evs[0].Data), `"type":"development"`) || !strings.Contains(string(evs[0].Data), `"issues":["ABC-12"]`) || !strings.Contains(string(evs[3].Data), `"dir":"app-x"`) ||
 		!strings.Contains(string(evs[4].Data), `"ids":["ABC-13"]`) || !strings.Contains(string(evs[6].Data), `"findings":{`) ||
 		!strings.Contains(string(evs[7].Data), `"original_path":"`+t1+`"`) {
 		t.Errorf("t1's events: %+v", evs)

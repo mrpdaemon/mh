@@ -36,10 +36,6 @@ type Options struct {
 	ByAgent func(name, taskDir string) (bool, error)
 }
 
-// doneReason is the reason given for the window of a task in phase done. Whether
-// its work has landed isn't checked.
-const doneReason = "phase done"
-
 // keptReason is the reason for a task whose wind-down doesn't end, so that mh
 // starts no coordinator: its session would end the wind-down.
 const keptReason = "still winding down"
@@ -63,9 +59,11 @@ type Window struct {
 	// Session is where the window is or would go; empty when unknown.
 	Session string
 	Outcome Outcome
-	// Reason is set for Skipped and Failed, for a task in phase done, and for Open if
-	// mh would have restarted the coordinator there.
+	// Reason is set for Skipped and Failed, for a task whose window is idle, and for Open
+	// if mh would have restarted the coordinator there.
 	Reason string
+	// idle is set for a task in one of its type's IdlePhases: no coordinator is started.
+	idle bool
 	// HiddenIn is the harness of a coordinator that Run typed or started, if mh
 	// can't tell whether another one was running there already.
 	HiddenIn string
@@ -150,7 +148,7 @@ func Run(ctx context.Context, l *config.Loaded, r *tmux.Runner, o Options) (*Res
 			w.Outcome == Restarted || w.Outcome == WouldRestart || w.Outcome == Open) {
 			u.lift(e)
 		}
-		res.CommandTyped = res.CommandTyped || e.File != nil && (w.Outcome == Created && w.Reason != doneReason || w.Outcome == Restarted)
+		res.CommandTyped = res.CommandTyped || e.File != nil && (w.Outcome == Created && !w.idle || w.Outcome == Restarted)
 	}
 	return res, nil
 }
@@ -210,11 +208,11 @@ func (u *upper) warn(format string, args ...any) {
 }
 
 // noWindows is the error for the terminal runner. It names the tasks without a
-// live coordinator that aren't done, in the order of entries.
+// live coordinator whose windows wouldn't be idle, in the order of entries.
 func noWindows(kind string, entries []*task.Entry) error {
 	var tasks strings.Builder
 	for _, e := range entries {
-		if e.File == nil || phaseDone(e.Dir) {
+		if e.File == nil || idlePhase(e) != "" {
 			continue
 		}
 		// If the sessions can't be read, list the task: mh task run looks at them again.
@@ -287,8 +285,10 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 	if slices.ContainsFunc(rc.Tmux.Pinned, func(p config.Pinned) bool { return p.Name == w.Name }) {
 		return w.with(Skipped, "a pinned window has the same name; rename it in runner.tmux.pinned"), nil
 	}
-	if e.File != nil && phaseDone(e.Dir) {
-		w.Reason = doneReason
+	if e.File != nil {
+		if phase := idlePhase(e); phase != "" {
+			w.idle, w.Reason = true, "phase "+phase
+		}
 	}
 	h, found, err := u.r.Find(ctx, w.Name, e.Dir)
 	if err != nil {
@@ -306,7 +306,7 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 			return w.with(Open, keptReason), nil
 		case wd.kept:
 			return w.with(Open, keptReason), nil
-		case w.Reason != doneReason:
+		case !w.idle:
 			return u.restart(ctx, e, h, w), nil
 		}
 		return w.with(Open, w.Reason), nil
@@ -341,7 +341,7 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 		return w.with(WouldCreate, w.Reason), nil
 	}
 	var spec runner.SessionSpec
-	if w.Reason == doneReason {
+	if w.idle {
 		spec, err = launch.Idle(ctx, u.l, u.launch(e))
 	} else {
 		spec, err = u.coordinator(ctx, e)
@@ -350,7 +350,7 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 		return w.with(Failed, err.Error()), nil
 	}
 	w = w.created(u.r.Open(ctx, spec))
-	if w.Outcome == Created && w.Reason != doneReason {
+	if w.Outcome == Created && !w.idle {
 		w.HiddenIn = u.hiddenIn(e)
 	}
 	return w, nil
@@ -454,10 +454,18 @@ func (u *upper) sessions(taskDir, name string) ([]*session.Record, error) {
 	return recs, err
 }
 
-// phaseDone says whether the task's front matter is valid and in phase done.
-func phaseDone(taskDir string) bool {
-	res, err := frontmatter.Load(taskDir)
-	return err == nil && res.State == frontmatter.OK && res.FrontMatter.Phase == frontmatter.PhaseDone
+// idlePhase returns the task's phase if its window is idle in it, else "". The front matter
+// has to be valid. Whether a finished task's work has landed isn't checked.
+func idlePhase(e *task.Entry) string {
+	t, err := e.Type()
+	if err != nil {
+		return ""
+	}
+	res, err := frontmatter.Load(e.Dir, t)
+	if err != nil || res.State != frontmatter.OK || !slices.Contains(t.IdlePhases, res.FrontMatter.Phase) {
+		return ""
+	}
+	return res.FrontMatter.Phase
 }
 
 func (w Window) with(o Outcome, reason string) Window {

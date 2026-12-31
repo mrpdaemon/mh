@@ -207,7 +207,7 @@ func TestRunWritesNothing(t *testing.T) {
 	origin := func() string { testutil.Env(t); return testutil.Origin(t) }()
 	clone := testutil.Clone(t, origin)
 	e, bin := setup(t, "[repos.app]\npath = \""+clone+"\"\n[repos.gone]\n[profiles.p.roles.builder]\nmodel = \"sonnet\"\n")
-	write(t, filepath.Join(filepath.Dir(e.ConfigFile), "roles", "reviewer.md"), "Mine.")
+	write(t, filepath.Join(filepath.Dir(e.ConfigFile), "roles", "development", "reviewer.md"), "Mine.")
 	write(t, filepath.Join(clone, "untracked"), "x")
 
 	newTask(t, e, "new", task.File{Worktrees: []task.Worktree{{Dir: "lib", Repo: "lib"}}})

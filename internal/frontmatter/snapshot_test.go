@@ -20,7 +20,7 @@ func TestSnapshot(t *testing.T) {
 	if fm, err := LoadSnapshot(dir); fm != nil || err != nil {
 		t.Errorf("no snapshot: %+v, %v", fm, err)
 	}
-	for _, want := range []*FrontMatter{exampleFrontMatter(), {Phase: PhaseDesign, Steps: []Step{}}} {
+	for _, want := range []*FrontMatter{exampleFrontMatter(), {Phase: "design", Steps: []Step{}}} {
 		if err := SaveSnapshot(dir, want); err != nil {
 			t.Fatal(err)
 		}

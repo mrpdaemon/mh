@@ -82,7 +82,7 @@ func TestFrozenHoldsBackReminders(t *testing.T) {
 	prompt, stop := f.payload("UserPromptSubmit"), f.payload("Stop")
 	f.load("design", recordedID)
 	f.windDown()
-	if got := f.blockReason(); got != session.WindDownNotice {
+	if got := f.blockReason(); got != windDownNotice {
 		t.Errorf("reason %q", got)
 	}
 	f.freeze()

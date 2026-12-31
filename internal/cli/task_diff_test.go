@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/history"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 func TestTaskDiff(t *testing.T) {
@@ -64,7 +65,7 @@ func TestTaskDiff(t *testing.T) {
 	writeTestFile(t, filepath.Join(t1, "progress.md"), "phase: design\n")
 	writeTestFile(t, filepath.Join(t1, "notes", "a.md"), "note a v1\n")
 	writeTestFile(t, filepath.Join(t1, "notes", "b.md"), "note b v1\n")
-	snap1, err := history.Snapshot(ctx, t1, "turn s1", history.SnapshotOptions{Now: ts})
+	snap1, err := history.Snapshot(ctx, t1, tasktype.Development, "turn s1", history.SnapshotOptions{Now: ts})
 	if err != nil || !snap1.Committed {
 		t.Fatalf("snap1: %+v, %v", snap1, err)
 	}
@@ -87,7 +88,7 @@ func TestTaskDiff(t *testing.T) {
 
 	// Snapshot 2 with approval tag.
 	writeTestFile(t, filepath.Join(t1, "design.md"), "# Design v2 approved\n")
-	snap2, err := history.Snapshot(ctx, t1, "turn s2", history.SnapshotOptions{Now: ts.Add(time.Minute), TagApproval: true})
+	snap2, err := history.Snapshot(ctx, t1, tasktype.Development, "turn s2", history.SnapshotOptions{Now: ts.Add(time.Minute), TagApproval: true})
 	if err != nil || snap2.ApprovalTag != "approval-1" {
 		t.Fatalf("snap2: %+v, %v", snap2, err)
 	}
@@ -122,7 +123,7 @@ func TestTaskDiff(t *testing.T) {
 
 	// Snapshot 3 commits working tree; now --since turn is empty, --since approval still shows changes,
 	// and --since <short-sha> shows changes since snap1.
-	snap3, err := history.Snapshot(ctx, t1, "turn s3", history.SnapshotOptions{Now: ts.Add(2 * time.Minute)})
+	snap3, err := history.Snapshot(ctx, t1, tasktype.Development, "turn s3", history.SnapshotOptions{Now: ts.Add(2 * time.Minute)})
 	if err != nil || !snap3.Committed {
 		t.Fatalf("snap3: %+v, %v", snap3, err)
 	}
@@ -140,7 +141,7 @@ func TestTaskDiff(t *testing.T) {
 
 	// Argument disambiguation from inside t1 (and overriding with t2).
 	writeTestFile(t, filepath.Join(t2, "design.md"), "# T2 v1\n")
-	if _, err := history.Snapshot(ctx, t2, "turn t2", history.SnapshotOptions{Now: ts}); err != nil {
+	if _, err := history.Snapshot(ctx, t2, tasktype.Development, "turn t2", history.SnapshotOptions{Now: ts}); err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(t2, "design.md"), "# T2 v2\n")
@@ -195,5 +196,67 @@ func TestTaskDiff(t *testing.T) {
 	code, out, _ = run(t, "__complete", "task", "diff", "--since", "")
 	if code != ExitOK || !strings.Contains(out, "turn\n") || !strings.Contains(out, "approval\n") {
 		t.Errorf("--since completion: exit %d, %q", code, out)
+	}
+}
+
+func TestTaskDiffByType(t *testing.T) {
+	tasks := typeSetup(t)
+	survey, _ := tasktype.Get("survey")
+	for name, typ := range map[string]*tasktype.Type{"dev": tasktype.Development, "sur": survey} {
+		for _, content := range []string{"v1\n", "v2\n"} {
+			for _, doc := range []string{"task.md", "survey.md", "notes/a.md", "finds/a.md"} {
+				writeTestFile(t, filepath.Join(tasks, name, doc), content)
+			}
+			if content == "v1\n" {
+				if _, err := history.Snapshot(t.Context(), filepath.Join(tasks, name), typ, "turn", history.SnapshotOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+
+	files := func(want string, args ...string) {
+		t.Helper()
+		code, out, errOut := run(t, append([]string{"task", "diff"}, args...)...)
+		var got []string
+		for _, line := range strings.Split(out, "\n") {
+			if f, ok := strings.CutPrefix(line, "+++ b/"); ok {
+				got = append(got, f)
+			}
+		}
+		if code != ExitOK || strings.Join(got, " ") != want {
+			t.Errorf("%q: exit %d, stderr %q, files %q, want %q", args, code, errOut, got, want)
+		}
+	}
+	fails := func(wantCode int, want string, args ...string) {
+		t.Helper()
+		if code, out, errOut := run(t, append([]string{"task", "diff"}, args...)...); code != wantCode || out != "" || !strings.Contains(errOut, want) {
+			t.Errorf("%q: exit %d, stderr %q, want %d, %q; stdout %q", args, code, errOut, wantCode, want, out)
+		}
+	}
+	files("notes/a.md task.md", "dev")
+	files("finds/a.md notes/a.md survey.md", "sur")
+	files("finds/a.md survey.md", "sur", "survey", "finds/a.md")
+
+	fails(ExitUsage, `unknown document "design" in a task of type survey (expected survey, progress, notes, finds, or a path under notes/ or finds/)`, "sur", "design")
+	fails(ExitUsage, `unknown document "finds/a.md" in a task of type development (expected task, design, progress, notes, or a path under notes/)`, "dev", "finds/a.md")
+	fails(ExitUsage, `unknown document "bogus" in a task of type survey (expected survey, progress, notes, finds, or a path under notes/ or finds/)`, "sur", "bogus")
+	fails(ExitUsage, `unknown document "bogus" (expected task, design, progress, notes, survey, finds, or a path under notes/ or finds/)`, "no-such-task", "bogus")
+	fails(ExitFailure, "tasks of type survey have no approval to compare with", "sur", "--since", "approval")
+	fails(ExitFailure, "no approval snapshot recorded yet", "dev", "--since", "approval")
+	for _, args := range [][]string{{"next"}, {"next", "task"}, {"next", "review"}, {"next", "--since", "approval"}} {
+		fails(ExitFailure, `has the unknown type "review"`, args...)
+	}
+
+	t.Chdir(filepath.Join(tasks, "sur"))
+	files("survey.md", "survey")
+	fails(ExitUsage, `unknown document "task" in a task of type survey`, "task")
+
+	if _, out, _ := run(t, "task", "diff", "--help"); !strings.Contains(out, "[task|design|progress|notes|survey|finds|<path>]") ||
+		!strings.Contains(out, "\n  development: task, design, progress, notes\n  survey: survey, progress, notes, finds\n") {
+		t.Errorf("help:\n%s", out)
+	}
+	if _, out, _ := run(t, "__complete", "task", "diff", "sur", ""); !strings.HasPrefix(out, "task\ndesign\nprogress\nnotes\nsurvey\nfinds\n") {
+		t.Errorf("completions: %q", out)
 	}
 }

@@ -130,6 +130,46 @@ func TestRole(t *testing.T) {
 	}
 }
 
+func TestRolePhaseByType(t *testing.T) {
+	tasks := typeSetup(t)
+	t.Chdir(tasks)
+	const survey, development = "collect, sort, shelved, all", "outline, design, awaiting-approval, implementing, delivering, rollout, done, all"
+	for _, tc := range []struct{ task, phase, want string }{ // want is a text of the prompt, or the phases in the error
+		{"sur", "collect", "## Collect"},
+		{"sur", "shelved", "## Shelve"},
+		{"sur", "all", "## Survey rules"},
+		{"sur", "design", survey},
+		{"sur", "", survey},
+		{"dev", "design", "## Write `design.md`"},
+		{"dev", "sort", development},
+		{"", "outline", "## Read the source"},
+		{"", "sort", development},
+	} {
+		args := []string{"role", "coordinator", "--phase", tc.phase}
+		if tc.task != "" {
+			args = append(args, "--task", tc.task)
+		}
+		code, out, errOut := run(t, args...)
+		if tc.want == survey || tc.want == development {
+			if want := "mh: unknown phase \"" + tc.phase + "\"; use one of " + tc.want + "\n"; code != ExitUsage || out != "" || !strings.HasPrefix(errOut, want) {
+				t.Errorf("%q: exit %d, stderr %q, want %q", args, code, errOut, want)
+			}
+		} else if code != ExitOK || !strings.Contains(out, "\n"+tc.want+"\n") {
+			t.Errorf("%q: exit %d, stderr %q\n%s", args, code, errOut, out)
+		}
+	}
+
+	if code, out, errOut := run(t, "role", "coordinator", "--task", "sur"); code != ExitOK || !strings.Contains(out, "for the `collect` phase") || !strings.Contains(out, "\n# Survey `sur`\n") {
+		t.Errorf("without --phase: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	if code, out, _ := run(t, "role", "coordinator", "--sections", "--task", "sur"); code != ExitOK || !strings.Contains(out, "\nrules         core           built in, protected\n") || strings.Contains(out, "outline") {
+		t.Errorf("--sections: exit %d\n%s", code, out)
+	}
+	if _, out, _ := run(t, "__complete", "role", "coordinator", "--phase", ""); !strings.HasPrefix(out, strings.ReplaceAll(strings.TrimSuffix(development, "all")+survey, ", ", "\n")+"\n") {
+		t.Errorf("completion: %q", out)
+	}
+}
+
 func TestRoleRunMode(t *testing.T) {
 	e := testutil.Env(t)
 	tasks := filepath.Join(e.Root, "tasks")
@@ -181,10 +221,10 @@ func TestRoleCustomized(t *testing.T) {
 	t.Chdir(e.Root)
 	roles := filepath.Join(filepath.Dir(e.ConfigFile), "roles")
 	writeTestFile(t, filepath.Join(roles, "_all.d", "house.md"), "House rules.\n")
-	writeTestFile(t, filepath.Join(roles, "builder", "sections", "nope.md"), "x\n")
+	writeTestFile(t, filepath.Join(roles, "development", "builder", "sections", "nope.md"), "x\n")
 	writeTestFile(t, filepath.Join(roles, "reviwer.md"), "x\n")
 	unknownRole := "mh: warning: " + filepath.Join(roles, "reviwer.md") + " is ignored: "
-	unknownSection := "mh: warning: " + filepath.Join(roles, "builder", "sections", "nope.md") + " is ignored: "
+	unknownSection := "mh: warning: " + filepath.Join(roles, "development", "builder", "sections", "nope.md") + " is ignored: "
 
 	for role, warnings := range map[string][]string{"builder": {unknownRole, unknownSection}, "coordinator": {unknownRole}} {
 		code, out, errOut := run(t, "role", role)
@@ -205,6 +245,37 @@ func TestRoleCustomized(t *testing.T) {
 	}
 }
 
+// A replacement in no type's folder stops the role in a task of any type and without one.
+func TestRoleMisplacedReplacement(t *testing.T) {
+	tasks := typeSetup(t)
+	t.Chdir(tasks)
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "mh", "roles", "coordinator", "sections", "order.md")
+	writeTestFile(t, path, "Order it my way.\n")
+	want := "mh: prompt customizations: " + path + " isn't in the folder of a type of task: move it to roles/survey/coordinator/sections/order.md\n"
+	for _, args := range [][]string{{}, {"--sections"}, {"--phase", "all"}, {"--task", "dev"}, {"--task", "sur"}} {
+		if code, out, errOut := run(t, append([]string{"role", "coordinator"}, args...)...); code != ExitFailure || out != "" || errOut != want {
+			t.Errorf("%q: exit %d, stderr %q, want %q\n%s", args, code, errOut, want, out)
+		}
+	}
+	if code, _, errOut := run(t, "role", "explorer"); code != ExitOK || errOut != "" {
+		t.Errorf("another role: exit %d, stderr %q", code, errOut)
+	}
+
+	moved := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(path))), "survey", "coordinator", "sections")
+	if err := os.MkdirAll(moved, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, filepath.Join(moved, "order.md")); err != nil {
+		t.Fatal(err)
+	}
+	for task, mine := range map[string]bool{"dev": false, "sur": true} {
+		code, out, errOut := run(t, "role", "coordinator", "--phase", "all", "--task", task)
+		if code != ExitOK || errOut != "" || strings.Contains(out, "<!-- from roles/survey/coordinator/sections/order.md -->\nOrder it my way.\n") != mine {
+			t.Errorf("%s, moved: exit %d, stderr %q\n%s", task, code, errOut, out)
+		}
+	}
+}
+
 func TestRoleSections(t *testing.T) {
 	e := testutil.Env(t)
 	tasks := filepath.Join(e.Root, "tasks")
@@ -215,8 +286,8 @@ func TestRoleSections(t *testing.T) {
 	t.Chdir(e.Root)
 	roles := filepath.Join(filepath.Dir(e.ConfigFile), "roles")
 	writeTestFile(t, filepath.Join(roles, "_all.d", "house.md"), "x\n")
-	writeTestFile(t, filepath.Join(roles, "coordinator", "sections", "design.md"), "x\n")
-	writeTestFile(t, filepath.Join(roles, "coordinator", "sections", "gates.md"), "x\n")
+	writeTestFile(t, filepath.Join(roles, "development", "coordinator", "sections", "design.md"), "x\n")
+	writeTestFile(t, filepath.Join(roles, "development", "coordinator", "sections", "gates.md"), "x\n")
 
 	code, out, errOut := run(t, "role", "coordinator", "--sections", "--task", "one")
 	if want := `SECTION           PHASES                             SOURCE
@@ -228,7 +299,7 @@ gates             core                               built in, protected
 agents            core                               built in
 sources           outline                            built in
 task-doc          outline                            built in
-design            design, awaiting-approval          replaced by ~/.config/mh/roles/coordinator/sections/design.md
+design            design, awaiting-approval          replaced by ~/.config/mh/roles/development/coordinator/sections/design.md
 approval          design, awaiting-approval          built in
 coordinate        implementing, delivering, rollout  built in
 steps             implementing                       built in
@@ -244,14 +315,14 @@ house.md          core                               added from ~/.config/mh/rol
 `; code != ExitOK || out != want {
 		t.Errorf("coordinator: exit %d\n%s\nwant\n%s", code, out, want)
 	}
-	if want := "mh: warning: " + filepath.Join(roles, "coordinator", "sections", "gates.md") + " is ignored: "; !strings.HasPrefix(errOut, want) || strings.Count(errOut, "\n") != 1 {
+	if want := "mh: warning: " + filepath.Join(roles, "development", "coordinator", "sections", "gates.md") + " is ignored: "; !strings.HasPrefix(errOut, want) || strings.Count(errOut, "\n") != 1 {
 		t.Errorf("stderr %q, want %q", errOut, want)
 	}
 
-	writeTestFile(t, filepath.Join(roles, "reviewer.md"), "x\n")
+	writeTestFile(t, filepath.Join(roles, "development", "reviewer.md"), "x\n")
 	code, out, errOut = run(t, "role", "reviewer", "--sections")
 	if want := `SECTION      SOURCE
-reviewer.md  replaced by ~/.config/mh/roles/reviewer.md
+reviewer.md  replaced by ~/.config/mh/roles/development/reviewer.md
 read-only    built in, protected
 format       built in, protected
 notes        built in
@@ -493,7 +564,7 @@ func TestRoleRecordsPhase(t *testing.T) {
 	}
 
 	// A full replacement has no phases.
-	replacement := filepath.Join(filepath.Dir(e.ConfigFile), "roles", "coordinator.md")
+	replacement := filepath.Join(filepath.Dir(e.ConfigFile), "roles", "development", "coordinator.md")
 	writeTestFile(t, replacement, "Do it my way.\n")
 	for _, args := range [][]string{{"coordinator"}, {"coordinator", "--phase", "implementing"}} {
 		if got := role(args...); got != "all" {

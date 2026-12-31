@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 const (
@@ -16,23 +18,14 @@ const (
 	maxNext    = 300
 )
 
-var (
-	phases = []string{PhaseOutline, PhaseDesign, PhaseAwaitingApproval, PhaseImplementing,
-		PhaseDelivering, PhaseRollout, PhaseDone}
-	approvedPhases = []string{PhaseImplementing, PhaseDelivering, PhaseRollout, PhaseDone}
-	statuses       = []string{StatusTodo, StatusImplementing, StatusInReview, StatusFixing, StatusDone}
-	waitingKinds   = []string{WaitingApproval, WaitingDecision, WaitingQuestion}
-)
+var statuses = []string{StatusTodo, StatusImplementing, StatusInReview, StatusFixing, StatusDone}
 
-// Phases returns the valid phases, in the order a task goes through them.
-func Phases() []string { return slices.Clone(phases) }
-
-func parseBlock(block []byte) *Result {
+func parseBlock(block []byte, t *tasktype.Type) *Result {
 	docs, err := decode(block)
 	if err != nil {
 		return &Result{State: Invalid, Errors: []Problem{syntaxProblem(block, err)}}
 	}
-	var p parser
+	p := parser{typ: t}
 	for _, doc := range docs {
 		p.rejectAliases(doc)
 	}
@@ -44,11 +37,12 @@ func parseBlock(block []byte) *Result {
 	if len(p.problems) > 0 {
 		return &Result{State: Invalid, Errors: p.sorted()}
 	}
-	return &Result{State: OK, FrontMatter: &p.fm, lines: p.lines}
+	return &Result{State: OK, FrontMatter: &p.fm, lines: p.lines, typ: t}
 }
 
 type parser struct {
 	problems
+	typ   *tasktype.Type
 	fm    FrontMatter
 	lines lines
 	steps []stepNeeds
@@ -82,32 +76,32 @@ func (p *parser) root(n *yaml.Node) {
 		if !p.isKind(n, yaml.MappingNode, "the front matter") {
 			return
 		}
-		f = p.fields(n, "key", "phase", "approved", "steps", "waiting", "next")
+		f = p.fields(n, "key", append([]string{"phase"}, p.typ.Keys...)...)
 	}
 
 	if f["phase"] == nil {
-		p.add(0, "has no phase; use one of %s", strings.Join(phases, ", "))
+		p.add(0, "has no phase; use one of %s", strings.Join(p.typ.Phases, ", "))
 	}
-	p.fm.Phase = p.choice(f["phase"], "phase", phases)
+	p.fm.Phase = p.choice(f["phase"], "phase", p.typ.Phases)
 
-	approved := f["approved"]
+	approved := f[tasktype.KeyApproved]
 	if s, ok := p.text(approved, "`approved`"); ok {
 		if _, err := time.Parse(time.DateOnly, s); err != nil {
 			p.add(approved.Line, "`approved` must be a real date written YYYY-MM-DD, not %q", s)
 		}
 		p.fm.Approved = s
 	}
-	if approved == nil && slices.Contains(approvedPhases, p.fm.Phase) {
+	if approved == nil && slices.Contains(p.typ.ApprovedPhases, p.fm.Phase) {
 		p.add(f["phase"].Line, "phase %s needs `approved`, the date the user approved the design", p.fm.Phase)
 	}
 
-	if steps := f["steps"]; steps != nil && p.isKind(steps, yaml.SequenceNode, "`steps`") {
+	if steps := f[tasktype.KeySteps]; steps != nil && p.isKind(steps, yaml.SequenceNode, "`steps`") {
 		for _, item := range steps.Content {
 			p.step(item)
 		}
 	}
-	p.waiting(f["waiting"])
-	p.fm.Next = p.limited(f["next"], "`next`", maxNext)
+	p.waiting(f[tasktype.KeyWaiting])
+	p.fm.Next = p.limited(f[tasktype.KeyNext], "`next`", maxNext)
 }
 
 func (p *parser) step(n *yaml.Node) {
@@ -170,9 +164,9 @@ func (p *parser) waiting(n *yaml.Node) {
 	}
 	f := p.fields(n, "waiting key", "kind", "summary")
 	if f["kind"] == nil {
-		p.add(n.Line, "`waiting` has no kind; use one of %s", strings.Join(waitingKinds, ", "))
+		p.add(n.Line, "`waiting` has no kind; use one of %s", strings.Join(p.typ.WaitingKinds, ", "))
 	}
-	w := &Waiting{Kind: p.choice(f["kind"], "waiting kind", waitingKinds)}
+	w := &Waiting{Kind: p.choice(f["kind"], "waiting kind", p.typ.WaitingKinds)}
 
 	summary := f["summary"]
 	w.Summary = p.limited(summary, "`waiting`'s summary", maxSummary)

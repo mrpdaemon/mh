@@ -113,6 +113,7 @@ func TestNewData(t *testing.T) {
 		{(*ArchivedData)(nil), `{}`},
 		{struct{}{}, `{}`},
 		{TaskCreatedData{Source: "a <b> & c"}, `{"source":"a <b> & c","issues":[],"playbook":""}`},
+		{TaskCreatedData{Type: "development", Playbook: "coordinated"}, `{"type":"development","source":"","issues":[],"playbook":"coordinated"}`},
 		{TaskCreatedData{Tracker: "github"}, `{"source":"","issues":[],"playbook":"","tracker":"github"}`},
 		{TrackerChangedData{To: "github"}, `{"from":"","to":"github"}`},
 		{IssuesAddedData{}, `{"ids":[]}`},

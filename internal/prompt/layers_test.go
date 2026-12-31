@@ -2,7 +2,9 @@ package prompt
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +14,8 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -27,7 +31,7 @@ func customize(t *testing.T, role string, files map[string]string) (string, *Lay
 
 func mustLoadLayers(t *testing.T, dir, role string) *Layers {
 	t.Helper()
-	ls, err := LoadLayers(dir, role)
+	ls, err := LoadLayers(dir, tasktype.Development, role)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,21 +58,21 @@ func symlink(t *testing.T, target, link string) {
 
 func TestLoadLayers(t *testing.T) {
 	dir, ls := customize(t, RoleBuilder, map[string]string{
-		"_all.d/20-b.md":              "\n\n  all b \n\n",
-		"_all.d/10-a.md":              "all a",
-		"_all.d/notes.txt":            "x",
-		"_all.d/.hidden.md":           "x",
-		"_all.d/folder.md/x.md":       "x",
-		"_all/sections/principles.md": "shared\n",
-		"builder.d/05.md":             "builder\n",
-		"builder/sections/handoff.md": "hand off\n",
-		"builder/sections/.role.md":   "x",
-		"builder/notes.md":            "x",
-		"reviewer.md":                 "x",
-		"reviewer.d/x.md":             "x",
-		"reviewer/sections/nope.md":   "x",
-		".git/config":                 "x",
-		"LICENSE":                     "x",
+		"_all.d/20-b.md":                          "\n\n  all b \n\n",
+		"_all.d/10-a.md":                          "all a",
+		"_all.d/notes.txt":                        "x",
+		"_all.d/.hidden.md":                       "x",
+		"_all.d/folder.md/x.md":                   "x",
+		"_all/sections/principles.md":             "shared\n",
+		"builder.d/05.md":                         "builder\n",
+		"development/builder/sections/handoff.md": "hand off\n",
+		"development/builder/sections/.role.md":   "x",
+		"builder/notes.md":                        "x",
+		"development/reviewer.md":                 "x",
+		"reviewer.d/x.md":                         "x",
+		"development/reviewer/sections/nope.md":   "x",
+		".git/config":                             "x",
+		"LICENSE":                                 "x",
 	})
 	if len(ls.Problems) > 0 || ls.Replacement != nil {
 		t.Errorf("problems %v, replacement %+v", ls.Problems, ls.Replacement)
@@ -87,7 +91,7 @@ func TestLoadLayers(t *testing.T) {
 	}
 
 	ls = mustLoadLayers(t, dir, RoleReviewer)
-	if ls.Replacement == nil || ls.Replacement.Label != "roles/reviewer.md" || ls.Replacement.Text != "x" {
+	if ls.Replacement == nil || ls.Replacement.Label != "roles/development/reviewer.md" || ls.Replacement.Text != "x" {
 		t.Errorf("replacement %+v", ls.Replacement)
 	}
 }
@@ -100,12 +104,12 @@ func TestLoadLayersNone(t *testing.T) {
 	}
 	// An empty roles_dir doesn't mean the working directory.
 	cwd := filepath.Join(root, "cwd")
-	for _, name := range []string{"coordinator.md", "coordinator.d/x.md", "_all.d/x.md", "_all/sections/principles.md"} {
+	for _, name := range []string{"development/coordinator.md", "coordinator.d/x.md", "_all.d/x.md", "_all/sections/principles.md"} {
 		writeFile(t, filepath.Join(cwd, name), "x")
 	}
 	t.Chdir(cwd)
 	for _, dir := range []string{"", empty, filepath.Join(root, "missing")} {
-		if yes, err := HasReplacement(dir, RoleCoordinator); yes || err != nil {
+		if yes, err := HasReplacement(dir, tasktype.Development, RoleCoordinator); yes || err != nil {
 			t.Errorf("%q: replacement %v, %v", dir, yes, err)
 		}
 		ls := mustLoadLayers(t, dir, RoleCoordinator)
@@ -120,10 +124,10 @@ func TestLoadLayersSymlinks(t *testing.T) {
 	dotfiles, dir := filepath.Join(root, "dotfiles"), filepath.Join(root, "roles")
 	writeFile(t, filepath.Join(dotfiles, "house.md"), "house")
 	writeFile(t, filepath.Join(dotfiles, "builder.d", "b.md"), "b")
-	writeFile(t, filepath.Join(dotfiles, "builder", "sections", "role.md"), "role")
+	writeFile(t, filepath.Join(dotfiles, "types", "builder", "sections", "role.md"), "role")
 	symlink(t, filepath.Join(dotfiles, "house.md"), filepath.Join(dir, "_all.d", "house.md"))
 	symlink(t, filepath.Join(dotfiles, "builder.d"), filepath.Join(dir, "builder.d"))
-	symlink(t, filepath.Join(dotfiles, "builder"), filepath.Join(dir, "builder"))
+	symlink(t, filepath.Join(dotfiles, "types"), filepath.Join(dir, "development"))
 	linked := filepath.Join(root, "linked")
 	symlink(t, dir, linked)
 
@@ -135,32 +139,51 @@ func TestLoadLayersSymlinks(t *testing.T) {
 
 func TestLayerProblems(t *testing.T) {
 	const names = "locate, resume, agents, sources, task-doc, design, approval, coordinate, steps, reviews, parallelism, deliver, pull-requests, delivered"
+	const roles = "coordinator, reviewer, builder, explorer, task-summary, find-task-repos"
 	unknownRole := func(name string) string {
-		return fmt.Sprintf("there's no role %q; use one of coordinator, reviewer, builder, explorer, task-summary, find-task-repos, or _all", name)
+		return fmt.Sprintf("there's no role %q; use one of %s, or _all", name, roles)
+	}
+	unknownFolder := func(name string) string {
+		return fmt.Sprintf("there's no role or type of task %q; use one of the roles %s, one of the types development, or _all", name, roles)
+	}
+	notInType := func(name string) string {
+		return fmt.Sprintf("the type development has no role %q; use one of coordinator, builder, explorer, reviewer", name)
 	}
 	for _, tt := range []struct {
 		name, role string
 		files      map[string]string
 		want       []string // "<path>: <message>"
 	}{
-		{"unknown section", RoleCoordinator, map[string]string{"coordinator/sections/desing.md": "x"},
-			[]string{`coordinator/sections/desing.md: the coordinator has no section "desing"; it can replace ` + names}},
+		{"unknown section", RoleCoordinator, map[string]string{"development/coordinator/sections/desing.md": "x"},
+			[]string{`development/coordinator/sections/desing.md: the coordinator has no section "desing"; it can replace ` + names}},
 		{"numbered section", RoleExplorer, map[string]string{"explorer/sections/10-role.md": "x"},
 			[]string{`explorer/sections/10-role.md: the explorer has no section "10-role"; it can replace role, report`}},
-		{"protected section", RoleReviewer, map[string]string{"reviewer/sections/format.md": "x"},
-			[]string{`reviewer/sections/format.md: the reviewer's section "format" is protected and can't be replaced; roles/reviewer.d can add to it`}},
+		{"protected section", RoleReviewer, map[string]string{"development/reviewer/sections/format.md": "x"},
+			[]string{`development/reviewer/sections/format.md: the reviewer's section "format" is protected and can't be replaced; roles/development/reviewer.d can add to it`}},
+		{"unknown and protected sections outside a type's folder", RoleCoordinator, map[string]string{"coordinator/sections/desing.md": "x", "coordinator/sections/gates.md": "x"},
+			[]string{`coordinator/sections/desing.md: no type of task has a section "desing" of the coordinator; replacements belong in roles/<type>/coordinator/sections/`,
+				`coordinator/sections/gates.md: the coordinator's section "gates" is protected and can't be replaced; roles/coordinator.d can add to it`}},
 		{"unknown shared texts", RoleBuilder, map[string]string{"_all/sections/gates.md": "x", "_all/sections/phase.md": "x"},
 			[]string{`_all/sections/gates.md: there's no shared text "gates"; it can replace principles, commit-message`,
 				`_all/sections/phase.md: there's no shared text "phase"; it can replace principles, commit-message`}},
-		{"empty replacements", RoleBuilder, map[string]string{"builder.md": " \n", "builder/sections/role.md": "", "_all/sections/principles.md": "\n"},
-			[]string{"builder.md: it's empty", "builder/sections/role.md: it's empty", "_all/sections/principles.md: it's empty"}},
-		{"sections next to a full replacement", RoleBuilder, map[string]string{"builder.md": "x", "builder/sections/role.md": "x"},
-			[]string{"builder/sections/role.md: roles/builder.md replaces all of the role's sections"}},
+		{"empty replacements", RoleBuilder, map[string]string{"development/builder.md": " \n", "development/builder/sections/role.md": "", "_all/sections/principles.md": "\n"},
+			[]string{"development/builder.md: it's empty", "development/builder/sections/role.md: it's empty", "_all/sections/principles.md: it's empty"}},
+		{"sections next to a full replacement", RoleBuilder, map[string]string{"development/builder.md": "x", "development/builder/sections/role.md": "x"},
+			[]string{"development/builder/sections/role.md: roles/development/builder.md replaces all of the role's sections"}},
 		{"unknown roles", RoleBuilder, map[string]string{"reviwer.md": "x", "coordinatr.d/x.md": "x", "bilder/sections/role.md": "x", "builder.md/x": "x"},
-			[]string{"bilder: " + unknownRole("bilder"), "builder.md: " + unknownRole("builder.md"),
+			[]string{"bilder: " + unknownFolder("bilder"), "builder.md: " + unknownFolder("builder.md"),
 				"coordinatr.d: " + unknownRole("coordinatr"), "reviwer.md: " + unknownRole("reviwer")}},
 		{"_all.md", RoleBuilder, map[string]string{"_all.md": "x"},
 			[]string{"_all.md: only a single role can be replaced; roles/_all.d adds to every role"}},
+		{"unknown types", RoleBuilder, map[string]string{"review/builder.md": "x", "development.d/x.md": "x", "development.md": "x"},
+			[]string{"development.d: " + unknownRole("development"), "development.md: " + unknownRole("development"), "review: " + unknownFolder("review")}},
+		{"unknown roles in a type", RoleBuilder, map[string]string{"development/_all.d/x.md": "x", "development/bilder/sections/role.md": "x",
+			"development/tester.md": "x", "development/explorer.md": "x", "development/.git/x": "x", "development/notes.txt": "x"},
+			[]string{"development/_all.d: " + notInType("_all"), "development/bilder: " + notInType("bilder"), "development/tester.md: " + notInType("tester")}},
+		{"a type's file for a role of no type", RoleTaskSummary, map[string]string{"development/task-summary.md": "x", "development/task-summary.d/x.md": "x"},
+			[]string{"development/task-summary.d: " + notInType("task-summary"), "development/task-summary.md: " + notInType("task-summary")}},
+		{"empty misplaced files", RoleBuilder, map[string]string{"builder.md": "", "builder/sections/role.md": "\n"},
+			[]string{"builder.md: it's empty", "builder/sections/role.md: it's empty"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir, ls := customize(t, tt.role, tt.files)
@@ -175,8 +198,8 @@ func TestLayerProblems(t *testing.T) {
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 			}
-			if len(ls.Sections)+len(ls.Shared) > 0 {
-				t.Errorf("used %v, %v", ls.Sections, ls.Shared)
+			if len(ls.Sections)+len(ls.Shared)+len(ls.Additions) > 0 {
+				t.Errorf("used %v, %v, %v", ls.Sections, ls.Shared, ls.Additions)
 			}
 		})
 	}
@@ -188,18 +211,19 @@ func TestLayerProblems(t *testing.T) {
 func TestLayersUnreadable(t *testing.T) {
 	fails := func(t *testing.T, dir, path string) {
 		t.Helper()
-		if _, err := LoadLayers(dir, RoleBuilder); err == nil || !strings.Contains(err.Error(), path) {
+		if _, err := LoadLayers(dir, tasktype.Development, RoleBuilder); err == nil || !strings.Contains(err.Error(), path) {
 			t.Errorf("%s: %v", path, err)
 		}
 	}
-	for _, path := range []string{"builder.md", "builder.d", "builder", "builder/sections", "builder/sections/role.md",
+	for _, path := range []string{"development/builder.md", "builder.d", "builder", "builder/sections", "development/builder/sections/role.md",
+		"builder.md", "builder/sections/role.md", "development", "development/builder", "development/builder.d", "development/builder.d/x.md",
 		"_all.d", "_all.d/x.md", "_all/sections/principles.md", ""} {
 		t.Run("broken link "+path, func(t *testing.T) {
 			dir := filepath.Join(testutil.Env(t).Root, "roles")
 			symlink(t, "gone", filepath.Join(dir, path))
 			fails(t, dir, filepath.Join(dir, path))
-			if path == "" || path == "builder.md" {
-				if yes, err := HasReplacement(dir, RoleBuilder); yes || err == nil {
+			if slices.Contains([]string{"", "builder.md", "development/builder.md"}, path) {
+				if yes, err := HasReplacement(dir, tasktype.Development, RoleBuilder); yes || err == nil {
 					t.Errorf("replacement %v, %v", yes, err)
 				}
 			}
@@ -227,10 +251,201 @@ func TestLayersUnreadable(t *testing.T) {
 		}
 		fails(t, dir, path)
 	})
-	// Another role's files don't matter.
+	// Another role's files don't matter, and a type's folder doesn't for a role that's in no type.
 	dir := filepath.Join(testutil.Env(t).Root, "roles")
-	symlink(t, "gone", filepath.Join(dir, "reviewer.md"))
+	symlink(t, "gone", filepath.Join(dir, "development", "reviewer.md"))
 	mustLoadLayers(t, dir, RoleBuilder)
+	dir = filepath.Join(testutil.Env(t).Root, "roles")
+	symlink(t, "gone", filepath.Join(dir, "development"))
+	mustLoadLayers(t, dir, RoleTaskSummary)
+}
+
+func TestLayersByType(t *testing.T) {
+	survey := tasktypetest.Register(t)
+	dir, ls := customize(t, RoleCoordinator, map[string]string{
+		"_all.d/house.md":                            "x",
+		"coordinator.d/both.md":                      "x",
+		"development/coordinator.d/a.md":             "x",
+		"development/coordinator/sections/design.md": "Development's.",
+		"development/builder.md":                     "x",
+		"survey/coordinator.d/b.md":                  "x",
+		"survey/coordinator/sections/design.md":      "The survey's.",
+		"survey/coordinator/sections/state.md":       "Not protected here.",
+		"survey/coordinator/sections/rules.md":       "x",
+		"survey/coordinator/sections/steps.md":       "x",
+		"survey/builder.d/x.md":                      "x",
+	})
+	if len(ls.Problems) > 0 { // those in survey/ are for surveys only
+		t.Errorf("problems %v", ls.Problems)
+	}
+	if got, want := labels(ls.Additions), []string{"roles/_all.d/house.md", "roles/coordinator.d/both.md", "roles/development/coordinator.d/a.md"}; !slices.Equal(got, want) {
+		t.Errorf("additions %q, want %q", got, want)
+	}
+	if len(ls.Sections) != 1 || ls.Sections["design"].Text != "Development's." {
+		t.Errorf("sections %v", ls.Sections)
+	}
+
+	ls, err := LoadLayers(dir, survey, RoleCoordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := labels(ls.Additions), []string{"roles/_all.d/house.md", "roles/coordinator.d/both.md", "roles/survey/coordinator.d/b.md"}; !slices.Equal(got, want) {
+		t.Errorf("a survey's additions %q, want %q", got, want)
+	}
+	if len(ls.Sections) != 2 || ls.Sections["design"].Text != "The survey's." || ls.Sections["state"] == nil {
+		t.Errorf("a survey's sections %v", ls.Sections)
+	}
+	want := []string{`the type survey has no role "builder"; use one of coordinator, explorer`,
+		`the coordinator's section "rules" is protected and can't be replaced; roles/survey/coordinator.d can add to it`,
+		`the coordinator has no section "steps"; it can replace state, design, order, shelve`}
+	var got []string
+	for _, p := range ls.Problems {
+		got = append(got, p.Message)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("a survey's problems %q, want %q", got, want)
+	}
+	d := surveyPhase("collect", false)
+	d.Layers = ls
+	if out := render(t, d); !strings.Contains(out, "\n<!-- from roles/survey/coordinator/sections/design.md -->\nThe survey's.\n") ||
+		!strings.HasSuffix(out, "\n<!-- from roles/survey/coordinator.d/b.md -->\nx\n") {
+		t.Errorf("a survey's prompt:\n%s", out)
+	}
+
+	// Only a replacement in the type's own folder counts.
+	writeFile(t, filepath.Join(dir, "survey", "coordinator.md"), "All mine.")
+	for typ, want := range map[*tasktype.Type]bool{survey: true, tasktype.Development: false} {
+		ls, err := LoadLayers(dir, typ, RoleCoordinator)
+		if err != nil || (ls.Replacement != nil) != want {
+			t.Errorf("%s: %+v, %v", typ.Name, ls, err)
+		}
+		if yes, err := HasReplacement(dir, typ, RoleCoordinator); yes != want || err != nil {
+			t.Errorf("%s: replacement %v, %v", typ.Name, yes, err)
+		}
+	}
+}
+
+// The explorer's prompt is the same in every type, so it can be replaced for all of them
+// or for one, which wins.
+func TestLayersCommonRole(t *testing.T) {
+	survey := tasktypetest.Register(t)
+	for _, tt := range []struct {
+		name  string
+		files []string
+		want  map[*tasktype.Type]string // the replacement, the sections and the problems
+	}{
+		{"for every type", []string{"explorer/sections/role.md"}, map[*tasktype.Type]string{
+			tasktype.Development: "role=explorer/sections/role.md", survey: "role=explorer/sections/role.md",
+		}},
+		{"a section of one type", []string{"explorer/sections/role.md", "explorer/sections/report.md", "survey/explorer/sections/role.md"}, map[*tasktype.Type]string{
+			tasktype.Development: "report=explorer/sections/report.md role=explorer/sections/role.md",
+			survey:               "report=explorer/sections/report.md role=survey/explorer/sections/role.md",
+		}},
+		{"all of one type", []string{"explorer/sections/role.md", "survey/explorer.md"}, map[*tasktype.Type]string{
+			tasktype.Development: "role=explorer/sections/role.md", survey: "survey/explorer.md",
+		}},
+		{"all of every type and of one", []string{"explorer.md", "survey/explorer.md"}, map[*tasktype.Type]string{
+			tasktype.Development: "explorer.md", survey: "survey/explorer.md",
+		}},
+		{"all of every type, and a section of one", []string{"explorer.md", "survey/explorer/sections/role.md"}, map[*tasktype.Type]string{
+			tasktype.Development: "explorer.md",
+			survey:               "explorer.md survey/explorer/sections/role.md: roles/explorer.md replaces all of the role's sections",
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(testutil.Env(t).Root, "roles")
+			for _, f := range tt.files {
+				writeFile(t, filepath.Join(dir, f), "x")
+			}
+			for typ, want := range tt.want {
+				ls, err := LoadLayers(dir, typ, RoleExplorer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				if ls.Replacement != nil {
+					got = append(got, strings.TrimPrefix(ls.Replacement.Label, "roles/"))
+				}
+				for _, name := range slices.Sorted(maps.Keys(ls.Sections)) {
+					got = append(got, name+"="+strings.TrimPrefix(ls.Sections[name].Label, "roles/"))
+				}
+				for _, p := range ls.Problems {
+					got = append(got, strings.TrimPrefix(p.Path, dir+"/")+": "+p.Message)
+				}
+				if s := strings.Join(got, " "); s != want {
+					t.Errorf("%s: %q, want %q", typ.Name, s, want)
+				}
+				if yes, err := HasReplacement(dir, typ, RoleExplorer); yes != (ls.Replacement != nil) || err != nil {
+					t.Errorf("%s: replacement %v, %v", typ.Name, yes, err)
+				}
+			}
+		})
+	}
+}
+
+func TestMisplacedReplacements(t *testing.T) {
+	survey := tasktypetest.Register(t)
+	const everywhere = ", or copy it to each one that should have it"
+	for _, tt := range []struct {
+		name, role string
+		files      []string
+		want       []string // "<path>: <fix>"
+	}{
+		{"all of a role of both types", RoleCoordinator, []string{"coordinator.md"},
+			[]string{"coordinator.md: move it to roles/development/coordinator.md or roles/survey/coordinator.md" + everywhere}},
+		{"all of a role of one type", RoleBuilder, []string{"builder.md"}, []string{"builder.md: move it to roles/development/builder.md"}},
+		{"protected in one", RoleCoordinator, []string{"coordinator/sections/state.md"},
+			[]string{"coordinator/sections/state.md: move it to roles/survey/coordinator/sections/state.md"}},
+		{"sections of both, of one and of none", RoleCoordinator,
+			[]string{"coordinator/sections/steps.md", "coordinator/sections/nope.md", "coordinator/sections/design.md"},
+			[]string{
+				"coordinator/sections/design.md: move it to roles/development/coordinator/sections/design.md or roles/survey/coordinator/sections/design.md" + everywhere,
+				"coordinator/sections/steps.md: move it to roles/development/coordinator/sections/steps.md",
+			}},
+		{"a role and its section", RoleReviewer, []string{"reviewer/sections/scope.md", "reviewer.md", "development/reviewer.md"}, []string{
+			"reviewer.md: move it to roles/development/reviewer.md",
+			"reviewer/sections/scope.md: move it to roles/development/reviewer/sections/scope.md",
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(testutil.Env(t).Root, "roles")
+			for _, f := range tt.files {
+				writeFile(t, filepath.Join(dir, f), "x")
+			}
+			var texts []string
+			for _, w := range tt.want {
+				file, fix, _ := strings.Cut(w, ": ")
+				texts = append(texts, filepath.Join(dir, file)+" isn't in the folder of a type of task: "+fix)
+			}
+			want := strings.Join(texts, "; ")
+			for _, typ := range []*tasktype.Type{tasktype.Development, survey} {
+				_, err := LoadLayers(dir, typ, tt.role)
+				var misplaced *MisplacedError
+				if !errors.As(err, &misplaced) || misplaced.Role != tt.role || err.Error() != "prompt customizations: "+want {
+					t.Errorf("%s: %v\nwant %s", typ.Name, err, want)
+				}
+				if yes, err := HasReplacement(dir, typ, tt.role); yes || err == nil || err.Error() != want {
+					t.Errorf("%s: replacement %v, %v", typ.Name, yes, err)
+				}
+				if _, err := LoadLayers(dir, typ, RoleExplorer); err != nil {
+					t.Errorf("%s: another role: %v", typ.Name, err)
+				}
+			}
+		})
+	}
+
+	dir := filepath.Join(testutil.Env(t).Root, "roles")
+	for _, folder := range []string{"coordinator/sections", "builder"} {
+		if err := os.MkdirAll(filepath.Join(dir, folder), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(dir, "builder", "notes.md"), "x")
+	for _, role := range []string{RoleCoordinator, RoleBuilder} {
+		if ls := mustLoadLayers(t, dir, role); len(ls.Problems) > 0 {
+			t.Errorf("folders without replacements: %v", ls.Problems)
+		}
+	}
 }
 
 // Design M2 §7.2.
@@ -250,12 +465,12 @@ func TestSectionNames(t *testing.T) {
 	for _, role := range Roles {
 		var got []string
 		seen := map[string]bool{}
-		for _, name := range sectionNames(role) {
+		for _, name := range sectionNames(tasktype.Development, role) {
 			if name == "" || seen[name] {
 				t.Errorf("%s: the section name %q is empty or not unique", role, name)
 			}
 			seen[name] = true
-			if isProtected(role, name) {
+			if isProtected(tasktype.Development, role, name) {
 				name += "*"
 			}
 			got = append(got, name)
@@ -264,7 +479,7 @@ func TestSectionNames(t *testing.T) {
 			t.Errorf("%s has %q, want %q", role, got, table[role])
 		}
 	}
-	_, files, err := templates()
+	_, files, err := templates(tasktype.Development)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,9 +503,9 @@ func TestReadmeSectionNames(t *testing.T) {
 	var rows []string
 	for _, role := range Roles {
 		var names []string
-		for _, name := range sectionNames(role) {
+		for _, name := range sectionNames(tasktype.Development, role) {
 			cell := "`" + name + "`"
-			if isProtected(role, name) {
+			if isProtected(tasktype.Development, role, name) {
 				cell += `\*`
 			}
 			names = append(names, cell)
@@ -339,14 +554,14 @@ func describe(t *testing.T, d *Data) string {
 
 func TestSectionData(t *testing.T) {
 	dir, _ := customize(t, RoleCoordinator, map[string]string{
-		"_all.d/house.md":                   "x",
-		"_all/sections/principles.md":       "x",
-		"coordinator/sections/design.md":    "x",
-		"coordinator/sections/delivered.md": "x",
-		"builder/sections/role.md":          "x",
-		"reviewer.md":                       "x",
-		"reviewer.d/more.md":                "x",
-		"explorer.md":                       "x",
+		"_all.d/house.md":                               "x",
+		"_all/sections/principles.md":                   "x",
+		"development/coordinator/sections/design.md":    "x",
+		"development/coordinator/sections/delivered.md": "x",
+		"development/builder/sections/role.md":          "x",
+		"development/reviewer.md":                       "x",
+		"reviewer.d/more.md":                            "x",
+		"explorer.md":                                   "x",
 	})
 	data := func(role string) *Data {
 		d := sampleData(role, true, "none")
@@ -362,7 +577,7 @@ section gates protected
 section agents
 section sources (outline)
 section task-doc (outline)
-section design (design awaiting-approval) from roles/coordinator/sections/design.md
+section design (design awaiting-approval) from roles/development/coordinator/sections/design.md
 section approval (design awaiting-approval)
 section coordinate (implementing delivering rollout)
 section steps (implementing)
@@ -371,20 +586,20 @@ section parallelism (implementing)
 section deliver (delivering rollout)
 shared commit-message in deliver (delivering rollout)
 section pull-requests (delivering rollout)
-section delivered (delivering rollout done) from roles/coordinator/sections/delivered.md
+section delivered (delivering rollout done) from roles/development/coordinator/sections/delivered.md
 notes notes
 facts facts
 addition roles/_all.d/house.md from roles/_all.d/house.md
 `,
 		// The replaced section included both shared texts.
-		RoleBuilder: `section role from roles/builder/sections/role.md
+		RoleBuilder: `section role from roles/development/builder/sections/role.md
 section brief-rules
 section handoff
 notes notes
 facts facts
 addition roles/_all.d/house.md from roles/_all.d/house.md
 `,
-		RoleReviewer: `section roles/reviewer.md from roles/reviewer.md
+		RoleReviewer: `section roles/development/reviewer.md from roles/development/reviewer.md
 section read-only protected
 section format protected
 notes notes
@@ -438,13 +653,13 @@ func TestRenderAdditions(t *testing.T) {
 
 func TestRenderReplacedSection(t *testing.T) {
 	_, ls := customize(t, RoleCoordinator, map[string]string{
-		"coordinator/sections/design.md": "Design my way.",
-		"coordinator/sections/gates.md":  "No gates.",
-		"coordinator/sections/state.md":  "No state.",
+		"development/coordinator/sections/design.md": "Design my way.",
+		"development/coordinator/sections/gates.md":  "No gates.",
+		"development/coordinator/sections/state.md":  "No state.",
 	})
-	const mine = "\n\n<!-- from roles/coordinator/sections/design.md -->\nDesign my way.\n\n"
+	const mine = "\n\n<!-- from roles/development/coordinator/sections/design.md -->\nDesign my way.\n\n"
 	for _, only := range []bool{false, true} {
-		for _, phase := range append(Phases(), PhaseAll) {
+		for _, phase := range slices.Concat(tasktype.Development.Phases, []string{PhaseAll}) {
 			d := phaseData(phase, only)
 			d.Layers = ls
 			out := render(t, d)
@@ -472,11 +687,11 @@ func TestRenderReplacedSection(t *testing.T) {
 // Without a repo that's delivered by pull request, a user's text is left out like
 // mh's own, but it's still listed.
 func TestRenderReplacedPullRequests(t *testing.T) {
-	_, ls := customize(t, RoleCoordinator, map[string]string{"coordinator/sections/pull-requests.md": "PRs my way."})
+	_, ls := customize(t, RoleCoordinator, map[string]string{"development/coordinator/sections/pull-requests.md": "PRs my way."})
 	if len(ls.Problems) > 0 {
 		t.Fatal(ls.Problems)
 	}
-	const mine = "\n\n<!-- from roles/coordinator/sections/pull-requests.md -->\nPRs my way.\n\n"
+	const mine = "\n\n<!-- from roles/development/coordinator/sections/pull-requests.md -->\nPRs my way.\n\n"
 	for _, pr := range []bool{true, false} {
 		for _, only := range []bool{false, true} {
 			d := phaseData("delivering", only)
@@ -502,7 +717,7 @@ func TestRenderReplacedPullRequests(t *testing.T) {
 
 // LoadLayers drops these, but Layers can be made by hand.
 func TestProtectedSectionsInLayers(t *testing.T) {
-	_, files, err := templates()
+	_, files, err := templates(tasktype.Development)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +730,7 @@ func TestProtectedSectionsInLayers(t *testing.T) {
 			shared[name] = &File{Label: "roles/x.md", Text: "x"}
 		}
 	}
-	for role, names := range protectedSections {
+	for role, names := range tasktype.Development.Prompts.Protected {
 		d := sampleData(role, true, "none")
 		plain := render(t, d)
 		d.Layers = &Layers{Sections: map[string]*File{}, Shared: shared}
@@ -533,19 +748,19 @@ const nasty = "{{.Task}} {{template \"x\"}} {{ }} } {{/* \"quotes\" 'single' `ti
 
 func TestRenderLiterally(t *testing.T) {
 	_, ls := customize(t, RoleBuilder, map[string]string{
-		"_all.d/a.md": nasty, "builder/sections/handoff.md": nasty, "_all/sections/principles.md": nasty,
+		"_all.d/a.md": nasty, "development/builder/sections/handoff.md": nasty, "_all/sections/principles.md": nasty,
 	})
 	d := sampleData(RoleBuilder, true, "none")
 	d.Layers = ls
 	out := render(t, d)
-	for _, label := range []string{"_all.d/a.md", "builder/sections/handoff.md", "_all/sections/principles.md"} {
+	for _, label := range []string{"_all.d/a.md", "development/builder/sections/handoff.md", "_all/sections/principles.md"} {
 		if !strings.Contains(out, "\n\n<!-- from roles/"+label+" -->\n"+nasty+"\n") {
 			t.Errorf("%s isn't literal", label)
 		}
 	}
 	d = sampleData(RoleBuilder, true, "none")
-	d.Layers = &Layers{Replacement: &File{Label: "roles/builder.md", Text: nasty}}
-	if out := render(t, d); !strings.Contains(out, "\n\n<!-- from roles/builder.md -->\n"+nasty+"\n\n") {
+	d.Layers = &Layers{Replacement: &File{Label: "roles/development/builder.md", Text: nasty}}
+	if out := render(t, d); !strings.Contains(out, "\n\n<!-- from roles/development/builder.md -->\n"+nasty+"\n\n") {
 		t.Errorf("the full replacement isn't literal:\n%s", out)
 	}
 }
@@ -584,7 +799,7 @@ func TestRenderReplacedCommitMessage(t *testing.T) {
 
 func TestRenderFullReplacement(t *testing.T) {
 	dir, _ := customize(t, RoleCoordinator, map[string]string{
-		"coordinator.md": "Coordinate.", "reviewer.md": "Review.", "builder.md": "Build.", "_all.d/house.md": "House rules.",
+		"development/coordinator.md": "Coordinate.", "development/reviewer.md": "Review.", "development/builder.md": "Build.", "_all.d/house.md": "House rules.",
 	})
 	headings := func(out string) []string {
 		var hs []string
@@ -596,11 +811,11 @@ func TestRenderFullReplacement(t *testing.T) {
 		return hs
 	}
 	for role, want := range map[string][]string{
-		RoleCoordinator: {"<!-- from roles/coordinator.md -->", "## State in `progress.md`", "## Approval gates",
+		RoleCoordinator: {"<!-- from roles/development/coordinator.md -->", "## State in `progress.md`", "## Approval gates",
 			"## Claude Code notes", "## Facts", "<!-- from roles/_all.d/house.md -->"},
-		RoleReviewer: {"<!-- from roles/reviewer.md -->", "## Strictly read-only", "## Output format",
+		RoleReviewer: {"<!-- from roles/development/reviewer.md -->", "## Strictly read-only", "## Output format",
 			"## Summary", "## Findings", "## Design-level questions", "## agy notes", "## Facts", "<!-- from roles/_all.d/house.md -->"},
-		RoleBuilder: {"<!-- from roles/builder.md -->", "## Claude Code notes", "## Facts", "<!-- from roles/_all.d/house.md -->"},
+		RoleBuilder: {"<!-- from roles/development/builder.md -->", "## Claude Code notes", "## Facts", "<!-- from roles/_all.d/house.md -->"},
 	} {
 		d := sampleData(role, true, "none")
 		d.Layers = mustLoadLayers(t, dir, role)
@@ -616,7 +831,7 @@ func TestFullReplacementPhases(t *testing.T) {
 	dir, roles := filepath.Join(tasks, "one"), filepath.Join(e.ConfigHome, "mh", "roles")
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
 	writeFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\n")
-	writeFile(t, filepath.Join(roles, "coordinator.md"), "Coordinate.")
+	writeFile(t, filepath.Join(roles, "development", "coordinator.md"), "Coordinate.")
 	writeFile(t, filepath.Join(roles, "_all.d", "house.md"), "House rules.")
 	l, err := config.Load(context.Background(), config.Options{})
 	if err != nil {
@@ -637,7 +852,7 @@ func TestFullReplacementPhases(t *testing.T) {
 		for _, phase := range []string{"", PhaseAll} {
 			d, out := build(phase)
 			if d.Phase != PhaseAll || d.PhaseOnly ||
-				!strings.HasPrefix(out, own+" These are all of them, whatever the phase.\n\n<!-- from roles/coordinator.md -->\nCoordinate.\n\n") ||
+				!strings.HasPrefix(out, own+" These are all of them, whatever the phase.\n\n<!-- from roles/development/coordinator.md -->\nCoordinate.\n\n") ||
 				!strings.HasSuffix(out, "\n<!-- from roles/_all.d/house.md -->\nHouse rules.\n") {
 				t.Errorf("--phase %q: phase %q, only %v\n%s", phase, d.Phase, d.PhaseOnly, out)
 			}

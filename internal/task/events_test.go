@@ -59,7 +59,7 @@ func TestNewLogsEvents(t *testing.T) {
 			t.Errorf("envelope %+v", ev)
 		}
 	}
-	if d := dataOf[events.TaskCreatedData](t, evs[0]); d.Source != "ABC-2" || d.Playbook != Playbook ||
+	if d := dataOf[events.TaskCreatedData](t, evs[0]); d.Source != "ABC-2" || d.Type != "development" || d.Playbook != "coordinated" ||
 		!slices.Equal(d.Issues, []string{"ABC-1", "ABC-2"}) {
 		t.Errorf("task.created %s", evs[0].Data)
 	}

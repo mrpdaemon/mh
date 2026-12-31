@@ -13,6 +13,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/history"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -123,7 +124,7 @@ func TestFrozenAllowed(t *testing.T) {
 	}
 	dir := filepath.Join(tasks, "t1")
 	writeTestFile(t, filepath.Join(dir, "task.md"), "# Task\n")
-	if _, err := history.Snapshot(t.Context(), dir, "turn", history.SnapshotOptions{Now: time.Now()}); err != nil {
+	if _, err := history.Snapshot(t.Context(), dir, tasktype.Development, "turn", history.SnapshotOptions{Now: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(dir, "task.md"), "# Task\nmore\n")

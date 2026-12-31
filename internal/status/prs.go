@@ -17,6 +17,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/landing"
 	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // Lookup says when to ask GitHub about pull requests.
@@ -66,10 +67,11 @@ func (o origins) of(ctx context.Context, c *config.Config, name string) (github.
 }
 
 // newPRFacts finds the branches of s to look up. An unmanaged task has none, since it
-// has no .mh/ for the answer, and creating one would make it managed.
+// has no .mh/ for the answer, and creating one would make it managed. Nor has one whose
+// type has no pull requests.
 func newPRFacts(ctx context.Context, c *config.Config, s *Status, repos origins) *prFacts {
 	f := &prFacts{s: s}
-	if !s.Managed {
+	if t := s.TaskType(); !s.Managed || t != nil && t.PRs == tasktype.PRsNone {
 		return f
 	}
 	var failed []string

@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 	"github.com/mrpdaemon/mh/internal/xdg"
 )
 
@@ -89,7 +91,7 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 	frozen := task.CheckFrozen(e.Dir, "") != nil
 	l, err := task.Config(ctx, c.l, e.Dir, e.File)
 	if err == nil {
-		for _, role := range config.RoleNames {
+		for _, role := range e.File.TaskType().Roles {
 			c.noteModel(l, role, name)
 		}
 		if !frozen {
@@ -100,10 +102,14 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 		return skipped{why: fmt.Sprintf("git didn't answer within %s", gitTimeout), fix: "find out why git hangs in the repos"}, false
 	}
 	roles := roleErrors(err)
+	var misplaced *prompt.MisplacedError
 	switch {
 	case len(roles) > 0:
 		c.fail(name, "correct the config, or "+c.changeTaskRoles(e, roles), "its roles don't fit the config: %s", joinErrors(roles))
-	case err != nil && c.unreadablePrompts():
+	case errors.As(err, &misplaced):
+		m := misplaced.Files[0]
+		skip = skipped{why: m.File.Label + " " + prompt.NotInType, fix: c.moveFix(m), onlyFiles: true}
+	case err != nil && c.unreadablePrompts(e.File.TaskType()):
 		skip = skipped{why: "mh can't read the prompt customizations", fix: "correct those first", onlyFiles: true}
 	case err != nil:
 		c.fail(name, "correct that; until then, its coordinator can't start", "mh can't generate its files: %s", oneLine(err))
@@ -168,11 +174,15 @@ func (c *checker) changeTaskRoles(e *task.Entry, errs []*config.KeyError) string
 }
 
 // unreadablePrompts reports whether mh can't read the customizations of the
-// roles that can have generated files, which checkPrompts reports.
-func (c *checker) unreadablePrompts() bool {
-	return slices.ContainsFunc([]string{prompt.RoleBuilder, prompt.RoleExplorer, prompt.RoleReviewer}, func(role string) bool {
-		_, err := prompt.LoadLayers(c.l.Config.Paths.RolesDir, role)
-		return err != nil
+// roles that can have generated files in tasks of type t, which checkPrompts reports.
+func (c *checker) unreadablePrompts(t *tasktype.Type) bool {
+	return slices.ContainsFunc(t.Roles, func(role string) bool {
+		if role == prompt.RoleCoordinator {
+			return false
+		}
+		_, err := prompt.LoadLayers(c.l.Config.Paths.RolesDir, t, role)
+		var misplaced *prompt.MisplacedError
+		return err != nil && !errors.As(err, &misplaced)
 	})
 }
 

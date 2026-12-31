@@ -19,6 +19,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 func newRoleCmd(version string) *cobra.Command {
@@ -62,9 +63,6 @@ role can run that way.`,
 				if role != prompt.RoleCoordinator {
 					return Usagef("--phase only applies to the coordinator role")
 				}
-				if phases := phaseValues(); !slices.Contains(phases, phase) {
-					return Usagef("unknown phase %q; use one of %s", phase, strings.Join(phases, ", "))
-				}
 			}
 			if sections && (cmd.Flags().Changed("step") || cmd.Flags().Changed("phase")) {
 				return Usagef("--sections lists the whole prompt; it can't be combined with --step or --phase")
@@ -86,6 +84,11 @@ role can run that way.`,
 			}
 			for _, w := range warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
+			}
+			if cmd.Flags().Changed("phase") {
+				if phases := phaseValues(d.TaskType()); !slices.Contains(phases, phase) {
+					return Usagef("unknown phase %q; use one of %s", phase, strings.Join(phases, ", "))
+				}
 			}
 			if sections {
 				return prompt.WriteSections(cmd.OutOrStdout(), d)
@@ -142,7 +145,7 @@ role can run that way.`,
 	cmd.Flags().StringVar(&phase, "phase", "", "for the coordinator: print only this phase's instructions, or everything with \"all\" (default: the core instructions plus the current phase's)")
 	cmd.Flags().BoolVar(&sections, "sections", false, "list the prompt's sections with their phases and source instead, for writing customizations")
 	_ = cmd.RegisterFlagCompletionFunc("task", completeTaskNames)
-	_ = cmd.RegisterFlagCompletionFunc("phase", cobra.FixedCompletions(phaseValues(), cobra.ShellCompDirectiveNoFileComp))
+	_ = cmd.RegisterFlagCompletionFunc("phase", cobra.FixedCompletions(phaseValues(tasktype.All()...), cobra.ShellCompDirectiveNoFileComp))
 	return cmd
 }
 
@@ -193,7 +196,18 @@ func checkTaskFiles(cmd *cobra.Command, l *config.Loaded, d *prompt.Data) error 
 	return nil
 }
 
-func phaseValues() []string { return append(prompt.Phases(), prompt.PhaseAll) }
+// phaseValues are the values of --phase in tasks of the given types.
+func phaseValues(types ...*tasktype.Type) []string {
+	var out []string
+	for _, t := range types {
+		for _, p := range t.Phases {
+			if !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return append(out, prompt.PhaseAll)
+}
 
 // newTaskCommand is that of the session's harness, or Claude Code's if unknown.
 func newTaskCommand(self *session.Record) string {

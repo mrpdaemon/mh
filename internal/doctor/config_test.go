@@ -233,6 +233,16 @@ func TestConfigHasAnInvalidProfile(t *testing.T) {
 		"ok task repos: no active tasks")
 }
 
+func TestTypesAreInvalid(t *testing.T) {
+	e, _ := setup(t, "[types.development]\nprofile = \"nope\"\n[types.review]\nprofile = \"test\"\n")
+	from := " (from " + e.ConfigFile + ") [correct it with mh config edit]"
+	wantIn(t, run(), "config",
+		`fail types.development.profile: no profile named "nope"; want one of test`+from,
+		`fail types.review: unknown type of task "review"; the types are: development`+from,
+		"ok aliases: none names another alias",
+		"ok task repos: no active tasks")
+}
+
 func TestInvalidPathsAreLeftOut(t *testing.T) {
 	setup(t, "[paths]\ntasks_dir = \"tasks\"\nroles_dir = \"roles\"\n")
 	t.Chdir(t.TempDir())

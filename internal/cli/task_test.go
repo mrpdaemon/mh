@@ -502,6 +502,33 @@ func TestTaskNewRoles(t *testing.T) {
 	}
 }
 
+func TestTaskNewTypeProfile(t *testing.T) {
+	e, tasks := taskSetup(t)
+	b, err := os.ReadFile(e.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, e.ConfigFile, string(b)+"[profiles.quick.roles.reviewer]\nharness = \"fake\"\n[types.development]\nprofile = \"quick\"\n")
+	for _, tt := range []struct {
+		args    []string
+		state   string
+		profile string
+	}{
+		{[]string{"t1"}, "(created)\n  role reviewer: fake", "quick"},
+		{[]string{"t1", "--issue", "ABC-1"}, "(existing task)\n  issues added: ABC-1\n  app: ", "quick"},
+		{[]string{"t2", "--profile", "test"}, "(created)\n  app: ready", ""},
+		{[]string{"t2", "--issue", "ABC-1"}, "(existing task)\n  issues added: ABC-1\n  app: ", ""},
+	} {
+		code, out, errOut := run(t, append([]string{"task", "new", "--repos", "app", "--no-run"}, tt.args...)...)
+		if code != ExitOK || !strings.Contains(out, tt.state) {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q", tt.args, code, out, errOut)
+		}
+		if f, err := task.Load(filepath.Join(tasks, tt.args[0])); err != nil || f.Profile != tt.profile {
+			t.Errorf("%q: %+v, %v", tt.args, f, err)
+		}
+	}
+}
+
 func TestTaskNewPerRoleFlags(t *testing.T) {
 	_, tasks := taskSetup(t)
 	addConfig(t, quickProfile)

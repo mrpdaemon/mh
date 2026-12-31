@@ -13,38 +13,96 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/frontmatter"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 	"github.com/mrpdaemon/mh/prompts"
 )
 
+// ownFiles are the files of the type's folder whose path below it begins with one of the prefixes.
+func ownFiles(t *testing.T, typ *tasktype.Type, prefixes ...string) []string {
+	t.Helper()
+	_, files, err := templates(typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, f := range files {
+		own, ok := strings.CutPrefix(f, typeDir(typ))
+		if ok && slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(own, p) }) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 func TestManifest(t *testing.T) {
-	_, files, err := templates()
+	types := append(tasktype.All(), tasktypetest.New())
+	for _, typ := range types {
+		var names []string
+		for _, f := range ownFiles(t, typ, "roles/"+RoleCoordinator+"/", "playbooks/") {
+			names = append(names, sectionName(f))
+		}
+		if len(names) == 0 {
+			t.Errorf("%s has no sections of its own", typ.Name)
+		}
+		if got := sectionNames(typ, RoleCoordinator); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(names))) {
+			t.Errorf("%s's playbooks and roles have the sections %q, but its folder has %q", typ.Name, got, names)
+		}
+
+		// Sections with the same name would share their phases and their replacement.
+		for _, role := range typ.Roles {
+			seen := map[string]bool{}
+			for _, name := range sectionNames(typ, role) {
+				if name == "" || seen[name] {
+					t.Errorf("%s's %s: the section name %q is empty or not unique", typ.Name, role, name)
+				}
+				seen[name] = true
+			}
+		}
+
+		sections := typ.Prompts.Phases[RoleCoordinator]
+		if len(typ.Prompts.Phases) != 1 {
+			t.Errorf("%s has phases for other roles than the coordinator", typ.Name)
+		}
+		for _, name := range names {
+			if _, ok := sections[name]; !ok {
+				t.Errorf("%s's section %s isn't in Prompts.Phases", typ.Name, name)
+			}
+		}
+		used := map[string]bool{}
+		for name, phases := range sections {
+			if !slices.Contains(names, name) {
+				t.Errorf("%s's Prompts.Phases names %s, which doesn't exist", typ.Name, name)
+			}
+			if phases != nil && len(phases) == 0 {
+				t.Errorf("%s's section %s belongs to neither the core nor a phase", typ.Name, name)
+			}
+			for _, p := range phases {
+				used[p] = true
+			}
+		}
+		for _, p := range typ.Phases {
+			if !used[p] {
+				t.Errorf("%s's phase %s has no section", typ.Name, p)
+			}
+		}
+		for role, protected := range typ.Prompts.Protected {
+			for _, name := range protected {
+				if !slices.Contains(sectionNames(typ, role), name) {
+					t.Errorf("%s protects the %s's section %s, which doesn't exist", typ.Name, role, name)
+				}
+			}
+		}
+	}
+
+	_, files, err := templates(tasktype.Development)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range files {
-		if _, ok := sectionPhases[f]; !ok && (strings.HasPrefix(f, "roles/coordinator/") || strings.HasPrefix(f, "playbooks/")) {
-			t.Errorf("%s isn't in sectionPhases", f)
-		}
-	}
-	used := map[string]bool{}
-	for f, phases := range sectionPhases {
-		if !slices.Contains(files, f) {
-			t.Errorf("sectionPhases names %s, which doesn't exist", f)
-		}
-		if phases != nil && len(phases) == 0 {
-			t.Errorf("%s belongs to neither the core nor a phase", f)
-		}
-		for _, p := range phases {
-			used[p] = true
-			if !slices.Contains(Phases(), p) {
-				t.Errorf("%s has unknown phase %q", f, p)
-			}
-		}
-	}
-	for _, p := range Phases() {
-		if !used[p] {
-			t.Errorf("phase %s has no section", p)
+		if strings.HasPrefix(f, "types/") && !slices.ContainsFunc(types, func(typ *tasktype.Type) bool { return strings.HasPrefix(f, typeDir(typ)) }) {
+			t.Errorf("%s is for no type", f)
 		}
 	}
 }
@@ -88,7 +146,7 @@ func TestSectionsByPhase(t *testing.T) {
 // delivered (M3 §19).
 func TestCoordinatorLength(t *testing.T) {
 	longest, largest, largestPR := 0, map[string]int{}, map[string]int{}
-	for _, phase := range append(Phases(), PhaseAll) {
+	for _, phase := range slices.Concat(tasktype.Development.Phases, []string{PhaseAll}) {
 		limit := 400
 		if phase == PhaseAll {
 			limit = 600
@@ -128,7 +186,7 @@ func TestCoordinatorLength(t *testing.T) {
 			}
 		}
 	}
-	github := largeData(frontmatter.PhaseOutline)
+	github := largeData("outline")
 	github.Tracker = sampleData(RoleCoordinator, true, config.TrackerGitHub).Tracker
 	lines := strings.Count(render(t, github), "\n")
 	github.PhaseOnly = true
@@ -154,13 +212,20 @@ func TestCrossReferences(t *testing.T) {
 			t.Fatalf("numberedRef misses %q", bad)
 		}
 	}
-	_, files, err := templates()
+	_, files, err := templates(tasktype.Development)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var sections []string
+	for _, typ := range tasktype.All() {
+		own := ownFiles(t, typ, "roles/"+RoleCoordinator+"/", "playbooks/")
+		if len(own) != len(typ.Prompts.Phases[RoleCoordinator]) {
+			t.Errorf("checking %s's sections %q", typ.Name, own)
+		}
+		sections = append(sections, own...)
+	}
 	for _, f := range files {
-		_, section := sectionPhases[f]
-		if !section && !strings.HasPrefix(f, "shared/") && !strings.HasSuffix(f, "/coordinator.md") {
+		if !slices.Contains(sections, f) && !strings.HasPrefix(f, "shared/") && !strings.HasSuffix(f, "/coordinator.md") {
 			continue
 		}
 		b, _ := fs.ReadFile(prompts.FS, f)
@@ -168,7 +233,7 @@ func TestCrossReferences(t *testing.T) {
 			t.Errorf("%s has a numbered reference %q", f, m)
 		}
 	}
-	for _, phase := range Phases() {
+	for _, phase := range tasktype.Development.Phases {
 		for _, d := range []*Data{
 			phaseData(phase, false),
 			withProcesses(phaseData(phase, false), RoleBuilder, RoleExplorer),
@@ -217,7 +282,28 @@ func TestCovers(t *testing.T) {
 		{"nope", "design", false},
 		{"all", "nope", false},
 	} {
-		if got := Covers(tc.loaded, tc.phase); got != tc.want {
+		if got := Covers(tasktype.Development, tc.loaded, tc.phase); got != tc.want {
+			t.Errorf("Covers(%q, %q) = %v", tc.loaded, tc.phase, got)
+		}
+	}
+}
+
+func TestCoversByType(t *testing.T) {
+	survey := tasktypetest.New()
+	for _, tc := range []struct {
+		loaded, phase string
+		want          bool
+	}{
+		{"collect", "collect", true},
+		{"collect", "sort", false},
+		{"sort", "shelved", true},
+		{"shelved", "sort", false},
+		{"all", "sort", true},
+		{"sort", "all", false},
+		{"design", "design", false}, // development's
+		{"all", "design", false},
+	} {
+		if got := Covers(survey, tc.loaded, tc.phase); got != tc.want {
 			t.Errorf("Covers(%q, %q) = %v", tc.loaded, tc.phase, got)
 		}
 	}
@@ -229,6 +315,8 @@ func TestBuildPhase(t *testing.T) {
 	dir := filepath.Join(tasks, "one")
 	writeFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n")
 	writeFile(t, task.FilePath(dir), "schema = 1\nname = \"one\"\n")
+	tasktypetest.Register(t)
+	writeFile(t, task.FilePath(filepath.Join(tasks, "sur")), "schema = 5\ntype = \"survey\"\nname = \"sur\"\n[roles.coordinator]\nharness = \"claude-code\"\n")
 	l, err := config.Load(context.Background(), config.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -254,6 +342,13 @@ func TestBuildPhase(t *testing.T) {
 
 	check("no task", Request{Cwd: e.Root}, "outline", false, "")
 	check("no progress.md", one, "outline", false, "")
+	check("a survey without progress.md", Request{Task: "sur"}, "collect", false, "")
+	check("--phase in a survey", Request{Task: "sur", Phase: "sort"}, "sort", true, "")
+	inSurvey := filepath.Join(tasks, "sur", frontmatter.FileName)
+	writeFile(t, inSurvey, "---\nphase: sort\napproved: 2026-01-15\n---\n")
+	check("a survey's phase", Request{Task: "sur"}, "sort", false, "")
+	writeFile(t, inSurvey, "---\nphase: design\n---\n")
+	check("development's phase in a survey", Request{Task: "sur"}, "all", false, `unknown phase "design"; use one of collect, sort, shelved`)
 	writeFile(t, progress, "# Progress\n")
 	check("missing", one, "all", false, "`progress.md` has no front matter")
 	writeFile(t, progress, "---\nphase: nope\n---\n")

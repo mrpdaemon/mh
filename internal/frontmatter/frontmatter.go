@@ -1,6 +1,6 @@
 // Package frontmatter reads the YAML front matter at the top of a task's
 // progress.md: parsing, validation, warnings and the diff between two versions
-// (design M1 §7).
+// (design M1 §7). The task's type says which keys, phases and kinds of waiting it can have.
 package frontmatter
 
 import (
@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 const (
@@ -31,17 +33,6 @@ const (
 	OK      State = "ok"
 )
 
-// Phases.
-const (
-	PhaseOutline          = "outline"
-	PhaseDesign           = "design"
-	PhaseAwaitingApproval = "awaiting-approval"
-	PhaseImplementing     = "implementing"
-	PhaseDelivering       = "delivering"
-	PhaseRollout          = "rollout"
-	PhaseDone             = "done"
-)
-
 // Step statuses.
 const (
 	StatusTodo         = "todo"
@@ -49,13 +40,6 @@ const (
 	StatusInReview     = "in-review"
 	StatusFixing       = "fixing"
 	StatusDone         = "done"
-)
-
-// Waiting kinds.
-const (
-	WaitingApproval = "approval"
-	WaitingDecision = "decision"
-	WaitingQuestion = "question"
 )
 
 // FrontMatter is a valid block's content. Parse never leaves Steps or a step's
@@ -107,6 +91,7 @@ type Result struct {
 	FrontMatter *FrontMatter // set only when State is OK
 	Errors      []Problem    // in line order
 	lines       lines
+	typ         *tasktype.Type
 }
 
 // lines are the positions Warnings reports.
@@ -117,9 +102,9 @@ type lines struct {
 
 type stepLines struct{ worktree, status int }
 
-// Load parses the front matter of the task in taskDir. It fails only when
-// progress.md exists but can't be read.
-func Load(taskDir string) (*Result, error) {
+// Load parses the front matter of the task in taskDir, which is of type t. It fails
+// only when progress.md exists but can't be read.
+func Load(taskDir string, t *tasktype.Type) (*Result, error) {
 	f, err := os.Open(filepath.Join(taskDir, FileName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return &Result{State: None}, nil
@@ -132,16 +117,17 @@ func Load(taskDir string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Parse(b), nil
+	return Parse(b, t), nil
 }
 
-// Parse parses the front matter at the top of b, the content of progress.md.
-func Parse(b []byte) *Result {
+// Parse parses the front matter at the top of b, the content of the progress.md of a
+// task of type t.
+func Parse(b []byte, t *tasktype.Type) *Result {
 	block, failure := findBlock(b)
 	if failure != nil {
 		return failure
 	}
-	return parseBlock(block)
+	return parseBlock(block, t)
 }
 
 // findBlock returns the block from its opening "---" up to its closing one, so
@@ -191,12 +177,12 @@ func (r *Result) Warnings(worktrees []string) []Problem {
 				ps.add(at.worktree, "step %d's worktree %q isn't one of the task's worktrees", s.ID, s.Worktree)
 			}
 		}
-		if s.Active() && fm.Phase != PhaseImplementing && fm.Phase != PhaseDelivering {
+		if s.Active() && !slices.Contains(r.typ.StepPhases, fm.Phase) {
 			ps.add(at.status, "step %d is %s while the phase is %s", s.ID, s.Status, fm.Phase)
 		}
 	}
-	if fm.Phase == PhaseDone && fm.Waiting != nil {
-		ps.add(r.lines.waiting, "the phase is done but `waiting` is still set")
+	if fm.Phase == r.typ.DonePhase && fm.Waiting != nil {
+		ps.add(r.lines.waiting, "the phase is %s but `waiting` is still set", fm.Phase)
 	}
 	return ps.sorted()
 }

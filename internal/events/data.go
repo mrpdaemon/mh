@@ -10,6 +10,7 @@ import (
 
 // TaskCreatedData is task.created's data: the task's issues when it was created.
 type TaskCreatedData struct {
+	Type     string   `json:"type,omitempty"`
 	Source   string   `json:"source"`
 	Issues   []string `json:"issues"`
 	Playbook string   `json:"playbook"`

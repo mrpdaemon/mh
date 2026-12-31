@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -13,12 +15,15 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/fakegh"
 	"github.com/mrpdaemon/mh/internal/github"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/status"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -92,6 +97,7 @@ next:         start step 3 when step 2's review is clean
 coordinator:  idle, 3h (process ` + fmt.Sprint(pid) + `, pane %12)
 issues:       ABC-12
 created:      CREATED
+type:         development
 playbook:     coordinated
 profile:      none, default profile test
 roles:        coordinator.harness=claude-code
@@ -284,6 +290,155 @@ zz (broken)  -             -      -     unknown
 	if err := json.Unmarshal([]byte(plain), &list); err != nil || len(list) != 6 || list[3].Name != "t1" || list[3].Attention.State != "idle" ||
 		plain != verbose || errOut != "" {
 		t.Errorf("--json: %v, stderr %q\n%s", err, errOut, plain)
+	}
+}
+
+// typeSetup makes the development tasks dev and iced, the surveys sur and shelf, of which iced
+// and shelf are frozen, and next, whose type this mh doesn't know.
+func typeSetup(t *testing.T) (tasks string) {
+	t.Helper()
+	e, tasks := taskSetup(t)
+	survey := tasktypetest.Register(t)
+	l, err := config.Load(context.Background(), config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, typ := range map[string]*tasktype.Type{"dev": nil, "iced": nil, "sur": survey, "shelf": survey} {
+		if _, err := task.New(context.Background(), l, task.NewOptions{Name: name, Type: typ}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"iced", "shelf"} {
+		if _, err := task.Freeze(filepath.Join(e.Root, "tasks", name), name, "", time.Now().Add(-49*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTestFile(t, filepath.Join(tasks, "next", ".mh", "task.toml"), "schema = 5\ntype = \"review\"\n")
+	return tasks
+}
+
+func TestTaskStatusType(t *testing.T) {
+	tasks := typeSetup(t)
+	typeOf := func(name string, wantCode int) string {
+		t.Helper()
+		code, out, errOut := run(t, "task", "status", name, "--json")
+		var s struct{ Type string }
+		if err := json.Unmarshal([]byte(out), &s); code != wantCode || err != nil {
+			t.Errorf("%s: exit %d, %v, stderr %q", name, code, err, errOut)
+		}
+		return s.Type
+	}
+	if _, out, _ := run(t, "task", "status", "sur"); !strings.Contains(out, "\ntype:         survey\nplaybook:     solo\n") || typeOf("sur", ExitOK) != "survey" {
+		t.Errorf("a survey:\n%s", out)
+	}
+	code, out, errOut := run(t, "task", "status", "next")
+	want := "mh: " + filepath.Join(tasks, "next", ".mh", "task.toml") + ` has the unknown type "review"; this mh knows: development, survey` + "\n"
+	if code != ExitFailure || strings.Contains(out, "type: ") || errOut != want {
+		t.Errorf("an unknown type: exit %d, stderr %q, want %q, stdout:\n%s", code, errOut, want, out)
+	}
+	if got := typeOf("next", ExitFailure); got != "" {
+		t.Errorf("an unknown type is %q in the JSON", got)
+	}
+
+	writeTestFile(t, filepath.Join(tasks, "next", ".mh", "task.toml"), "not toml")
+	if got := typeOf("next", ExitFailure); got != "development" {
+		t.Errorf("a file that can't be parsed: type %q", got)
+	}
+	writeTestFile(t, filepath.Join(tasks, "v2", "app", ".git"), "gitdir: /nonexistent\n")
+	if got := typeOf("v2", ExitOK); got != "development" {
+		t.Errorf("an unmanaged folder: type %q", got)
+	}
+}
+
+func TestTaskListType(t *testing.T) {
+	tasks := typeSetup(t)
+	list := func(want string, args ...string) {
+		t.Helper()
+		if code, out, errOut := run(t, append([]string{"task", "list"}, args...)...); code != ExitOK || out != want {
+			t.Errorf("%q: exit %d, stderr %q, stdout:\n%s\nwant:\n%s", args, code, errOut, out, want)
+		}
+	}
+	const (
+		count  = "2 frozen tasks (mh task list --frozen)\n"
+		header = "TASK  PHASE  STEPS  LAST  ATTENTION\n"
+		dev    = header + "dev   -      -      <1m   stopped: never started\n"
+		sur    = header + "sur   -      -      <1m   stopped: never started\n"
+	)
+	list(`TASK           TYPE         PHASE  STEPS  LAST  ATTENTION
+dev            development  -      -      <1m   stopped: never started
+next (broken)  -            -      -      -     unknown
+sur            survey       -      -      <1m   stopped: never started
+` + count)
+	list(`TASK           TYPE         WORKTREE  BRANCH  STATE
+dev            development  -         -       -
+next (broken)  -            -         -       -
+sur            survey       -         -       -
+`+count, "--verbose")
+	list(`TASK   TYPE         PHASE  STEPS  FROZEN  NOTE
+iced   development  -      -      2d      -
+shelf  survey       -      -      2d      -
+`, "--frozen")
+
+	list(dev+"1 frozen task of type development (mh task list --frozen --type development)\n", "--type", "development")
+	list(sur+"\nfrozen:\nTASK   PHASE  STEPS  FROZEN  NOTE\nshelf  -      -      2d      -\n", "--type", "survey", "--all")
+	list(`TASK  TYPE         PHASE  STEPS  LAST  ATTENTION
+dev   development  -      -      <1m   stopped: never started
+sur   survey       -      -      <1m   stopped: never started
+2 frozen tasks of type survey or development (mh task list --frozen --type survey --type development)
+`, "--type", "survey", "--type", "development", "--type", "survey")
+
+	// Only a frozen task differs, and both tables have the column.
+	if err := os.RemoveAll(filepath.Join(tasks, "next")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(tasks, "sur")); err != nil {
+		t.Fatal(err)
+	}
+	list(dev + count)
+	list(`TASK  TYPE         PHASE  STEPS  LAST  ATTENTION
+dev   development  -      -      <1m   stopped: never started
+
+frozen:
+TASK   TYPE         PHASE  STEPS  FROZEN  NOTE
+iced   development  -      -      2d      -
+shelf  survey       -      -      2d      -
+`, "--all")
+	list("no active tasks of type survey in "+tasks+"\n1 frozen task of type survey (mh task list --frozen --type survey)\n", "--type", "survey")
+	if err := os.RemoveAll(filepath.Join(tasks, "shelf")); err != nil {
+		t.Fatal(err)
+	}
+	list("no frozen tasks of type survey in "+tasks+"\n", "--type", "survey", "--frozen")
+	list("[]\n", "--type", "survey", "--json", "--all")
+
+	for _, name := range []string{"review", ""} {
+		code, out, errOut := run(t, "task", "list", "--type", name)
+		if want := fmt.Sprintf("mh: --type: unknown type %q; the types are: development, survey\n", name); code != ExitUsage || out != "" || !strings.HasPrefix(errOut, want) {
+			t.Errorf("--type %q: exit %d, stdout %q, stderr %q", name, code, out, errOut)
+		}
+	}
+	completes(t, "development\nsurvey\n:4\n", "task", "list", "--type", "")
+}
+
+func TestTaskListSteps(t *testing.T) {
+	tasks := typeSetup(t)
+	writeTestFile(t, filepath.Join(tasks, "dev", "progress.md"), "---\nphase: implementing\napproved: 2026-12-18\nsteps: [{id: 1, status: done}, {id: 2, status: todo}]\n---\n")
+	writeTestFile(t, filepath.Join(tasks, "sur", "progress.md"), "---\nphase: sort\napproved: 2026-12-18\n---\n")
+	want := `TASK  TYPE         PHASE         STEPS  LAST  ATTENTION
+dev   development  implementing  1/2    <1m   stopped: never started
+sur   survey       sort          -      <1m   stopped: never started
+`
+	if code, out, errOut := run(t, "task", "list", "--type", "development", "--type", "survey"); code != ExitOK || !strings.HasPrefix(out, want) {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, errOut, out, want)
+	}
+}
+
+// TestRegisteredTypeInChild checks that a type of tasktypetest also exists in an mh that a test starts.
+func TestRegisteredTypeInChild(t *testing.T) {
+	typeSetup(t)
+	t.Setenv("MH_TEST_AS_MH", "1")
+	out, err := exec.Command(os.Args[0], "task", "list", "--type", "survey").Output()
+	if err != nil || !strings.Contains(string(out), "\nsur ") {
+		t.Errorf("%v:\n%s", err, out)
 	}
 }
 
@@ -645,8 +800,8 @@ func TestPrintListSanitizesControlCharacters(t *testing.T) {
 		print func(w io.Writer) error
 		text  string // the cell's text once the control characters are spaces
 	}{
-		{func(w io.Writer) error { return printWorktreeList(w, []*status.Status{verbose}, 100) }, "clean, error: fatal:  bad rev"},
-		{func(w io.Writer) error { return printList(w, []*status.Status{plain}, now, 100) }, "design in review today"},
+		{func(w io.Writer) error { return printWorktreeList(w, []*status.Status{verbose}, false, 100) }, "clean, error: fatal:  bad rev"},
+		{func(w io.Writer) error { return printList(w, []*status.Status{plain}, false, now, 100) }, "design in review today"},
 	} {
 		var b strings.Builder
 		if err := c.print(&b); err != nil {
@@ -675,9 +830,9 @@ func TestPrintListSanitizesControlCharacters(t *testing.T) {
 		width  int
 		header string // the whole header row: the last column is not cut at these widths
 	}{
-		{"--verbose", func(w io.Writer) error { return printWorktreeList(w, []*status.Status{verbose}, 40) }, 40,
+		{"--verbose", func(w io.Writer) error { return printWorktreeList(w, []*status.Status{verbose}, false, 40) }, 40,
 			"TASK  WORKTREE  BRANCH  STATE"},
-		{"", func(w io.Writer) error { return printList(w, []*status.Status{plain}, now, 55) }, 55,
+		{"", func(w io.Writer) error { return printList(w, []*status.Status{plain}, false, now, 55) }, 55,
 			"TASK  PHASE                   STEPS  LAST  ATTENTION"},
 	} {
 		var b strings.Builder

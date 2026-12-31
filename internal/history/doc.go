@@ -1,43 +1,55 @@
 // Package history maintains a task's document history in a bare git repository
 // at <taskDir>/.mh/history whose work tree is <taskDir> (design M1 §10).
-// Writes and reads serialize on <taskDir>/.mh/history.lock. Only task.md,
-// design.md, progress.md and notes/ are tracked, so sibling worktrees and
-// other files in the task folder are never committed.
+// Writes and reads serialize on <taskDir>/.mh/history.lock. Only the documents
+// of the task's type are tracked, so sibling worktrees and other files in the
+// task folder are never committed.
 package history
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
-var (
-	trackedPaths  = []string{"task.md", "design.md", "progress.md", "notes"}
-	userEditPaths = []string{"task.md", "design.md"}
-)
+func trackedPaths(t *tasktype.Type) []string {
+	paths := make([]string, 0, len(t.Documents))
+	for _, d := range t.Documents {
+		paths = append(paths, d.Path)
+	}
+	return paths
+}
 
-// ResolveDoc maps a CLI document selector ("task", "design", "progress",
-// "notes", or a path to one of those four locations) to its repo-relative
-// pathspec. ok is false for anything else.
-func ResolveDoc(arg string) (path string, ok bool) {
+func userEditPaths(t *tasktype.Type) []string {
+	var paths []string
+	for _, d := range t.Documents {
+		if d.UserEdits {
+			paths = append(paths, d.Path)
+		}
+	}
+	return paths
+}
+
+// inFolder reports whether path is one of the type's folders, or in one.
+func inFolder(t *tasktype.Type, path string) bool {
+	return slices.ContainsFunc(t.Documents, func(d tasktype.Document) bool {
+		return d.Dir && (path == d.Path || strings.HasPrefix(path, d.Path+"/"))
+	})
+}
+
+// ResolveDoc maps a CLI document argument (a selector of the type, the path of one
+// of its documents, or a path in one of its folders) to its repo-relative pathspec.
+// ok is false for anything else.
+func ResolveDoc(t *tasktype.Type, arg string) (path string, ok bool) {
 	if arg == "" || filepath.IsAbs(arg) {
 		return "", false
 	}
-	switch arg {
-	case "task", "task.md":
-		return "task.md", true
-	case "design", "design.md":
-		return "design.md", true
-	case "progress", "progress.md":
-		return "progress.md", true
-	case "notes":
-		return "notes", true
+	if d, ok := t.Document(arg); ok {
+		return d.Path, true
 	}
 	clean := filepath.ToSlash(filepath.Clean(arg))
-	switch clean {
-	case "task.md", "design.md", "progress.md", "notes":
-		return clean, true
-	}
-	if strings.HasPrefix(clean, "notes/") {
+	if inFolder(t, clean) || slices.Contains(trackedPaths(t), clean) {
 		return clean, true
 	}
 	return "", false

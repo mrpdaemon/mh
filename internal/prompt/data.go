@@ -11,6 +11,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // Roles mh prints prompts for.
@@ -25,9 +26,6 @@ const (
 
 // Roles lists every role, in display order.
 var Roles = []string{RoleCoordinator, RoleReviewer, RoleBuilder, RoleExplorer, RoleTaskSummary, RoleFindTaskRepos}
-
-// DefaultPlaybook is used when a task doesn't name one.
-const DefaultPlaybook = "coordinated"
 
 // agentCommand is how the coordinator starts a role as a process (design M2.5 §6.1).
 const agentCommand = "mh agent run "
@@ -46,6 +44,7 @@ type Data struct {
 	Repos      []Repo
 	Resolution Resolution
 	Task       *Task
+	Type       *tasktype.Type // the task's; see TaskType
 	Step       int
 	Harness    string
 	Layers     *Layers // the user's customizations; nil means none
@@ -62,6 +61,17 @@ type Data struct {
 	// The config's trackers besides Tracker, except those of kind none.
 	OtherTrackers []Tracker
 }
+
+// TaskType returns the type whose prompts these are: development without a task.
+func (d Data) TaskType() *tasktype.Type {
+	if d.Type == nil {
+		return tasktype.Development
+	}
+	return d.Type
+}
+
+// HasSteps reports whether a task of the type records steps.
+func (d Data) HasSteps() bool { return d.TaskType().HasKey(tasktype.KeySteps) }
 
 type Identity struct{ DisplayName, GithubOwner, ReviewMarker string }
 
@@ -164,12 +174,13 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 	}
 	e := res.Matches[0].Entry
 	f := e.File
+	d.Type = f.TaskType()
 	t := &Task{
 		Name: f.Name, FullName: e.FullName(), Dir: e.Dir,
 		Issues: f.Issues, Source: f.Source, Playbook: f.Playbook,
 	}
 	if t.Playbook == "" {
-		t.Playbook = DefaultPlaybook
+		t.Playbook = d.Type.DefaultPlaybook
 	}
 	for _, ref := range f.Issues {
 		if task.IsGitHubIssue(ref) {
@@ -254,8 +265,10 @@ func (d Data) anyRepo(ok func(delivery, stacking string) bool) bool {
 	return !configured && slices.ContainsFunc(d.Repos, func(r Repo) bool { return ok(r.Delivery, r.Stacking) })
 }
 
-// Agents returns the roles that the coordinator starts.
-func (d Data) Agents() []Agent { return []Agent{d.Builder, d.Explorer, d.Reviewer} }
+// Agents returns the roles that the coordinator starts in a task of the type.
+func (d Data) Agents() []Agent {
+	return slices.DeleteFunc([]Agent{d.Builder, d.Explorer, d.Reviewer}, func(a Agent) bool { return !d.TaskType().HasRole(a.Role) })
+}
 
 // RolesAs names the roles that run as runAs, as in "builders and explorers", or
 // returns "" if there are none.

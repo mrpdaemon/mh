@@ -3,30 +3,51 @@ package session
 import (
 	"fmt"
 	"strings"
+
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // RolesNotice tells the coordinator that `mh task roles` changed other roles
 // than its own.
 const RolesNotice = "The task's roles have changed. Run `mh role coordinator` to load your instructions again before you go on."
 
-const (
-	// WindDownNotice tells the coordinator that `mh down` marked its task.
-	WindDownNotice = "mh is winding this task down (`mh down`): the user is stopping work. " +
-		"Start nothing new: no agent, no review, no worktree, no next step. mh refuses new runs. " +
-		"Bring `progress.md` up to date: what's still running under \"In flight\", each step's status, " +
-		"and in `next` the first action after the restart. Don't set `waiting` for this. Then end your turn. " +
+// WindDownNotice tells the coordinator that `mh down` marked its task. It names only the
+// front matter keys that a task of type t has, and none if t is nil, for an unknown type.
+func WindDownNotice(t *tasktype.Type) string {
+	if t == nil {
+		t = &tasktype.Type{}
+	}
+	var noStep, stepStatus, inNext, notWaiting string
+	if t.HasKey(tasktype.KeySteps) {
+		noStep, stepStatus = ", no next step", " each step's status,"
+	}
+	if t.HasKey(tasktype.KeyNext) {
+		inNext = " in `next`"
+	}
+	if t.HasKey(tasktype.KeyWaiting) {
+		notWaiting = " Don't set `waiting` for this."
+	}
+	return "mh is winding this task down (`mh down`): the user is stopping work. " +
+		"Start nothing new: no agent, no review, no worktree" + noStep + ". mh refuses new runs. " +
+		"Bring `progress.md` up to date: what's still running under \"In flight\"," + stepStatus +
+		" and" + inNext + " the first action after the restart." + notWaiting + " Then end your turn. " +
 		"Agents that still run get time to finish: when one reports, record its result the same way and end your turn again. " +
 		"mh stops this session once nothing runs, or at its time limit."
+}
 
-	// WindDownLiftedNotice is for a session that got WindDownNotice, once the mark is gone.
-	WindDownLiftedNotice = "The wind-down was called off. Carry on from `progress.md`."
-)
+// WindDownLiftedNotice is for a session that got WindDownNotice, once the mark is gone.
+const WindDownLiftedNotice = "The wind-down was called off. Carry on from `progress.md`."
 
-// FrozenNotice tells the coordinator at each prompt that its task is frozen.
-func FrozenNotice(task string) string {
+// FrozenNotice tells the coordinator at each prompt that its task is frozen. It names steps
+// only if the task's type t has them; t is nil for an unknown type.
+func FrozenNotice(task string, t *tasktype.Type) string {
+	noStep := ""
+	if t != nil && t.HasKey(tasktype.KeySteps) {
+		noStep = ", no next step"
+	}
 	return fmt.Sprintf("This task is frozen (`mh task freeze`): the user has set it aside. "+
-		"Start nothing: no agent, no review, no worktree, no next step. "+
-		"Tell the user that `mh task unfreeze %s` in another terminal brings it back, and end your turn.", task)
+		"Start nothing: no agent, no review, no worktree%s. "+
+		"Tell the user that `mh task unfreeze %s` in another terminal brings it back, and end your turn.", noStep, task)
 }
 
 // Notice tells the agent of an extra session not to coordinate the task with

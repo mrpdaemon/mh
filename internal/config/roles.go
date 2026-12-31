@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 const (
@@ -174,6 +176,15 @@ func (l *Loaded) DefaultProfile() (name string, roles RoleOverrides) {
 		return name, p.Roles
 	}
 	return "", nil
+}
+
+// TypeProfile returns the profile that's configured for new tasks of the type, or ""
+// if that's the default profile.
+func (c *Config) TypeProfile(t *tasktype.Type) string {
+	if tc := c.Types[t.Name]; tc != nil {
+		return tc.Profile
+	}
+	return ""
 }
 
 // UnknownProfile returns the error for a name that no profile has.

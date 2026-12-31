@@ -11,13 +11,11 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/mrpdaemon/mh/internal/fsx"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // LockName is the lock file in .mh/, held for any read-modify-write of task.toml.
 const LockName = "lock"
-
-// Playbook is the only playbook M0 has.
-const Playbook = "coordinated"
 
 // now is the timestamp task.toml records: UTC, whole seconds.
 func now() time.Time { return time.Now().UTC().Truncate(time.Second) }
@@ -73,14 +71,14 @@ func Update(taskDir string, fn func(*File) error) error {
 }
 
 // loadOrCreate is Update for task new: a missing task.toml starts as a new
-// standalone task named name, whose Roles fn must set.
-func loadOrCreate(taskDir, name string, fn func(f *File, created bool) error) error {
+// standalone task of type t named name, whose Roles fn must set.
+func loadOrCreate(taskDir, name string, t *tasktype.Type, fn func(f *File, created bool) error) error {
 	return withLock(taskDir, func() error {
 		f, err := Load(taskDir)
 		created := errors.Is(err, fs.ErrNotExist)
 		switch {
 		case created:
-			f = &File{Name: name, FullName: name, Created: now(), Playbook: Playbook, Issues: []string{}}
+			f = &File{Type: t.Name, Name: name, FullName: name, Created: now(), Playbook: t.DefaultPlaybook, Issues: []string{}}
 		case err != nil:
 			return err
 		}

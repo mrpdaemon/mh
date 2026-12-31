@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/gitx"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 	"github.com/mrpdaemon/mh/internal/xdg"
 )
 
@@ -93,6 +94,12 @@ type validator struct {
 
 func (v *validator) errorf(key, format string, a ...any) {
 	v.errs = append(v.errs, &KeyError{Key: v.prefix + key, Source: v.source(key), Message: fmt.Sprintf(format, a...)})
+}
+
+// tableErrorf is errorf for the table at path. Sources only has the keys in it.
+func (v *validator) tableErrorf(path []string, format string, a ...any) {
+	_, source := lookup(slices.Concat(v.l.files, v.l.sets), path...)
+	v.errs = append(v.errs, &KeyError{Key: KeyPath(path...), Source: source, Message: fmt.Sprintf(format, a...)})
 }
 
 func (v *validator) source(key string) string {
@@ -191,6 +198,7 @@ func (l *Loaded) validate(ctx context.Context, missing bool) []error {
 	v.harnesses()
 	v.services()
 	v.roles()
+	v.types()
 	v.repos(ctx)
 	return v.errs
 }
@@ -210,16 +218,10 @@ func (v *validator) trackers() {
 	v.tracker(c.Tracker, "tracker")
 	for _, name := range sortedKeys(c.Trackers) {
 		path := []string{"trackers", name}
-		problem := ""
 		if name == DefaultTracker {
-			problem = fmt.Sprintf("the name is reserved: %q stands for [tracker]", name)
+			v.tableErrorf(path, "the name is reserved: %q stands for [tracker]", name)
 		} else if !repoName.MatchString(name) {
-			problem = "invalid tracker name; use letters, digits, '.', '_' and '-'"
-		}
-		if problem != "" {
-			// Sources only has the keys in the table, not the table.
-			_, source := lookup(slices.Concat(v.l.files, v.l.sets), path...)
-			v.errs = append(v.errs, &KeyError{Key: KeyPath(path...), Source: source, Message: problem})
+			v.tableErrorf(path, "invalid tracker name; use letters, digits, '.', '_' and '-'")
 		}
 		v.tracker(*c.Trackers[name], path...)
 	}
@@ -545,6 +547,21 @@ func (v *validator) roles() {
 		Builder:  c.ResolveModel(c.Roles.Builder.Model),
 		Explorer: c.ResolveModel(c.Roles.Explorer.Model),
 		Reviewer: c.ResolveModel(c.Roles.Reviewer.Model),
+	}
+}
+
+// types checks [types].
+func (v *validator) types() {
+	c := v.l.Config
+	for _, name := range sortedKeys(c.Types) {
+		path := []string{"types", name}
+		if _, ok := tasktype.Get(name); !ok {
+			v.tableErrorf(path, "unknown type of task %q; the types are: %s", name, strings.Join(tasktype.Names(), ", "))
+			continue
+		}
+		if p := c.Types[name].Profile; p != "" && c.Profiles[p] == nil {
+			v.errorf(typeProfileKey(name), "%v", c.UnknownProfile(p))
+		}
 	}
 }
 

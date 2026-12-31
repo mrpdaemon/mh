@@ -17,6 +17,8 @@ import (
 	"github.com/mrpdaemon/mh/internal/prompt"
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -104,6 +106,31 @@ func TestRemindPhaseInline(t *testing.T) {
 	f.wantLoaded("design", recordedID, f.now)
 }
 
+// Which sections a phase has, and so whether there's something to load, goes by the task's type.
+func TestRemindPhaseType(t *testing.T) {
+	f := setup(t)
+	f.set(func(*session.Record) {})
+	other := *tasktype.Development
+	other.Name = "other"
+	other.Prompts.Phases = map[string]map[string][]string{prompt.RoleCoordinator: {"all-work": other.Phases}}
+	t.Cleanup(tasktype.Register(&other))
+	f.load("design", recordedID)
+	f.phase("implementing")
+	setType := func(name string) {
+		write(t, task.FilePath(f.dir), "schema = 5\ntype = \""+name+"\"\n[roles.coordinator]\nharness = \"claude-code\"\n")
+	}
+	f.log = "stop " + recordedID + ": " + task.FilePath(f.dir) + " has the unknown type"
+	for _, name := range []string{"other", "unknown"} {
+		setType(name)
+		f.quiet("stop", f.payload("Stop"))
+		f.wantReminded("")
+	}
+	setType("development")
+	if got := f.blockReason(); !strings.HasPrefix(got, reminder("implementing")) {
+		t.Errorf("a development task: %s", got)
+	}
+}
+
 // The reminder has the same note about generated files as mh role coordinator --phase.
 func TestRemindPhaseStaleFiles(t *testing.T) {
 	f := setup(t)
@@ -123,7 +150,7 @@ func TestRemindPhaseStaleFiles(t *testing.T) {
 		f.wantLoaded(phase, recordedID, f.now)
 	}
 
-	for _, phase := range prompt.Phases() {
+	for _, phase := range tasktype.Development.Phases {
 		if phase != "outline" {
 			remind(phase, true)
 		}
@@ -144,7 +171,7 @@ func TestRemindPhaseStaleFiles(t *testing.T) {
 
 // A phase alone renders to less than 8,500 bytes (TestCoordinatorLength in prompt).
 func TestRemindPhaseNoteFits(t *testing.T) {
-	for _, phase := range prompt.Phases() {
+	for _, phase := range tasktype.Development.Phases {
 		if n := len(reminder(phase)+" Here they are:\n\n") + 8500 + len("\n\n"+launch.StaleFilesNote); n > maxText {
 			t.Errorf("%s: up to %d bytes, over %d", phase, n, maxText)
 		}
@@ -279,7 +306,7 @@ func TestRemindPhaseReplacement(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := setup(t)
 			f.set(func(r *session.Record) { r.RemindedPhase = "done" })
-			f.customize("coordinator.md", "Do it my way.\n")
+			f.customize("development/coordinator.md", "Do it my way.\n")
 			f.load(tt.loaded, recordedID)
 			f.phase("implementing")
 			f.quiet("stop", f.payload("Stop"))
@@ -291,8 +318,8 @@ func TestRemindPhaseReplacement(t *testing.T) {
 	// Neither of these replaces anything.
 	f := setup(t)
 	f.set(func(*session.Record) {})
-	f.customize("coordinator.md", "\n")
-	f.customize("builder.md", "Build.\n")
+	f.customize("development/coordinator.md", "\n")
+	f.customize("development/builder.md", "Build.\n")
 	f.load("design", recordedID)
 	f.phase("implementing")
 	if got := f.blockReason(); !strings.HasPrefix(got, reminder("implementing")+" Here they are:") {
@@ -303,12 +330,46 @@ func TestRemindPhaseReplacement(t *testing.T) {
 // When mh can't tell whether there's a replacement, the reminder goes ahead.
 func TestRemindPhaseUnreadableReplacement(t *testing.T) {
 	f := setup(t)
-	f.log = "coordinator.md"
+	f.log = "development/coordinator.md"
 	f.set(func(*session.Record) {})
-	f.customize("builder.md", "Build.\n")
-	if err := os.Symlink("gone", filepath.Join(filepath.Dir(f.e.ConfigFile), "roles", "coordinator.md")); err != nil {
+	f.customize("development/builder.md", "Build.\n")
+	if err := os.Symlink("gone", filepath.Join(filepath.Dir(f.e.ConfigFile), "roles", "development", "coordinator.md")); err != nil {
 		t.Fatal(err)
 	}
+	f.load("design", recordedID)
+	f.phase("implementing")
+	want := reminder("implementing") + " Run `mh role coordinator --phase implementing` before you go on."
+	if got := f.blockReason(); got != want {
+		t.Errorf("reason %q, want %q", got, want)
+	}
+}
+
+// A replacement counts in tasks of its type only, and one that's in no type's folder
+// keeps the instructions from being rendered.
+func TestRemindPhaseReplacementByType(t *testing.T) {
+	f := setup(t)
+	f.set(func(*session.Record) {})
+	survey := tasktypetest.Register(t)
+	f.setType(survey.Name)
+	f.load("collect", recordedID)
+	f.phase("sort")
+	f.customize("survey/coordinator.md", "Do it my way.\n")
+	f.quiet("stop", f.payload("Stop"))
+	f.wantReminded("")
+
+	if err := os.RemoveAll(filepath.Join(filepath.Dir(f.e.ConfigFile), "roles", "survey")); err != nil {
+		t.Fatal(err)
+	}
+	f.customize("development/coordinator.md", "Do it my way.\n")
+	if got := f.blockReason(); !strings.HasPrefix(got, reminder("sort")+" Here they are:\n\n") || !strings.Contains(got, "\n## Sort\n") {
+		t.Errorf("a survey with a replacement for development: %s", got)
+	}
+	f.wantReminded("sort")
+
+	f = setup(t)
+	f.log = "isn't in the folder of a type of task: move it to roles/development/coordinator.md"
+	f.set(func(*session.Record) {})
+	f.customize("coordinator.md", "Do it my way.\n")
 	f.load("design", recordedID)
 	f.phase("implementing")
 	want := reminder("implementing") + " Run `mh role coordinator --phase implementing` before you go on."
@@ -320,12 +381,12 @@ func TestRemindPhaseUnreadableReplacement(t *testing.T) {
 func TestRemindPhaseCustomized(t *testing.T) {
 	f := setup(t)
 	f.set(func(*session.Record) {})
-	f.customize("coordinator/sections/steps.md", "Build {{.Steps}} my way.\n")
+	f.customize("development/coordinator/sections/steps.md", "Build {{.Steps}} my way.\n")
 	f.customize("_all.d/house.md", "House rules.\n")
 	f.load("design", recordedID)
 	f.phase("implementing")
 	got := f.blockReason()
-	if !strings.Contains(got, "\n\n<!-- from roles/coordinator/sections/steps.md -->\nBuild {{.Steps}} my way.\n\n") ||
+	if !strings.Contains(got, "\n\n<!-- from roles/development/coordinator/sections/steps.md -->\nBuild {{.Steps}} my way.\n\n") ||
 		strings.Contains(got, "\n## Implement and review each step\n") || strings.Contains(got, "House rules") {
 		t.Errorf("reason %s", got)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -96,7 +97,7 @@ harness = "claude-code"
 		t.Errorf("repos %+v", d.Repos)
 	}
 	tk := d.Task
-	if tk == nil || tk.Dir != taskDir || tk.Playbook != DefaultPlaybook || tk.Source != "see ABC-12" || len(tk.Worktrees) != 2 {
+	if tk == nil || tk.Dir != taskDir || tk.Playbook != "coordinated" || tk.Source != "see ABC-12" || len(tk.Worktrees) != 2 {
 		t.Fatalf("task %+v", tk)
 	}
 	if w := tk.Worktrees[0]; w != (Worktree{Dir: "app", Path: filepath.Join(taskDir, "app"), Repo: "app", Branch: "fix-foo",
@@ -110,6 +111,31 @@ harness = "claude-code"
 
 	if d := NewData(context.Background(), l, Input{Role: RoleReviewer}); d.Harness != "agy" || d.Task != nil || d.Resolution.Status != "none" {
 		t.Errorf("reviewer without a lookup: %+v", d)
+	}
+}
+
+func TestNewDataPlaybook(t *testing.T) {
+	testutil.Env(t)
+	tasktypetest.Register(t)
+	l, err := config.Load(context.Background(), config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for content, want := range map[string]string{
+		"type = \"survey\"\n":                          "solo",
+		"type = \"survey\"\nplaybook = \"recorded\"\n": "recorded",
+		"type = \"development\"\n":                     "coordinated",
+	} {
+		dir := t.TempDir()
+		writeFile(t, task.FilePath(dir), "schema = 5\n"+content+"[roles.coordinator]\nharness = \"claude-code\"\n")
+		f, err := task.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := &task.Resolution{Status: task.Found, Matches: []*task.Match{{Name: "x", Entry: &task.Entry{Name: "x", Dir: dir, File: f}}}}
+		if d := NewData(context.Background(), l, Input{Role: RoleCoordinator, Resolution: res}); d.Task == nil || d.Task.Playbook != want || d.Type != f.TaskType() {
+			t.Errorf("%q: type %v, task %+v, want playbook %s", content, d.Type, d.Task, want)
+		}
 	}
 }
 

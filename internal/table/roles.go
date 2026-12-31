@@ -20,6 +20,8 @@ func ConfiguredModel(c *config.Config, role string) string {
 // elsewhere than in the shown profile or task.
 type Roles struct {
 	Loaded *config.Loaded
+	// Names are the roles to print, by default all of them.
+	Names []string
 	// Own reports whether a source is the shown profile or task. Its values get no mark.
 	// If it's nil, no value gets one.
 	Own func(source string) bool
@@ -43,7 +45,11 @@ func (t *Roles) Write(b *strings.Builder, width int) {
 		header[len(header)-1] = ""
 	}
 	var rows [][]string
-	for _, role := range config.RoleNames {
+	names := t.Names
+	if names == nil {
+		names = config.RoleNames
+	}
+	for _, role := range names {
 		rows = append(rows, t.row(role))
 	}
 	var lines strings.Builder

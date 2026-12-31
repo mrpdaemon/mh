@@ -13,6 +13,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/harness/agy"
 	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -211,7 +212,7 @@ func TestTasksWithErrors(t *testing.T) {
 }
 
 // Only a reviewer that's a subagent has a file that its customizations go into.
-func TestTasksWithAnUnreadableReviewer(t *testing.T) {
+func TestTasksWithABrokenReviewer(t *testing.T) {
 	testutil.RequireGit(t)
 	e, _ := setup(t, "", "reviewer.harness=")
 	generate(t, "a", newTask(t, e, "a", task.File{}), testVersion)
@@ -224,6 +225,14 @@ func TestTasksWithAnUnreadableReviewer(t *testing.T) {
 	}
 	wantIn(t, run("roles.reviewer.run_as=process"), "tasks", "ok task a: its generated files are up to date")
 	wantIn(t, run(), "tasks", "warn tasks: generated files not checked, since mh can't read the prompt customizations [correct those first]")
+
+	remove(t, link)
+	write(t, link, "Mine.")
+	wantIn(t, run("roles.reviewer.run_as=process"), "tasks", "ok task a: its generated files are up to date")
+	wantIn(t, run(), "tasks", "warn tasks: generated files not checked, since roles/reviewer.md isn't in the folder of a type of task [move it to ~/.config/mh/roles/development/reviewer.md]")
+	remove(t, link)
+	write(t, filepath.Join(filepath.Dir(link), "review", "reviewer.md"), "x") // of no type that mh has
+	wantIn(t, run(), "tasks", "ok task a: its generated files are up to date")
 }
 
 // The config group calls the config valid then, so tasks mustn't blame it.
@@ -257,4 +266,17 @@ func TestTaskWhereGitHangs(t *testing.T) {
 [ -e '`+asked+`' ] && exec sleep 1000
 echo x > '`+asked+`'; echo true`)
 	wantIn(t, run(), "tasks", "warn tasks: generated files and models not checked, since git didn't answer within 500ms [find out why git hangs in the repos]")
+}
+
+// A role that the task's type lacks can't break the task.
+func TestTaskWithABrokenRoleOfAnotherType(t *testing.T) {
+	testutil.RequireGit(t)
+	e, _ := setup(t, "")
+	roles := config.RoleOverrides{"coordinator": {"harness": "claude-code"}, "builder": {"harness": "gone"}}
+	generate(t, "a", newTask(t, e, "a", task.File{Type: tasktypetest.Register(t).Name, Roles: roles}), testVersion)
+	wantIn(t, run(), "tasks", "ok task a: its generated files are up to date")
+	newTask(t, e, "a", task.File{Type: "development", Roles: roles})
+	if got := in(run(), "tasks"); len(got) != 1 || !strings.HasPrefix(got[0], "fail task a: its roles don't fit the config: ") {
+		t.Errorf("a development task: %q", got)
+	}
 }

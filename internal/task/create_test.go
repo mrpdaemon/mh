@@ -12,6 +12,9 @@ import (
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -103,7 +106,7 @@ func TestNew(t *testing.T) {
 		t.Fatal(err)
 	}
 	head := testutil.Git(t, f.app, "rev-parse", "origin/main")
-	if tf.Name != "fix-foo" || tf.FullName != "fix-foo" || tf.Playbook != Playbook || tf.Created.IsZero() ||
+	if tf.Name != "fix-foo" || tf.FullName != "fix-foo" || tf.Type != "development" || tf.Playbook != "coordinated" || tf.Created.IsZero() ||
 		!slices.Equal(tf.Issues, []string{"ABC-1", "ABC-2"}) || tf.Source != "https://tracker.example/issue/abc-2/a-title-slug" ||
 		len(tf.Worktrees) != 2 || tf.Worktrees[0].BaseSHA != head || tf.Worktrees[0].Base != "origin/main" {
 		t.Errorf("task.toml: %+v", tf)
@@ -137,6 +140,48 @@ func TestNew(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.tasks, "nope")); !os.IsNotExist(err) {
 		t.Error("unknown repo created the task folder")
+	}
+}
+
+func TestNewOfType(t *testing.T) {
+	f := newFixture(t, "")
+	survey := tasktypetest.Register(t)
+	refused := func(want string, o NewOptions) {
+		t.Helper()
+		if _, err := New(context.Background(), f.l, o); err == nil || err.Error() != want {
+			t.Errorf("%+v: %v, want %s", o, err, want)
+		}
+	}
+	const noRepos = "s1 is a survey task, which has no worktrees, so it takes no repos (nothing was changed)"
+	refused(noRepos, NewOptions{Name: "s1", Type: survey, Repos: []string{"app"}})
+	if _, err := os.Stat(filepath.Join(f.tasks, "s1")); !os.IsNotExist(err) {
+		t.Errorf("the refused task has a folder: %v", err)
+	}
+
+	res := f.new(NewOptions{Name: "s1", Type: survey})
+	tf, err := Load(res.Dir)
+	if err != nil || !res.Created || tf.TaskType() != survey || tf.Playbook != "solo" {
+		t.Fatalf("%+v, %v", tf, err)
+	}
+	if d := dataOf[events.TaskCreatedData](t, logged(t, res.Dir)[0]); d.Type != "survey" || d.Playbook != "solo" {
+		t.Errorf("task.created %+v", d)
+	}
+	if in := Describe(context.Background(), f.c, f.entry("s1")); in.Type != "survey" || in.Playbook != "solo" {
+		t.Errorf("described as %+v", in)
+	}
+
+	before, err := os.ReadFile(FilePath(res.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(noRepos, NewOptions{Name: "s1", Type: survey, Repos: []string{"app"}, Issues: []string{"ABC-1"}})
+	refused("mh task new is for development tasks; s1 is a survey task", NewOptions{Name: "s1", Issues: []string{"ABC-1"}})
+	refused("s1 is a survey task, not a development task (nothing was changed)", NewOptions{Name: "s1", Type: tasktype.Development, Issues: []string{"ABC-1"}})
+	if after, err := os.ReadFile(FilePath(res.Dir)); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("after the refusals, %v:\n%s", err, after)
+	}
+	if res := f.new(NewOptions{Name: "s1", Type: survey, Issues: []string{"ABC-1"}}); res.Created || len(res.Added) != 1 {
+		t.Errorf("again: %+v", res)
 	}
 }
 

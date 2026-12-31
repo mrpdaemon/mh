@@ -19,6 +19,8 @@ import (
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/github"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -739,7 +741,7 @@ func TestListPRs(t *testing.T) {
 	}
 	list := func(how Lookup) (tasks []*Status, warnings []string) {
 		t.Helper()
-		l, err := List(context.Background(), f.l.Config, SelectActive, how, time.Now())
+		l, err := List(context.Background(), f.l.Config, SelectActive, nil, how, time.Now())
 		if err != nil || len(l.Active) != 10 {
 			t.Fatalf("%+v, %v", l, err)
 		}
@@ -785,7 +787,7 @@ func TestListPRsOfFrozenTasks(t *testing.T) {
 	f.open("t1")
 	list := func(sel Selection, how Lookup, requests, branches int) *Listing {
 		t.Helper()
-		l, err := List(context.Background(), f.l.Config, sel, how, time.Now())
+		l, err := List(context.Background(), f.l.Config, sel, nil, how, time.Now())
 		if err != nil || len(l.Warnings) != 0 {
 			t.Fatalf("%+v, %v", l, err)
 		}
@@ -834,6 +836,102 @@ func TestListPRsOfFrozenTasks(t *testing.T) {
 		t.Errorf("on its own: %+v", s.PRs)
 	}
 	f.wantRequests(6)
+}
+
+// A task that's left out for its type takes no part in the lookup, the count or the warnings.
+func TestListTypes(t *testing.T) {
+	f := newPRFixture(t, "kind = \"github\"\n")
+	survey := tasktypetest.Register(t)
+	f.open("dev")
+	for _, name := range []string{"sur", "aside"} {
+		dir, _ := f.open(name)
+		if err := task.Update(dir, func(tf *task.File) error { tf.Type = survey.Name; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(f.tasks, "aside", ".mh", task.FrozenName), "since = [")
+	write(t, task.FilePath(filepath.Join(f.tasks, "broken")), "not toml [")
+	write(t, task.FilePath(filepath.Join(f.tasks, "next")), "schema = 5\ntype = \"review\"\n")
+
+	list := func(want string, frozen, warnings int, types ...*tasktype.Type) {
+		t.Helper()
+		l, err := List(context.Background(), f.l.Config, SelectActive, types, LookupStale, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, s := range l.Active {
+			got = append(got, s.Name+":"+s.Type)
+		}
+		if strings.Join(got, " ") != want || l.FrozenCount != frozen || len(l.Warnings) != warnings {
+			t.Errorf("%q, %d frozen, warnings %q; want %q", got, l.FrozenCount, l.Warnings, want)
+		}
+	}
+	list("broken:development dev:development", 0, 0, tasktype.Development)
+	f.wantRequests(1)
+	if got := strings.Count(f.hub.Requests()[0].Query, "pullRequests("); got != 1 {
+		t.Errorf("asked about %d branches, want 1", got)
+	}
+	list("sur:survey", 1, 1, survey)
+	list("broken:development dev:development sur:survey", 1, 1, survey, tasktype.Development)
+	list("broken:development dev:development next: sur:survey", 1, 1)
+}
+
+// A task whose type has no pull requests takes no part in the lookup, and the lookup of the
+// others is the same with it as without it.
+func TestPRsByType(t *testing.T) {
+	f := newPRFixture(t, "kind = \"github\"\n")
+	survey := tasktypetest.Register(t)
+	dev, n := f.open("dev")
+	progress(t, dev, "phase: delivering\napproved: 2026-12-18")
+
+	list := func() (tasks map[string]*Status, query string) {
+		t.Helper()
+		before := len(f.hub.Requests())
+		l, err := List(context.Background(), f.l.Config, SelectActive, nil, LookupAlways, time.Now())
+		if err != nil || len(l.Warnings) > 0 {
+			t.Fatal(err, l.Warnings)
+		}
+		f.wantRequests(before + 1)
+		tasks = map[string]*Status{}
+		for _, s := range l.Active {
+			tasks[s.Name] = s
+		}
+		if s := tasks["dev"]; len(s.PRs) != 1 || s.PRs[0].Number != n || s.Attention.State != NeedsYou || s.Attention.Summary != fmt.Sprintf("PR #%d can be merged", n) {
+			t.Errorf("dev: PRs %+v, attention %+v", s.PRs, s.Attention)
+		}
+		return tasks, f.hub.Requests()[before].Query
+	}
+	_, alone := list()
+
+	sur, _ := f.open("sur")
+	setType := func(name string) {
+		t.Helper()
+		if err := task.Update(sur, func(tf *task.File) error { tf.Type = name; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setType(survey.Name)
+	progress(t, sur, "phase: sort\napproved: 2026-12-18")
+	tasks, both := list()
+	if both != alone {
+		t.Errorf("the query with a survey:\n%s\nwithout one:\n%s", both, alone)
+	}
+	if s := tasks["sur"]; s.Type != survey.Name || s.PRs == nil || len(s.PRs) != 0 || s.Attention.State != Stopped || len(s.Warnings) > 0 {
+		t.Errorf("sur: PRs %+v, attention %+v, warnings %q", s.PRs, s.Attention, s.Warnings)
+	}
+	wantLogged(t, sur)
+	if _, err := os.Stat(cachePath(sur)); !os.IsNotExist(err) {
+		t.Errorf("an answer was saved for the survey: %v", err)
+	}
+	requests := len(f.hub.Requests())
+	f.look("sur", LookupAlways)
+	f.wantRequests(requests)
+
+	setType(tasktype.Development.Name)
+	if s := f.look("sur", LookupAlways); len(s.PRs) != 1 {
+		t.Errorf("as a development task: PRs %+v", s.PRs)
+	}
 }
 
 // TestPRsOfLayers has three branches that share worktree app, with the top one checked out.

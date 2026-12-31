@@ -156,6 +156,9 @@ func untoldNote(harness string) string {
 // refusal to change the coordinator's harness, after "this command again".
 func saveRoles(cmd *cobra.Command, version string, l *config.Loaded, e *task.Entry, o task.ChangeOptions, next string) (*roleChange, error) {
 	name, errOut := e.FullName(), cmd.ErrOrStderr()
+	if err := checkTypeRoles(e, o); err != nil {
+		return nil, err
+	}
 	o.CheckHarness = func() error { return checkNoCoordinator(cmd, l, e, next) }
 	res, err := task.ChangeRoles(cmd.Context(), l, e.Dir, o)
 	if err != nil {
@@ -191,6 +194,17 @@ func saveRoles(cmd *cobra.Command, version string, l *config.Loaded, e *task.Ent
 		}
 	}
 	return change, nil
+}
+
+// checkTypeRoles refuses to change roles that the task's type doesn't have.
+func checkTypeRoles(e *task.Entry, o task.ChangeOptions) error {
+	t := e.File.TaskType()
+	for _, role := range config.RoleNames {
+		if _, given := o.Roles[role]; (given || slices.Contains(o.Reset, role)) && !t.HasRole(role) {
+			return Usagef("%s is a %s task, which has no %s; its roles are %s", e.FullName(), t.Name, role, strings.Join(t.Roles, ", "))
+		}
+	}
+	return nil
 }
 
 // printRoleChange prints what a change did. nextStart means that no coordinator
@@ -268,6 +282,7 @@ func writeRoles(w io.Writer, l *config.Loaded, name string, f *task.File) error 
 	writeRolesHeader(&b, l, name, f)
 	roles := table.Roles{
 		Loaded: l,
+		Names:  f.TaskType().Roles,
 		// Also "task <name>, from profile <profile>", for its copy of the default one.
 		Own:            func(source string) bool { return strings.HasPrefix(source, "task ") },
 		DefaultProfile: "the config's default profile",
@@ -280,7 +295,7 @@ func writeRoles(w io.Writer, l *config.Loaded, name string, f *task.File) error 
 func writeRolesVerbose(w io.Writer, l *config.Loaded, name string, f *task.File) error {
 	var b strings.Builder
 	writeRolesHeader(&b, l, name, f)
-	writeRoleLines(&b, l)
+	writeRoleLines(&b, l, f.TaskType().Roles)
 	_, err := io.WriteString(w, b.String())
 	return err
 }
@@ -298,9 +313,9 @@ func writeRolesHeader(b *strings.Builder, l *config.Loaded, name string, f *task
 	fmt.Fprintf(b, "task %s, %s\n\n", name, profile)
 }
 
-// writeRoleLines writes what each role runs on in l, and where each value is from.
-func writeRoleLines(b *strings.Builder, l *config.Loaded) {
-	for _, role := range config.RoleNames {
+// writeRoleLines writes what each of the roles runs on in l, and where each value is from.
+func writeRoleLines(b *strings.Builder, l *config.Loaded, roles []string) {
+	for _, role := range roles {
 		fmt.Fprintf(b, "%s: %s\n", role, l.DescribeRole(role))
 		for _, v := range roleValues(l, role) {
 			fmt.Fprintf(b, "  %s = %s  # %s\n", v.Path[2], v.TOML(), v.Source)
@@ -326,13 +341,13 @@ type roleJSON struct {
 }
 
 func writeRolesJSON(w io.Writer, l *config.Loaded, name string, f *task.File) error {
-	return writeJSON(w, taskRolesJSON{Task: name, Profile: f.Profile, DefaultProfile: f.DefaultProfile, Recorded: f.Roles, Roles: rolesJSON(l)})
+	return writeJSON(w, taskRolesJSON{Task: name, Profile: f.Profile, DefaultProfile: f.DefaultProfile, Recorded: f.Roles, Roles: rolesJSON(l, f.TaskType().Roles)})
 }
 
-// rolesJSON returns what each role runs on in l.
-func rolesJSON(l *config.Loaded) map[string]roleJSON {
+// rolesJSON returns what each of the roles in names runs on in l.
+func rolesJSON(l *config.Loaded, names []string) map[string]roleJSON {
 	roles := map[string]roleJSON{}
-	for _, role := range config.RoleNames {
+	for _, role := range names {
 		c := l.Config.Role(role)
 		r := roleJSON{Harness: l.Config.RoleHarness(role), Model: l.Config.ResolveModel(c.Model), Effort: c.Effort, Sources: map[string]string{}}
 		if role != "coordinator" {

@@ -7,58 +7,22 @@ import (
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/frontmatter"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // PhaseAll stands for every phase.
 const PhaseAll = "all"
 
-var (
-	outlinePhase  = []string{frontmatter.PhaseOutline}
-	designPhases  = []string{frontmatter.PhaseDesign, frontmatter.PhaseAwaitingApproval}
-	stepPhase     = []string{frontmatter.PhaseImplementing}
-	deliverPhases = []string{frontmatter.PhaseDelivering, frontmatter.PhaseRollout}
-	workPhases    = slices.Concat(stepPhase, deliverPhases)
-)
-
-// sectionPhases maps each coordinator and playbook section to its phases; nil
-// means the core, which the harness notes and the facts also belong to.
-var sectionPhases = map[string][]string{
-	"roles/coordinator/10-locate.md":   nil,
-	"roles/coordinator/15-state.md":    nil,
-	"roles/coordinator/20-resume.md":   nil,
-	"roles/coordinator/25-gates.md":    nil,
-	"roles/coordinator/27-agents.md":   nil,
-	"roles/coordinator/30-sources.md":  outlinePhase,
-	"roles/coordinator/40-task-doc.md": outlinePhase,
-	"roles/coordinator/50-design.md":   designPhases,
-	"roles/coordinator/60-approval.md": designPhases,
-
-	"playbooks/coordinated/10-coordinate.md":  workPhases,
-	"playbooks/coordinated/20-steps.md":       stepPhase,
-	"playbooks/coordinated/25-reviews.md":     workPhases,
-	"playbooks/coordinated/30-parallelism.md": stepPhase,
-	"playbooks/coordinated/40-deliver.md":     deliverPhases,
-	pullRequests:                              deliverPhases,
-	"playbooks/coordinated/50-delivered.md":   append(slices.Clone(deliverPhases), frontmatter.PhaseDone),
-}
-
 // pullRequests is only printed for a task with a repo that's delivered by pull request.
-const pullRequests = "playbooks/coordinated/45-pull-requests.md"
-
-// protectedSections can't be replaced: they hold the approval points, or say what
-// mh parses and how a review is recorded (design M2 §7.2, M2.5 §7).
-var protectedSections = map[string][]string{
-	RoleCoordinator: {"state", "gates"},
-	RoleReviewer:    {"read-only", "format"},
-}
+const pullRequests = "types/development/playbooks/coordinated/45-pull-requests.md"
 
 // sharedTexts are the replaceable files of prompts/shared/.
 var sharedTexts = []string{"principles", "commit-message"}
 
 func sharedTemplate(name string) string { return "shared/" + name + ".md" }
 
-func isProtected(role, section string) bool {
-	return slices.Contains(protectedSections[role], section)
+func isProtected(t *tasktype.Type, role, section string) bool {
+	return slices.Contains(t.Prompts.Protected[role], section)
 }
 
 // sectionName is the file name without its number and extension.
@@ -68,39 +32,36 @@ func sectionName(file string) string {
 }
 
 // sectionNames returns the names of the role's sections, in prompt order. The
-// coordinator has those of every playbook.
-func sectionNames(role string) []string {
-	_, files, _ := templates() // Sections and Render report the error
-	var own, playbook []string
-	for _, f := range files {
-		switch dir := path.Dir(f); {
-		case dir == "roles/"+role:
-			own = append(own, sectionName(f))
-		case role == RoleCoordinator && path.Dir(dir) == "playbooks":
-			playbook = append(playbook, sectionName(f))
+// coordinator has those of every playbook of the type.
+func sectionNames(t *tasktype.Type, role string) []string {
+	_, all, _ := templates(t) // Sections and Render report the error
+	files := filesIn(all, t, "roles/"+role)
+	if role == RoleCoordinator {
+		for _, pb := range t.Playbooks {
+			files = append(files, filesIn(all, t, "playbooks/"+pb)...)
 		}
 	}
-	return append(own, playbook...)
+	names := make([]string, 0, len(files))
+	for _, f := range files {
+		names = append(names, sectionName(f))
+	}
+	return names
 }
 
-func replaceable(role string) []string {
-	return slices.DeleteFunc(sectionNames(role), func(name string) bool { return isProtected(role, name) })
+func replaceable(t *tasktype.Type, role string) []string {
+	return slices.DeleteFunc(sectionNames(t, role), func(name string) bool { return isProtected(t, role, name) })
 }
 
-// Phases returns the phases with instructions of their own, in order.
-func Phases() []string { return frontmatter.Phases() }
+func validPhase(t *tasktype.Type, phase string) bool { return phase == PhaseAll || t.HasPhase(phase) }
 
-func validPhase(phase string) bool {
-	return phase == PhaseAll || slices.Contains(Phases(), phase)
-}
-
-// Covers reports whether the sections of loaded include all those of phase.
-// Either may be PhaseAll; an unknown phase covers nothing and isn't covered.
-func Covers(loaded, phase string) bool {
-	if !validPhase(loaded) || !validPhase(phase) {
+// Covers reports whether the coordinator's sections of loaded include all those of
+// phase, in a task of type t. Either may be PhaseAll; an unknown phase covers nothing
+// and isn't covered.
+func Covers(t *tasktype.Type, loaded, phase string) bool {
+	if !validPhase(t, loaded) || !validPhase(t, phase) {
 		return false
 	}
-	for _, phases := range sectionPhases {
+	for _, phases := range t.Prompts.Phases[RoleCoordinator] {
 		if phases != nil && inPhase(phases, phase) && !inPhase(phases, loaded) {
 			return false
 		}
@@ -112,9 +73,8 @@ func inPhase(phases []string, phase string) bool {
 	return phase == PhaseAll || slices.Contains(phases, phase)
 }
 
-// included reports whether a coordinator or playbook section is part of d.
-func included(d *Data, section string) bool {
-	phases := sectionPhases[section]
+// included reports whether a section with these phases is part of d.
+func included(d *Data, phases []string) bool {
 	if phases == nil {
 		return !d.PhaseOnly
 	}
@@ -133,16 +93,15 @@ func setPhase(d *Data, requested string) {
 		return
 	}
 	if d.Task == nil {
-		d.Phase = frontmatter.PhaseOutline
+		d.Phase = d.TaskType().FirstPhase()
 		return
 	}
 	d.Phase = PhaseAll
-	r, err := frontmatter.Load(d.Task.Dir)
-	switch {
+	switch r, err := frontmatter.Load(d.Task.Dir, d.TaskType()); {
 	case err != nil:
 		d.PhaseWarning = fmt.Sprintf("`%s` can't be read (%v)", frontmatter.FileName, err)
 	case r.State == frontmatter.None:
-		d.Phase = frontmatter.PhaseOutline
+		d.Phase = d.TaskType().FirstPhase()
 	case r.State == frontmatter.Missing:
 		d.PhaseWarning = fmt.Sprintf("`%s` has no front matter", frontmatter.FileName)
 	case r.State == frontmatter.Invalid:

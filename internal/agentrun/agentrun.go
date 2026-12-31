@@ -460,8 +460,9 @@ func newSessionID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-// open checks --out and returns the config with the task's roles.
-func (r *run) open(ctx context.Context, l *config.Loaded) (*config.Loaded, error) {
+// open checks --out, and that the task has the role that command is for. It returns the
+// config with the task's roles.
+func (r *run) open(ctx context.Context, l *config.Loaded, command, role string) (*config.Loaded, error) {
 	req := r.req
 	r.out = abs(req.Cwd, req.Out)
 	notes := filepath.Dir(r.out)
@@ -481,6 +482,9 @@ func (r *run) open(ctx context.Context, l *config.Loaded) (*config.Loaded, error
 	if err != nil {
 		return nil, err
 	}
+	if err := task.CheckRole(&task.Entry{Name: filepath.Base(r.taskDir), Dir: r.taskDir, File: f}, command, role); err != nil {
+		return nil, err
+	}
 	r.taskName = f.FullName
 	return task.Config(ctx, l, r.taskDir, f)
 }
@@ -497,7 +501,7 @@ func (r *run) readBrief() error {
 
 func validate(ctx context.Context, l *config.Loaded, req Request) (*run, error) {
 	r := &run{req: req}
-	l, err := r.open(ctx, l)
+	l, err := r.open(ctx, l, "mh agent run "+req.Role, req.Role)
 	if err != nil {
 		return nil, err
 	}

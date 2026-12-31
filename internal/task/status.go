@@ -16,6 +16,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/landing"
 	"github.com/mrpdaemon/mh/internal/repo"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // Info is a task with live git state, the base of `mh task status`.
@@ -25,6 +26,7 @@ type Info struct {
 	Managed  bool       `json:"managed"`
 	Error    string     `json:"error,omitempty"` // a broken task.toml
 	Created  *time.Time `json:"created,omitempty"`
+	Type     string     `json:"type,omitempty"` // "" for one that this mh doesn't know
 	Playbook string     `json:"playbook,omitempty"`
 	Profile  string     `json:"profile,omitempty"`
 	// DefaultProfile is the name of the recorded copy's profile.
@@ -43,6 +45,12 @@ type Info struct {
 	// homeless are the main worktrees of repos that have Branches but no main worktree,
 	// neither recorded nor on disk.
 	homeless []WorktreeInfo
+}
+
+// TaskType is the task's type, or nil if this mh doesn't know it.
+func (in *Info) TaskType() *tasktype.Type {
+	t, _ := tasktype.Get(in.Type)
+	return t
 }
 
 // WorktreeInfo is one worktree of a task: recorded in task.toml, found on
@@ -96,6 +104,9 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 		in.Error = e.Err.Error()
 	} else {
 		in.Tracker = new(TrackerOf(c, e.File))
+	}
+	if t, err := e.Type(); err == nil {
+		in.Type = t.Name
 	}
 	if f := e.File; f != nil {
 		in.Playbook, in.Profile, in.Roles, in.Source = f.Playbook, f.Profile, f.Roles, f.Source
@@ -304,13 +315,14 @@ type KnownPRs func(repo, main, branch string) landing.PRs
 // order. It's empty if every worktree that's there is clean, and the branches of
 // all of them, Branches included, are in origin/<default> or gone. A missing
 // worktree's branch that an archive would keep doesn't count. A task.toml that can't
-// be read is a reason too, since the recorded worktrees are then unknown. It uses
-// local refs; nothing is fetched. known may be nil. err is the first check that
-// failed, which is also among the reasons.
+// be read is a reason too, since the recorded worktrees are then unknown. So is having no
+// worktrees, unless the task's type has none. It uses local refs; nothing is fetched.
+// known may be nil. err is the first check that failed, which is also among the reasons.
 func Unlanded(ctx context.Context, in *Info, known KnownPRs) (blockers []Blocker, err error) {
+	t := in.TaskType()
 	if in.Error != "" {
 		blockers = append(blockers, Blocker{Text: in.Error})
-	} else if len(in.Worktrees)+len(in.homeless) == 0 {
+	} else if len(in.Worktrees)+len(in.homeless) == 0 && (t == nil || t.Worktrees != tasktype.WorktreesNone) {
 		blockers = append(blockers, Blocker{Text: "the task has no worktrees"})
 	}
 	for _, w := range slices.Concat(in.Worktrees, in.homeless) {

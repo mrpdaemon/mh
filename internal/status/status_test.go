@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,8 @@ import (
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/session/sessiontest"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -193,7 +196,7 @@ func TestReadyToArchive(t *testing.T) {
 				t.Errorf("ready %v, attention %+v; want %v", s.ReadyToArchive, s.Attention, tc.want)
 			}
 			blockers := []string{}
-			if s.FrontMatter.Phase == frontmatter.PhaseDone && !tc.want {
+			if s.FrontMatter.Phase == "done" && !tc.want {
 				blockers = append(blockers, "app: branch t1 has commits that haven't landed on origin/main")
 			}
 			if s.ArchiveBlockers == nil || !slices.Equal(s.ArchiveBlockers, blockers) {
@@ -203,6 +206,70 @@ func TestReadyToArchive(t *testing.T) {
 				t.Errorf("warnings %q", s.Warnings)
 			}
 		})
+	}
+}
+
+// TestReadyToArchiveByType has a task whose commits have landed and one without worktrees.
+func TestReadyToArchiveByType(t *testing.T) {
+	f := newFixture(t)
+	tasktypetest.Register(t)
+	errand := tasktypetest.New()
+	errand.Name, errand.Ready, errand.DonePhase = "errand", tasktype.ReadyLanded, "shelved"
+	t.Cleanup(tasktype.Register(errand))
+
+	landed := f.new("landed")
+	testutil.Commit(t, filepath.Join(landed, "app"), "a.txt", "a\n", "A")
+	testutil.Git(t, filepath.Join(landed, "app"), "push", "--quiet", "origin", "HEAD:main")
+	if _, err := task.New(context.Background(), f.l, task.NewOptions{Name: "bare"}); err != nil {
+		t.Fatal(err)
+	}
+	const noWorktrees = "the task has no worktrees"
+	for _, tc := range []struct {
+		typ, phase   string
+		landed, bare bool
+		blocker      string // of bare
+	}{
+		{"development", "done", true, false, noWorktrees},
+		{"development", "", true, false, ""},
+		{"development", "rollout", false, false, ""},
+		{"survey", "shelved", false, false, ""},
+		{"survey", "sort", false, false, ""},
+		{"survey", "", false, false, ""},
+		{"errand", "shelved", true, true, ""},
+		{"errand", "sort", false, false, ""},
+		{"errand", "", true, false, ""},
+		{"review", "done", false, false, ""}, // unknown
+		{"review", "", false, false, ""},
+	} {
+		for name, want := range map[string]bool{"landed": tc.landed, "bare": tc.bare} {
+			dir := filepath.Join(f.tasks, name)
+			b, err := os.ReadFile(task.FilePath(dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, task.FilePath(dir), regexp.MustCompile(`(?m)^type = .*$`).ReplaceAllString(string(b), fmt.Sprintf("type = %q", tc.typ)))
+			if err := os.RemoveAll(filepath.Join(dir, frontmatter.FileName)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.phase != "" {
+				progress(t, dir, "phase: "+tc.phase+"\napproved: 2026-12-18")
+			}
+			e, err := task.Find(context.Background(), f.l.Config, name, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			blockers := []string{}
+			if name == "bare" && tc.blocker != "" {
+				blockers = append(blockers, tc.blocker)
+			}
+			ready, err := Ready(context.Background(), f.l.Config, e, nil)
+			s := f.describe(name)
+			if err != nil || ready != want || s.ReadyToArchive != want || (s.Attention.State == ReadyToArchive) != want ||
+				!slices.Equal(s.ArchiveBlockers, blockers) || len(s.Warnings) > 0 {
+				t.Errorf("%s in %q, %s: Ready %v, %v; ready %v, attention %+v, blockers %q, warnings %q; want %v, %q",
+					tc.typ, tc.phase, name, ready, err, s.ReadyToArchive, s.Attention, s.ArchiveBlockers, s.Warnings, want, blockers)
+			}
+		}
 	}
 }
 
@@ -589,19 +656,19 @@ func TestDescribeInvalidFrontMatter(t *testing.T) {
 		t.Errorf("without a snapshot: %+v", fm)
 	}
 
-	err := frontmatter.SaveSnapshot(dir, &frontmatter.FrontMatter{Phase: frontmatter.PhaseDesign, Steps: []frontmatter.Step{},
+	err := frontmatter.SaveSnapshot(dir, &frontmatter.FrontMatter{Phase: "design", Steps: []frontmatter.Step{},
 		Waiting: &frontmatter.Waiting{Kind: "question", Summary: "which repo?"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s = f.describe("t1")
-	if fm := s.FrontMatter; fm.State != frontmatter.Invalid || !fm.Stale || len(fm.Errors) != 1 || fm.Phase != frontmatter.PhaseDesign {
+	if fm := s.FrontMatter; fm.State != frontmatter.Invalid || !fm.Stale || len(fm.Errors) != 1 || fm.Phase != "design" {
 		t.Errorf("with a snapshot: %+v", fm)
 	}
 	wantAttention(t, s, NeedsYou, "question: which repo?")
 
 	progress(t, dir, "phase: outline")
-	if fm := f.describe("t1").FrontMatter; fm.State != frontmatter.OK || fm.Stale || fm.Phase != frontmatter.PhaseOutline || fm.Waiting != nil {
+	if fm := f.describe("t1").FrontMatter; fm.State != frontmatter.OK || fm.Stale || fm.Phase != "outline" || fm.Waiting != nil {
 		t.Errorf("fixed: %+v", fm)
 	}
 }
@@ -638,7 +705,7 @@ func TestDescribeWarnings(t *testing.T) {
 func TestList(t *testing.T) {
 	f := newFixture(t)
 	for _, sel := range []Selection{SelectActive, SelectFrozen, SelectAll} {
-		if l, err := List(context.Background(), f.l.Config, sel, LookupStale, time.Now()); err != nil || len(l.Active)+len(l.Frozen)+l.FrozenCount > 0 {
+		if l, err := List(context.Background(), f.l.Config, sel, nil, LookupStale, time.Now()); err != nil || len(l.Active)+len(l.Frozen)+l.FrozenCount > 0 {
 			t.Errorf("no tasks: %+v, %v", l, err)
 		}
 	}
@@ -653,7 +720,7 @@ func TestList(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	l, err := List(context.Background(), f.l.Config, SelectActive, LookupStale, time.Now())
+	l, err := List(context.Background(), f.l.Config, SelectActive, nil, LookupStale, time.Now())
 	if err != nil || len(l.Active) != 3 || len(l.Frozen) != 0 || l.FrozenCount != 1 {
 		t.Fatalf("%+v, %v", l, err)
 	}
@@ -726,7 +793,7 @@ func TestJSON(t *testing.T) {
 
 	s := f.describe("t1")
 	m := object(t, s)
-	wantKeys(t, "status", m, "name dir managed created playbook profile default_profile roles issues source tracker worktrees branches"+added)
+	wantKeys(t, "status", m, "name dir managed created type playbook profile default_profile roles issues source tracker worktrees branches"+added)
 	wantKeys(t, "tracker", m["tracker"], "name kind from mixed unknown")
 	for k, v := range object(t, s.Info) {
 		if !reflect.DeepEqual(m[k], v) {
@@ -801,7 +868,7 @@ func TestJSON(t *testing.T) {
 	// A folder mh knows nothing about: no list is null.
 	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "old", filepath.Join(f.tasks, "old", "app"), "origin/main")
 	m = object(t, f.describe("old"))
-	wantKeys(t, "unmanaged status", m, "name dir managed issues tracker worktrees branches"+added)
+	wantKeys(t, "unmanaged status", m, "name dir managed type issues tracker worktrees branches"+added)
 	want := map[string]any{
 		"front_matter": map[string]any{"state": "none", "stale": false, "errors": []any{}, "warnings": []any{},
 			"phase": "", "approved": "", "steps": []any{}, "waiting": nil, "next": ""},
@@ -849,9 +916,52 @@ func TestActivity(t *testing.T) {
 		if len(got.Worktrees) != 0 || len(want.Worktrees) != 1 {
 			t.Errorf("worktrees %+v, and in Describe %+v", got.Worktrees, want.Worktrees)
 		}
+		if got.Type != "development" || want.Type != got.Type {
+			t.Errorf("type %q, and in Describe %q", got.Type, want.Type)
+		}
 		got.Info, want.Info = nil, nil
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%d subagents: got %+v, want %+v", subagents, got, want)
 		}
 	}
+}
+
+// TestFrontMatterByType checks Describe and Activity, which build the task's Info apart.
+func TestFrontMatterByType(t *testing.T) {
+	f := newFixture(t)
+	survey := tasktypetest.Register(t)
+	res, err := task.New(context.Background(), f.l, task.NewOptions{Name: "s1", Type: survey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, want FrontMatter, attention string) {
+		t.Helper()
+		e, err := task.Find(context.Background(), f.l.Config, "s1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.Warnings = []string{}
+		for from, s := range map[string]*Status{"Describe": f.describe("s1"), "Activity": Activity(e, time.Now())} {
+			if !reflect.DeepEqual(s.FrontMatter, want) || s.Attention.State != attention || s.ReadyToArchive {
+				t.Errorf("%s, %s: %+v, attention %+v, ready %v; want %+v, %s", name, from, s.FrontMatter, s.Attention, s.ReadyToArchive, want, attention)
+			}
+		}
+	}
+
+	progress(t, res.Dir, "phase: sort\napproved: 2026-12-18\nwaiting: {kind: question, summary: \"which one?\"}")
+	sorting := frontmatter.FrontMatter{Phase: "sort", Approved: "2026-12-18", Steps: []frontmatter.Step{},
+		Waiting: &frontmatter.Waiting{Kind: "question", Summary: "which one?"}}
+	check("valid", FrontMatter{State: frontmatter.OK, Errors: []string{}, FrontMatter: sorting}, NeedsYou)
+
+	if err := frontmatter.SaveSnapshot(res.Dir, &sorting); err != nil {
+		t.Fatal(err)
+	}
+	progress(t, res.Dir, "phase: design\nnext: x")
+	check("development's", FrontMatter{State: frontmatter.Invalid, Stale: true, FrontMatter: sorting, Errors: []string{
+		`progress.md front matter, line 2: unknown phase "design"; use one of collect, sort, shelved`,
+		`progress.md front matter, line 3: unknown key "next"; the allowed keys are phase, approved and waiting`,
+	}}, NeedsYou)
+
+	write(t, task.FilePath(res.Dir), "schema = 5\ntype = \"review\"\n")
+	check("an unknown type", FrontMatter{State: frontmatter.None, Errors: []string{}, FrontMatter: frontmatter.FrontMatter{Steps: []frontmatter.Step{}}}, Unknown)
 }

@@ -31,9 +31,10 @@ type Request struct {
 // says otherwise, the prompt is for how the role runs. RoleFindTaskRepos is
 // task-independent and skips task resolution, while still loading
 // customizations. Problems with TaskDir or Task, an EnvTask that matches no
-// task, a task.toml that's broken or doesn't fit the config, and customizations
-// that can't be read are errors. Other problems with EnvTask or the working
-// directory are warnings, and the prompt renders without a task.
+// task, a task.toml that's broken or doesn't fit the config, a role that the task's
+// type doesn't have, and customizations that can't be read or are misplaced are
+// errors. Other problems with EnvTask or the working directory are warnings, and the
+// prompt renders without a task.
 func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, error) {
 	in := Input{Role: r.Role, Version: r.Version}
 	var warnings []string
@@ -94,10 +95,15 @@ func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, e
 				res = &task.Resolution{Status: task.None, Matches: []*task.Match{}}
 			}
 		}
-		if res.Status == task.Found && !r.HasRoles {
+		if res.Status == task.Found {
 			e := res.Matches[0].Entry
-			if l, err = task.Config(ctx, l, e.Dir, e.File); err != nil {
+			if err := task.CheckRole(e, "mh role "+r.Role, r.Role); err != nil {
 				return nil, nil, err
+			}
+			if !r.HasRoles {
+				if l, err = task.Config(ctx, l, e.Dir, e.File); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 		in.Resolution = res
@@ -110,7 +116,7 @@ func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, e
 	if d.Process && r.Role == RoleReviewer {
 		d.Reviewer.RunAs = config.RunProcess // the reviewer's sections go by this
 	}
-	if d.Layers, err = LoadLayers(l.Config.Paths.RolesDir, r.Role); err != nil {
+	if d.Layers, err = LoadLayers(l.Config.Paths.RolesDir, d.TaskType(), r.Role); err != nil {
 		return nil, nil, err
 	}
 	for _, p := range d.Layers.Problems {

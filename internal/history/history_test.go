@@ -17,8 +17,12 @@ import (
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
+	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
+
+var dev = tasktype.Development
 
 func newTaskDir(t *testing.T) string {
 	t.Helper()
@@ -94,10 +98,70 @@ func TestResolveDoc(t *testing.T) {
 		{"-", "", false},
 	}
 	for _, tc := range cases {
-		got, ok := ResolveDoc(tc.arg)
+		got, ok := ResolveDoc(dev, tc.arg)
 		if got != tc.want || ok != tc.ok {
 			t.Errorf("ResolveDoc(%q) = (%q, %v), want (%q, %v)", tc.arg, got, ok, tc.want, tc.ok)
 		}
+	}
+}
+
+func TestResolveDocByType(t *testing.T) {
+	survey := tasktypetest.New()
+	for arg, want := range map[string]string{
+		"survey": "survey.md", "./survey.md": "survey.md", "progress": "progress.md", "notes/a.md": "notes/a.md",
+		"finds": "finds", "finds/": "finds", "finds/a/b.md": "finds/a/b.md",
+		"task": "", "design.md": "", "findsfoo": "", "finds/../task.md": "",
+	} {
+		if got, ok := ResolveDoc(survey, arg); got != want || ok != (want != "") {
+			t.Errorf("%q: %q, %v, want %q", arg, got, ok, want)
+		}
+	}
+	if got, ok := ResolveDoc(dev, "finds/a.md"); ok {
+		t.Errorf("development has %q", got)
+	}
+}
+
+func TestByType(t *testing.T) {
+	testutil.Env(t)
+	ctx := context.Background()
+	survey := tasktypetest.New()
+	dir := newTaskDir(t)
+	writeDoc(t, dir, "task.md", "not a survey's\n")
+	if res, err := Snapshot(ctx, dir, survey, "none", SnapshotOptions{}); err != nil || res.Commit != "" {
+		t.Fatalf("a snapshot without documents: %+v, %v", res, err)
+	}
+
+	for _, doc := range []string{"survey.md", "progress.md", "notes/a.md", "finds/a.md", "finds/b/c.md"} {
+		writeDoc(t, dir, doc, "v1\n")
+	}
+	testutil.Git(t, dir, "init", "--quiet", "finds/empty") // git can't add it
+	res, err := Snapshot(ctx, dir, survey, "first", SnapshotOptions{})
+	if !IsWarning(err) || !res.Committed {
+		t.Fatalf("an entry of finds/ that git can't add: %+v, %v", res, err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "finds", "empty")); err != nil {
+		t.Fatal(err)
+	}
+	files := strings.Fields(histGit(t, dir, "ls-tree", "-r", "--name-only", "HEAD"))
+	if want := []string{"finds/a.md", "finds/b/c.md", "notes/a.md", "progress.md", "survey.md"}; !slices.Equal(files, want) {
+		t.Errorf("the snapshot has %q, want %q", files, want)
+	}
+
+	for _, doc := range []string{"task.md", "design.md", "survey.md", "progress.md", "finds/a.md"} {
+		writeDoc(t, dir, doc, "v2\n")
+	}
+	stat, err := Diff(ctx, dir, survey, DiffOptions{Stat: true})
+	if err != nil || !strings.Contains(stat, "3 files changed") || strings.Contains(stat, "task.md") || !strings.Contains(stat, "finds/a.md") {
+		t.Errorf("the diff: %v\n%s", err, stat)
+	}
+	edits, err := CheckUserEdits(ctx, dir, survey, time.Now())
+	if err != nil || edits == nil || !slices.Equal(edits.Files, []string{"survey.md"}) || strings.Contains(edits.Diff, "finds") {
+		t.Errorf("the user's edits: %+v, %v", edits, err)
+	}
+
+	histGit(t, dir, "tag", "approval")
+	if _, err := Diff(ctx, dir, survey, DiffOptions{Since: SinceApproval}); err == nil || err.Error() != "tasks of type survey have no approval to compare with" {
+		t.Errorf("since the approval: %v", err)
 	}
 }
 
@@ -108,7 +172,7 @@ func TestLazyCreationAndMissingMeta(t *testing.T) {
 	// Unmanaged folder (no .mh/) fails Snapshot without creating .mh/ or .git.
 	unmanaged := t.TempDir()
 	writeDoc(t, unmanaged, "task.md", "# task\n")
-	if _, err := Snapshot(ctx, unmanaged, "snap", SnapshotOptions{}); err == nil {
+	if _, err := Snapshot(ctx, unmanaged, dev, "snap", SnapshotOptions{}); err == nil {
 		t.Fatal("Snapshot without .mh/ succeeded")
 	}
 	if _, err := os.Stat(filepath.Join(unmanaged, task.MetaDir)); !errors.Is(err, os.ErrNotExist) {
@@ -121,7 +185,7 @@ func TestLazyCreationAndMissingMeta(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(badMeta, task.MetaDir), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Snapshot(ctx, badMeta, "snap", SnapshotOptions{}); err == nil {
+	if _, err := Snapshot(ctx, badMeta, dev, "snap", SnapshotOptions{}); err == nil {
 		t.Fatal("Snapshot with file .mh succeeded")
 	}
 
@@ -131,7 +195,7 @@ func TestLazyCreationAndMissingMeta(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "notes", "empty-sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Snapshot(ctx, dir, "empty", SnapshotOptions{})
+	res, err := Snapshot(ctx, dir, dev, "empty", SnapshotOptions{})
 	if err != nil {
 		t.Fatalf("Snapshot on empty task: %v", err)
 	}
@@ -146,7 +210,7 @@ func TestLazyCreationAndMissingMeta(t *testing.T) {
 	// Adding a tracked doc lazily initializes .mh/history and commits.
 	ts := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	writeDoc(t, dir, "task.md", "# Task\n")
-	res, err = Snapshot(ctx, dir, "turn s1", SnapshotOptions{Now: ts})
+	res, err = Snapshot(ctx, dir, dev, "turn s1", SnapshotOptions{Now: ts})
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
@@ -168,7 +232,7 @@ func TestLazyCreationAndMissingMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeDoc(t, moved, "task.md", "# Task updated\n")
-	res2, err := Snapshot(ctx, moved, "after move", SnapshotOptions{})
+	res2, err := Snapshot(ctx, moved, dev, "after move", SnapshotOptions{})
 	if err != nil {
 		t.Fatalf("Snapshot after move: %v", err)
 	}
@@ -192,7 +256,7 @@ func TestStaleIndexLockAndAtomicInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeDoc(t, damaged, "task.md", "v1\n")
-	if _, err := Snapshot(ctx, damaged, "should fail", SnapshotOptions{}); err == nil {
+	if _, err := Snapshot(ctx, damaged, dev, "should fail", SnapshotOptions{}); err == nil {
 		t.Fatal("Snapshot over non-empty damaged .mh/history succeeded")
 	}
 	if got, err := os.ReadFile(precious); err != nil || string(got) != "keep me" {
@@ -214,7 +278,7 @@ func TestStaleIndexLockAndAtomicInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeDoc(t, dir, "task.md", "v1\n")
-	res1, err := Snapshot(ctx, dir, "snap 1", SnapshotOptions{})
+	res1, err := Snapshot(ctx, dir, dev, "snap 1", SnapshotOptions{})
 	if err != nil || !res1.Committed {
 		t.Fatalf("Snapshot over empty history dir: %+v, %v", res1, err)
 	}
@@ -232,16 +296,16 @@ func TestStaleIndexLockAndAtomicInit(t *testing.T) {
 	}
 
 	writeDoc(t, dir, "task.md", "v2\n")
-	res2, err := Snapshot(ctx, dir, "snap 2", SnapshotOptions{})
+	res2, err := Snapshot(ctx, dir, dev, "snap 2", SnapshotOptions{})
 	if err != nil || !res2.Committed || res2.Commit == res1.Commit {
 		t.Fatalf("Snapshot with planted index.lock: %+v, %v", res2, err)
 	}
 
 	writeDoc(t, dir, "design.md", "d1\n")
-	if out, err := Diff(ctx, dir, DiffOptions{}); err != nil || !strings.Contains(out, "+d1") {
+	if out, err := Diff(ctx, dir, dev, DiffOptions{}); err != nil || !strings.Contains(out, "+d1") {
 		t.Fatalf("Diff with planted index.lock: (%q, %v)", out, err)
 	}
-	edits, err := CheckUserEdits(ctx, dir, time.Date(2026, 12, 22, 11, 0, 0, 0, time.UTC))
+	edits, err := CheckUserEdits(ctx, dir, dev, time.Date(2026, 12, 22, 11, 0, 0, 0, time.UTC))
 	if err != nil || edits == nil || !slices.Equal(edits.Files, []string{"design.md"}) {
 		t.Fatalf("CheckUserEdits with planted index.lock: (%+v, %v)", edits, err)
 	}
@@ -266,7 +330,7 @@ func TestStaleIndexLockAndAtomicInit(t *testing.T) {
 		}
 	}
 	writeDoc(t, dir, "task.md", "v3\n")
-	res3, err := Snapshot(ctx, dir, "snap 3", SnapshotOptions{TagApproval: true})
+	res3, err := Snapshot(ctx, dir, dev, "snap 3", SnapshotOptions{TagApproval: true})
 	if err != nil || !res3.Committed || res3.ApprovalTag != "approval-1" {
 		t.Fatalf("Snapshot with stale ref locks: %+v, %v", res3, err)
 	}
@@ -280,7 +344,7 @@ func TestStaleIndexLockAndAtomicInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeDoc(t, dir, "design.md", "d2\n")
-	edits2, err := CheckUserEdits(ctx, dir, time.Date(2026, 12, 22, 11, 30, 0, 0, time.UTC))
+	edits2, err := CheckUserEdits(ctx, dir, dev, time.Date(2026, 12, 22, 11, 30, 0, 0, time.UTC))
 	if err != nil || edits2 == nil || !slices.Equal(edits2.Files, []string{"design.md"}) {
 		t.Fatalf("CheckUserEdits with stale main.lock: (%+v, %v)", edits2, err)
 	}
@@ -304,7 +368,7 @@ func TestUnaddableNotesEntry(t *testing.T) {
 	testutil.Git(t, spike, "init", "--quiet", "-b", "main")
 
 	// Snapshot returns a WarningError alongside a successful commit and approval tag.
-	res, err := Snapshot(ctx, dir, "approved snap", SnapshotOptions{TagApproval: true})
+	res, err := Snapshot(ctx, dir, dev, "approved snap", SnapshotOptions{TagApproval: true})
 	if err == nil || !IsWarning(err) {
 		t.Fatalf("expected WarningError for empty nested repo in notes/spike, got %v", err)
 	}
@@ -323,7 +387,7 @@ func TestUnaddableNotesEntry(t *testing.T) {
 	// Diff of design.md doesn't even touch notes/ and succeeds with nil error.
 	writeDoc(t, dir, "design.md", "# design\nupdated\n")
 	writeDoc(t, dir, "notes/good.md", "good note\nmore\n")
-	designDiff, err := Diff(ctx, dir, DiffOptions{Docs: []string{"design.md"}})
+	designDiff, err := Diff(ctx, dir, dev, DiffOptions{Docs: []string{"design.md"}})
 	if err != nil {
 		t.Fatalf("Diff(design.md) with broken notes/spike: %v", err)
 	}
@@ -332,7 +396,7 @@ func TestUnaddableNotesEntry(t *testing.T) {
 	}
 
 	// Default Diff (all tracked paths) returns both the usable diff and a WarningError.
-	allDiff, err := Diff(ctx, dir, DiffOptions{})
+	allDiff, err := Diff(ctx, dir, dev, DiffOptions{})
 	if err == nil || !IsWarning(err) {
 		t.Fatalf("Diff(all) with broken notes/spike: expected WarningError, got %v", err)
 	}
@@ -341,7 +405,7 @@ func TestUnaddableNotesEntry(t *testing.T) {
 	}
 
 	// CheckUserEdits does not touch notes/ at all and succeeds without error.
-	edits, err := CheckUserEdits(ctx, dir, time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC))
+	edits, err := CheckUserEdits(ctx, dir, dev, time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC))
 	if err != nil || edits == nil || !slices.Equal(edits.Files, []string{"design.md"}) {
 		t.Fatalf("CheckUserEdits with broken notes/spike: (%+v, %v)", edits, err)
 	}
@@ -361,7 +425,7 @@ func TestUnaddableNotesEntry(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
 
-			res, err := Snapshot(ctx, uDir, "first snap", SnapshotOptions{TagApproval: true})
+			res, err := Snapshot(ctx, uDir, dev, "first snap", SnapshotOptions{TagApproval: true})
 			if err == nil || !IsWarning(err) {
 				t.Fatalf("expected WarningError for unreadable notes subdir, got %v", err)
 			}
@@ -385,7 +449,7 @@ func TestUnaddableNotesEntry(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.Chmod(blocked2, 0o755) })
 
-			res2, err := Snapshot(ctx, uDir2, "first snap", SnapshotOptions{TagApproval: true})
+			res2, err := Snapshot(ctx, uDir2, dev, "first snap", SnapshotOptions{TagApproval: true})
 			if err == nil || !IsWarning(err) {
 				t.Fatalf("expected WarningError when only unreadable subdir in notes/, got %v", err)
 			}
@@ -421,7 +485,7 @@ func TestTrackedPathsOnlyAndWorktreeIsolation(t *testing.T) {
 	writeDoc(t, dir, "notes/step-1.md", "notes 1\n")
 	writeDoc(t, dir, "notes/sub/deep.md", "deep\n")
 
-	res, err := Snapshot(ctx, dir, "initial", SnapshotOptions{})
+	res, err := Snapshot(ctx, dir, dev, "initial", SnapshotOptions{})
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
@@ -446,7 +510,7 @@ func TestTrackedPathsOnlyAndWorktreeIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeDoc(t, dir, "design.md", "# design v2\n")
-	res2, err := Snapshot(ctx, "..", "from worktree", SnapshotOptions{})
+	res2, err := Snapshot(ctx, "..", dev, "from worktree", SnapshotOptions{})
 	if err != nil {
 		t.Fatalf("Snapshot from worktree: %v", err)
 	}
@@ -462,13 +526,13 @@ func TestAddModifyDeleteAndNoop(t *testing.T) {
 
 	writeDoc(t, dir, "task.md", "v1\n")
 	writeDoc(t, dir, "notes/a.md", "note a\n")
-	res1, err := Snapshot(ctx, dir, "snap 1", SnapshotOptions{})
+	res1, err := Snapshot(ctx, dir, dev, "snap 1", SnapshotOptions{})
 	if err != nil || !res1.Committed {
 		t.Fatalf("snap 1: %+v, %v", res1, err)
 	}
 
 	// No-op snapshot when nothing changed.
-	noop, err := Snapshot(ctx, dir, "noop", SnapshotOptions{})
+	noop, err := Snapshot(ctx, dir, dev, "noop", SnapshotOptions{})
 	if err != nil {
 		t.Fatalf("noop: %v", err)
 	}
@@ -481,7 +545,7 @@ func TestAddModifyDeleteAndNoop(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "notes", "a.md")); err != nil {
 		t.Fatal(err)
 	}
-	res2, err := Snapshot(ctx, dir, "snap 2", SnapshotOptions{})
+	res2, err := Snapshot(ctx, dir, dev, "snap 2", SnapshotOptions{})
 	if err != nil || !res2.Committed || res2.Commit == res1.Commit {
 		t.Fatalf("snap 2: %+v, %v", res2, err)
 	}
@@ -493,7 +557,7 @@ func TestAddModifyDeleteAndNoop(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "task.md")); err != nil {
 		t.Fatal(err)
 	}
-	res3, err := Snapshot(ctx, dir, "snap 3", SnapshotOptions{})
+	res3, err := Snapshot(ctx, dir, dev, "snap 3", SnapshotOptions{})
 	if err != nil || !res3.Committed || res3.Commit == res2.Commit {
 		t.Fatalf("snap 3 (delete last file): %+v, %v", res3, err)
 	}
@@ -502,7 +566,7 @@ func TestAddModifyDeleteAndNoop(t *testing.T) {
 	}
 
 	// Subsequent snapshot on empty tree is a no-op.
-	res4, err := Snapshot(ctx, dir, "snap 4", SnapshotOptions{})
+	res4, err := Snapshot(ctx, dir, dev, "snap 4", SnapshotOptions{})
 	if err != nil || res4.Committed || res4.Commit != res3.Commit {
 		t.Fatalf("snap 4: %+v, %v", res4, err)
 	}
@@ -514,7 +578,7 @@ func TestApprovalTagging(t *testing.T) {
 	dir := newTaskDir(t)
 
 	writeDoc(t, dir, "design.md", "v1\n")
-	res1, err := Snapshot(ctx, dir, "first approval", SnapshotOptions{TagApproval: true})
+	res1, err := Snapshot(ctx, dir, dev, "first approval", SnapshotOptions{TagApproval: true})
 	if err != nil {
 		t.Fatalf("first approval: %v", err)
 	}
@@ -533,7 +597,7 @@ func TestApprovalTagging(t *testing.T) {
 
 	// Second approval on a new commit creates approval-2 and moves approval.
 	writeDoc(t, dir, "design.md", "v2\n")
-	res2, err := Snapshot(ctx, dir, "second approval", SnapshotOptions{TagApproval: true})
+	res2, err := Snapshot(ctx, dir, dev, "second approval", SnapshotOptions{TagApproval: true})
 	if err != nil {
 		t.Fatalf("second approval: %v", err)
 	}
@@ -551,7 +615,7 @@ func TestApprovalTagging(t *testing.T) {
 	}
 
 	// Third approval when HEAD already matches working tree (Committed=false) still tags.
-	res3, err := Snapshot(ctx, dir, "re-tag unchanged", SnapshotOptions{TagApproval: true})
+	res3, err := Snapshot(ctx, dir, dev, "re-tag unchanged", SnapshotOptions{TagApproval: true})
 	if err != nil {
 		t.Fatalf("third approval: %v", err)
 	}
@@ -573,22 +637,22 @@ func TestDiff(t *testing.T) {
 	// Missing history on a managed task: default/turn returns "", approval returns ErrNoApproval,
 	// explicit rev returns ErrNoHistory, leading '-' or '^' returns invalid revision error.
 	dir := newTaskDir(t)
-	if out, err := Diff(ctx, dir, DiffOptions{}); err != nil || out != "" {
+	if out, err := Diff(ctx, dir, dev, DiffOptions{}); err != nil || out != "" {
 		t.Errorf("Diff(missing, default) = (%q, %v), want (\"\", nil)", out, err)
 	}
-	if out, err := Diff(ctx, dir, DiffOptions{Since: SinceTurn}); err != nil || out != "" {
+	if out, err := Diff(ctx, dir, dev, DiffOptions{Since: SinceTurn}); err != nil || out != "" {
 		t.Errorf("Diff(missing, turn) = (%q, %v), want (\"\", nil)", out, err)
 	}
-	if _, err := Diff(ctx, dir, DiffOptions{Since: SinceApproval}); !errors.Is(err, ErrNoApproval) {
+	if _, err := Diff(ctx, dir, dev, DiffOptions{Since: SinceApproval}); !errors.Is(err, ErrNoApproval) {
 		t.Errorf("Diff(missing, approval) err = %v, want ErrNoApproval", err)
 	}
-	if _, err := Diff(ctx, dir, DiffOptions{Since: "HEAD~1"}); !errors.Is(err, ErrNoHistory) {
+	if _, err := Diff(ctx, dir, dev, DiffOptions{Since: "HEAD~1"}); !errors.Is(err, ErrNoHistory) {
 		t.Errorf("Diff(missing, HEAD~1) err = %v, want ErrNoHistory", err)
 	}
-	if _, err := Diff(ctx, dir, DiffOptions{Since: "--stat"}); err == nil {
+	if _, err := Diff(ctx, dir, dev, DiffOptions{Since: "--stat"}); err == nil {
 		t.Errorf("Diff(missing, --stat) succeeded, want error")
 	}
-	if _, err := Diff(ctx, dir, DiffOptions{Since: "^HEAD"}); err == nil {
+	if _, err := Diff(ctx, dir, dev, DiffOptions{Since: "^HEAD"}); err == nil {
 		t.Errorf("Diff(missing, ^HEAD) succeeded, want error")
 	}
 	if _, err := os.Stat(lockPath(dir)); !errors.Is(err, os.ErrNotExist) {
@@ -597,7 +661,7 @@ func TestDiff(t *testing.T) {
 
 	// Unmanaged folder (no .mh/) behaves the same without creating .mh/.
 	unmanaged := t.TempDir()
-	if out, err := Diff(ctx, unmanaged, DiffOptions{}); err != nil || out != "" {
+	if out, err := Diff(ctx, unmanaged, dev, DiffOptions{}); err != nil || out != "" {
 		t.Errorf("Diff(unmanaged, default) = (%q, %v)", out, err)
 	}
 	if _, err := os.Stat(filepath.Join(unmanaged, task.MetaDir)); !errors.Is(err, os.ErrNotExist) {
@@ -607,14 +671,14 @@ func TestDiff(t *testing.T) {
 	// Initial snapshot without approval.
 	writeDoc(t, dir, "task.md", "task line 1\n")
 	writeDoc(t, dir, "design.md", "design line 1\n")
-	res1, err := Snapshot(ctx, dir, "snap 1", SnapshotOptions{})
+	res1, err := Snapshot(ctx, dir, dev, "snap 1", SnapshotOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Diff(ctx, dir, DiffOptions{Since: SinceApproval}); !errors.Is(err, ErrNoApproval) {
+	if _, err := Diff(ctx, dir, dev, DiffOptions{Since: SinceApproval}); !errors.Is(err, ErrNoApproval) {
 		t.Errorf("Diff(approval before tag) err = %v, want ErrNoApproval", err)
 	}
-	if out, err := Diff(ctx, dir, DiffOptions{}); err != nil || out != "" {
+	if out, err := Diff(ctx, dir, dev, DiffOptions{}); err != nil || out != "" {
 		t.Errorf("Diff(clean) = (%q, %v), want empty", out, err)
 	}
 
@@ -627,7 +691,7 @@ func TestDiff(t *testing.T) {
 	}
 
 	// Full diff since turn shows all four changes.
-	fullDiff, err := Diff(ctx, dir, DiffOptions{})
+	fullDiff, err := Diff(ctx, dir, dev, DiffOptions{})
 	if err != nil {
 		t.Fatalf("Diff(all): %v", err)
 	}
@@ -652,27 +716,27 @@ func TestDiff(t *testing.T) {
 	}
 
 	// Doc filtering: single file and notes subpath.
-	designDiff, err := Diff(ctx, dir, DiffOptions{Docs: []string{"design.md"}})
+	designDiff, err := Diff(ctx, dir, dev, DiffOptions{Docs: []string{"design.md"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(designDiff, "+design line 2") || strings.Contains(designDiff, "task.md") || strings.Contains(designDiff, "notes/step-1.md") {
 		t.Errorf("filtered design diff unexpected:\n%s", designDiff)
 	}
-	noteDiff, err := Diff(ctx, dir, DiffOptions{Docs: []string{"notes/step-1.md"}})
+	noteDiff, err := Diff(ctx, dir, dev, DiffOptions{Docs: []string{"notes/step-1.md"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(noteDiff, "+note 1") || strings.Contains(noteDiff, "design.md") {
 		t.Errorf("filtered notes/step-1.md diff unexpected:\n%s", noteDiff)
 	}
-	missingDocDiff, err := Diff(ctx, dir, DiffOptions{Docs: []string{"notes/nope.md"}})
+	missingDocDiff, err := Diff(ctx, dir, dev, DiffOptions{Docs: []string{"notes/nope.md"}})
 	if err != nil || missingDocDiff != "" {
 		t.Errorf("Diff(nonexistent note) = (%q, %v), want empty", missingDocDiff, err)
 	}
 
 	// --stat returns diffstat instead of patch hunks.
-	statOut, err := Diff(ctx, dir, DiffOptions{Stat: true})
+	statOut, err := Diff(ctx, dir, dev, DiffOptions{Stat: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -682,18 +746,18 @@ func TestDiff(t *testing.T) {
 
 	// Snapshot with approval tag, then make further edits and another snapshot.
 	writeDoc(t, dir, "task.md", "task restored\n")
-	res2, err := Snapshot(ctx, dir, "approved", SnapshotOptions{TagApproval: true})
+	res2, err := Snapshot(ctx, dir, dev, "approved", SnapshotOptions{TagApproval: true})
 	if err != nil || res2.ApprovalTag != "approval-1" {
 		t.Fatalf("approved snap: %+v, %v", res2, err)
 	}
 	writeDoc(t, dir, "design.md", "design line 1\ndesign line 2\ndesign post-approval\n")
-	if _, err := Snapshot(ctx, dir, "turn 2", SnapshotOptions{}); err != nil {
+	if _, err := Snapshot(ctx, dir, dev, "turn 2", SnapshotOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	writeDoc(t, dir, "design.md", "design line 1\ndesign line 2\ndesign post-approval\ndesign working\n")
 
 	// --since approval spans across the intermediate turn 2 commit.
-	sinceApp, err := Diff(ctx, dir, DiffOptions{Since: SinceApproval, Docs: []string{"design.md"}})
+	sinceApp, err := Diff(ctx, dir, dev, DiffOptions{Since: SinceApproval, Docs: []string{"design.md"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -702,20 +766,20 @@ func TestDiff(t *testing.T) {
 	}
 
 	// --since <rev> accepts explicit SHA and rejects unknown, leading-dash, and negated revisions.
-	sinceRev, err := Diff(ctx, dir, DiffOptions{Since: res1.Commit[:7], Docs: []string{"design.md"}})
+	sinceRev, err := Diff(ctx, dir, dev, DiffOptions{Since: res1.Commit[:7], Docs: []string{"design.md"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(sinceRev, "+design line 2") || !strings.Contains(sinceRev, "+design working") {
 		t.Errorf("since %s diff unexpected:\n%s", res1.Commit[:7], sinceRev)
 	}
-	if _, err := Diff(ctx, dir, DiffOptions{Since: "does-not-exist"}); err == nil || !strings.Contains(err.Error(), "unknown revision") {
+	if _, err := Diff(ctx, dir, dev, DiffOptions{Since: "does-not-exist"}); err == nil || !strings.Contains(err.Error(), "unknown revision") {
 		t.Errorf("unknown revision err = %v, want 'unknown revision'", err)
 	}
-	if _, err := Diff(ctx, dir, DiffOptions{Since: "-bad"}); err == nil {
+	if _, err := Diff(ctx, dir, dev, DiffOptions{Since: "-bad"}); err == nil {
 		t.Errorf("leading-dash revision succeeded, want error")
 	}
-	if _, err := Diff(ctx, dir, DiffOptions{Since: "^HEAD"}); err == nil || strings.Contains(err.Error(), "-c ") {
+	if _, err := Diff(ctx, dir, dev, DiffOptions{Since: "^HEAD"}); err == nil || strings.Contains(err.Error(), "-c ") {
 		t.Errorf("negated revision err = %v, want clean invalid/unknown revision error", err)
 	}
 }
@@ -727,14 +791,14 @@ func TestDiffLiteralPathspecs(t *testing.T) {
 
 	// Seed a baseline commit so Diff runs against HEAD while both files are untracked.
 	writeDoc(t, dir, "task.md", "task v1\n")
-	if _, err := Snapshot(ctx, dir, "baseline", SnapshotOptions{}); err != nil {
+	if _, err := Snapshot(ctx, dir, dev, "baseline", SnapshotOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
 	// Both notes/plan[1].md and notes/plan1.md are newly created (untracked).
 	writeDoc(t, dir, "notes/plan[1].md", "bracket v1\n")
 	writeDoc(t, dir, "notes/plan1.md", "plain v1\n")
-	untrackedDiff, err := Diff(ctx, dir, DiffOptions{Docs: []string{"notes/plan[1].md"}})
+	untrackedDiff, err := Diff(ctx, dir, dev, DiffOptions{Docs: []string{"notes/plan[1].md"}})
 	if err != nil {
 		t.Fatalf("Diff untracked literal path: %v", err)
 	}
@@ -746,12 +810,12 @@ func TestDiffLiteralPathspecs(t *testing.T) {
 	}
 
 	// Snapshot both, then edit both and verify Diff for notes/plan[1].md includes only plan[1].md.
-	if _, err := Snapshot(ctx, dir, "add plans", SnapshotOptions{}); err != nil {
+	if _, err := Snapshot(ctx, dir, dev, "add plans", SnapshotOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	writeDoc(t, dir, "notes/plan[1].md", "bracket v1\nbracket v2\n")
 	writeDoc(t, dir, "notes/plan1.md", "plain v1\nplain v2\n")
-	editedDiff, err := Diff(ctx, dir, DiffOptions{Docs: []string{"notes/plan[1].md"}})
+	editedDiff, err := Diff(ctx, dir, dev, DiffOptions{Docs: []string{"notes/plan[1].md"}})
 	if err != nil {
 		t.Fatalf("Diff edited literal path: %v", err)
 	}
@@ -770,13 +834,13 @@ func TestDiffUnbornHead(t *testing.T) {
 	if err := ensureInit(ctx, dir); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := Diff(ctx, dir, DiffOptions{Since: SinceTurn}); err != nil || out != "" {
+	if out, err := Diff(ctx, dir, dev, DiffOptions{Since: SinceTurn}); err != nil || out != "" {
 		t.Errorf("Diff(unborn, turn) = (%q, %v), want (\"\", nil)", out, err)
 	}
-	if _, err := Diff(ctx, dir, DiffOptions{Since: SinceApproval}); !errors.Is(err, ErrNoApproval) {
+	if _, err := Diff(ctx, dir, dev, DiffOptions{Since: SinceApproval}); !errors.Is(err, ErrNoApproval) {
 		t.Errorf("Diff(unborn, approval) err = %v, want ErrNoApproval", err)
 	}
-	if _, err := Diff(ctx, dir, DiffOptions{Since: "HEAD~1"}); err == nil {
+	if _, err := Diff(ctx, dir, dev, DiffOptions{Since: "HEAD~1"}); err == nil {
 		t.Errorf("Diff(unborn, HEAD~1) succeeded, want error")
 	}
 }
@@ -789,7 +853,7 @@ func TestCheckUserEdits(t *testing.T) {
 
 	// No history yet: returns (nil, nil) without creating .mh/history or lock.
 	writeDoc(t, dir, "task.md", "initial task\n")
-	edits, err := CheckUserEdits(ctx, dir, now)
+	edits, err := CheckUserEdits(ctx, dir, dev, now)
 	if err != nil || edits != nil {
 		t.Fatalf("CheckUserEdits before history: (%+v, %v)", edits, err)
 	}
@@ -798,13 +862,13 @@ func TestCheckUserEdits(t *testing.T) {
 	}
 
 	// Baseline snapshot with task.md only.
-	base, err := Snapshot(ctx, dir, "turn 1", SnapshotOptions{Now: now})
+	base, err := Snapshot(ctx, dir, dev, "turn 1", SnapshotOptions{Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Unchanged: returns (nil, nil), no new commit.
-	edits, err = CheckUserEdits(ctx, dir, now.Add(time.Minute))
+	edits, err = CheckUserEdits(ctx, dir, dev, now.Add(time.Minute))
 	if err != nil || edits != nil {
 		t.Fatalf("CheckUserEdits unchanged: (%+v, %v)", edits, err)
 	}
@@ -812,7 +876,7 @@ func TestCheckUserEdits(t *testing.T) {
 	// progress.md and notes/ edits are ignored by CheckUserEdits.
 	writeDoc(t, dir, "progress.md", "phase: outline\n")
 	writeDoc(t, dir, "notes/a.md", "note\n")
-	edits, err = CheckUserEdits(ctx, dir, now.Add(2*time.Minute))
+	edits, err = CheckUserEdits(ctx, dir, dev, now.Add(2*time.Minute))
 	if err != nil || edits != nil {
 		t.Fatalf("CheckUserEdits on progress/notes only: (%+v, %v)", edits, err)
 	}
@@ -825,7 +889,7 @@ func TestCheckUserEdits(t *testing.T) {
 	writeDoc(t, dir, "task.md", "edited task\n")
 	writeDoc(t, dir, "design.md", "brand new design\n")
 	tEdit := now.Add(3 * time.Minute)
-	edits, err = CheckUserEdits(ctx, dir, tEdit)
+	edits, err = CheckUserEdits(ctx, dir, dev, tEdit)
 	if err != nil || edits == nil {
 		t.Fatalf("CheckUserEdits on task+design: (%+v, %v)", edits, err)
 	}
@@ -845,14 +909,14 @@ func TestCheckUserEdits(t *testing.T) {
 	if msg := histGit(t, dir, "log", "-1", "--format=%s"); msg != "user-edit" {
 		t.Errorf("latest commit subject = %q, want user-edit", msg)
 	}
-	// CheckUserEdits commits directly from its userEditPaths tmpIdx without touching progress.md/notes/.
+	// CheckUserEdits commits directly from its tmpIdx of the shown documents without touching progress.md/notes/.
 	tree := strings.Split(histGit(t, dir, "ls-tree", "-r", "--name-only", "HEAD"), "\n")
 	if slices.Contains(tree, "progress.md") || slices.Contains(tree, "notes/a.md") {
 		t.Errorf("user-edit commit should not include progress.md or notes/: %v", tree)
 	}
 
 	// Immediate second CheckUserEdits returns (nil, nil).
-	edits, err = CheckUserEdits(ctx, dir, now.Add(4*time.Minute))
+	edits, err = CheckUserEdits(ctx, dir, dev, now.Add(4*time.Minute))
 	if err != nil || edits != nil {
 		t.Fatalf("second CheckUserEdits: (%+v, %v)", edits, err)
 	}
@@ -861,7 +925,7 @@ func TestCheckUserEdits(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "task.md")); err != nil {
 		t.Fatal(err)
 	}
-	edits, err = CheckUserEdits(ctx, dir, now.Add(5*time.Minute))
+	edits, err = CheckUserEdits(ctx, dir, dev, now.Add(5*time.Minute))
 	if err != nil || edits == nil {
 		t.Fatalf("CheckUserEdits on deleted task.md: (%+v, %v)", edits, err)
 	}
@@ -877,13 +941,13 @@ func TestCheckUserEdits(t *testing.T) {
 	renameDir := newTaskDir(t)
 	body := "line 1\nline 2\nline 3\nline 4\nline 5\n"
 	writeDoc(t, renameDir, "task.md", body)
-	if _, err := Snapshot(ctx, renameDir, "seed", SnapshotOptions{Now: now}); err != nil {
+	if _, err := Snapshot(ctx, renameDir, dev, "seed", SnapshotOptions{Now: now}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(filepath.Join(renameDir, "task.md"), filepath.Join(renameDir, "design.md")); err != nil {
 		t.Fatal(err)
 	}
-	edits, err = CheckUserEdits(ctx, renameDir, now.Add(time.Minute))
+	edits, err = CheckUserEdits(ctx, renameDir, dev, now.Add(time.Minute))
 	if err != nil || edits == nil {
 		t.Fatalf("CheckUserEdits on rename: (%+v, %v)", edits, err)
 	}
@@ -902,7 +966,7 @@ func TestCheckUserEditsCommitFailure(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 30, 0, 0, time.UTC)
 
 	writeDoc(t, dir, "design.md", "v1\n")
-	base, err := Snapshot(ctx, dir, "turn 1", SnapshotOptions{Now: now})
+	base, err := Snapshot(ctx, dir, dev, "turn 1", SnapshotOptions{Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -916,7 +980,7 @@ func TestCheckUserEditsCommitFailure(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(refLock) })
 
 	writeDoc(t, dir, "design.md", "v2\n")
-	edits, err := CheckUserEdits(ctx, dir, now.Add(time.Minute))
+	edits, err := CheckUserEdits(ctx, dir, dev, now.Add(time.Minute))
 	if err == nil {
 		t.Fatal("expected commit error when refs/heads/main.lock exists")
 	}
@@ -938,7 +1002,7 @@ func TestCheckUserEditsCommitFailure(t *testing.T) {
 	if err := os.Remove(refLock); err != nil {
 		t.Fatal(err)
 	}
-	edits2, err := CheckUserEdits(ctx, dir, now.Add(2*time.Minute))
+	edits2, err := CheckUserEdits(ctx, dir, dev, now.Add(2*time.Minute))
 	if err != nil || edits2 == nil || !slices.Equal(edits2.Files, []string{"design.md"}) {
 		t.Fatalf("CheckUserEdits after lock cleared: (%+v, %v)", edits2, err)
 	}
@@ -1029,7 +1093,7 @@ func TestHostileGitConfig(t *testing.T) {
 	writeDoc(t, dir, "design.md", "d1\n")
 	writeDoc(t, dir, "notes/n.md", "n1\n")
 
-	res, err := Snapshot(ctx, dir, "hostile snap", SnapshotOptions{TagApproval: true})
+	res, err := Snapshot(ctx, dir, dev, "hostile snap", SnapshotOptions{TagApproval: true})
 	if err != nil {
 		t.Fatalf("Snapshot under hostile config: %v", err)
 	}
@@ -1052,7 +1116,7 @@ func TestHostileGitConfig(t *testing.T) {
 	// Verify Diff succeeds, produces text diff (ignoring global *.md -diff attributes),
 	// uses standard a/ b/ prefixes, and has no ANSI color codes.
 	writeDoc(t, dir, "design.md", "d1\nd2\n")
-	d, err := Diff(ctx, dir, DiffOptions{Since: SinceApproval, Docs: []string{"design.md"}})
+	d, err := Diff(ctx, dir, dev, DiffOptions{Since: SinceApproval, Docs: []string{"design.md"}})
 	if err != nil {
 		t.Fatalf("Diff under hostile config: %v", err)
 	}
@@ -1067,7 +1131,7 @@ func TestHostileGitConfig(t *testing.T) {
 	}
 
 	// Verify CheckUserEdits succeeds under hostile config and commits with mh identity.
-	edits, err := CheckUserEdits(ctx, dir, time.Date(2026, 12, 22, 13, 0, 0, 0, time.UTC))
+	edits, err := CheckUserEdits(ctx, dir, dev, time.Date(2026, 12, 22, 13, 0, 0, 0, time.UTC))
 	if err != nil || edits == nil {
 		t.Fatalf("CheckUserEdits under hostile config: (%+v, %v)", edits, err)
 	}
@@ -1113,7 +1177,7 @@ func TestConcurrentSnapshots(t *testing.T) {
 					errs <- err
 					return
 				}
-				res, err := Snapshot(ctx, dir, fmt.Sprintf("w%d-%d", id, i), SnapshotOptions{TagApproval: i == 0})
+				res, err := Snapshot(ctx, dir, dev, fmt.Sprintf("w%d-%d", id, i), SnapshotOptions{TagApproval: i == 0})
 				if err != nil {
 					errs <- err
 					return
@@ -1121,7 +1185,7 @@ func TestConcurrentSnapshots(t *testing.T) {
 				if i == 0 {
 					tags <- res.ApprovalTag
 				}
-				if _, err := Diff(ctx, dir, DiffOptions{}); err != nil {
+				if _, err := Diff(ctx, dir, dev, DiffOptions{}); err != nil {
 					errs <- err
 					return
 				}
@@ -1142,7 +1206,7 @@ func TestConcurrentSnapshots(t *testing.T) {
 					errs <- err
 					return
 				}
-				edits, err := CheckUserEdits(ctx, dir, time.Now())
+				edits, err := CheckUserEdits(ctx, dir, dev, time.Now())
 				if err != nil {
 					errs <- err
 					return
@@ -1195,7 +1259,7 @@ func TestConcurrentSnapshots(t *testing.T) {
 	}
 
 	// Final snapshot ensures every written file is committed and repo passes fsck.
-	if _, err := Snapshot(ctx, dir, "final", SnapshotOptions{}); err != nil {
+	if _, err := Snapshot(ctx, dir, dev, "final", SnapshotOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	histGit(t, dir, "fsck", "--full")
@@ -1215,7 +1279,7 @@ func TestDebugLogging(t *testing.T) {
 
 	dir := newTaskDir(t)
 	writeDoc(t, dir, "task.md", "debug\n")
-	if _, err := Snapshot(context.Background(), dir, "debug snap", SnapshotOptions{}); err != nil {
+	if _, err := Snapshot(context.Background(), dir, dev, "debug snap", SnapshotOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), "+ git ") {
@@ -1248,7 +1312,7 @@ func TestStripsAllGitEnvVars(t *testing.T) {
 	}
 	dir := newTaskDir(t)
 	writeDoc(t, dir, "task.md", "clean\n")
-	if _, err := Snapshot(context.Background(), dir, "clean", SnapshotOptions{}); err != nil {
+	if _, err := Snapshot(context.Background(), dir, dev, "clean", SnapshotOptions{}); err != nil {
 		t.Fatalf("Snapshot with GIT_CONFIG_COUNT: %v", err)
 	}
 }
