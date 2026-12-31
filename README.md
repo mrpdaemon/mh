@@ -169,9 +169,8 @@ by step and has the reviewer check each step, all as [subagents or separate
 processes](#how-roles-run). For `merge` repos it lands the work on the default
 branch once you approve the landing, and offers to [close the GitHub
 issues](#closing-github-issues) that the task completes; for `pr` repos it [opens pull
-requests](#delivering-by-pull-request), which hasn't been tried in a real task yet.
-`mh task run fix-login` reopens a task's coordinator, which picks up from its files. When
-it's done:
+requests](#delivering-by-pull-request). `mh task run fix-login` reopens a task's
+coordinator, which picks up from its files. When it's done:
 
 ```sh
 mh task archive fix-login

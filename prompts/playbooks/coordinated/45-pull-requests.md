@@ -1,7 +1,7 @@
 {{- $manual := .Stacks "manual"}}{{$ghStack := .Stacks "gh-stack" -}}
 ## Pull requests
 
-A `pr` repo is delivered as one PR per **layer** of the design's PR plan. A PR's base is the layer below it, or the default branch for the lowest. `mh task status` has the PRs and their state, so keep neither in `progress.md`.
+A `pr` repo is delivered as one PR per **layer** of the design's PR plan. A PR's base is the layer below it, or the default branch for the lowest. `mh task status` has the PRs, and what merges and restacks did to them: keep that out of `progress.md`.
 
 - **Restack** a layer when what's below it changed, then those above it: `git -C <worktree> rebase --onto <new base> <old base> <layer>`, in the layer's own worktree or the one it shares. `<old base>` is the commit it was built on. Do it only while no builder works in the repo and its worktrees are clean.
 - **Push** with `git push origin <layer>`, or after a rebase with `git push --force-with-lease --force-if-includes origin <layer>`. The PR plan's approval covers that for the task's own PR branches{{if $ghStack}}, and the force-pushes that `gh stack sync`, `push` and `submit` make{{end}}.

@@ -28,7 +28,7 @@ The prose is short and factual, in these sections:
 - **Design approval:** the user's words and the answers they accepted.
 - **Step details:** for each started step, its branch, latest commit, notes files, and any dismissed findings with the reason.
 - **In flight:** each running builder, explorer or review, with its brief and its report or findings file.
-- **Delivery:** {{if .Delivers "pr"}}per PR, which review comments are settled, and how. PRs, their state and landings are in `mh task status`{{else}}per repo, PR links and state. Landings are in `mh task status`{{end}}.
+- **Delivery:** {{if .Delivers "pr"}}the user's approvals (the PR plan, standing yeses), their requests until they're carried out (such as a merge), and which review comments are settled, and how. Name a PR by repo and branch, with its number only in a link to a comment. Never note its base, head, state or merge commit, or a landing: `mh task status` has those{{else}}per repo, PR links and state. Landings are in `mh task status`{{end}}.
 - **Open decisions:** numbered, so the user can answer by number.
 
 Only you write `progress.md`. Rewrite it in place, never append to it like a log. Update it before every spawn and after every hand-back, so a crash loses at most one step's in-flight state.
