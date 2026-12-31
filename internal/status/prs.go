@@ -262,7 +262,8 @@ func (f *prFacts) updated(known github.Cache, o outcome) github.Cache {
 	return c
 }
 
-// logChanges logs a pr.changed for each PR in the cache that differs from known.
+// logChanges logs a pr.changed for each PR in the cache that differs from known, or has new
+// reviews that known doesn't have.
 func (f *prFacts) logChanges(known []github.PR) error {
 	var evs []events.Event
 	for _, pr := range f.cache.PRs {
@@ -271,21 +272,49 @@ func (f *prFacts) logChanges(known []github.PR) error {
 		if i >= 0 {
 			before = &known[i]
 		}
-		changes := prChanges(before, pr)
-		if len(changes) == 0 {
+		changes, reviews := prChanges(before, pr), newReviews(before, pr)
+		if len(changes)+len(reviews) == 0 {
 			continue
 		}
-		ev, err := events.New(f.s.Name, events.PRChanged, events.PRChangedData{
-			Repo: pr.Repo, Branch: pr.Branch, Number: pr.Number, URL: pr.URL, Changes: changes})
+		changed, err := changeEvents(f.s.Name, events.PRChangedData{
+			Repo: pr.Repo, Branch: pr.Branch, Number: pr.Number, URL: pr.URL, Changes: changes, Reviews: reviews})
 		if err != nil {
 			return err
 		}
-		evs = append(evs, ev)
+		evs = append(evs, changed...)
 	}
 	if len(evs) == 0 {
 		return nil
 	}
 	return events.Append(f.s.Dir, evs...)
+}
+
+// changeEvents returns a pr.changed with d, followed by more of them for the reviews that
+// it has no room for. The log drops all the data of an event that's too long.
+func changeEvents(taskName string, d events.PRChangedData) ([]events.Event, error) {
+	reviews := d.Reviews
+	d.Reviews = nil
+	last, err := events.New(taskName, events.PRChanged, d)
+	if err != nil {
+		return nil, err
+	}
+	var evs []events.Event
+	for _, r := range reviews {
+		d.Reviews = append(d.Reviews, r)
+		longer, err := events.New(taskName, events.PRChanged, d)
+		if err != nil {
+			return nil, err
+		}
+		if !events.Fits(longer) && len(d.Changes)+len(d.Reviews) > 1 {
+			evs = append(evs, last)
+			d.Changes, d.Reviews = nil, []events.PRReview{r}
+			if longer, err = events.New(taskName, events.PRChanged, d); err != nil {
+				return nil, err
+			}
+		}
+		last = longer
+	}
+	return append(evs, last), nil
 }
 
 // prChanges compares two states of a PR. With no state before, every field has changed.
@@ -304,6 +333,17 @@ func prChanges(before *github.PR, after github.PR) []events.PRChange {
 		}
 	}
 	return changes
+}
+
+// newReviews returns the reviews and comments that wait for the user and that mh hadn't
+// seen in the state before.
+func newReviews(before *github.PR, after github.PR) (reviews []events.PRReview) {
+	for _, r := range after.NewReviews {
+		if before == nil || !slices.ContainsFunc(before.Remarks, func(k github.Remark) bool { return k.URL == r.URL }) {
+			reviews = append(reviews, events.PRReview(r))
+		}
+	}
+	return reviews
 }
 
 type prID struct {

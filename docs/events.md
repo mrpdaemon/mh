@@ -76,7 +76,7 @@ These are the types for `v` 1.
 | `winddown.lifted` | `by` | `mh up`, `mh task run`, or a hook or `mh role coordinator`, when it ends that |
 | `task.frozen` | `since`, `note` | `mh task freeze`, when it marks the task as frozen, or changes the note |
 | `task.unfrozen` | `since` (optional) | `mh task unfreeze`, when it removes that mark |
-| `pr.changed` | `repo`, `branch`, `number`, `url`, `changes` | `mh task status`, `mh task list` or `mh task sync`, when GitHub reports something new about a pull request |
+| `pr.changed` | `repo`, `branch`, `number`, `url`, `changes`, `reviews` | `mh task status`, `mh task list` or `mh task sync`, when GitHub reports something new about a pull request |
 | `landed` | `repo`, `worktree`, `branch`, `default_branch`, `before`, `sha`, `commits`, `approved`, `reviewed` | `mh task land`, once the work is on the default branch and recorded |
 | `archived` | `original_path`, `dest`, `absorbed_by` (optional) | `mh task archive`, appended in the moved folder |
 | `session.started` | `harness`, `role`, `source`, `transcript`, `pid`, `pane` | a hook, when a session starts, resumes or is compacted |
@@ -196,7 +196,15 @@ These are the types for `v` 1.
   sees a pull request, all six are there, and `from` is `""`. That includes older pull
   requests of the same branch, if they're among the twenty newest with that branch name,
   those from forks included. `ts` is when mh noticed, and what changed back before that
-  doesn't show.
+  doesn't show. `reviews` is an array of the reviews and comments that are new since then
+  and still wait for the user, oldest first. Each is an object with the fields of
+  `new_reviews` in `mh task status --json`: `kind`, `url`, `author`, `own`, `state`,
+  `commit`, `comments` and `at`. `url` tells one from another. One that the user or a push
+  dealt with before mh noticed it isn't there. The first time an mh that knows of reviews
+  asks about a pull request, all that wait at that time are. Either array can be empty, but
+  not both. If one lookup finds more reviews than fit into a line, the rest are in further
+  `pr.changed` events of the same pull request right after it, with an empty `changes`.
+  Events from before mh knew of reviews have no `reviews`.
 - **`landed`:** the landing's entry in `.mh/landings.toml`, which is the source of
   truth; its time is the event's `ts`. `worktree` is relative to the task folder,
   and `branch` is `""` for a detached HEAD. `sha` is the commit that was pushed,

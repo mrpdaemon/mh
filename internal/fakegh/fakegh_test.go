@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrpdaemon/mh/internal/fakegh"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -108,6 +109,44 @@ func TestHubHeads(t *testing.T) {
 	if pr.Mergeable != "UNKNOWN" {
 		t.Errorf("a closed PR is %s", pr.Mergeable)
 	}
+}
+
+// A new head has the date of its commit, except where that would need a wait.
+func TestHubHeadDates(t *testing.T) {
+	testutil.Env(t)
+	hub := testutil.FakeGH(t)
+	origin := testutil.OriginFor(t, "acme", "app")
+	clone := testutil.Clone(t, origin)
+	testutil.Git(t, clone, "switch", "--quiet", "-c", "b")
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	push := func(content string, at time.Time) {
+		t.Helper()
+		t.Setenv("GIT_COMMITTER_DATE", at.Format(time.RFC3339))
+		testutil.Commit(t, clone, "f.txt", content, "Change f")
+		hub.Push(clone, "b")
+	}
+	push("1\n", at)
+	n := hub.Open(origin, "b", "main")
+	check := func(when string, want time.Time) {
+		t.Helper()
+		hub.Edit(n, func(pr *fakegh.PR) {
+			if pr.HeadAt == nil || !pr.HeadAt.Equal(want) {
+				t.Errorf("%s: %v, want %v", when, pr.HeadAt, want)
+			}
+		})
+	}
+	check("opened", at)
+	push("2\n", at.Add(time.Hour))
+	check("pushed", at.Add(time.Hour))
+	hub.AddComment(n, "octocat")
+	comment := at.Add(2 * time.Hour)
+	hub.Edit(n, func(pr *fakegh.PR) { pr.Comments[0].At = comment })
+	hub.Push(clone, "b")
+	check("nothing to push", at.Add(time.Hour))
+	push("3\n", comment)
+	check("in the second of a comment", comment.Add(time.Second))
+	push("4\n", comment.Add(time.Hour))
+	check("later than a comment", comment.Add(time.Hour))
 }
 
 // TestHubMerges has what GitHub did in each of these cases when it was tried.

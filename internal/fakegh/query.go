@@ -27,7 +27,10 @@ var (
 const (
 	stackFields = "stack { number size } stackEntry { position } "
 	prFields    = "number url title state isDraft mergeable isCrossRepository baseRefName headRefName headRefOid " +
-		"reviewDecision statusCheckRollup { state } reviewThreads(first: 100) { nodes { isResolved } } " + stackFields +
+		"reviewDecision statusCheckRollup { state } reviewThreads(first: 100) { nodes { isResolved } } " +
+		"headRef { target { ... on Commit { committedDate } } } " +
+		"reviews(last: 20) { nodes { url author { login } viewerDidAuthor state submittedAt commit { oid } comments { totalCount } } } " +
+		"comments(last: 20) { nodes { url author { login } viewerDidAuthor createdAt } } " + stackFields +
 		"mergeCommit { oid } mergedAt"
 )
 
@@ -155,25 +158,65 @@ func (s *state) byBranch(repo, branch string, stacks bool) []any {
 	return nodes
 }
 
+// orNull is an object with one field, or null without a value for it.
+func orNull(value, field string) any {
+	if value == "" {
+		return nil
+	}
+	return map[string]any{field: value}
+}
+
+// newest is a connection with the last 20 nodes.
+func newest(nodes []any) map[string]any {
+	return map[string]any{"nodes": nodes[max(0, len(nodes)-20):]}
+}
+
+func (s *state) reviews(pr *PR) map[string]any {
+	nodes := []any{}
+	for _, r := range pr.Reviews {
+		n := map[string]any{
+			"url": r.URL, "author": orNull(r.Author, "login"), "viewerDidAuthor": r.Author == s.login(),
+			"state": r.State, "submittedAt": r.At, "commit": orNull(r.Commit, "oid"),
+			"comments": map[string]any{"totalCount": r.Comments},
+		}
+		if r.State == "PENDING" {
+			if r.Author != s.login() {
+				continue // only its author sees it
+			}
+			n["submittedAt"] = nil
+		}
+		nodes = append(nodes, n)
+	}
+	return newest(nodes)
+}
+
+func (s *state) comments(pr *PR) map[string]any {
+	nodes := []any{}
+	for _, c := range pr.Comments {
+		nodes = append(nodes, map[string]any{
+			"url": c.URL, "author": orNull(c.Author, "login"), "viewerDidAuthor": c.Author == s.login(), "createdAt": c.At,
+		})
+	}
+	return newest(nodes)
+}
+
 // node is a PR with the fields of prFields.
 func (s *state) node(pr *PR, stacks bool) map[string]any {
-	orNull := func(value, field string) any {
-		if value == "" {
-			return nil
-		}
-		return map[string]any{field: value}
-	}
 	threads := []any{}
 	for i := range min(pr.Open+pr.Resolved, 100) {
 		threads = append(threads, map[string]any{"isResolved": i >= pr.Open})
 	}
 	n := map[string]any{
-		"number": pr.Number, "url": fmt.Sprintf("https://github.com/%s/pull/%d", pr.Repo, pr.Number), "title": pr.Title,
+		"number": pr.Number, "url": pr.url(), "title": pr.Title,
 		"state": pr.State, "isDraft": pr.Draft, "mergeable": pr.Mergeable, "isCrossRepository": pr.Fork,
 		"baseRefName": pr.Base, "headRefName": pr.Branch, "headRefOid": pr.Head,
 		"reviewDecision": nil, "statusCheckRollup": orNull(pr.Checks, "state"),
 		"reviewThreads": map[string]any{"nodes": threads},
-		"mergeCommit":   orNull(pr.MergeCommit, "oid"), "mergedAt": pr.MergedAt,
+		"headRef":       nil, "reviews": s.reviews(pr), "comments": s.comments(pr),
+		"mergeCommit": orNull(pr.MergeCommit, "oid"), "mergedAt": pr.MergedAt,
+	}
+	if pr.HeadAt != nil {
+		n["headRef"] = map[string]any{"target": map[string]any{"committedDate": pr.HeadAt}}
 	}
 	if pr.Review != "" {
 		n["reviewDecision"] = pr.Review

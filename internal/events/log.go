@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,6 +81,13 @@ func Append(taskDir string, evs ...Event) error {
 		_, err = f.Write(buf)
 		return err
 	})
+}
+
+// Fits reports whether Append would store ev with its data, whatever seq it gets.
+func Fits(ev Event) bool {
+	ev.V, ev.Seq = Version, math.MaxInt64
+	line, err := marshal(ev)
+	return err == nil && len(line)+1 <= MaxLine
 }
 
 // encode marshals one event, replacing its data with {"truncated":true} when

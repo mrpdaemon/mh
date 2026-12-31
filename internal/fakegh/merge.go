@@ -87,6 +87,9 @@ func (h *Hub) deleteBranch(s *state, pr *PR) {
 	}
 	h.git(pr.Origin, "update-ref", "-d", "refs/heads/"+pr.Branch)
 	for _, other := range s.PRs {
+		if other.Repo == pr.Repo && other.Branch == pr.Branch && !other.Fork {
+			other.HeadAt = nil
+		}
 		if other.Repo == pr.Repo && other.Base == pr.Branch && other.State == "OPEN" {
 			other.Base = pr.Base
 		}

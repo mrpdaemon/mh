@@ -40,9 +40,13 @@ type PR struct {
 	Stack       *Stack     `json:"stack"`
 	MergeCommit string     `json:"merge_commit"` // "" until it's merged
 	MergedAt    *time.Time `json:"merged_at"`
-	AsOf        time.Time  `json:"as_of"` // when GitHub was asked
+	NewReviews  []Remark   `json:"new_reviews"` // those of Remarks that wait for the user, oldest first
+	AsOf        time.Time  `json:"as_of"`       // when GitHub was asked
 
-	Fork bool `json:"-"` // the cache keeps it as well
+	// The cache keeps these as well.
+	Fork    bool       `json:"-"`
+	HeadAt  *time.Time `json:"-"` // when the head commit was made; nil once the branch is deleted
+	Remarks []Remark   `json:"-"` // oldest first: the newest 20 reviews and the newest 20 comments
 }
 
 // Stack is a PR's place in a stack of PRs. The bottom one has position 1.
@@ -77,7 +81,10 @@ func prFields(stacks bool) string {
   baseRefName headRefName headRefOid
   reviewDecision
   statusCheckRollup { state }
-  reviewThreads(first: 100) { nodes { isResolved } }` + stack + `
+  reviewThreads(first: 100) { nodes { isResolved } }
+  headRef { target { ... on Commit { committedDate } } }
+  reviews(last: 20) { nodes { url author { login } viewerDidAuthor state submittedAt commit { oid } comments { totalCount } } }
+  comments(last: 20) { nodes { url author { login } viewerDidAuthor createdAt } }` + stack + `
   mergeCommit { oid }
   mergedAt
 }
@@ -101,10 +108,15 @@ type node struct {
 	ReviewDecision    string // "" for null
 	StatusCheckRollup *struct{ State string }
 	ReviewThreads     struct{ Nodes []*struct{ IsResolved bool } }
-	Stack             *struct{ Number, Size int }
-	StackEntry        *struct{ Position int }
-	MergeCommit       *commit
-	MergedAt          *time.Time
+	HeadRef           *struct {
+		Target struct{ CommittedDate *time.Time }
+	}
+	Reviews     struct{ Nodes []*remarkNode }
+	Comments    struct{ Nodes []*remarkNode }
+	Stack       *struct{ Number, Size int }
+	StackEntry  *struct{ Position int }
+	MergeCommit *commit
+	MergedAt    *time.Time
 }
 
 var (
@@ -150,5 +162,13 @@ func (n *node) pr(asOf time.Time) (PR, error) {
 	if n.MergeCommit != nil {
 		pr.MergeCommit = n.MergeCommit.OID
 	}
+	if n.HeadRef != nil {
+		pr.HeadAt = n.HeadRef.Target.CommittedDate
+	}
+	var err error
+	if pr.Remarks, err = n.remarks(); err != nil {
+		return PR{}, err
+	}
+	pr.NewReviews = waiting(pr)
 	return pr, nil
 }

@@ -194,6 +194,11 @@ func TestPRAttention(t *testing.T) {
 	approved, required, changesRequested := review(github.Approved), review(github.ReviewRequired), review(github.ChangesRequested)
 	passing, pending, failing := checks(github.ChecksPassing), checks(github.ChecksPending), checks(github.ChecksFailing)
 	merged, closed := state(github.Merged), state(github.Closed)
+	by := func(author string, comments int) github.Remark {
+		return github.Remark{Kind: github.KindReview, Author: author, State: github.Commented, Comments: comments}
+	}
+	comment := func(author string) github.Remark { return github.Remark{Kind: github.KindComment, Author: author} }
+	reviewed := func(remarks ...github.Remark) change { return func(p *github.PR) { p.NewReviews = remarks } }
 
 	for _, tc := range []struct {
 		name           string
@@ -210,6 +215,26 @@ func TestPRAttention(t *testing.T) {
 		{"a draft with a problem", []github.PR{pr(12, draft, failing)}, NeedsYou, "PR #12: checks failing"},
 		{"a problem beats one that can be merged", []github.PR{pr(1, approved), pr(2, conflicts)}, NeedsYou, "PR #2: conflicts"},
 		{"a problem higher in the stack", []github.PR{pr(1, stack(9, 1), approved), pr(2, stack(9, 2), failing)}, NeedsYou, "PR #2: checks failing"},
+		// New reviews
+		{"a review", []github.PR{pr(12, required, passing, reviewed(by("octocat", 3)))}, NeedsYou, "PR #12: review by octocat, 3 comments"},
+		{"a review with one comment", []github.PR{pr(12, required, reviewed(by("octocat", 1)))}, NeedsYou, "PR #12: review by octocat, 1 comment"},
+		{"only a summary", []github.PR{pr(12, required, reviewed(by("octocat", 0)))}, NeedsYou, "PR #12: review by octocat"},
+		{"two replies", []github.PR{pr(12, required, reviewed(by("octocat", 1), by("octocat", 1)))}, NeedsYou, "PR #12: review by octocat, 2 comments"},
+		{"reviews by two", []github.PR{pr(12, required, reviewed(by("octocat", 2), by("copilot", 2), by("octocat", 1)))}, NeedsYou, "PR #12: reviews by octocat and copilot, 5 comments"},
+		{"summaries by two", []github.PR{pr(12, required, reviewed(by("octocat", 0), by("copilot", 0)))}, NeedsYou, "PR #12: reviews by octocat and copilot"},
+		{"reviews by three", []github.PR{pr(12, required, reviewed(by("octocat", 1), by("copilot", 1), by("hubot", 1)))}, NeedsYou, "PR #12: reviews by octocat, copilot and 1 other, 3 comments"},
+		{"reviews by four", []github.PR{pr(12, required, reviewed(by("octocat", 3), by("copilot", 4), by("hubot", 1), by("ghost", 1)))}, NeedsYou, "PR #12: reviews by octocat, copilot and 2 others, 9 comments"},
+		{"a comment", []github.PR{pr(12, required, reviewed(comment("octocat")))}, NeedsYou, "PR #12: comment by octocat"},
+		{"comments by one", []github.PR{pr(12, required, reviewed(comment("octocat"), comment("octocat")))}, NeedsYou, "PR #12: 2 comments by octocat"},
+		{"comments by two", []github.PR{pr(12, required, reviewed(comment("octocat"), comment("hubot")))}, NeedsYou, "PR #12: 2 comments by octocat and hubot"},
+		{"a comment and a review", []github.PR{pr(12, required, reviewed(comment("hubot"), by("octocat", 3)))}, NeedsYou, "PR #12: reviews by hubot and octocat, 4 comments"},
+		{"checks failing and a review", []github.PR{pr(12, failing, reviewed(by("octocat", 3)))}, NeedsYou, "PR #12: checks failing, review by octocat, 3 comments"},
+		{"all four", []github.PR{pr(12, failing, changesRequested, conflicts, reviewed(by("octocat", 0)))}, NeedsYou, "PR #12: checks failing, changes requested, conflicts, review by octocat"},
+		{"a review beats that it can be merged", []github.PR{pr(12, approved, passing, reviewed(comment("octocat")))}, NeedsYou, "PR #12: comment by octocat"},
+		{"a review beats another that can be merged", []github.PR{pr(1, approved), pr(2, required, reviewed(by("octocat", 1)))}, NeedsYou, "PR #2: review by octocat, 1 comment"},
+		{"a review of a draft", []github.PR{pr(12, draft, passing, reviewed(by("octocat", 1)))}, NeedsYou, "PR #12: review by octocat, 1 comment"},
+		{"a review higher in the stack", []github.PR{pr(1, stack(9, 1), approved), pr(2, stack(9, 2), reviewed(by("octocat", 1)))}, NeedsYou, "PR #2: review by octocat, 1 comment"},
+		{"a review in another repo", []github.PR{pr(1, required), pr(2, inRepo("lib"), reviewed(by("octocat", 1)))}, NeedsYou, "lib PR #2: review by octocat, 1 comment"},
 		// Can be merged
 		{"approved", []github.PR{pr(12, approved, passing)}, NeedsYou, "PR #12 can be merged"},
 		{"approved, no checks", []github.PR{pr(12, approved)}, NeedsYou, "PR #12 can be merged"},

@@ -104,6 +104,7 @@ func TestLookupAnswer(t *testing.T) {
 	pr := func(n int, title string, pr PR) PR {
 		pr.Number, pr.Title, pr.URL, pr.AsOf = n, title, fmt.Sprintf("https://github.com/acme/app/pull/%d", n), a.AsOf
 		pr.Review, pr.Checks = ReviewNone, ChecksNone
+		pr.Remarks, pr.NewReviews = []Remark{}, []Remark{}
 		return pr
 	}
 	want := map[Ref][]PR{
@@ -272,7 +273,14 @@ func TestLookupFromGh(t *testing.T) {
 		Branch: "true", Number: second, URL: fmt.Sprintf("https://github.com/acme/app/pull/%d", second), Title: "Add true",
 		State: Open, Draft: true, Conflicts: true, Base: "123", Head: testutil.Git(t, clone, "rev-parse", "HEAD"),
 		Review: Approved, Checks: ChecksFailing, OpenThreads: 2, Stack: &Stack{stack, 2, 2}, AsOf: a.AsOf,
+		Remarks: []Remark{}, NewReviews: []Remark{},
 	}
+	headAt, err := time.Parse(time.RFC3339, testutil.Git(t, clone, "show", "--no-patch", "--format=%cI"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	headAt = headAt.UTC()
+	want.HeadAt = &headAt
 	if pr, ok := a.Shown(Ref{app, "true"}); !ok || !reflect.DeepEqual(pr, want) {
 		t.Errorf(" got %+v\nwant %+v", pr, want)
 	}
@@ -421,11 +429,13 @@ func TestCache(t *testing.T) {
 		t.Errorf("a missing file: %+v", c)
 	}
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	review := Remark{Kind: KindReview, URL: "r", Author: "octocat", State: Commented, Commit: "c", Comments: 3, At: at}
+	own := Remark{Kind: KindComment, URL: "c", Author: "dev", Own: true, At: at}
 	want := Cache{
 		AsOf: at, Asked: refs("a", "b"), Unseen: []Slug{{"acme", "secret"}}, Failed: &Failure{At: at, Reason: "gh isn't logged in"},
 		PRs: []PR{
-			{Repo: "app", Branch: "a", Number: 1, State: Merged, Stack: &Stack{3, 1, 2}, MergedAt: &at, AsOf: at},
-			{Repo: "app", Branch: "b", Number: 2, State: Open, AsOf: at, Fork: true},
+			{Repo: "app", Branch: "a", Number: 1, State: Merged, Stack: &Stack{3, 1, 2}, MergedAt: &at, AsOf: at, Remarks: []Remark{}, NewReviews: []Remark{}},
+			{Repo: "app", Branch: "b", Number: 2, State: Open, AsOf: at, Fork: true, HeadAt: &at, Remarks: []Remark{own, review}, NewReviews: []Remark{review}},
 		},
 	}
 	if err := SaveCache(path, want); err == nil {
@@ -451,12 +461,15 @@ func TestCache(t *testing.T) {
 }
 
 func TestPRJSON(t *testing.T) {
-	b, err := json.Marshal(PR{Repo: "app", Fork: true})
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	review := Remark{Kind: KindReview, URL: "r", Author: "octocat", State: Commented, Commit: "c", Comments: 3, At: at}
+	b, err := json.Marshal(PR{Repo: "app", Fork: true, HeadAt: &at, Remarks: []Remark{{Kind: KindComment}, review}, NewReviews: []Remark{review}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	const want = `{"repo":"app","branch":"","number":0,"url":"","title":"","state":"","draft":false,"conflicts":false,"base":"","head":"",` +
-		`"review":"","checks":"","open_threads":0,"stack":null,"merge_commit":"","merged_at":null,"as_of":"0001-01-01T00:00:00Z"}`
+		`"review":"","checks":"","open_threads":0,"stack":null,"merge_commit":"","merged_at":null,` +
+		`"new_reviews":[{"kind":"review","url":"r","author":"octocat","own":false,"state":"commented","commit":"c","comments":3,"at":"2026-01-02T03:04:05Z"}],"as_of":"0001-01-01T00:00:00Z"}`
 	if string(b) != want {
 		t.Errorf(" got %s\nwant %s", b, want)
 	}

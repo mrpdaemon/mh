@@ -28,6 +28,9 @@ const (
 
 const defaultVersion = "2.104.0"
 
+// DefaultLogin is the account that gh is logged in to, until Hub.SetLogin.
+const DefaultLogin = "dev"
+
 const needsLogin = "To get started with GitHub CLI, please run:  gh auth login\n" +
 	"Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token."
 
@@ -41,12 +44,14 @@ const (
 // state is prs.json. Only a Hub writes it.
 type state struct {
 	Version  string   `json:"version"` // "" for defaultVersion
+	Login    string   `json:"login"`   // "" for DefaultLogin
 	Failure  string   `json:"failure"`
 	NoStacks bool     `json:"no_stacks"`
-	Hidden   []string `json:"hidden"` // repos, as owner/name
-	Delete   bool     `json:"delete"` // the head branches of merged PRs
-	Last     int      `json:"last"`   // the last number that a PR or a stack got
-	PRs      []*PR    `json:"prs"`    // oldest first
+	Hidden   []string `json:"hidden"`  // repos, as owner/name
+	Delete   bool     `json:"delete"`  // the head branches of merged PRs
+	Last     int      `json:"last"`    // the last number that a PR or a stack got
+	Remarks  int      `json:"remarks"` // how many reviews and comments were written, for their URLs
+	PRs      []*PR    `json:"prs"`     // oldest first
 
 	Extensions []string `json:"extensions"` // see Hub.SetExtensions
 }
@@ -72,6 +77,27 @@ type PR struct {
 	Position    int        `json:"position"`         // in the stack, from 1 at the bottom
 	MergeCommit string     `json:"merge_commit"`
 	MergedAt    *time.Time `json:"merged_at"`
+
+	HeadAt   *time.Time `json:"head_at"` // see Hub.Push; nil if DeleteBranches deleted the branch
+	Reviews  []Review   `json:"reviews"` // oldest first, as are Comments
+	Comments []Comment  `json:"comments"`
+}
+
+// Review is a review of a PR, or a reply in one of its threads.
+type Review struct {
+	URL      string    `json:"url"`
+	Author   string    `json:"author"`   // "" for a deleted account
+	State    string    `json:"state"`    // COMMENTED, APPROVED, CHANGES_REQUESTED, DISMISSED or PENDING
+	Commit   string    `json:"commit"`   // the PR's head at the time, until Hub.SetReviewCommit
+	Comments int       `json:"comments"` // inline ones
+	At       time.Time `json:"at"`
+}
+
+// Comment is a comment on a PR itself.
+type Comment struct {
+	URL    string    `json:"url"`
+	Author string    `json:"author"` // "" for a deleted account
+	At     time.Time `json:"at"`
 }
 
 // Request is what one `gh api graphql` asked.
@@ -92,6 +118,8 @@ func readState(dir string) (*state, error) {
 }
 
 func (s *state) version() string { return cmp.Or(s.Version, defaultVersion) }
+
+func (s *state) login() string { return cmp.Or(s.Login, DefaultLogin) }
 
 // Run is the fake gh.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -189,6 +217,8 @@ func slug(origin string) string {
 	origin = filepath.Clean(origin)
 	return filepath.Base(filepath.Dir(origin)) + "/" + strings.TrimSuffix(filepath.Base(origin), ".git")
 }
+
+func (pr *PR) url() string { return fmt.Sprintf("https://github.com/%s/pull/%d", pr.Repo, pr.Number) }
 
 func (s *state) pr(number int) *PR {
 	i := slices.IndexFunc(s.PRs, func(pr *PR) bool { return pr.Number == number })

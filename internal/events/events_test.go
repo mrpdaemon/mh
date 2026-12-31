@@ -146,8 +146,10 @@ func TestNewData(t *testing.T) {
 		{DocsEditedData{Files: []string{"task.md", "design.md"}}, `{"files":["task.md","design.md"]}`},
 		{FrontmatterInvalidData{}, `{"errors":[]}`},
 		{FrontmatterInvalidData{Errors: []string{"line 2: `x` & y"}}, "{\"errors\":[\"line 2: `x` & y\"]}"},
-		{PRChangedData{Repo: "app", Branch: "b", Number: 12, URL: "u"}, `{"repo":"app","branch":"b","number":12,"url":"u","changes":[]}`},
-		{PRChangedData{Changes: []PRChange{{Field: "state", To: "open"}}}, `{"repo":"","branch":"","number":0,"url":"","changes":[{"field":"state","from":"","to":"open"}]}`},
+		{PRChangedData{Repo: "app", Branch: "b", Number: 12, URL: "u"}, `{"repo":"app","branch":"b","number":12,"url":"u","changes":[],"reviews":[]}`},
+		{PRChangedData{Changes: []PRChange{{Field: "state", To: "open"}}}, `{"repo":"","branch":"","number":0,"url":"","changes":[{"field":"state","from":"","to":"open"}],"reviews":[]}`},
+		{PRChangedData{Reviews: []PRReview{{Kind: "review", URL: "r", Author: "octocat", State: "commented", Commit: "3f2a", Comments: 3, At: time.Date(2026, 1, 15, 23, 9, 46, 0, time.UTC)}}},
+			`{"repo":"","branch":"","number":0,"url":"","changes":[],"reviews":[{"kind":"review","url":"r","author":"octocat","own":false,"state":"commented","commit":"3f2a","comments":3,"at":"2026-01-15T23:09:46Z"}]}`},
 		{ArchivedData{OriginalPath: "/t/a", Dest: "/t/b"}, `{"original_path":"/t/a","dest":"/t/b"}`},
 		{ArchivedData{OriginalPath: "/t/a", Dest: "/t/b", AbsorbedBy: "big-one"}, `{"original_path":"/t/a","dest":"/t/b","absorbed_by":"big-one"}`},
 		{PhaseChangedData{To: "design"}, `{"from":"","to":"design"}`},
@@ -351,6 +353,23 @@ func TestLineCap(t *testing.T) {
 	}
 	if l := mustRead(t, dir, 0); len(l.Events) != 2 {
 		t.Errorf("%d events after a refused append", len(l.Events))
+	}
+}
+
+func TestFits(t *testing.T) {
+	message := func(n int) Event {
+		return mustNew(t, PermissionRequested, map[string]string{"message": strings.Repeat("x", n)})
+	}
+	n := 0
+	for Fits(message(n + 1)) {
+		n++
+	}
+	dir := taskDir(t)
+	writeRaw(t, dir, `{"v":1,"seq":9223372036854775805,"ts":"2026-12-20T18:04:05.123Z","type":"turn.ended","task":"t","data":{}}`+"\n")
+	mustAppend(t, dir, message(n), message(n+1))
+	l := mustRead(t, dir, 0)
+	if len(l.Events) != 3 || len(l.Events[1].Data) != n+len(`{"message":""}`) || string(l.Events[2].Data) != `{"truncated":true}` {
+		t.Errorf("with %d bytes that fit: %+v", n, l.Events)
 	}
 }
 

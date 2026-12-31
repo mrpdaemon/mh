@@ -325,18 +325,19 @@ func nonNil[T any](s []T) []T {
 }
 
 // PRChangedData is pr.changed's data: what changed about a pull request since mh last
-// asked GitHub.
+// asked GitHub, and the reviews and comments that are new.
 type PRChangedData struct {
 	Repo    string     `json:"repo"`
 	Branch  string     `json:"branch"`
 	Number  int        `json:"number"`
 	URL     string     `json:"url"`
 	Changes []PRChange `json:"changes"`
+	Reviews []PRReview `json:"reviews"`
 }
 
 func (d PRChangedData) MarshalJSON() ([]byte, error) {
 	type plain PRChangedData
-	d.Changes = nonNil(d.Changes)
+	d.Changes, d.Reviews = nonNil(d.Changes), nonNil(d.Reviews)
 	return marshal(plain(d))
 }
 
@@ -345,4 +346,17 @@ type PRChange struct {
 	Field string `json:"field"`
 	From  string `json:"from"`
 	To    string `json:"to"`
+}
+
+// PRReview is a review of a pull request, or a comment on it. Its fields are those of
+// github.Remark, which this package can't import.
+type PRReview struct {
+	Kind     string    `json:"kind"`
+	URL      string    `json:"url"`
+	Author   string    `json:"author"`
+	Own      bool      `json:"own"`
+	State    string    `json:"state"`
+	Commit   string    `json:"commit"`
+	Comments int       `json:"comments"`
+	At       time.Time `json:"at"`
 }

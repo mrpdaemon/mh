@@ -151,15 +151,121 @@ func TestPRChangedOnce(t *testing.T) {
 		}
 	}
 	last := prChanges(t, dir)[3]
-	if want := `"changes":[{"field":"state","from":"open","to":"closed"}]}`; !strings.HasSuffix(last, want) {
+	if want := `"changes":[{"field":"state","from":"open","to":"closed"}],"reviews":[]}`; !strings.HasSuffix(last, want) {
 		t.Errorf("logged %s, want %s", last, want)
 	}
+}
+
+// deliver puts a task into the phase in which its PRs decide what it needs.
+func deliver(t *testing.T, taskDir string) {
+	t.Helper()
+	writeFile(t, filepath.Join(taskDir, "progress.md"), "---\nphase: delivering\napproved: 2026-01-15\n---\n")
+}
+
+func TestNewReviews(t *testing.T) {
+	hub, tasks := prTasks(t, 1)
+	dir := filepath.Join(tasks, "t0")
+	deliver(t, dir)
+	hub.SetReview(1, "REVIEW_REQUIRED")
+	const waiting = "in-review PR #1: waiting for review"
+	logged := 0 // events with reviews
+	// check looks twice, and wants an event with the reviews at urls from the first look only.
+	check := func(when, want string, urls ...string) {
+		t.Helper()
+		for range 2 {
+			var s struct {
+				Attention struct{ State, Summary string }
+			}
+			if err := json.Unmarshal([]byte(mustMH(t, dir, "task", "status", "--refresh", "--json").stdout), &s); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Attention.State + " " + s.Attention.Summary; got != want {
+				t.Errorf("%s: %s, want %s", when, got, want)
+			}
+		}
+		var got [][]string
+		for _, data := range prChanges(t, dir) {
+			var d struct{ Reviews []struct{ URL string } }
+			if err := json.Unmarshal([]byte(data), &d); err != nil {
+				t.Fatal(err)
+			}
+			if len(d.Reviews) == 0 {
+				continue
+			}
+			var urls []string
+			for _, r := range d.Reviews {
+				urls = append(urls, r.URL)
+			}
+			got = append(got, urls)
+		}
+		var wantNew [][]string
+		if len(urls) > 0 {
+			wantNew = [][]string{urls}
+		}
+		if news := got[min(logged, len(got)):]; !slices.EqualFunc(news, wantNew, slices.Equal[[]string]) {
+			t.Errorf("%s: logged the reviews %q, want %q", when, news, wantNew)
+		}
+		logged = len(got)
+	}
+	push := func(content string) {
+		t.Helper()
+		app := filepath.Join(dir, "app")
+		testutil.Commit(t, app, "t0.txt", content, "Change t0")
+		hub.Push(app, "t0")
+	}
+	check("at first", waiting)
+
+	bot := hub.AddReview(1, "review-bot", "COMMENTED", 2)
+	check("a bot's review", "needs-you PR #1: review by review-bot, 2 comments", bot)
+	push("two\n")
+	check("after a push", waiting)
+
+	person := hub.AddReview(1, "octocat", "COMMENTED", 3)
+	check("a person's review", "needs-you PR #1: review by octocat, 3 comments", person)
+	bot = hub.AddReview(1, "review-bot", "COMMENTED", 1)
+	check("a second review", "needs-you PR #1: reviews by octocat and review-bot, 4 comments", bot)
+	push("three\n")
+	check("after another push", waiting)
+
+	hub.AddComment(1, fakegh.DefaultLogin)
+	check("the user's own comment", waiting)
+	comment := hub.AddComment(1, "octocat")
+	check("a comment", "needs-you PR #1: comment by octocat", comment)
+	hub.AddComment(1, fakegh.DefaultLogin)
+	check("the user's answer", waiting)
+	hub.Edit(1, func(pr *fakegh.PR) { pr.Open = 2 })
+	check("open threads", waiting+", 2 open threads")
+}
+
+func TestListNewReviews(t *testing.T) {
+	hub, tasks := prTasks(t, 10)
+	for i := range 10 {
+		deliver(t, filepath.Join(tasks, fmt.Sprintf("t%d", i)))
+		hub.SetReview(i+1, "REVIEW_REQUIRED")
+		hub.AddReview(i+1, "octocat", "COMMENTED", i+2)
+	}
+	check := func(when string, requests int, stderr string, args ...string) {
+		t.Helper()
+		r := mustMH(t, tasks, append([]string{"task", "list"}, args...)...)
+		if n := len(hub.Requests()); n != requests || r.stderr != stderr {
+			t.Errorf("%s: %d requests so far, want %d; stderr %q, want %q", when, n, requests, r.stderr, stderr)
+		}
+		for i := range 10 {
+			if want := fmt.Sprintf(": PR #%d: review by octocat, %d comments\n", i+1, i+2); !strings.Contains(r.stdout, want) {
+				t.Errorf("%s: no %q in:\n%s", when, want, r.stdout)
+			}
+		}
+	}
+	check("at first", 1, "")
+	check("within max_age", 1, "")
+	hub.Offline()
+	check("offline", 2, "mh: warning: pull requests: error connecting to api.github.com; showing what was known <1m ago\n", "--refresh")
 }
 
 func TestHookLooksNothingUp(t *testing.T) {
 	hub, tasks := prTasks(t, 1)
 	dir := filepath.Join(tasks, "t0")
-	writeFile(t, filepath.Join(dir, "progress.md"), "---\nphase: delivering\napproved: 2026-01-15\n---\n")
+	deliver(t, dir)
 	env := []string{"MH_ROLE=coordinator", "MH_TASK_DIR=" + dir}
 	for _, call := range [][2]string{
 		{"session-start", `"hook_event_name":"SessionStart","source":"startup"`},

@@ -1096,6 +1096,10 @@ pull requests:
   `.mh/` have none.
 - **The order** is by repo, with the bottom of a stack first. If they're in more than one
   repo, each line starts with the repo's name.
+- **`no review required`** means that GitHub doesn't ask for one. The pull request can still
+  have reviews.
+- **A new review or comment** by someone else shows on the pull request's line too, as in
+  `review by octocat, 3 comments`, until it's [dealt with](#new-reviews-and-comments).
 - **When mh asks GitHub:** if the last answer is older than `github.max_age` in the
   [config](#configuration), a minute by default, or was about other branches. `--refresh`
   always asks, and `--cached` never does. Hooks never ask. For a
@@ -1121,16 +1125,28 @@ pull requests:
 - **A repo that `gh` can't see,** such as a private one of another account, has a warning
   of its own. Its pull requests stay as they were last known.
 - **Changes** in the state, draft, review, checks, base or head go to the event log as
-  [`pr.changed`](docs/events.md), once each. If another command is changing the task, such
-  as a landing, the next lookup logs them.
+  [`pr.changed`](docs/events.md), once each, and so do new reviews and comments. If another
+  command is changing the task, such as a landing, the next lookup logs them.
 
 In `--json`, each of `prs` has `repo`, `branch`, `number`, `url`, `title`, `state` (`open`,
 `merged` or `closed`), `draft`, `conflicts`, `base`, `head` (a commit), `review` (`none`,
 `required`, `approved` or `changes-requested`), `checks` (`none`, `pending`, `passing` or
 `failing`), `open_threads` (unresolved ones, among the first 100), `stack` (`number`,
 `position` from 1 at the bottom, and `size`, or `null`), `merge_commit` and `merged_at` (`""`
-and `null` until it's merged), and `as_of`, when GitHub was asked. `review` is `none` if
-GitHub doesn't require one.
+and `null` until it's merged), `new_reviews`, and `as_of`, when GitHub was asked. `review` is
+`none` if GitHub doesn't require one.
+
+`new_reviews` has the [reviews and comments](#new-reviews-and-comments) by others that came
+after the head commit was made and after the last thing that you wrote on the pull request,
+oldest first. A review of the head commit itself is in it whatever that commit's date,
+unless it's an approval. Approvals without inline comments and dismissed reviews are never
+in it, and it's empty once the pull request is merged or closed. Each has `kind` (`review` or `comment`), `url`,
+`author`, `own` (whether the account that `gh` uses wrote it, so always `false` here),
+`state` (`commented`, `approved` or `changes-requested`), `commit` (the one that GitHub has
+for the review, which can be older than the head at that time), `comments` (how many inline
+ones) and `at`. A reply in a review thread is a review with one comment. A comment on the
+pull request itself has `""` for `state` and `commit`, and 0 `comments`. mh reads the newest
+20 reviews and the newest 20 comments.
 
 ##### What an open pull request needs
 
@@ -1141,7 +1157,7 @@ applies to one of them wins:
 
 | When | Attention |
 |---|---|
-| its checks fail, changes are requested, or it has conflicts | `needs you: PR #12: checks failing` |
+| its checks fail, changes are requested, it has conflicts, or it has a [new review or comment](#new-reviews-and-comments) by someone else | `needs you: PR #12: checks failing`, `needs you: PR #12: review by octocat, 3 comments` |
 | it's approved or needs no review, its checks passed or it has none, it isn't a draft, and no open one is below it in a stack | `needs you: PR #12 can be merged` |
 | it's a draft whose checks passed or that has none | `needs you: PR #12 is a draft; mark it ready?` |
 | anything else | `in review: PR #12: waiting for review, 3 open threads` |
@@ -1151,9 +1167,45 @@ applies to one of them wins:
 - **Open threads** only show in the text. They often stay unresolved after an answer, so
   they never make a task need you.
 - **The time,** as in `in review, 1h`, is since mh last logged a
-  [change](docs/events.md) of that pull request.
+  [change](docs/events.md) or a new review of that pull request.
 - If the task's pull requests are in more than one repo, the text names the repo, as in
   `app PR #12 can be merged`.
+
+##### New reviews and comments
+
+A review or comment by someone else makes the task need you until it's dealt with, also if
+it asks for no changes. The text names who wrote what's new, and counts the comments: those
+in the code, and those on the pull request itself. If there's a review among them, everyone
+is named under it, also someone who only commented, as in
+`reviews by hubot and octocat, 4 comments`. With more than two people, it's
+`reviews by octocat, copilot and 2 others, 9 comments`.
+
+- **What counts:** reviews, replies in their threads, and comments on the pull request
+  itself. An approval only counts if it has comments in the code. A dismissed review doesn't
+  count, and neither does anything on a pull request that's merged or closed.
+- **What deals with it:** a push, or anything that you write on the pull request after it, in
+  any thread or as a comment. One answer deals with everything before it. Nothing is marked
+  as read in mh.
+- **What's yours** is what the account that `gh` is logged in to wrote. That includes what
+  the coordinator posts for you, and what a bot posts with your token. A bot with an account
+  of its own is someone else.
+
+mh goes by what GitHub says about the head commit and about each review, so some cases come
+out differently than you may expect:
+
+- **A commit that you made before a review or comment and pushed after it doesn't deal with
+  it.** GitHub only says when the head commit was made, not when it was pushed. The next
+  commit that you push does, or an answer.
+- **A rebase or a restack counts as a push,** also when GitHub rebases the pull requests
+  above one that was merged. The reviews that waited on them no longer show, though nobody
+  may have read them.
+- **Only the newest 20 reviews and the newest 20 comments** of a pull request are looked at,
+  and each reply in a thread is a review. With more than that since the last push, the count
+  is too low. If 20 newer reviews follow your last reply, an older comment can show again.
+- **A bot that comments on checks or coverage** counts like anyone else. There's no list of
+  accounts to ignore.
+- **Resolving a thread without an answer** or a push changes nothing.
+- **A comment that's edited** isn't new again.
 
 #### Delivering by pull request
 
@@ -1162,9 +1214,10 @@ so approving the design also approves how the work is split. Then:
 
 - **Before it opens any,** it shows you each one's branch, base, title and description, and
   waits for your yes. They're opened as drafts.
-- **When a review has arrived,** ask the coordinator to address it. It has what's clear
-  fixed, asks you only about decisions, pushes, and reports what it did about each comment.
-  It asks before it replies, marks a pull request ready or asks for another review.
+- **When a review has arrived,** as `mh task status` [tells you](#new-reviews-and-comments),
+  ask the coordinator to address it. It has what's clear fixed, asks you only about
+  decisions, pushes, and reports what it did about each comment. It asks before it replies,
+  marks a pull request ready or asks for another review.
 - **Merging is yours.** It merges a pull request only if you ask for that one. After a merge,
   tell it, so that it updates those above.
 

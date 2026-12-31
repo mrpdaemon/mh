@@ -253,8 +253,11 @@ func listPhase(s *status.Status) string {
 	return "-"
 }
 
-// maxText is how much is shown of a text that can be long, in characters.
-const maxText = 60
+// How much is shown of a text that can be long, in characters.
+const (
+	maxTitle   = 60  // of a pull request
+	maxSummary = 120 // in the list; that of a pull request has its number of comments at the end
+)
 
 func listAttention(s *status.Status, now time.Time) string {
 	a := s.Attention
@@ -267,7 +270,7 @@ func listAttention(s *status.Status, now time.Time) string {
 		}
 		return "unknown (no hooks)"
 	}
-	a.Summary = table.Truncate(a.Summary, maxText)
+	a.Summary = table.Truncate(a.Summary, maxSummary)
 	return attentionText(a, now)
 }
 
@@ -422,6 +425,7 @@ func printPRs(out io.Writer, s *status.Status, now time.Time) {
 	fmt.Fprintln(out, heading+":")
 	severalRepos := slices.ContainsFunc(s.PRs, func(pr github.PR) bool { return pr.Repo != s.PRs[0].Repo })
 	conflicts := slices.ContainsFunc(s.PRs, func(pr github.PR) bool { return pr.Conflicts })
+	reviews := slices.ContainsFunc(s.PRs, func(pr github.PR) bool { return len(pr.NewReviews) > 0 })
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	for _, pr := range s.PRs {
 		var cells []string
@@ -435,7 +439,10 @@ func printPRs(out io.Writer, s *status.Status, now time.Time) {
 		case conflicts:
 			cells = append(cells, "")
 		}
-		cells = append(cells, pr.Branch+" -> "+pr.Base, table.Truncate(pr.Title, maxText))
+		if reviews {
+			cells = append(cells, status.NewReviews(pr))
+		}
+		cells = append(cells, pr.Branch+" -> "+pr.Base, table.Truncate(pr.Title, maxTitle))
 		for i := range cells {
 			cells[i] = table.Printable(cells[i])
 		}
@@ -454,7 +461,7 @@ func prState(state string, draft bool) string {
 func prReview(pr github.PR) string {
 	switch pr.Review {
 	case github.ReviewNone:
-		return "no review"
+		return "no review required"
 	case github.ReviewRequired:
 		return "review required"
 	}

@@ -120,6 +120,203 @@ func firstSighting(pr github.PR) []string {
 	return []string{n + "state ->" + pr.State, n + "draft ->false", n + "review ->" + pr.Review, n + "checks ->" + pr.Checks, n + "base ->" + pr.Base, n + "head ->" + pr.Head}
 }
 
+// loggedReviews returns, for each pr.changed with reviews, the number of changes and the
+// URLs of the reviews.
+func loggedReviews(t *testing.T, dir string) (logged []string) {
+	t.Helper()
+	log, err := events.Read(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range log.Events {
+		var d events.PRChangedData
+		if ev.Type != events.PRChanged {
+			continue
+		}
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		if len(d.Reviews) == 0 {
+			continue
+		}
+		s := fmt.Sprintf("#%d %d", d.Number, len(d.Changes))
+		for _, r := range d.Reviews {
+			s += " " + r.URL
+		}
+		logged = append(logged, s)
+	}
+	return logged
+}
+
+func TestNewReviewsLogged(t *testing.T) {
+	f := newPRFixture(t, "kind = \"github\"\n")
+	dir, n := f.open("t1")
+	var want []string
+	check := func(when string, how Lookup) *Status {
+		t.Helper()
+		s := f.look("t1", how)
+		if got := loggedReviews(t, dir); !slices.Equal(got, want) || len(s.Warnings) != 0 {
+			t.Errorf("%s: logged %q, want %q; warnings %q", when, got, want, s.Warnings)
+		}
+		return s
+	}
+	event := func(changes int, urls ...string) {
+		want = append(want, fmt.Sprintf("#%d %d %s", n, changes, strings.Join(urls, " ")))
+	}
+	push := func(content string) {
+		t.Helper()
+		app := filepath.Join(dir, "app")
+		testutil.Commit(t, app, "t1.txt", content, "Change t1")
+		f.hub.Push(app, "t1")
+	}
+
+	f.hub.AddReview(n, "octocat", "COMMENTED", 1)
+	f.hub.AddComment(n, fakegh.DefaultLogin)
+	first := f.hub.AddReview(n, "review-bot", "COMMENTED", 3)
+	event(6, first)
+	check("first sighting, with one that's dealt with", LookupStale)
+	check("again", LookupAlways)
+
+	second, comment := f.hub.AddReply(n, "octocat"), f.hub.AddComment(n, "octocat")
+	event(0, second, comment)
+	s := check("two more", LookupAlways)
+	if len(s.PRs[0].NewReviews) != 3 {
+		t.Errorf("%+v wait, want three", s.PRs[0].NewReviews)
+	}
+	check("from the cache", LookupStale)
+	f.hub.AddReply(n, fakegh.DefaultLogin)
+	check("the user's own", LookupAlways)
+
+	push("two\n")
+	f.hub.SetReview(n, "APPROVED")
+	third := f.hub.AddReview(n, "octocat", "APPROVED", 1)
+	event(2, third) // with the head and the review
+	check("with other changes", LookupAlways)
+
+	f.hub.AddReview(n, "octocat", "COMMENTED", 1)
+	push("three\n")
+	check("dealt with before mh saw it", LookupAlways)
+
+	// While gh can't see the repo, its reviews stay known.
+	fourth := f.hub.AddReview(n, "octocat", "COMMENTED", 0)
+	event(0, fourth)
+	check("a summary", LookupAlways)
+	f.hub.Hide(f.origin)
+	f.look("t1", LookupAlways)
+	f.hub.Unhide(f.origin)
+	check("seen again", LookupAlways)
+
+	// A cache from before mh knew of reviews has none, so those that wait are new.
+	b, err := os.ReadFile(cachePath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old map[string]any
+	if err := json.Unmarshal(b, &old); err != nil {
+		t.Fatal(err)
+	}
+	for _, pr := range old["prs"].([]any) {
+		for _, field := range []string{"remarks", "new_reviews", "head_at"} {
+			delete(pr.(map[string]any), field)
+		}
+	}
+	if b, err = json.Marshal(old); err != nil {
+		t.Fatal(err)
+	}
+	write(t, cachePath(dir), string(b))
+	event(0, fourth)
+	check("an old cache", LookupAlways)
+	check("no longer old", LookupAlways)
+}
+
+// TestManyNewReviewsLogged has more new reviews and comments than one event has room for.
+func TestManyNewReviewsLogged(t *testing.T) {
+	f := newPRFixture(t, "kind = \"github\"\n")
+	dir, n := f.open("t1")
+	author := strings.Repeat("o", 39) // the longest login
+	for range 20 {
+		f.hub.AddReply(n, author)
+		f.hub.AddComment(n, author)
+	}
+	s := f.look("t1", LookupStale)
+	pr := s.PRs[0]
+	if len(pr.NewReviews) != 40 || len(s.Warnings) != 0 {
+		t.Fatalf("%d wait, warnings %q", len(pr.NewReviews), s.Warnings)
+	}
+	wantLogged(t, dir, firstSighting(pr)...)
+	var urls []string
+	for _, r := range pr.NewReviews {
+		urls = append(urls, r.URL)
+	}
+	perEvent := loggedReviews(t, dir)
+	var got []string
+	for i, ev := range perEvent {
+		fields := strings.Fields(ev)
+		if want := map[bool]string{true: "6", false: "0"}[i == 0]; fields[1] != want {
+			t.Errorf("event %d has %s changes, want %s", i+1, fields[1], want)
+		}
+		got = append(got, fields[2:]...)
+	}
+	if len(perEvent) < 2 || !slices.Equal(got, urls) {
+		t.Errorf("%d events have the reviews %q, want %q", len(perEvent), got, urls)
+	}
+	f.look("t1", LookupAlways)
+	if again := loggedReviews(t, dir); !slices.Equal(again, perEvent) {
+		t.Errorf("a second lookup logged more: %q", again[len(perEvent):])
+	}
+
+	// mh task sync finds the head in the log too, not only in the cache.
+	if err := os.Remove(cachePath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	e, err := task.Find(context.Background(), f.l.Config, "t1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := LookUpLocked(context.Background(), f.l.Config, task.Describe(context.Background(), f.l.Config, e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if heads := l.Heads("app", n); !slices.Equal(heads, []string{pr.Head}) {
+		t.Errorf("heads %q, want %s", heads, pr.Head)
+	}
+}
+
+// TestChangeEventsLongNames has names as long as GitHub and git take them.
+func TestChangeEventsLongNames(t *testing.T) {
+	x := func(n int) string { return strings.Repeat("x", n) }
+	url := "https://github.com/" + x(39) + "/" + x(100) + "/pull/1234567890"
+	d := events.PRChangedData{Repo: x(100), Branch: x(244), Number: 1234567890, URL: url}
+	for _, field := range []string{"state", "draft", "review", "checks", "base", "head"} {
+		d.Changes = append(d.Changes, events.PRChange{Field: field, From: x(244), To: x(244)})
+	}
+	for i := range 40 {
+		d.Reviews = append(d.Reviews, events.PRReview{Kind: github.KindReview, URL: fmt.Sprintf("%s#pullrequestreview-%020d", url, i), Author: x(39),
+			State: github.ChangesRequested, Commit: x(40), Comments: 1000, At: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)})
+	}
+	evs, err := changeEvents(x(200), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []events.PRReview
+	for i, ev := range evs {
+		var part events.PRChangedData
+		if err := json.Unmarshal(ev.Data, &part); err != nil {
+			t.Fatal(err)
+		}
+		if !events.Fits(ev) || part.Repo != d.Repo || part.Branch != d.Branch || part.Number != d.Number || part.URL != d.URL {
+			t.Errorf("event %d, which fits: %v: %s", i+1, events.Fits(ev), ev.Data)
+		}
+		if want := map[bool]int{true: 6, false: 0}[i == 0]; len(part.Changes) != want || part.Changes == nil {
+			t.Errorf("event %d has the changes %+v, want %d", i+1, part.Changes, want)
+		}
+		got = append(got, part.Reviews...)
+	}
+	if !reflect.DeepEqual(got, d.Reviews) {
+		t.Errorf("the events have the reviews %+v", got)
+	}
+}
+
 func TestPRs(t *testing.T) {
 	f := newPRFixture(t, "kind = \"github\"\n")
 	dir, n := f.open("t1")
@@ -510,6 +707,15 @@ func TestDescribePRAttention(t *testing.T) {
 	if m := object(t, s); m["attention"].(map[string]any)["state"] != "needs-you" {
 		t.Errorf("attention %v", m["attention"])
 	}
+
+	f.hub.AddReview(n, "octocat", "COMMENTED", 3)
+	before := lastChange()
+	time.Sleep(2 * time.Millisecond)
+	f.look("t1", LookupAlways)
+	if last := lastChange(); !last.After(*before) {
+		t.Errorf("the review was logged at %v, the change before at %v", last, before)
+	}
+	check(LookupNever, NeedsYou, fmt.Sprintf("PR #%d: review by octocat, 3 comments", n), lastChange())
 
 	// Activity, which looks nothing up, doesn't go by what's cached either.
 	e, err := task.Find(context.Background(), f.l.Config, "t1", "")

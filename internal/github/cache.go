@@ -34,10 +34,12 @@ type cacheFile struct {
 	Failed *Failure   `json:"failed"`
 }
 
-// cachedPR has the field that PR keeps out of its own JSON.
+// cachedPR has the fields that PR keeps out of its own JSON.
 type cachedPR struct {
 	PR
-	Fork bool `json:"fork"`
+	Fork    bool       `json:"fork"`
+	HeadAt  *time.Time `json:"head_at"`
+	Remarks []Remark   `json:"remarks"`
 }
 
 // LoadCache reads the cache at path. A file that's missing or can't be read is an
@@ -53,7 +55,10 @@ func LoadCache(path string) Cache {
 	}
 	c := Cache{AsOf: f.AsOf, Asked: f.Asked, Unseen: f.Unseen, Failed: f.Failed}
 	for _, p := range f.PRs {
-		p.PR.Fork = p.Fork
+		p.PR.Fork, p.PR.HeadAt, p.PR.Remarks = p.Fork, p.HeadAt, p.Remarks
+		if p.NewReviews == nil { // the file is from a version of mh without them
+			p.NewReviews = []Remark{}
+		}
 		c.PRs = append(c.PRs, p.PR)
 	}
 	return c
@@ -64,7 +69,7 @@ func LoadCache(path string) Cache {
 func SaveCache(path string, c Cache) error {
 	f := cacheFile{AsOf: c.AsOf, Asked: c.Asked, Unseen: c.Unseen, Failed: c.Failed}
 	for _, pr := range c.PRs {
-		f.PRs = append(f.PRs, cachedPR{PR: pr, Fork: pr.Fork})
+		f.PRs = append(f.PRs, cachedPR{PR: pr, Fork: pr.Fork, HeadAt: pr.HeadAt, Remarks: pr.Remarks})
 	}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {

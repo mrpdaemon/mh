@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mrpdaemon/mh/internal/fsx"
 )
@@ -54,6 +55,11 @@ func (h *Hub) Open(origin, branch, base string) int {
 
 // Push force-pushes HEAD of the checkout dir to a branch of its origin, and moves the
 // head of the branch's open PRs. A push without a Hub leaves the PRs as they were.
+//
+// GitHub has the committer date of a PR's head, in whole seconds, and none of the push. So
+// that tests needn't wait between a comment and a push that answers it, a new head that
+// isn't later than the PR's last review or comment gets a date one second after that. For a
+// commit that was made before a comment and pushed after it, set HeadAt with Edit.
 func (h *Hub) Push(dir, branch string) {
 	h.tb.Helper()
 	h.git(dir, "push", "--quiet", "--force", "origin", "HEAD:refs/heads/"+branch)
@@ -70,6 +76,15 @@ func (h *Hub) Push(dir, branch string) {
 // setHead moves a PR to a commit that its origin has.
 func (h *Hub) setHead(pr *PR, head string) {
 	h.tb.Helper()
+	if pr.Head != head {
+		date := h.git(pr.Origin, "show", "--no-patch", "--format=%cI", head)
+		at, err := time.Parse(time.RFC3339, date)
+		if err != nil {
+			h.tb.Fatalf("fakegh: %s: %v", head, err)
+		}
+		at = pr.afterRemarks(at.UTC())
+		pr.HeadAt = &at
+	}
 	pr.Head = head
 	h.git(pr.Origin, "update-ref", "refs/pull/"+strconv.Itoa(pr.Number)+"/head", head)
 }
@@ -174,6 +189,14 @@ func (h *Hub) fail(how string) {
 func (h *Hub) Hide(origin string) {
 	h.tb.Helper()
 	h.update(func(s *state) { s.Hidden = append(s.Hidden, slug(origin)) })
+}
+
+// Unhide ends Hide.
+func (h *Hub) Unhide(origin string) {
+	h.tb.Helper()
+	h.update(func(s *state) {
+		s.Hidden = slices.DeleteFunc(s.Hidden, func(hidden string) bool { return hidden == slug(origin) })
+	})
 }
 
 // NoStacks makes GitHub refuse the fields for stacks.

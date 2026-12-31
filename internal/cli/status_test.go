@@ -256,9 +256,9 @@ zz (broken)  -             -      -     unknown
 		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, errOut, out, want)
 	}
 
-	long := strings.Repeat("é", 100)
+	long := strings.Repeat("é", 150)
 	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\nnext: "+long+"\n---\n")
-	if _, out, _ := run(t, "task", "list"); !strings.Contains(out, " idle, 3h: "+long[:2*59]+"…\n") {
+	if _, out, _ := run(t, "task", "list"); !strings.Contains(out, " idle, 3h: "+long[:2*119]+"…\n") {
 		t.Errorf("long summary:\n%s", out)
 	}
 
@@ -359,6 +359,21 @@ func TestTaskStatusPRs(t *testing.T) {
 		t.Errorf("--refresh, got:\n%s\nwant:\n%s", got, want)
 	}
 
+	hub.AddReview(lower, "octocat", "COMMENTED", 3)
+	hub.AddReview(other, "hubot", "COMMENTED", 1)
+	hub.SetReview(other, "")
+	want = `pull requests:
+  app  #2  open   approved            checks passing  conflicts  review by octocat, 3 comments  t1-low -> main  Add an event log
+  app  #1  draft  changes requested   checks pending                                            t1 -> t1-low    Use the event log for everything that a person may want to …
+  lib  #4  open   no review required  no checks                  review by hubot, 1 comment     t1 -> main      Add a parser
+`
+	if got := block("--refresh"); got != want {
+		t.Errorf("new reviews, got:\n%s\nwant:\n%s", got, want)
+	}
+	hub.AddComment(lower, fakegh.DefaultLogin)
+	hub.AddComment(other, fakegh.DefaultLogin)
+	hub.SetReview(other, "REVIEW_REQUIRED")
+
 	hub.Edit(lower, func(pr *fakegh.PR) { pr.Mergeable = "MERGEABLE" })
 	hub.Edit(upper, func(pr *fakegh.PR) { pr.State = "CLOSED" })
 	hub.SetReview(lower, "REVIEW_REQUIRED")
@@ -372,6 +387,12 @@ func TestTaskStatusPRs(t *testing.T) {
 	}
 	if code, out, _ := run(t, "task", "status", "t1", "--cached", "--json"); code != ExitOK || !strings.Contains(out, `"state": "in-review"`) {
 		t.Errorf("--json in review: exit %d\n%s", code, out)
+	}
+	hub.SetChecks(lower, "FAILURE")
+	hub.AddReview(lower, "copilot-pull-request-reviewer", "COMMENTED", 3)
+	const longSummary = ": app PR #2: checks failing, review by copilot-pull-request-reviewer, 3 comments\n"
+	if code, out, _ := run(t, "task", "list", "--refresh"); code != ExitOK || !strings.HasSuffix(out, longSummary) {
+		t.Errorf("list with a long login: exit %d\n%s", code, out)
 	}
 
 	cache := filepath.Join(tasks, "t1", ".mh", "cache", "prs.json")
@@ -483,11 +504,11 @@ func TestTaskListWidth(t *testing.T) {
 	}
 
 	// Non-ASCII attention text at a narrow width: the cut is rune-based. The
-	// 100-rune summary is first capped by listAttention to 59 é + …, and the
-	// 70-rune cell is then cut to the 33 the fixture's fixed columns leave at
+	// 150-rune summary is first capped by listAttention to 119 é + …, and the
+	// 130-rune cell is then cut to the 33 the fixture's fixed columns leave at
 	// COLUMNS=60 (27 now that the phase is design): the line ends with exactly
 	// 22 é and the mark. A byte-based cut would land somewhere else.
-	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\nnext: "+strings.Repeat("é", 100)+"\n---\n")
+	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: design\nnext: "+strings.Repeat("é", 150)+"\n---\n")
 	t.Setenv("COLUMNS", "60")
 	_, out, _ = run(t, "task", "list")
 	want := "t1    design  -      3h    idle, 3h: " + strings.Repeat("é", 22) + "…"

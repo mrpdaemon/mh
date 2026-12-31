@@ -186,7 +186,58 @@ func prProblems(pr github.PR) (problems []string) {
 	if pr.Conflicts {
 		problems = append(problems, "conflicts")
 	}
+	if text := NewReviews(pr); text != "" {
+		problems = append(problems, text)
+	}
 	return problems
+}
+
+// NewReviews describes the reviews and comments of a PR that wait for the user, as in
+// "review by octocat, 3 comments". It returns "" if there are none.
+func NewReviews(pr github.PR) string {
+	var authors []string
+	reviewed, comments := false, 0
+	for _, r := range pr.NewReviews {
+		if !slices.Contains(authors, r.Author) {
+			authors = append(authors, r.Author)
+		}
+		if r.Kind == github.KindReview {
+			reviewed = true
+			comments += r.Comments
+		} else {
+			comments++
+		}
+	}
+	if len(authors) == 0 {
+		return ""
+	}
+	by := " by " + nameList(authors)
+	switch {
+	case !reviewed && comments == 1:
+		return "comment" + by
+	case !reviewed:
+		return Plural(comments, "comment") + by
+	case len(authors) == 1:
+		by = "review" + by
+	default:
+		by = "reviews" + by
+	}
+	if comments == 0 {
+		return by
+	}
+	return by + ", " + Plural(comments, "comment")
+}
+
+// nameList names the first two, as in "octocat, copilot and 2 others".
+func nameList(names []string) string {
+	switch n := len(names); n {
+	case 1:
+		return names[0]
+	case 2:
+		return names[0] + " and " + names[1]
+	default:
+		return names[0] + ", " + names[1] + " and " + Plural(n-2, "other")
+	}
 }
 
 func prWaits(pr github.PR) (waits []string) {
