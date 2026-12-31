@@ -18,6 +18,9 @@ changes. The design is in
 [`docs/design/m2.md`](docs/design/m2.md),
 [`docs/design/m2.5.md`](docs/design/m2.5.md) and
 [`docs/design/m3.md`](docs/design/m3.md).
+[`docs/design/task-types.md`](docs/design/task-types.md) is the design for what
+comes after delivery by pull request, and isn't built yet: types of tasks, and
+tasks that review other people's pull requests.
 
 ## Requirements
 

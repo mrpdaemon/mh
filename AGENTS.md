@@ -4,8 +4,9 @@
 design for the current milestone is `docs/design/m3.md`. It builds on
 `docs/design/m2.5.md`, `docs/design/m2.md`, `docs/design/m1.md`,
 `docs/design/harnesses.md` for the agent harnesses, and `docs/design/m0.md`,
-which the section numbers in this file refer to. Read the sections your change
-touches before starting.
+which the section numbers in this file refer to. Task types and review tasks are
+designed in `docs/design/task-types.md`. Read the sections your change touches
+before starting.
 
 ## Building and testing: use `make`, never `go`
 
