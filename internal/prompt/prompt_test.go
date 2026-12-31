@@ -235,6 +235,9 @@ func (v variant) name() string {
 func variants() []variant {
 	var out []variant
 	for _, role := range Roles {
+		if role == RoleCleanupBranches {
+			continue // neither a task nor a tracker changes its prompt
+		}
 		trackers := []string{"none"}
 		if role == RoleCoordinator || role == RoleTaskSummary || role == RoleFindTaskRepos {
 			trackers = []string{"none", "linear", config.TrackerGitHub}
@@ -338,6 +341,10 @@ func TestGolden(t *testing.T) {
 	scoping := sampleData(RoleFindTaskRepos, false, "linear")
 	scoping.Tracker.Name, scoping.Tracker.From, scoping.OtherTrackers = "default", task.TrackerFromDefault, []Tracker{other}
 	golden["find-task-repos-two-trackers"] = scoping
+	golden["cleanup-branches"] = sampleData(RoleCleanupBranches, false, "none")
+	noRepos := sampleData(RoleCleanupBranches, false, "none")
+	noRepos.Repos = nil
+	golden["cleanup-branches-no-repos"] = noRepos
 	noDefault := sampleData(RoleFindTaskRepos, false, "none")
 	noDefault.Tracker.Name, noDefault.Tracker.From, noDefault.OtherTrackers = "default", task.TrackerFromDefault, []Tracker{other}
 	golden["find-task-repos-no-default-tracker"] = noDefault
@@ -1056,10 +1063,11 @@ func TestGitHubIssuesInPullRequests(t *testing.T) {
 // Design §11.1.
 func TestFileSet(t *testing.T) {
 	want := []string{
-		"facts/explorer.md.tmpl", "facts/find-task-repos.md.tmpl", "facts/task-summary.md.tmpl",
+		"facts/cleanup-branches.md.tmpl", "facts/explorer.md.tmpl", "facts/find-task-repos.md.tmpl", "facts/task-summary.md.tmpl",
 		"harness/agy/explorer.md",
 		"harness/claude-code/explorer.md",
 		"harness/fx/explorer.md",
+		"roles/cleanup-branches/10-role.md",
 		"roles/explorer/10-role.md", "roles/explorer/20-report.md",
 		"roles/find-task-repos/10-role.md",
 		"roles/task-summary/10-role.md",
@@ -1092,7 +1100,7 @@ func TestFileSet(t *testing.T) {
 var toolNames = regexp.MustCompile(`\b(Agent tool|SendMessage|Bash|AskUserQuestion|TodoWrite|WebFetch|Grep|Glob|Claude Code|run_in_background|` +
 	`agy|BypassSandbox|invoke_subagent|send_message|run_command|read_file|write_file|edit_file|manage_task|` +
 	`WaitMsBeforeAsync|NotificationTimeoutSeconds|mh_agent_run|fx|read_tool_result|grep_files|glob_files|install_skill|yield_time_ms|mh-(builder|explorer|reviewer|runner))\b|` +
-	`(^|[^\w/])/(clear|compact|new|(mh[:-])?(new-task|task-summary|find-task-repos))\b|\$mh-new-task\b`)
+	`(^|[^\w/])/(clear|compact|new|(mh[:-])?(new-task|task-summary|find-task-repos|cleanup-branches))\b|\$mh-new-task\b`)
 
 var harnessNotes = regexp.MustCompile(`^(types/[^/]+/)?harness/`)
 
@@ -1100,6 +1108,7 @@ func TestNoToolNamesOutsideHarness(t *testing.T) {
 	for _, bad := range []string{"use the Agent tool", "suggest `/clear`", "run /new-task", "call SendMessage.",
 		"run `/mh-new-task`", "run `/mh:new-task`", "run `/mh:task-summary`",
 		"run /find-task-repos", "run `/mh:find-task-repos`", "run `/mh-find-task-repos`",
+		"run /cleanup-branches", "run `/mh:cleanup-branches`", "run `/mh-cleanup-branches`",
 		"set `BypassSandbox: true`", "with `invoke_subagent`",
 		"run `$mh-new-task`", "through `mh-runner`", "with `read_tool_result`",
 		"start it with `mh_agent_run`", "suggest `/new`"} {

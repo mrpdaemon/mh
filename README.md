@@ -1521,6 +1521,7 @@ can't be replaced, but additions still apply.
 | reviewer | `role`, `scope`, `read-only`\*, `format`\* |
 | task-summary | `role` |
 | find-task-repos | `role` |
+| cleanup-branches | `role` |
 
 `mh role <role> --sections` lists them with their source, and for the coordinator
 with their phases, where `core` means every phase:

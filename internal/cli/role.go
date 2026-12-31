@@ -44,8 +44,8 @@ role can run that way.`,
 			}
 			explicit := cmd.Flags().Changed("task")
 			if explicit {
-				if role == prompt.RoleFindTaskRepos {
-					return Usagef("--task does not apply to the %s role", prompt.RoleFindTaskRepos)
+				if prompt.TaskIndependent(role) {
+					return Usagef("--task does not apply to the %s role", role)
 				}
 				if taskHint == "" {
 					return Usagef("--task needs a task name or issue reference")

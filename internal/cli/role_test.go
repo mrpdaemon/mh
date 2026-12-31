@@ -47,13 +47,20 @@ func TestRole(t *testing.T) {
 		{"role", "find-task-repos", "--task", "one"},
 		{"role", "find-task-repos", "--task", ""},
 		{"role", "find-task-repos", "--sections", "--task", "one"},
+		{"role", "cleanup-branches", "--step", "1"},
+		{"role", "cleanup-branches", "--phase", "design"},
+		{"role", "cleanup-branches", "--task", "one"},
+		{"role", "cleanup-branches", "--task", ""},
+		{"role", "cleanup-branches", "--sections", "--task", "one"},
 	} {
 		if code, _, errOut := run(t, args...); code != ExitUsage {
 			t.Errorf("%v: exit %d, stderr %q", args, code, errOut)
 		}
 	}
-	if code, _, errOut := run(t, "role", "find-task-repos", "--task", "one"); code != ExitUsage || !strings.Contains(errOut, "--task does not apply to the find-task-repos role") {
-		t.Errorf("find-task-repos --task: exit %d, stderr %q", code, errOut)
+	for _, role := range []string{"find-task-repos", "cleanup-branches"} {
+		if code, _, errOut := run(t, "role", role, "--task", "one"); code != ExitUsage || !strings.Contains(errOut, "--task does not apply to the "+role+" role") {
+			t.Errorf("%s --task: exit %d, stderr %q", role, code, errOut)
+		}
 	}
 
 	t.Chdir(e.Root)
@@ -402,6 +409,62 @@ extra.md  added from ~/.config/mh/roles/find-task-repos.d/extra.md
 	}
 }
 
+func TestRoleCleanupBranches(t *testing.T) {
+	e := testutil.Env(t)
+	tasks := filepath.Join(e.Root, "tasks")
+	appDir := testutil.Clone(t, testutil.Origin(t))
+	infraDir := testutil.Clone(t, testutil.Origin(t))
+	writeTestFile(t, e.ConfigFile, "[paths]\ntasks_dir = \""+tasks+"\"\n"+
+		"[repos.app]\npath = \""+appDir+"\"\n"+
+		"[repos.infra]\npath = \""+infraDir+"\"\nscoping = false\n")
+
+	t.Chdir(e.Root)
+	t.Setenv("MH_TASK", "nope")
+	code, out, errOut := run(t, "role", "cleanup-branches")
+	if code != ExitOK || errOut != "" || !strings.HasPrefix(out, "<!-- mh role cleanup-branches, mh 1.2.3-test -->") {
+		t.Fatalf("exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	_, facts, _ := strings.Cut(out, "## Facts")
+	for _, want := range []string{"`app`: `" + appDir + "`", "`infra`: `" + infraDir + "`", "`" + filepath.Join(tasks, task.ArchivedDir) + "`"} {
+		if !strings.Contains(facts, want) {
+			t.Errorf("facts lack %q:\n%s", want, facts)
+		}
+	}
+
+	roles := filepath.Join(filepath.Dir(e.ConfigFile), "roles")
+	writeTestFile(t, filepath.Join(roles, "_all.d", "house.md"), "House rules.\n")
+	writeTestFile(t, filepath.Join(roles, "cleanup-branches.d", "extra.md"), "Extra cleanup rule.\n")
+	writeTestFile(t, filepath.Join(roles, "cleanup-branches", "sections", "role.md"), "Clean up my way.\n")
+
+	code, out, errOut = run(t, "role", "cleanup-branches")
+	if code != ExitOK || errOut != "" {
+		t.Fatalf("customized: exit %d, stderr %q", code, errOut)
+	}
+	for _, want := range []string{
+		"<!-- from roles/cleanup-branches/sections/role.md -->\nClean up my way.",
+		"<!-- from roles/_all.d/house.md -->\nHouse rules.",
+		"<!-- from roles/cleanup-branches.d/extra.md -->\nExtra cleanup rule.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("customized output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "# mh cleanup branches") {
+		t.Errorf("built-in role section was not replaced:\n%s", out)
+	}
+
+	code, out, errOut = run(t, "role", "cleanup-branches", "--sections")
+	const wantSections = `SECTION   SOURCE
+role      replaced by ~/.config/mh/roles/cleanup-branches/sections/role.md
+facts     built in
+house.md  added from ~/.config/mh/roles/_all.d/house.md
+extra.md  added from ~/.config/mh/roles/cleanup-branches.d/extra.md
+`
+	if code != ExitOK || out != wantSections || errOut != "" {
+		t.Errorf("--sections: exit %d, stderr %q\n%s\nwant\n%s", code, errOut, out, wantSections)
+	}
+}
+
 func TestRoleClaims(t *testing.T) {
 	e := testutil.Env(t)
 	tasks := filepath.Join(e.Root, "tasks")
@@ -452,6 +515,7 @@ func TestRoleClaims(t *testing.T) {
 	role("<!-- mh role builder", "", "builder")
 	role("<!-- mh role task-summary", "", "task-summary")
 	role("<!-- mh role find-task-repos", "", "find-task-repos")
+	role("<!-- mh role cleanup-branches", "", "cleanup-branches")
 	role(prompt, "coordinator", "coordinator")
 	windDown()                                 // the claim lifted the first one
 	role(prompt, "coordinator", "coordinator") // again, without a second claim
@@ -480,6 +544,7 @@ func TestRoleClaims(t *testing.T) {
 	}
 	role("<!-- mh role task-summary", "extra", "task-summary")
 	role("<!-- mh role find-task-repos", "extra", "find-task-repos")
+	role("<!-- mh role cleanup-branches", "extra", "cleanup-branches")
 
 	save("holder", "coordinator", self, time.Now())
 	role(prompt, "coordinator", "coordinator")

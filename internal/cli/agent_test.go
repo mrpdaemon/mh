@@ -60,7 +60,7 @@ func TestAgentRun(t *testing.T) {
 	if code, _, errOut := agentRun(t, "coordinator", "--brief", "notes/b.md", "--out", "notes/r.md"); code != ExitUsage || !strings.Contains(errOut, "runs interactively") {
 		t.Errorf("coordinator: exit %d, stderr %q", code, errOut)
 	}
-	for _, role := range []string{"task-summary", "find-task-repos"} {
+	for _, role := range []string{"task-summary", "find-task-repos", "cleanup-branches"} {
 		if code, _, errOut := agentRun(t, role, "--brief", "notes/b.md", "--out", "notes/r.md"); code != ExitUsage || !strings.Contains(errOut, "runs in the session that asks for it") {
 			t.Errorf("%s: exit %d, stderr %q", role, code, errOut)
 		}

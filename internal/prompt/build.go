@@ -28,18 +28,18 @@ type Request struct {
 
 // Build finds the task and returns the template data, with the task's roles
 // and customizations applied, plus warnings for the user. Unless the request
-// says otherwise, the prompt is for how the role runs. RoleFindTaskRepos is
-// task-independent and skips task resolution, while still loading
-// customizations. Problems with TaskDir or Task, an EnvTask that matches no
-// task, a task.toml that's broken or doesn't fit the config, a role that the task's
-// type doesn't have, and customizations that can't be read or are misplaced are
-// errors. Other problems with EnvTask or the working directory are warnings, and the
-// prompt renders without a task.
+// says otherwise, the prompt is for how the role runs. A role that's
+// TaskIndependent skips task resolution, while still loading customizations.
+// Problems with TaskDir or Task, an EnvTask that matches no task, a task.toml
+// that's broken or doesn't fit the config, a role that the task's type doesn't
+// have, and customizations that can't be read or are misplaced are errors. Other
+// problems with EnvTask or the working directory are warnings, and the prompt
+// renders without a task.
 func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, error) {
 	in := Input{Role: r.Role, Version: r.Version}
 	var warnings []string
 	var err error
-	if r.Role != RoleFindTaskRepos {
+	if !TaskIndependent(r.Role) {
 		in.Step = r.Step
 		c := l.Config
 		var res *task.Resolution

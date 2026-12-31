@@ -26,7 +26,7 @@ func TestDoctor(t *testing.T) {
 	const terminal = "runner.kind=terminal"
 	code, out, errOut := run(t, "doctor", "--set", terminal, "--set", "bogus=1")
 	if code != ExitOK || errOut != "" || !strings.Contains(out, "\n  warn  bogus ") || !strings.Contains(out, "\n  warn  plugin ") ||
-		!strings.HasSuffix(out, "\n0 failures, 2 warnings, 21 ok\n") {
+		!strings.HasSuffix(out, "\n0 failures, 2 warnings, 22 ok\n") {
 		t.Errorf("only warnings: exit %d, stderr %q\n%s", code, errOut, out)
 	}
 
