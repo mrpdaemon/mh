@@ -22,16 +22,11 @@ func underPushBlock(ctx context.Context) context.Context {
 // environ returns the environment of a git command. It's mh's own, except for the push
 // block unless this is a push, since the block can also break a fetch and hide a remote's
 // URL. mh's own environment may already turn off hooks, and that stays.
-func environ(ctx context.Context) ([]string, error) {
-	env := os.Environ()
-	if ctx.Value(pushBlockKey{}) == nil {
-		env = stripConfig(env, pushBlockMark)
+func environ(ctx context.Context) []string {
+	if ctx.Value(pushBlockKey{}) != nil {
+		return os.Environ()
 	}
-	if ctx.Value(noHooksKey{}) == nil {
-		return env, nil
-	}
-	off, err := AddNoHooks(env)
-	return append(env, off...), err
+	return stripConfig(os.Environ(), pushBlockMark)
 }
 
 const (

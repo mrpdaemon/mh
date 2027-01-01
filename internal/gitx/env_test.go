@@ -105,15 +105,3 @@ func TestPushBlockIsLeftOut(t *testing.T) {
 		t.Errorf("%q, %v", urls, err)
 	}
 }
-
-// Without a usable count, git might run hooks after all.
-func TestWithoutHooksBadCount(t *testing.T) {
-	_, clone := setup(t)
-	t.Setenv("GIT_CONFIG_COUNT", " 0")
-	if _, err := gitx.Head(ctx, clone); err != nil {
-		t.Error(err)
-	}
-	if _, err := gitx.Head(gitx.WithoutHooks(ctx), clone); err == nil || !strings.Contains(err.Error(), `GIT_CONFIG_COUNT is " 0", not a number`) {
-		t.Error(err)
-	}
-}

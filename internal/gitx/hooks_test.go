@@ -1,9 +1,11 @@
 package gitx_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/gitx"
@@ -87,5 +89,48 @@ func TestHooksPathIsNotEnough(t *testing.T) {
 	}
 	if ran := code.Ran(t); !slices.Equal(ran, want) {
 		t.Errorf("status ran %q", ran)
+	}
+}
+
+// git passes the settings of its -c on to what it starts, such as an alias for mh.
+func TestWithoutHooksUnderGitOptions(t *testing.T) {
+	code, clone, wt, head, _ := prWorktree(t)
+	hooks, monitor := testutil.Git(t, clone, "config", "core.hooksPath"), testutil.Git(t, clone, "config", "core.fsmonitor")
+	testutil.Git(t, clone, "config", "--unset", "core.hooksPath")
+	testutil.Git(t, clone, "config", "--unset", "core.fsmonitor")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'core.hookspath'='"+hooks+"' 'core.fsmonitor'='"+monitor+"' 'hook.post-index-change.enabled'='true'")
+	off := gitx.WithoutHooks(ctx)
+	if err := gitx.FetchCommit(off, clone, "origin", "refs/pull/1/head"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.WorktreeAddDetached(off, clone, wt, head); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitx.StatusPorcelain(off, wt); err != nil {
+		t.Fatal(err)
+	}
+	if ran := code.Ran(t); ran != nil {
+		t.Errorf("ran %q", ran)
+	}
+
+	if err := gitx.ResetKeep(ctx, wt, head); err != nil {
+		t.Fatal(err)
+	}
+	if ran := code.Ran(t); !slices.Contains(ran, "author post-index-change") || !slices.Contains(ran, "author fsmonitor") {
+		t.Errorf("control: reset ran %q", ran)
+	}
+}
+
+func TestWithoutHooksMessages(t *testing.T) {
+	_, clone := setup(t)
+	var debug bytes.Buffer
+	old := gitx.DebugOut
+	gitx.DebugOut = &debug
+	t.Cleanup(func() { gitx.DebugOut = old })
+	t.Setenv("MH_DEBUG", "1")
+	_, err := gitx.RevParse(gitx.WithoutHooks(ctx), clone, "no-such")
+	want := "git -C " + clone + " rev-parse --verify --end-of-options 'no-such^{commit}'"
+	if err == nil || !strings.HasPrefix(err.Error(), want+": ") || debug.String() != "+ "+want+"\n" {
+		t.Errorf("%v\n%s", err, debug.String())
 	}
 }

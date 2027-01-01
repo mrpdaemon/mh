@@ -32,3 +32,16 @@ type noHooksKey struct{}
 func WithoutHooks(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noHooksKey{}, true)
 }
+
+// contextOptions returns the options that ctx adds to a git command. Unlike entries in the
+// environment, they win over those of a git -c that mh runs under.
+func contextOptions(ctx context.Context) []string {
+	if ctx.Value(noHooksKey{}) == nil {
+		return nil
+	}
+	var options []string
+	for _, e := range NoHooks() {
+		options = append(options, "-c", e.Key+"="+e.Value)
+	}
+	return options
+}
