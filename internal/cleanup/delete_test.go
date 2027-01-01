@@ -426,6 +426,9 @@ func TestRecordWithoutPath(t *testing.T) {
 		if missing {
 			f.remove(filepath.Join(record, "gitdir"))
 		}
+		// As for a user, git would prune the record after a fetch that allows maintenance.
+		f.git("config", "maintenance.auto", "true")
+		f.git("config", "maintenance.autoDetach", "false")
 
 		said := "git's worktree record in " + record + " doesn't say where the worktree is; git worktree repair, run in that worktree, fixes this"
 		if r := f.inspectApp(); len(r.Warnings) != 1 || !strings.HasPrefix(r.Warnings[0], said) {

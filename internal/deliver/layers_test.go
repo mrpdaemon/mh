@@ -29,9 +29,21 @@ type layerFixture struct {
 
 var layerNames = []string{"t1", "t1-api", "t1-ui"}
 
+var sharedLayerTemplate, ownLayerTemplate testutil.Template[*layerFixture]
+
 // newLayerFixture has all layers in worktree app, with the top one checked out, or each in
 // its own.
 func newLayerFixture(t *testing.T, shared bool) *layerFixture {
+	t.Helper()
+	template := &ownLayerTemplate
+	if shared {
+		template = &sharedLayerTemplate
+	}
+	built, c := template.Copy(t, func() *layerFixture { return buildLayerFixture(t, shared) })
+	return &layerFixture{built.copied(t, c), c.Hub}
+}
+
+func buildLayerFixture(t *testing.T, shared bool) *layerFixture {
 	t.Helper()
 	e := testutil.Env(t)
 	f := &fixture{T: t, config: e.ConfigFile, tasks: filepath.Join(e.Root, "tasks")}

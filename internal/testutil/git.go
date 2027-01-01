@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -62,22 +63,11 @@ func OriginFor(t testing.TB, owner, name string) string {
 func originAt(t testing.TB, branch, origin string) string {
 	t.Helper()
 	RequireGit(t)
-	for _, e := range originTemplate(t, branch) {
-		path := filepath.Join(origin, e.path)
-		var err error
-		if e.mode.IsDir() {
-			err = os.Mkdir(path, e.mode.Perm())
-		} else {
-			err = os.WriteFile(path, e.data, e.mode.Perm())
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeTree(t, origin, originTemplate(t, branch), nil)
 	return origin
 }
 
-// treeEntry is a file or folder of an origin, with its path relative to the origin.
+// treeEntry is a file or folder below a root, with its path relative to the root.
 type treeEntry struct {
 	path string
 	mode fs.FileMode
@@ -91,7 +81,7 @@ var originTemplates = struct {
 	byBranch map[string][]treeEntry
 }{byBranch: map[string][]treeEntry{}}
 
-// originTemplate returns an origin's folders and files, each folder before what's in it.
+// originTemplate returns an origin's tree.
 func originTemplate(t testing.TB, branch string) []treeEntry {
 	t.Helper()
 	originTemplates.Lock()
@@ -99,17 +89,21 @@ func originTemplate(t testing.TB, branch string) []treeEntry {
 	if tree, ok := originTemplates.byBranch[branch]; ok {
 		return tree
 	}
-	tree := readTree(t, buildOrigin(t, branch))
+	origin := buildOrigin(t, branch)
+	tree := readTree(t, origin)
+	if err := os.RemoveAll(filepath.Dir(origin)); err != nil { // or a Template would copy it too
+		t.Fatal(err)
+	}
 	originTemplates.byBranch[branch] = tree
 	return tree
 }
 
-// readTree returns everything under root, except git's sample hooks.
+// readTree returns the folders and files under root, each folder before what's in it.
 func readTree(t testing.TB, root string) []treeEntry {
 	t.Helper()
 	var tree []treeEntry
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || strings.HasSuffix(path, ".sample") {
+		if err != nil {
 			return err
 		}
 		fi, err := d.Info()
@@ -121,6 +115,9 @@ func readTree(t testing.TB, root string) []treeEntry {
 			return err
 		}
 		if !d.IsDir() {
+			if !e.mode.IsRegular() {
+				return fmt.Errorf("%s is neither a file nor a folder", path)
+			}
 			if e.data, err = os.ReadFile(path); err != nil {
 				return err
 			}
@@ -134,6 +131,27 @@ func readTree(t testing.TB, root string) []treeEntry {
 	return tree
 }
 
+// writeTree writes a tree to root. If rewrite isn't nil, it changes the text files.
+func writeTree(t testing.TB, root string, tree []treeEntry, rewrite func(string) string) {
+	t.Helper()
+	for _, e := range tree {
+		path := filepath.Join(root, e.path)
+		var err error
+		if e.mode.IsDir() {
+			err = os.MkdirAll(path, e.mode.Perm())
+		} else {
+			data := e.data
+			if rewrite != nil && !isBinary(data) {
+				data = []byte(rewrite(string(data)))
+			}
+			err = os.WriteFile(path, data, e.mode.Perm())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func buildOrigin(t testing.TB, branch string) string {
 	t.Helper()
 	root := tempDir(t)
@@ -143,9 +161,7 @@ func buildOrigin(t testing.TB, branch string) string {
 	Git(t, root, "clone", "--quiet", origin, seed)
 	Commit(t, seed, "README.md", "# origin\n", "Initial commit")
 	Commit(t, seed, "file.txt", "one\ntwo\nthree\n", "Add file.txt")
-	// Without autogc, no detached maintenance changes the origin after the push.
-	// A local push doesn't pass -c on to the receiving side.
-	Git(t, seed, "push", "--quiet", "--receive-pack=git -c receive.autogc=false receive-pack", "origin", branch)
+	Git(t, seed, "push", "--quiet", "origin", branch)
 	return origin
 }
 

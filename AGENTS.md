@@ -33,6 +33,20 @@ available inside a toolbox container, and the Makefile is what reaches it
 environment or on the make command line, e.g. `MH_DEBUG=1 make test` or
 `make test MH_TEST_TMUX=0`.
 
+To count the git processes that tests start, per package, name an empty folder by its
+absolute path in `MH_TEST_GIT_TRACE`. It works for `make e2e` and with `PKG` too:
+
+```sh
+dir=$(mktemp -d)
+make test TESTFLAGS=-count=1 MH_TEST_GIT_TRACE="$dir"
+for d in "$dir"/*/; do echo "$(ls "$d" | wc -l) $(basename "$d" .test)"; done | sort -rn
+```
+
+Each process writes a file, also one that git itself starts. Unlike the time, the count
+doesn't vary from run to run. It misses the git that `internal/history` runs, which drops
+`GIT_*`, and everything that isn't git. Tracing slows the tests, so time them in another
+run.
+
 Don't run `make install`: it writes outside the repo.
 
 ## Dependencies
@@ -67,7 +81,8 @@ maintainer's approval.
   does.
 - **Git fixtures** come from `testutil` (bare origin plus clones). Tests drive the
   real git CLI, always with the command's directory inside a temp dir, never the
-  mh checkout itself.
+  mh checkout itself. A fixture that many tests of a package build goes through a
+  `testutil.Template`; see "What tests cost".
 - **Agents** are exercised with the fake headless adapter (`mh internal
   fake-agent`), never a real, paid harness. `scripts/pi-check` runs the installed
   pi with a fake model, to check mh's extension for pi by hand. No test calls it.
@@ -89,6 +104,25 @@ maintainer's approval.
   single process, which tells a real failure from one caused by load. So does
   `RUN`, and flags that need one process, such as `-failfast` or `-cover`.
 - Iterate with focused tests and run `make check` once at the end.
+
+## What tests cost
+
+Most of the slow packages' time goes to starting processes, and nearly all of those are
+git. Starting one took about 9 ms on GitHub's hosted Mac and 0.6 ms on its Ubuntu runner,
+so a test that's fast on Linux can be slow in CI.
+
+- Before and after a change that adds many tests or git calls, count the processes with
+  `MH_TEST_GIT_TRACE`, as described above. Don't go by the time in CI, which varies a lot
+  between two runs of the same code.
+- If many tests of a package need the same repos, build them once with a
+  `testutil.Template` and give each test a copy, which starts no processes. That took
+  `internal/deliver` from 33,979 git processes to 20,950, and from 62 to 37 s on
+  Linux. `newSyncFixture` there is an example.
+- A `Template` rewrites the absolute paths in text files, and fails the test for most
+  that it can't. It doesn't see a path in a compressed file, such as a file with its own
+  path that the fixture commits, or a relative path from one temp folder to another: a
+  fixture can't have those. Return the fixture's own paths through `Copy.Path`, and clone
+  its maps and slices.
 
 ## Prompt authoring rules (design §11.4)
 

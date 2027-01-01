@@ -16,6 +16,20 @@ const (
 	GitEmail = "mh-test@example.com"
 )
 
+// gitConfig starts no maintenance after commits, fetches and pushes, which costs
+// processes and can change a repo behind a test, and gives new repos no sample
+// hooks, and so no hooks folder.
+const gitConfig = `[init]
+	defaultBranch = main
+	templateDir =
+[maintenance]
+	auto = false
+[gc]
+	auto = 0
+[receive]
+	autogc = false
+`
+
 // Environment describes the temp directories Env set up.
 type Environment struct {
 	Root       string // parent of everything below
@@ -77,7 +91,7 @@ func Env(t testing.TB) *Environment {
 	}
 	writeFile(t, e.ConfigFile, "")
 	SetProfile(t, e)
-	writeFile(t, e.GitConfig, "[init]\n\tdefaultBranch = main\n")
+	writeFile(t, e.GitConfig, gitConfig)
 
 	for _, kv := range os.Environ() {
 		if name, _, _ := strings.Cut(kv, "="); !keepVar(name) {
@@ -104,9 +118,35 @@ func Env(t testing.TB) *Environment {
 	} {
 		t.Setenv(k, v)
 	}
-	installGuards(t, filepath.Join(root, "guard-bin"))
+	traceGit(t)
+	installGuards(t, filepath.Join(root, guardDir))
 	return e
 }
+
+// gitTraceVar names a folder for counting git processes. AGENTS.md says how.
+const gitTraceVar = "MH_TEST_GIT_TRACE"
+
+// traceGit makes every git process, also one that git starts, write a file to the
+// test binary's own subfolder of gitTraceVar's folder, if that's set.
+func traceGit(t testing.TB) {
+	t.Helper()
+	dir := os.Getenv(gitTraceVar)
+	if dir == "" {
+		return
+	}
+	// git would ignore a relative path, with a warning on stderr.
+	if !filepath.IsAbs(dir) {
+		t.Fatalf("%s must be an absolute path, not %q", gitTraceVar, dir)
+	}
+	dir = filepath.Join(dir, filepath.Base(os.Args[0]))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_TRACE2_EVENT", dir)
+}
+
+// guardDir is the folder in Environment.Root that installGuards fills.
+const guardDir = "guard-bin"
 
 // installGuards puts scripts first on PATH that keep tests off the user's tmux
 // server and away from real, paid agent CLIs and from GitHub. tmux ignores an

@@ -1,6 +1,8 @@
 package testutil
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,6 +62,9 @@ func TestEnvGitIsolated(t *testing.T) {
 	e := Env(t)
 	for key, want := range map[string]string{
 		"init.defaultBranch": "main",
+		"maintenance.auto":   "false",
+		"gc.auto":            "0",
+		"receive.autogc":     "false",
 		"user.name":          "",
 	} {
 		cmd := exec.Command("git", "config", "--get", key)
@@ -68,6 +73,11 @@ func TestEnvGitIsolated(t *testing.T) {
 		if got := strings.TrimSpace(string(out)); got != want {
 			t.Errorf("git config %s = %q, want %q", key, got, want)
 		}
+	}
+	repo := filepath.Join(e.Root, "repo")
+	Git(t, e.Root, "init", "--quiet", repo)
+	if _, err := os.Stat(filepath.Join(repo, ".git", "hooks")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a new repo has a hooks folder: %v", err)
 	}
 	cmd := exec.Command("git", "var", "GIT_AUTHOR_IDENT")
 	cmd.Dir = e.Root
@@ -78,6 +88,36 @@ func TestEnvGitIsolated(t *testing.T) {
 	if !strings.HasPrefix(string(out), GitName+" <"+GitEmail+">") {
 		t.Errorf("author ident %q", out)
 	}
+}
+
+func TestEnvGitTrace(t *testing.T) {
+	RequireGit(t)
+	// run counts the files that three git processes leave in dir.
+	run := func(t *testing.T, dir string) int {
+		e := Env(t)
+		Git(t, e.Root, "version")
+		Git(t, e.Root, "-c", "alias.v=!git version", "v") // starts another git
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(files)
+	}
+	t.Run("set", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "trace")
+		t.Setenv(gitTraceVar, dir)
+		if n := run(t, filepath.Join(dir, filepath.Base(os.Args[0]))); n != 3 {
+			t.Errorf("%d files, want 3", n)
+		}
+	})
+	t.Run("unset", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv(gitTraceVar, "")
+		t.Setenv("GIT_TRACE2_EVENT", dir)
+		if n := run(t, dir); n != 0 {
+			t.Errorf("%d files, want none", n)
+		}
+	})
 }
 
 func TestGuards(t *testing.T) {
