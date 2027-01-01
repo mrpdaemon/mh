@@ -58,7 +58,7 @@ func PushBlock(ctx context.Context, c *config.Config, taskDir string, env []stri
 	// git ignores pushInsteadOf for a remote with a pushurl. If that's also a
 	// remote's url, this blocks fetching from it too, except for mh itself.
 	add("insteadOf", pushURLs)
-	vars, err := gitx.AddConfig(env, block)
+	vars, err := gitx.AddPushBlock(env, block)
 	if err != nil {
 		return nil, fmt.Errorf("can't block pushes, since %w", err)
 	}

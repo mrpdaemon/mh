@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -14,17 +14,24 @@ type ConfigEntry struct{ Key, Value string }
 
 type pushBlockKey struct{}
 
-// underPushBlock makes git commands keep the entries of AddConfig.
+// underPushBlock makes git commands keep the entries of AddPushBlock.
 func underPushBlock(ctx context.Context) context.Context {
 	return context.WithValue(ctx, pushBlockKey{}, true)
 }
 
-// setEnv gives cmd mh's environment, without the entries of AddConfig unless it's a
-// push: those that block pushes can also break a fetch and hide a remote's URL.
-func setEnv(ctx context.Context, cmd *exec.Cmd) {
+// environ returns the environment of a git command. It's mh's own, except for the push
+// block unless this is a push, since the block can also break a fetch and hide a remote's
+// URL. mh's own environment may already turn off hooks, and that stays.
+func environ(ctx context.Context) ([]string, error) {
+	env := os.Environ()
 	if ctx.Value(pushBlockKey{}) == nil {
-		cmd.Env = StripConfig(os.Environ())
+		env = stripConfig(env, pushBlockMark)
 	}
+	if ctx.Value(noHooksKey{}) == nil {
+		return env, nil
+	}
+	off, err := AddNoHooks(env)
+	return append(env, off...), err
 }
 
 const (
@@ -33,29 +40,46 @@ const (
 	configValue = "GIT_CONFIG_VALUE_"
 )
 
-// ownEntries is the key of the entry that AddConfig puts before mh's own, with their
-// number. Unlike a variable of its own, it stays right if another program adds entries
-// or replaces them all.
-const ownEntries = "mh.ownEntries"
+// Each group of entries that mh adds follows an entry with one of these keys, whose value
+// is the size of the group. Unlike a variable of its own, it stays right if another program
+// adds entries or replaces them all.
+const (
+	pushBlockMark = "mh.pushBlock"
+	noHooksMark   = "mh.noHooks"
+)
 
-// AddConfig returns the variables to append to env so that git commands use entries. The
-// GIT_CONFIG_* entries that env has stay in effect. mh's own git commands, except for
-// git push, leave these entries out.
-func AddConfig(env []string, entries []ConfigEntry) ([]string, error) {
+// AddPushBlock returns the variables to append to env so that git commands use entries,
+// which block pushes. The GIT_CONFIG_* entries that env has stay in effect. mh's own git
+// commands leave these entries out, except for git push.
+func AddPushBlock(env []string, entries []ConfigEntry) ([]string, error) {
+	return addConfig(env, pushBlockMark, entries)
+}
+
+// AddNoHooks is AddPushBlock for the settings of NoHooks, which mh's own git commands keep.
+func AddNoHooks(env []string) ([]string, error) {
+	return addConfig(env, noHooksMark, NoHooks())
+}
+
+func addConfig(env []string, mark string, entries []ConfigEntry) ([]string, error) {
 	n, err := countConfig(env)
 	if err != nil || len(entries) == 0 {
 		return nil, err
 	}
 	var add []string
-	for _, e := range append([]ConfigEntry{{ownEntries, strconv.Itoa(len(entries))}}, entries...) {
+	for _, e := range append([]ConfigEntry{{mark, strconv.Itoa(len(entries))}}, entries...) {
 		add = append(add, fmt.Sprintf("%s%d=%s", configKey, n, e.Key), fmt.Sprintf("%s%d=%s", configValue, n, e.Value))
 		n++
 	}
 	return append(add, fmt.Sprintf("%s=%d", configCount, n)), nil
 }
 
-// StripConfig returns env without the entries of AddConfig. The others are renumbered.
+// StripConfig returns env without the entries of AddPushBlock and AddNoHooks. The others
+// are renumbered.
 func StripConfig(env []string) []string {
+	return stripConfig(env, pushBlockMark, noHooksMark)
+}
+
+func stripConfig(env []string, marks ...string) []string {
 	n, err := countConfig(env)
 	if err != nil || n == 0 {
 		return env // git reports a bad count itself
@@ -65,7 +89,7 @@ func StripConfig(env []string) []string {
 	for _, kv := range env {
 		if name, v, _ := strings.Cut(kv, "="); strings.HasPrefix(name, configKey) || strings.HasPrefix(name, configValue) {
 			vars[name] = v
-			marked = marked || v == ownEntries
+			marked = marked || slices.Contains(marks, v)
 		}
 	}
 	if !marked {
@@ -75,7 +99,7 @@ func StripConfig(env []string) []string {
 	kept, own := 0, 0
 	for i := range n {
 		key, value := configKey+strconv.Itoa(i), configValue+strconv.Itoa(i)
-		if own == 0 && vars[key] == ownEntries {
+		if own == 0 && slices.Contains(marks, vars[key]) {
 			own = 1
 			if size, err := strconv.Atoi(vars[value]); err == nil && size > 0 {
 				own += min(size, n)
