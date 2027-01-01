@@ -146,7 +146,8 @@ func MoveBranch(ctx context.Context, repo, branch, from, to, message string) err
 // ResetKeep doesn't take one with a new time and the same content for changed. It fails if a
 // file has changed.
 func RefreshIndex(ctx context.Context, dir string) error {
-	_, err := run(ctx, dir, "update-index", "-q", "--refresh")
+	// Not -q, with which git ignores a changed file, and doesn't say that the index is locked.
+	_, err := run(ctx, dir, "update-index", "--refresh")
 	return err
 }
 

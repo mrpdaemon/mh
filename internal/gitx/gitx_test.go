@@ -919,6 +919,46 @@ func TestRemoteTip(t *testing.T) {
 	}
 }
 
+func TestRefreshIndex(t *testing.T) {
+	_, clone := setup(t)
+	path := filepath.Join(clone, "file.txt")
+	// stale is whether the index has another time for the file than the file itself.
+	stale := func() bool { return testutil.Git(t, clone, "diff-files", "--name-only") != "" }
+	touch := func() {
+		t.Helper()
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		if !stale() {
+			t.Fatal("the index has the new time already")
+		}
+	}
+	if err := gitx.RefreshIndex(ctx, clone); err != nil {
+		t.Errorf("nothing new: %v", err)
+	}
+	touch()
+	lock := filepath.Join(clone, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.RefreshIndex(ctx, clone); err == nil || !strings.Contains(err.Error(), lock) {
+		t.Errorf("a locked index: %v", err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.RefreshIndex(ctx, clone); err != nil || stale() {
+		t.Errorf("a touched file: %v, stale %v", err, stale())
+	}
+	if err := os.WriteFile(path, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.RefreshIndex(ctx, clone); err == nil {
+		t.Error("a changed file passed")
+	}
+}
+
 // GitHub replaces a branch that was pushed from here.
 func TestRemoteReflog(t *testing.T) {
 	origin, clone := setup(t)

@@ -297,6 +297,15 @@ func TestMovePRWorktree(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(wt, "pr.txt"), old, old); err != nil {
 		t.Fatal(err)
 	}
+	// A git command that was killed can leave its lock.
+	lock, head := filepath.Join(testutil.Git(t, wt, "rev-parse", "--absolute-git-dir"), "index.lock"), f.recorded()[0].Head
+	writeFile(t, lock, "")
+	if why, err := f.move("app-pr-12", next); why != nil || err == nil || !strings.Contains(err.Error(), lock) || f.recorded()[0].Head != head {
+		t.Errorf("a locked index: %q, %v", why, err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
 	if why, err := f.move("app-pr-12", next); why != nil || err != nil || f.recorded()[0].Head != next || testutil.Git(t, wt, "rev-parse", "HEAD") != next {
 		t.Errorf("a touched file: %q, %v, recorded %+v", why, err, f.recorded())
 	}
