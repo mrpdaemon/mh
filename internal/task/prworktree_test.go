@@ -55,10 +55,15 @@ func (f *prFixture) pushed(n int) string {
 	return head
 }
 
-func (f *prFixture) add(n int, head string) (res *AddedPRWorktree, err error) {
+func (f *prFixture) add(n int, head string) (*AddedPRWorktree, error) {
+	f.t.Helper()
+	return f.addTo("app", n, head)
+}
+
+func (f *prFixture) addTo(repo string, n int, head string) (res *AddedPRWorktree, err error) {
 	f.t.Helper()
 	return res, Update(f.dir, func(tf *File) error {
-		res, err = AddPRWorktree(context.Background(), f.c, f.dir, tf, "app", n, head)
+		res, err = AddPRWorktree(context.Background(), f.c, f.dir, tf, repo, n, head)
 		return err
 	})
 }
@@ -74,11 +79,6 @@ func (f *prFixture) added(n int) (wt, head string) {
 	return res.Path, head
 }
 
-func (f *prFixture) move(dir, head string) (why []string, err error) {
-	f.t.Helper()
-	return why, Update(f.dir, func(tf *File) error {
-		why, err = MovePRWorktree(context.Background(), f.dir, tf, dir, head)
-		return err
 // pushAttributes is push of a commit in which git status warns about .gitattributes, although
 // nothing has changed.
 func (f *prFixture) pushAttributes(n int) string {
@@ -87,6 +87,11 @@ func (f *prFixture) pushAttributes(n int) string {
 	return f.pushed(n)
 }
 
+func (f *prFixture) move(dir, head string) (why []string, err error) {
+	f.t.Helper()
+	return why, Update(f.dir, func(tf *File) error {
+		why, err = MovePRWorktree(context.Background(), f.dir, tf, dir, head)
+		return err
 	})
 }
 
@@ -266,17 +271,17 @@ func TestMovePRWorktree(t *testing.T) {
 	if why, err := f.move("app-pr-12", next); why != nil || err == nil || f.recorded()[0].Head != head {
 		t.Errorf("not fetched: %q, %v", why, err)
 	}
-	// An earlier move that ended between the reset and the record.
-	next = f.pushed(12)
-	testutil.Git(t, wt, "reset", "--quiet", "--keep", next)
-	if why, err := f.move("app-pr-12", next); why != nil || err != nil || f.recorded()[0].Head != next {
-		t.Errorf("half moved: %q, %v, recorded %+v", why, err, f.recorded())
 	// Neither where it comes from nor where it goes does a warning of git's count.
 	for _, next = range []string{f.pushAttributes(12), f.pushed(12)} {
 		if why, err := f.move("app-pr-12", next); why != nil || err != nil || f.recorded()[0].Head != next {
 			t.Fatalf("with a warning: %q, %v, recorded %+v", why, err, f.recorded())
 		}
 	}
+	// An earlier move that ended between the reset and the record.
+	next = f.pushed(12)
+	testutil.Git(t, wt, "reset", "--quiet", "--keep", next)
+	if why, err := f.move("app-pr-12", next); why != nil || err != nil || f.recorded()[0].Head != next {
+		t.Errorf("half moved: %q, %v, recorded %+v", why, err, f.recorded())
 	}
 	if _, err := f.move("app", next); err == nil {
 		t.Error("a folder that isn't recorded moved")
@@ -317,11 +322,6 @@ func TestPRWorktreeSafe(t *testing.T) {
 			testutil.Git(f.t, f.app, "config", "status.showUntrackedFiles", "no")
 			writeFile(f.t, filepath.Join(wt, "mine.txt"), "")
 		}, []string{"uncommitted changes"}},
-		{"operation", func(f *prFixture, wt, _ string) { testutil.Git(f.t, wt, "bisect", "start") }, []string{"an unfinished bisect"}},
-		{"local commit", func(f *prFixture, wt, _ string) { commit(f, wt) },
-			[]string{"HEAD is at <at>, not at <head>, the commit of pull request #12"}},
-		{"branch at the commit", func(f *prFixture, wt, _ string) { testutil.Git(f.t, wt, "switch", "--quiet", "-c", "fix") }, nil},
-		{"local commit on a branch, and a file", func(f *prFixture, wt, _ string) {
 		{"only a warning by git", func(f *prFixture, wt, _ string) {
 			if why, err := f.move("app-pr-12", f.pushAttributes(12)); why != nil || err != nil {
 				f.t.Fatal(why, err)
@@ -330,6 +330,11 @@ func TestPRWorktreeSafe(t *testing.T) {
 				f.t.Fatal("git status doesn't warn")
 			}
 		}, nil},
+		{"operation", func(f *prFixture, wt, _ string) { testutil.Git(f.t, wt, "bisect", "start") }, []string{"an unfinished bisect"}},
+		{"local commit", func(f *prFixture, wt, _ string) { commit(f, wt) },
+			[]string{"HEAD is at <at>, not at <head>, the commit of pull request #12"}},
+		{"branch at the commit", func(f *prFixture, wt, _ string) { testutil.Git(f.t, wt, "switch", "--quiet", "-c", "fix") }, nil},
+		{"local commit on a branch, and a file", func(f *prFixture, wt, _ string) {
 			testutil.Git(f.t, wt, "switch", "--quiet", "-c", "fix")
 			commit(f, wt)
 			writeFile(f.t, filepath.Join(wt, "file.txt"), "mine\n")
@@ -446,10 +451,17 @@ func TestPRTeardownRefs(t *testing.T) {
 	f := newPRFixture(t)
 	wt, head := f.added(12)
 	_, other := f.added(13)
+	if _, err := f.addTo("lib", 3, testutil.Git(t, f.lib, "rev-parse", "origin/main")); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Git(t, f.lib, "update-ref", "refs/mh/review/r1/3/1", "origin/main")
 	for _, ref := range []string{"r1/12/1", "r1/12/2", "r1/13/1", "r1-2/12/1"} {
 		testutil.Git(t, f.app, "update-ref", "refs/mh/review/"+ref, head)
 	}
-	refs := func() string { return testutil.Git(t, f.app, "for-each-ref", "--format=%(refname)", "refs/mh/") }
+	refs := func() string {
+		const format = "--format=%(refname)"
+		return testutil.Git(t, f.app, "for-each-ref", format, "refs/mh/") + "\n" + testutil.Git(t, f.lib, "for-each-ref", format, "refs/mh/")
+	}
 	all := refs()
 	// The worktree is where only a kept ref makes it safe, and can't be removed.
 	testutil.Git(t, filepath.Join(f.dir, "app-pr-13"), "checkout", "--quiet", head)
@@ -467,8 +479,43 @@ func TestPRTeardownRefs(t *testing.T) {
 	if res := f.teardown("r1", false, true); res.Refused || len(res.Errors) > 0 || res.ArchivedTo == "" {
 		t.Fatalf("second try: %+v", res)
 	}
-	if got := refs(); got != "refs/mh/review/r1-2/12/1" {
+	if got := refs(); got != "refs/mh/review/r1-2/12/1\n" {
 		t.Errorf("refs %q", got)
+	}
+}
+
+// TestPRTeardownRefFails has a ref that can't be deleted at first.
+func TestPRTeardownRefFails(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force %v", force), func(t *testing.T) {
+			f := newPRFixture(t)
+			wt, head := f.added(12)
+			testutil.Git(t, f.app, "update-ref", "refs/mh/review/r1/12/1", head)
+			lock := filepath.Join(f.app, ".git", "refs", "mh", "review", "r1", "12", "1.lock")
+			writeFile(t, lock, "")
+			kept := func() bool { return testutil.Git(t, f.app, "for-each-ref", "refs/mh/") != "" }
+
+			// Without force, the task stays, although its worktree is gone.
+			res := f.teardown("r1", false, true)
+			if res.Refused || len(res.Errors) != 1 || !strings.HasPrefix(res.Errors[0], "app-pr-12: ") || res.ArchivedTo != "" ||
+				!exists(f.dir) || exists(wt) || !kept() {
+				t.Fatalf("locked: %+v", res)
+			}
+			if force {
+				res = f.teardown("r1", true, true)
+				if len(res.Errors) != 0 || len(res.Warnings) != 1 || !strings.HasPrefix(res.Warnings[0], "app-pr-12: ") || res.ArchivedTo == "" || !kept() {
+					t.Errorf("locked, --force: %+v", res)
+				}
+				return
+			}
+			if err := os.Remove(lock); err != nil {
+				t.Fatal(err)
+			}
+			res = f.teardown("r1", false, true)
+			if res.Refused || len(res.Errors)+len(res.Warnings) != 0 || res.ArchivedTo == "" || kept() {
+				t.Errorf("unlocked: %+v", res)
+			}
+		})
 	}
 }
 
