@@ -344,6 +344,59 @@ func TestLookupAll(t *testing.T) {
 	}
 }
 
+// A PR that can't be read by its number costs only the numbers of its own repo.
+func TestLookupAllFailures(t *testing.T) {
+	hub, origin, _ := fixture(t)
+	lib := Slug{"acme", "lib"}
+	good, bad := hub.Open(origin, "main", "main"), hub.Open(origin, "main", "main")
+	other := hub.Open(testutil.OriginFor(t, "acme", "lib"), "main", "main")
+	hub.Edit(bad, func(pr *fakegh.PR) { pr.Checks, pr.Branch = "NEW", "elsewhere" })
+	a, err := LookupAll(t.Context(), Run, refs("main"), []PRRef{{app, good}, {app, bad}, {lib, other}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Failed) != 1 || a.Failed[app] == nil || !strings.Contains(a.Failed[app].Error(), fmt.Sprintf(`unknown statusCheckRollup "NEW" for PR #%d`, bad)) {
+		t.Errorf("failed: %v", a.Failed)
+	}
+	if len(a.Numbered) != 1 || a.Numbered[PRRef{lib, other}].Number != other || len(a.PRs[Ref{app, "main"}]) != 1 {
+		t.Errorf("the rest: %+v", a)
+	}
+	if _, _, err := LookupNumbers(t.Context(), Run, app, []int{good, bad}); err == nil || err.Error() != a.Failed[app].Error() {
+		t.Errorf("by number: %v", err)
+	}
+	if _, err := Lookup(t.Context(), Run, refs("elsewhere")); err == nil {
+		t.Error("a branch's PR that can't be read is no error")
+	}
+
+	const pr = `{"number":1,"state":"OPEN"}`
+	answer := func(p1, errs string) string {
+		return `{"data":{"r0":{"b0":{"nodes":[]},"p1":` + p1 + `},"r1":{"p0":` + pr + `}},"errors":[` + errs + `]}`
+	}
+	ask := func(out string) (Answer, error) {
+		return LookupAll(t.Context(), (&answers{t: t, out: []string{out}}).run, refs("b"), []PRRef{{app, 1}, {lib, 1}})
+	}
+	for errs, want := range map[string]string{
+		`{"type":"FORBIDDEN","path":["r0","p1","statusCheckRollup"],"message":"Resource not accessible"}`: "PR #1: Resource not accessible",
+		`{"type":"FORBIDDEN","path":["r0","p1"],"message":"SAML"}`:                                        "PR #1: SAML",
+		`{"path":["r0","p1"]}`: "PR #1: GitHub gave no reason",
+	} {
+		for _, p1 := range []string{pr, "null"} {
+			a, err := ask(answer(p1, errs))
+			if err != nil || len(a.Failed) != 1 || a.Failed[app] == nil || a.Failed[app].Error() != want || len(a.Numbered) != 1 || a.Numbered[PRRef{lib, 1}].Number != 1 {
+				t.Errorf("%s: %+v, %v", errs, a, err)
+			}
+		}
+	}
+	for _, errs := range []string{
+		`{"type":"FORBIDDEN","path":["r0","b0","nodes",0,"statusCheckRollup"],"message":"Resource not accessible"}`,
+		`{"type":"RATE_LIMITED","message":"API rate limit exceeded"}`,
+	} {
+		if _, err := ask(answer(pr, errs)); err == nil {
+			t.Errorf("no error for %s", errs)
+		}
+	}
+}
+
 func TestLookupBehindForks(t *testing.T) {
 	hub, origin, _ := fixture(t)
 	own := hub.Open(origin, "main", "main")

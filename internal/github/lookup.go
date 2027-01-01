@@ -1,8 +1,10 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -38,6 +40,8 @@ type Answer struct {
 	PRs      map[Ref][]PR // by head branch, newest first, without PRs from forks
 	Numbered map[PRRef]PR // by number, forks' PRs included; without the numbers that aren't a PR's
 	Unseen   []Slug       // the repos that don't exist or that gh has no access to
+	// Failed has the repos with a number whose PR couldn't be read. Numbered has none of theirs.
+	Failed map[Slug]error
 }
 
 // Shown returns the PR that stands for ref, as the function Shown has it.
@@ -55,6 +59,9 @@ func LookupNumbers(ctx context.Context, run Runner, slug Slug, numbers []int) (p
 		refs = append(refs, PRRef{slug, n})
 	}
 	a, err := LookupAll(ctx, run, nil, refs)
+	if err == nil {
+		err = a.Failed[slug]
+	}
 	if err != nil || len(a.Unseen) > 0 {
 		return nil, false, err
 	}
@@ -66,9 +73,10 @@ func LookupNumbers(ctx context.Context, run Runner, slug Slug, numbers []int) (p
 }
 
 // LookupAll asks GitHub for the PRs of branches, and for PRs by number, with one request
-// per 50 of them. A repo that gh can't see isn't an error, see Answer.Unseen.
+// per 50 of them. A repo that gh can't see isn't an error, see Answer.Unseen, and neither is
+// a number whose PR can't be read, see Answer.Failed. A branch whose PRs can't be read is one.
 func LookupAll(ctx context.Context, run Runner, branches []Ref, numbers []PRRef) (Answer, error) {
-	a := Answer{AsOf: now(), PRs: map[Ref][]PR{}, Numbered: map[PRRef]PR{}}
+	a := Answer{AsOf: now(), PRs: map[Ref][]PR{}, Numbered: map[PRRef]PR{}, Failed: map[Slug]error{}}
 	var all []wanted
 	for _, ref := range unique(branches) {
 		all = append(all, wanted{Slug: ref.Slug, branch: ref.Branch})
@@ -83,7 +91,15 @@ func LookupAll(ctx context.Context, run Runner, branches []Ref, numbers []PRRef)
 			return Answer{}, err
 		}
 	}
+	maps.DeleteFunc(a.Numbered, func(ref PRRef, _ PR) bool { return a.Failed[ref.Slug] != nil })
 	return a, nil
+}
+
+// fail notes that the PR of a number can't be read.
+func (a *Answer) fail(w wanted, err error) {
+	if a.Failed[w.Slug] == nil {
+		a.Failed[w.Slug] = err
+	}
 }
 
 // wanted is a branch whose PRs are looked up, or a PR's number.
@@ -108,6 +124,24 @@ func (a *Answer) lookup(ctx context.Context, run Runner, all []wanted) error {
 		}
 		q.body.WriteString("  }\n")
 	}
+	numbers := map[string]wanted{} // by alias
+	for r, items := range repos {
+		for i, w := range items {
+			if w.number != 0 {
+				numbers[fmt.Sprintf("r%d/p%d", r, i)] = w
+			}
+		}
+	}
+	q.accept = func(e graphError) bool {
+		if len(e.Path) < 2 {
+			return false
+		}
+		w, ok := numbers[graphError{Path: e.Path[:2]}.alias()]
+		if ok {
+			a.fail(w, fmt.Errorf("PR #%d: %s", w.number, cmp.Or(e.Message, "GitHub gave no reason")))
+		}
+		return ok
+	}
 	var data map[string]map[string]*struct {
 		node          // of a number
 		Nodes []*node // of a branch
@@ -129,14 +163,17 @@ func (a *Answer) lookup(ctx context.Context, run Runner, all []wanted) error {
 				alias := fmt.Sprintf("p%d", i)
 				found := data[repo][alias]
 				if found == nil {
-					if missing[repo+"/"+alias] {
-						continue
+					if !missing[repo+"/"+alias] {
+						a.fail(w, fmt.Errorf("GitHub's answer has nothing about PR #%d of %s", w.number, slug))
 					}
-					return fmt.Errorf("GitHub's answer has nothing about PR #%d of %s", w.number, slug)
+					continue
 				}
-				if a.Numbered[PRRef{slug, w.number}], err = found.pr(a.AsOf); err != nil {
-					return err
+				pr, err := found.pr(a.AsOf)
+				if err != nil {
+					a.fail(w, err)
+					continue
 				}
+				a.Numbered[PRRef{slug, w.number}] = pr
 				continue
 			}
 			found := data[repo][fmt.Sprintf("b%d", i)]
