@@ -334,6 +334,35 @@ func MergeBase(ctx context.Context, repo, a, b string) (string, error) {
 	return out, err
 }
 
+// BeforeMerge returns the commit at which branch was before it got commit id, by first
+// parents. That's id itself if the branch was only moved forward to it, and "" if the branch
+// has nothing on top of id, or doesn't have it.
+func BeforeMerge(ctx context.Context, repo, id, branch string) (string, error) {
+	// Not both options at once: git then misses an id that came in through an earlier merge.
+	line, err := run(ctx, repo, "rev-list", "--first-parent", id+".."+branch)
+	if err != nil {
+		return "", err
+	}
+	with, err := run(ctx, repo, "rev-list", "--ancestry-path", id+".."+branch)
+	if err != nil {
+		return "", err
+	}
+	later := map[string]bool{}
+	for _, c := range strings.Fields(with) {
+		later[c] = true
+	}
+	merge := ""
+	for _, c := range strings.Fields(line) { // the newest first
+		if later[c] {
+			merge = c
+		}
+	}
+	if merge == "" {
+		return "", nil
+	}
+	return RevParse(ctx, repo, merge+"^1")
+}
+
 // Diff returns the changes between two commits without context lines.
 func Diff(ctx context.Context, repo, from, to string) (string, error) {
 	return diff(ctx, repo, from, to, "--unified=0", "--inter-hunk-context=0", "--binary")

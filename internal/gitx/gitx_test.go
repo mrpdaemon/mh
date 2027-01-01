@@ -554,6 +554,41 @@ func TestMergeBase(t *testing.T) {
 	}
 }
 
+func TestBeforeMerge(t *testing.T) {
+	ctx := context.Background()
+	_, clone := setup(t)
+	commit := func(msg string) string { return testutil.Commit(t, clone, msg+".txt", msg+"\n", msg) }
+	merge := func(branch string) string {
+		testutil.Git(t, clone, "merge", "--quiet", "--no-ff", "-m", "Merge", branch)
+		return testutil.Git(t, clone, "rev-parse", "HEAD")
+	}
+	check := func(what, id, want string) {
+		t.Helper()
+		if got, err := gitx.BeforeMerge(ctx, clone, id, "main"); err != nil || got != want {
+			t.Errorf("%s: %q, %v, want %q", what, got, err, want)
+		}
+	}
+	testutil.Git(t, clone, "switch", "--quiet", "-c", "lower")
+	commit("lower")
+	testutil.Git(t, clone, "switch", "--quiet", "-c", "upper")
+	upper := commit("upper")
+	testutil.Git(t, clone, "switch", "--quiet", "main")
+	before := commit("before")
+	check("not merged", upper, "")
+
+	// Into main through another branch.
+	testutil.Git(t, clone, "switch", "--quiet", "lower")
+	merge("upper")
+	testutil.Git(t, clone, "switch", "--quiet", "main")
+	top := merge("lower")
+	check("merged", upper, before)
+	check("its newest commit", top, "")
+	next := commit("next")
+	check("merged, with more on top", upper, before)
+	commit("last")
+	check("moved forward", next, next)
+}
+
 func TestDiffIgnoresConfig(t *testing.T) {
 	_, clone := setup(t)
 	testutil.Commit(t, clone, ".gitattributes", "*.txt diff=custom\n", "Attributes")
