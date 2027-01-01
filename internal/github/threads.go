@@ -3,12 +3,13 @@ package github
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
 
-// Discussion is everything that was written on a PR, each list in GitHub's order, which has
-// the oldest first. The user's draft of a review isn't in it.
+// Discussion is everything that was written on a PR, the oldest first in each list. The
+// user's draft of a review isn't in it.
 type Discussion struct {
 	Threads  []Thread  `json:"threads"`
 	Comments []Comment `json:"comments"` // on the PR itself
@@ -17,7 +18,8 @@ type Discussion struct {
 
 // Thread is a review thread. Its lines are those of the PR's head, and 0 if GitHub has none,
 // as for an outdated thread. The original ones are those of the commit of its first comment.
-// Only a thread on several lines has a start line.
+// Only a thread on several lines has a start line, and one on a whole file has neither lines
+// nor a side.
 type Thread struct {
 	ID                string          `json:"id"`
 	Path              string          `json:"path"`
@@ -25,8 +27,9 @@ type Thread struct {
 	StartLine         int             `json:"start_line,omitempty"`
 	OriginalLine      int             `json:"original_line,omitempty"`
 	OriginalStartLine int             `json:"original_start_line,omitempty"`
-	Side              string          `json:"side"` // "right", or "left" for lines of the file before the change
+	Side              string          `json:"side,omitempty"` // "right", or "left" for lines of the file before the change
 	StartSide         string          `json:"start_side,omitempty"`
+	WholeFile         bool            `json:"whole_file"`
 	Resolved          bool            `json:"resolved"`
 	Outdated          bool            `json:"outdated"`
 	Comments          []ThreadComment `json:"comments"`
@@ -98,6 +101,7 @@ type threadNode struct {
 	OriginalStartLine int
 	DiffSide          string
 	StartDiffSide     string // "" for null, which says that the thread is on one line
+	SubjectType       string // LINE or FILE
 	IsResolved        bool
 	IsOutdated        bool
 	Comments          *connection[threadCommentNode]
@@ -117,7 +121,7 @@ func Threads(ctx context.Context, run Runner, ref PRRef) (Discussion, error) {
 		fmt.Fprintf(&q.body, "    p0: pullRequest(number: %s) {\n", q.variable("Int!", ref.Number))
 		if !threads.done {
 			fmt.Fprintf(&q.body, "      reviewThreads(%s) { %s nodes {\n"+
-				"        id path line startLine originalLine originalStartLine diffSide startDiffSide isResolved isOutdated\n"+
+				"        id path line startLine originalLine originalStartLine diffSide startDiffSide subjectType isResolved isOutdated\n"+
 				"        comments(first: %d) { %s nodes { ...threadComment } }\n      } }\n", threads.args(q), pageFields, perPage, pageFields)
 		}
 		if !comments.done {
@@ -184,16 +188,22 @@ func Threads(ctx context.Context, run Runner, ref PRRef) (Discussion, error) {
 		}
 		d.Reviews = append(d.Reviews, r)
 	}
+	byTime(d.Threads, func(t Thread) time.Time { return t.Comments[0].At })
+	byTime(d.Comments, func(c Comment) time.Time { return c.At })
+	byTime(d.Reviews, func(r Review) time.Time { return r.At })
 	return d, nil
 }
 
 // thread asks for the rest of the comments if the thread has more than a page of them.
 func (n *threadNode) thread(ctx context.Context, run Runner) (Thread, error) {
 	t := Thread{
-		ID: n.ID, Path: n.Path, Line: n.Line, OriginalLine: n.OriginalLine,
-		Side: strings.ToLower(n.DiffSide), Resolved: n.IsResolved, Outdated: n.IsOutdated, Comments: []ThreadComment{},
+		ID: n.ID, Path: n.Path, WholeFile: n.SubjectType == "FILE",
+		Resolved: n.IsResolved, Outdated: n.IsOutdated, Comments: []ThreadComment{},
 	}
-	if n.StartDiffSide != "" {
+	if !t.WholeFile {
+		t.Line, t.OriginalLine, t.Side = n.Line, n.OriginalLine, strings.ToLower(n.DiffSide)
+	}
+	if !t.WholeFile && n.StartDiffSide != "" {
 		t.StartLine, t.OriginalStartLine, t.StartSide = n.StartLine, n.OriginalStartLine, strings.ToLower(n.StartDiffSide)
 	}
 	var comments pages[threadCommentNode]
@@ -236,5 +246,11 @@ func (n *threadNode) thread(ctx context.Context, run Runner) (Thread, error) {
 		}
 		t.Comments = append(t.Comments, tc)
 	}
+	byTime(t.Comments, func(c ThreadComment) time.Time { return c.At })
 	return t, nil
+}
+
+// byTime sorts items, and keeps GitHub's order for those of the same second.
+func byTime[T any](items []T, at func(T) time.Time) {
+	slices.SortStableFunc(items, func(a, b T) int { return at(a).Compare(at(b)) })
 }

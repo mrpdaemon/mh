@@ -31,6 +31,8 @@ func TestThreads(t *testing.T) {
 	hub.EditThread(n, threads[0], func(t *fakegh.Thread) { t.Resolved = true })
 	hub.EditThread(n, threads[1], func(t *fakegh.Thread) { t.Outdated = true })
 	comment := hub.Comment(n, "", "From nobody")
+	_, onFile := hub.Submit(n, "octocat", "COMMENTED", "", fakegh.Inline{Place: fakegh.Place{Path: "f.txt"}, Body: "The file"})
+	hub.Edit(n, func(pr *fakegh.PR) { pr.Reviews = pr.Reviews[:len(pr.Reviews)-1] }) // only its thread matters here
 	hub.Submit(n, me, "PENDING", "A draft", fakegh.Inline{Place: fakegh.Place{Path: "f.txt", Line: 1}, Body: "Of a draft"})
 	hub.Submit(n, "hubot", "PENDING", "Another's", fakegh.Inline{Place: fakegh.Place{Path: "f.txt", Line: 1}, Body: "Of another's"})
 	approval, _ := hub.Submit(n, "hubot", "APPROVED", "")
@@ -52,6 +54,7 @@ func TestThreads(t *testing.T) {
 				Comments: []ThreadComment{in(stored[0].Comments[0], true), in(reply, false)}},
 			{ID: threads[1], Path: "file.txt", OriginalLine: 5, OriginalStartLine: 3, Side: "left", StartSide: "left", Outdated: true,
 				Comments: []ThreadComment{in(stored[1].Comments[0], true)}},
+			{ID: onFile[0], Path: "f.txt", WholeFile: true, Comments: []ThreadComment{in(stored[2].Comments[0], false)}},
 		},
 		Comments: []Comment{{ID: comment.ID, URL: comment.URL, Author: "ghost", Body: "From nobody", At: comment.At}},
 		Reviews: []Review{
@@ -158,5 +161,37 @@ func TestThreadsErrors(t *testing.T) {
 	}}}
 	if err != nil || !reflect.DeepEqual(d.Threads, want) {
 		t.Errorf(" got %+v, %v\nwant %+v", d.Threads, err, want)
+	}
+
+	// GitHub's order isn't relied on, and a thread on a whole file has no lines, whatever GitHub says.
+	page := func(nodes string) string { return strings.Replace(none, "[]", "["+nodes+"]", 1) }
+	one := func(id, minute, subject string) string {
+		return `{"id":"` + id + `","line":1,"startLine":1,"originalLine":1,"diffSide":"RIGHT","subjectType":"` + subject + `","comments":` +
+			page(`{"id":"`+id+`2","createdAt":"2026-01-02T03:`+minute+`:02Z"},{"id":"`+id+`1","createdAt":"2026-01-02T03:`+minute+`:01Z"}`) + `}`
+	}
+	at := func(id, field, minute string) string {
+		return `{"id":"` + id + `","state":"COMMENTED","` + field + `":"2026-01-02T03:` + minute + `:00Z"}`
+	}
+	out := `{"data":{"r0":{"p0":{"reviewThreads":` + page(one("late", "20", "LINE")+","+one("early", "10", "FILE")) +
+		`,"comments":` + page(at("c2", "createdAt", "20")+","+at("c1", "createdAt", "10")) +
+		`,"reviews":` + page(at("r2", "submittedAt", "20")+","+at("r1", "submittedAt", "10")+","+at("r3", "submittedAt", "20")) + `}}}}`
+	if d, err = Threads(t.Context(), (&answers{t: t, out: []string{out}}).run, PRRef{app, 1}); err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, thread := range d.Threads {
+		order = append(order, thread.ID, thread.Comments[0].ID, thread.Comments[1].ID)
+	}
+	for _, c := range d.Comments {
+		order = append(order, c.ID)
+	}
+	for _, r := range d.Reviews {
+		order = append(order, r.ID)
+	}
+	if got := strings.Join(order, " "); got != "early early1 early2 late late1 late2 c1 c2 r1 r2 r3" {
+		t.Errorf("order: %s", got)
+	}
+	if f := d.Threads[0]; !f.WholeFile || f.Line != 0 || f.OriginalLine != 0 || f.Side != "" || d.Threads[1].WholeFile || d.Threads[1].Line != 1 {
+		t.Errorf("a thread on a file: %+v, and on a line: %+v", f, d.Threads[1])
 	}
 }
