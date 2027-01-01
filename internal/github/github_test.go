@@ -313,6 +313,37 @@ func TestLookupFromGh(t *testing.T) {
 	}
 }
 
+func TestLookupAll(t *testing.T) {
+	hub, origin, clone := fixture(t)
+	lib := testutil.OriginFor(t, "acme", "lib")
+	hub.Push(clone, "b")
+	own, byNumber, other := hub.Open(origin, "b", "main"), hub.Open(origin, "main", "main"), hub.Open(lib, "main", "main")
+	fork := hub.Open(lib, "main", "main")
+	hub.Edit(fork, func(pr *fakegh.PR) { pr.Fork = true })
+	secret := Slug{"acme", "secret"}
+	hub.Hide(testutil.OriginFor(t, "acme", "secret"))
+
+	libSlug := Slug{"acme", "lib"}
+	a, err := LookupAll(t.Context(), Run,
+		[]Ref{{app, "b"}, {libSlug, "main"}, {app, "none"}, {app, "b"}},
+		[]PRRef{{app, byNumber}, {libSlug, fork}, {secret, 1}, {app, other}, {app, 99}, {app, 0}, {app, 1 << 32}, {app, byNumber}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(hub.Requests()); got != 1 {
+		t.Errorf("%d requests, want 1", got)
+	}
+	if len(a.PRs) != 2 || len(a.PRs[Ref{app, "b"}]) != 1 || a.PRs[Ref{app, "b"}][0].Number != own || len(a.PRs[Ref{libSlug, "main"}]) != 1 || a.PRs[Ref{libSlug, "main"}][0].Number != other {
+		t.Errorf("by branch: %+v", a.PRs)
+	}
+	if len(a.Numbered) != 2 || a.Numbered[PRRef{app, byNumber}].Number != byNumber || !a.Numbered[PRRef{libSlug, fork}].Fork {
+		t.Errorf("by number: %+v", a.Numbered)
+	}
+	if !slices.Equal(a.Unseen, []Slug{secret}) {
+		t.Errorf("unseen: %v", a.Unseen)
+	}
+}
+
 func TestLookupBehindForks(t *testing.T) {
 	hub, origin, _ := fixture(t)
 	own := hub.Open(origin, "main", "main")

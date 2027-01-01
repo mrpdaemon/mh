@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -20,29 +21,64 @@ type Ref struct {
 	Branch string `json:"branch"`
 }
 
-// Answer is what GitHub said about some branches.
+// PRRef is a number in a repo on GitHub, such as that of a PR.
+type PRRef struct {
+	Slug
+	Number int `json:"number"`
+}
+
+func (r PRRef) String() string { return fmt.Sprintf("%s#%d", r.Slug, r.Number) }
+
+// canExist is false for a number for which GitHub would refuse the whole request.
+func (r PRRef) canExist() bool { return r.Number > 0 && r.Number <= math.MaxInt32 }
+
+// Answer is what GitHub said about some branches and numbers.
 type Answer struct {
-	AsOf   time.Time
-	PRs    map[Ref][]PR // by head branch, newest first, without PRs from forks
-	Unseen []Slug       // the repos that don't exist or that gh has no access to
+	AsOf     time.Time
+	PRs      map[Ref][]PR // by head branch, newest first, without PRs from forks
+	Numbered map[PRRef]PR // by number, forks' PRs included; without the numbers that aren't a PR's
+	Unseen   []Slug       // the repos that don't exist or that gh has no access to
 }
 
 // Shown returns the PR that stands for ref, as the function Shown has it.
 func (a Answer) Shown(ref Ref) (PR, bool) { return Shown(a.PRs[ref]) }
 
-// Lookup asks GitHub for the PRs of refs, with one request per 50 of them. A repo that
-// gh can't see isn't an error, see Answer.Unseen.
+// Lookup is LookupAll for branches.
 func Lookup(ctx context.Context, run Runner, refs []Ref) (Answer, error) {
-	a := Answer{AsOf: time.Now().UTC().Truncate(time.Second), PRs: map[Ref][]PR{}}
-	var unique []Ref
-	seen := map[Ref]bool{}
-	for _, ref := range refs {
-		if !seen[ref] {
-			seen[ref] = true
-			unique = append(unique, ref)
+	return LookupAll(ctx, run, refs, nil)
+}
+
+// LookupNumbers is LookupAll for the PRs of one repo. visible is false if gh can't see it.
+func LookupNumbers(ctx context.Context, run Runner, slug Slug, numbers []int) (prs map[int]PR, visible bool, err error) {
+	var refs []PRRef
+	for _, n := range numbers {
+		refs = append(refs, PRRef{slug, n})
+	}
+	a, err := LookupAll(ctx, run, nil, refs)
+	if err != nil || len(a.Unseen) > 0 {
+		return nil, false, err
+	}
+	prs = map[int]PR{}
+	for ref, pr := range a.Numbered {
+		prs[ref.Number] = pr
+	}
+	return prs, true, nil
+}
+
+// LookupAll asks GitHub for the PRs of branches, and for PRs by number, with one request
+// per 50 of them. A repo that gh can't see isn't an error, see Answer.Unseen.
+func LookupAll(ctx context.Context, run Runner, branches []Ref, numbers []PRRef) (Answer, error) {
+	a := Answer{AsOf: now(), PRs: map[Ref][]PR{}, Numbered: map[PRRef]PR{}}
+	var all []wanted
+	for _, ref := range unique(branches) {
+		all = append(all, wanted{Slug: ref.Slug, branch: ref.Branch})
+	}
+	for _, ref := range unique(numbers) {
+		if ref.canExist() {
+			all = append(all, wanted{Slug: ref.Slug, number: ref.Number})
 		}
 	}
-	for part := range slices.Chunk(unique, batch) {
+	for part := range slices.Chunk(all, batch) {
 		if err := a.lookup(ctx, run, part); err != nil {
 			return Answer{}, err
 		}
@@ -50,43 +86,64 @@ func Lookup(ctx context.Context, run Runner, refs []Ref) (Answer, error) {
 	return a, nil
 }
 
-func (a *Answer) lookup(ctx context.Context, run Runner, refs []Ref) error {
+// wanted is a branch whose PRs are looked up, or a PR's number.
+type wanted struct {
+	Slug
+	branch string
+	number int // 0 for a branch
+}
+
+func (a *Answer) lookup(ctx context.Context, run Runner, all []wanted) error {
 	q := newQuery()
-	var slugs []Slug
-	branches := map[Slug][]string{}
-	for _, ref := range refs {
-		if branches[ref.Slug] == nil {
-			slugs = append(slugs, ref.Slug)
-		}
-		branches[ref.Slug] = append(branches[ref.Slug], ref.Branch)
-	}
-	for _, slug := range slugs {
-		q.repo(slug)
-		for i, branch := range branches[slug] {
+	repos := byRepo(all, func(w wanted) Slug { return w.Slug })
+	for _, items := range repos {
+		q.repo(items[0].Slug)
+		for i, w := range items {
+			if w.number != 0 {
+				fmt.Fprintf(&q.body, "    p%d: pullRequest(number: %s) { ...pr }\n", i, q.variable("Int!", w.number))
+				continue
+			}
 			fmt.Fprintf(&q.body, "    b%d: pullRequests(headRefName: %s, first: %d, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ...pr } }\n",
-				i, q.variable("String!", branch), perBranch)
+				i, q.variable("String!", w.branch), perBranch)
 		}
 		q.body.WriteString("  }\n")
 	}
-	var data map[string]map[string]*struct{ Nodes []*node }
+	var data map[string]map[string]*struct {
+		node          // of a number
+		Nodes []*node // of a branch
+	}
 	missing, err := q.ask(ctx, run, &data)
 	if err != nil {
 		return err
 	}
-	for r, slug := range slugs {
-		alias := fmt.Sprintf("r%d", r)
-		if data[alias] == nil && missing[alias] {
+	for r, items := range repos {
+		repo, slug := fmt.Sprintf("r%d", r), items[0].Slug
+		if data[repo] == nil && missing[repo] {
 			if !slices.Contains(a.Unseen, slug) {
 				a.Unseen = append(a.Unseen, slug)
 			}
 			continue
 		}
-		for i, branch := range branches[slug] {
-			found := data[alias][fmt.Sprintf("b%d", i)]
-			if found == nil {
-				return fmt.Errorf("GitHub's answer has nothing about branch %s of %s", branch, slug)
+		for i, w := range items {
+			if w.number != 0 {
+				alias := fmt.Sprintf("p%d", i)
+				found := data[repo][alias]
+				if found == nil {
+					if missing[repo+"/"+alias] {
+						continue
+					}
+					return fmt.Errorf("GitHub's answer has nothing about PR #%d of %s", w.number, slug)
+				}
+				if a.Numbered[PRRef{slug, w.number}], err = found.pr(a.AsOf); err != nil {
+					return err
+				}
+				continue
 			}
-			ref := Ref{slug, branch}
+			found := data[repo][fmt.Sprintf("b%d", i)]
+			if found == nil {
+				return fmt.Errorf("GitHub's answer has nothing about branch %s of %s", w.branch, slug)
+			}
+			ref := Ref{slug, w.branch}
 			for _, n := range found.Nodes {
 				if n == nil || n.IsCrossRepository {
 					continue
@@ -102,39 +159,31 @@ func (a *Answer) lookup(ctx context.Context, run Runner, refs []Ref) error {
 	return nil
 }
 
-// LookupNumbers asks GitHub for PRs of one repo by number, forks' PRs included.
-// Numbers that aren't a PR's are left out. visible is false if gh can't see the repo.
-func LookupNumbers(ctx context.Context, run Runner, slug Slug, numbers []int) (prs map[int]PR, visible bool, err error) {
-	asOf := time.Now().UTC().Truncate(time.Second)
-	prs = map[int]PR{}
-	numbers = slices.Compact(slices.Sorted(slices.Values(numbers)))
-	for part := range slices.Chunk(numbers, batch) {
-		q := newQuery()
-		q.repo(slug)
-		for i, number := range part {
-			fmt.Fprintf(&q.body, "    p%d: pullRequest(number: %s) { ...pr }\n", i, q.variable("Int!", number))
-		}
-		q.body.WriteString("  }\n")
-		var data map[string]map[string]*node
-		missing, err := q.ask(ctx, run, &data)
-		if err != nil {
-			return nil, false, err
-		}
-		if data["r0"] == nil && missing["r0"] {
-			return nil, false, nil
-		}
-		for i, number := range part {
-			alias := fmt.Sprintf("p%d", i)
-			n := data["r0"][alias]
-			switch {
-			case n != nil:
-				if prs[number], err = n.pr(asOf); err != nil {
-					return nil, false, err
-				}
-			case !missing["r0/"+alias]:
-				return nil, false, fmt.Errorf("GitHub's answer has nothing about PR #%d of %s", number, slug)
-			}
+// now is the time of a lookup.
+func now() time.Time { return time.Now().UTC().Truncate(time.Second) }
+
+func unique[T comparable](items []T) (kept []T) {
+	seen := map[T]bool{}
+	for _, item := range items {
+		if !seen[item] {
+			seen[item] = true
+			kept = append(kept, item)
 		}
 	}
-	return prs, true, nil
+	return kept
+}
+
+// byRepo groups items by their repo, in the order in which the repos first appear.
+func byRepo[T any](items []T, repo func(T) Slug) (groups [][]T) {
+	index := map[Slug]int{}
+	for _, item := range items {
+		i, ok := index[repo(item)]
+		if !ok {
+			i = len(groups)
+			index[repo(item)] = i
+			groups = append(groups, nil)
+		}
+		groups[i] = append(groups[i], item)
+	}
+	return groups
 }
