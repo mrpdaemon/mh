@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -1306,12 +1307,17 @@ func TestWorktreeFiles(t *testing.T) {
 	}
 }
 
-// A harmless pattern in .gitattributes makes git status warn in a worktree that nobody touched.
+// A harmless pattern in .gitattributes makes git status warn in a clean worktree.
 func TestChangedFiles(t *testing.T) {
 	_, clone := setup(t)
 	testutil.Commit(t, clone, ".gitattributes", "!foo text\n", "Attributes")
 	wt := filepath.Join(filepath.Dir(clone), "wt")
 	testutil.Git(t, clone, "worktree", "add", "--quiet", "--detach", wt)
+	// git only warns when it compares a file, which it may not do for one that's as in the index.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(wt, "file.txt"), old, old); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := gitx.WorktreeFiles(ctx, wt); err == nil || !strings.Contains(err.Error(), "git status: warning: ") {
 		t.Fatalf("git status doesn't warn: %v", err)
 	}

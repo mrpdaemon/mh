@@ -87,6 +87,19 @@ func (f *prFixture) pushAttributes(n int) string {
 	return f.pushed(n)
 }
 
+// wantWarning fails unless git status warns in wt, where nothing has changed.
+func (f *prFixture) wantWarning(wt string) {
+	f.t.Helper()
+	// git only warns when it compares a file, which it may not do for one that's as in the index.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(wt, ".gitattributes"), old, old); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, _, err := gitx.WorktreeFiles(context.Background(), wt); err == nil || !strings.Contains(err.Error(), "git status: warning: ") {
+		f.t.Fatalf("git status doesn't warn: %v", err)
+	}
+}
+
 func (f *prFixture) move(dir, head string) (why []string, err error) {
 	f.t.Helper()
 	return why, Update(f.dir, func(tf *File) error {
@@ -276,6 +289,7 @@ func TestMovePRWorktree(t *testing.T) {
 		if why, err := f.move("app-pr-12", next); why != nil || err != nil || f.recorded()[0].Head != next {
 			t.Fatalf("with a warning: %q, %v, recorded %+v", why, err, f.recorded())
 		}
+		f.wantWarning(wt)
 	}
 	// An earlier move that ended between the reset and the record.
 	next = f.pushed(12)
@@ -326,9 +340,7 @@ func TestPRWorktreeSafe(t *testing.T) {
 			if why, err := f.move("app-pr-12", f.pushAttributes(12)); why != nil || err != nil {
 				f.t.Fatal(why, err)
 			}
-			if _, _, err := gitx.WorktreeFiles(context.Background(), wt); err == nil {
-				f.t.Fatal("git status doesn't warn")
-			}
+			f.wantWarning(wt)
 		}, nil},
 		{"operation", func(f *prFixture, wt, _ string) { testutil.Git(f.t, wt, "bisect", "start") }, []string{"an unfinished bisect"}},
 		{"local commit", func(f *prFixture, wt, _ string) { commit(f, wt) },
