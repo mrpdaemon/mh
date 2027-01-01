@@ -509,23 +509,27 @@ writes:
 
 | File | Content |
 |---|---|
-| `pr.json` | the title, description, author and state; `head`, its commit on GitHub; `base_sha`, where it branches off its base branch; `rules_sha`, where it branches off the default branch, whose `AGENTS.md` the agents go by; whether the repo is `public`; and when GitHub was `asked` |
-| `full.diff` | the whole change, from `base_sha` to the commit that the worktree is at |
+| `pr.json` | the title, description, author and state; `head`, its commit on GitHub; `diff_head`, the commit that the worktree was at, which the diffs and the next two are for; `base_sha`, where that branches off the base branch; `rules_sha`, where it branches off the default branch, whose `AGENTS.md` the agents go by; whether the repo is `public`; and when GitHub was `asked` |
+| `full.diff` | the whole change, from `base_sha` to `diff_head` |
 | `since.diff` | what the author changed since your last round |
 | `threads.json` | the review threads, the comments and the reviews, other people's included |
 | `rounds.json` | your rounds |
 
 - **If the worktree didn't move,** the diffs, `base_sha` and `rules_sha` fit the commit that
   it's at, and the rest is new.
+- **If the pull request has no history in common with the default branch,** as with a base
+  branch for web pages, `rules_sha` is the newest commit of the default branch, and the output
+  says so.
 - **A round** is a review of yours on GitHub whose text starts with `identity.review_marker`
   in [your config](#configuration). Refresh adds the ones that `rounds.json` lacks, so a new
   task for a pull request that you've reviewed before has them all. Without a marker in the
   config it adds none, and says so. The ref `refs/mh/review/<task>/<n>/<round>` keeps the
-  commit of each round in your repo, unless GitHub no longer has it.
+  commit of each round in your repo, unless GitHub no longer has it. The refs follow the
+  numbers in `rounds.json`.
 - **`since.diff` leaves out** what came with a merge of the base branch. There's none before
   the first round, and none if mh can't tell what's new, which the output then says: after a
-  force-push that replaced the commit of the last round, or if the merge of the base had a
-  conflict.
+  force-push that replaced the commit of the last round, if the merge of the base had a
+  conflict, or if the worktree stayed at a commit from before that round.
 
 ### Tasks
 

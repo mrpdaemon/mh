@@ -219,22 +219,31 @@ func (r *refresher) refresh(ctx context.Context, it *item, d github.PRDetails, a
 		return err
 	}
 	def := gitx.DefaultBranch(ctx, data.main, it.repo.DefaultBranch)
-	if err := r.fetch(ctx, data.main, def, d); err != nil {
+	if err := r.fetch(ctx, data, def, d); err != nil {
 		return fmt.Errorf("not fetched: %w", err)
 	}
 	data.addRounds(talk, r.marker())
 	// Before the move, after which nothing else may keep a commit that was replaced.
 	it.Notes = append(it.Notes, data.keep(ctx, fmt.Sprintf("%s%d/", task.PRRefs(r.name), it.Number))...)
 
-	why, err := task.MovePRWorktree(ctx, r.dir, r.file, it.Worktree, d.Head)
-	if err != nil {
+	// Whatever can fail does so before the move, apart from writing the files.
+	diffs, failed := data.measure(ctx, d, def, d.Head)
+	to := d.Head
+	if failed != nil {
+		to = it.From // which moves nothing, and says if something keeps it there anyway
+	}
+	why, err := task.MovePRWorktree(ctx, r.dir, r.file, it.Worktree, to)
+	if err != nil && failed == nil {
 		return fmt.Errorf("moving from %s to %s: %w", short(it.From), short(d.Head), err)
 	}
-	at, moved := it.From, false
-	if len(why) == 0 {
-		at, moved = d.Head, it.From != d.Head
+	moved := len(why) == 0 && failed == nil && it.From != d.Head
+	if len(why) > 0 && it.From != d.Head {
+		diffs, failed = data.measure(ctx, d, def, it.From)
 	}
-	err = data.write(ctx, d, asOf, talk, def, at, moved)
+	if failed != nil {
+		return failed
+	}
+	err = data.write(d, asOf, talk, diffs)
 	if err == nil {
 		seen, answers := count(talk, it.worktree.Seen)
 		if err = task.SetPRFacts(r.dir, r.file, it.Worktree, seen, d.Requested); err == nil {
@@ -244,10 +253,10 @@ func (r *refresher) refresh(ctx context.Context, it *item, d github.PRDetails, a
 			}
 		}
 	}
-	it.Notes = append(it.Notes, data.notes...)
+	it.Notes = append(it.Notes, diffs.notes...)
 	switch {
 	case err != nil && moved:
-		return fmt.Errorf("moved from %s to %s, but its data isn't up to date: %w", short(it.From), short(at), err)
+		return fmt.Errorf("moved from %s to %s, but its data isn't up to date: %w", short(it.From), short(d.Head), err)
 	case err != nil:
 		return fmt.Errorf("its data isn't up to date: %w", err)
 	case moved:
@@ -262,23 +271,26 @@ func (r *refresher) refresh(ctx context.Context, it *item, d github.PRDetails, a
 }
 
 // fetch gets the head of d, and the branches that its data is measured against.
-func (r *refresher) fetch(ctx context.Context, main, def string, d github.PRDetails) error {
-	if err := github.FetchHead(ctx, main, d.Number, d.Head); errors.Is(err, github.ErrOtherHead) {
+func (r *refresher) fetch(ctx context.Context, data *data, def string, d github.PRDetails) error {
+	if err := github.FetchHead(ctx, data.main, d.Number, d.Head); errors.Is(err, github.ErrOtherHead) {
 		return fmt.Errorf("%w, as it can for some seconds after a push; try again", err)
 	} else if err != nil {
 		return err
 	}
-	if err := r.fetchBranch(ctx, main, def); err != nil {
+	if err := r.fetchBranch(ctx, data.main, def); err != nil {
 		return err
 	}
-	err := r.fetchBranch(ctx, main, d.Base)
-	if err != nil && d.State != github.Open {
-		// The base of one that's merged or closed can be gone. What mh fetched of it will do.
-		if _, has, hasErr := gitx.BranchExists(ctx, main, d.Base); hasErr == nil && has {
-			return nil
-		}
+	err := r.fetchBranch(ctx, data.main, d.Base)
+	if err == nil || d.State == github.Open {
+		return err
 	}
-	return err
+	// The base of one that's merged or closed can be gone. What mh knows of it will do.
+	if _, has, hasErr := gitx.BranchExists(ctx, data.main, d.Base); hasErr != nil {
+		return hasErr
+	} else if !has {
+		data.noBase = err
+	}
+	return nil
 }
 
 // fetchBranch updates origin/<branch>, once for all pull requests.
