@@ -79,6 +79,14 @@ func (f *prFixture) move(dir, head string) (why []string, err error) {
 	return why, Update(f.dir, func(tf *File) error {
 		why, err = MovePRWorktree(context.Background(), f.dir, tf, dir, head)
 		return err
+// pushAttributes is push of a commit in which git status warns about .gitattributes, although
+// nothing has changed.
+func (f *prFixture) pushAttributes(n int) string {
+	f.t.Helper()
+	testutil.Commit(f.t, f.author, ".gitattributes", "!foo text\n", "Attributes")
+	return f.pushed(n)
+}
+
 	})
 }
 
@@ -263,6 +271,12 @@ func TestMovePRWorktree(t *testing.T) {
 	testutil.Git(t, wt, "reset", "--quiet", "--keep", next)
 	if why, err := f.move("app-pr-12", next); why != nil || err != nil || f.recorded()[0].Head != next {
 		t.Errorf("half moved: %q, %v, recorded %+v", why, err, f.recorded())
+	// Neither where it comes from nor where it goes does a warning of git's count.
+	for _, next = range []string{f.pushAttributes(12), f.pushed(12)} {
+		if why, err := f.move("app-pr-12", next); why != nil || err != nil || f.recorded()[0].Head != next {
+			t.Fatalf("with a warning: %q, %v, recorded %+v", why, err, f.recorded())
+		}
+	}
 	}
 	if _, err := f.move("app", next); err == nil {
 		t.Error("a folder that isn't recorded moved")
@@ -308,6 +322,14 @@ func TestPRWorktreeSafe(t *testing.T) {
 			[]string{"HEAD is at <at>, not at <head>, the commit of pull request #12"}},
 		{"branch at the commit", func(f *prFixture, wt, _ string) { testutil.Git(f.t, wt, "switch", "--quiet", "-c", "fix") }, nil},
 		{"local commit on a branch, and a file", func(f *prFixture, wt, _ string) {
+		{"only a warning by git", func(f *prFixture, wt, _ string) {
+			if why, err := f.move("app-pr-12", f.pushAttributes(12)); why != nil || err != nil {
+				f.t.Fatal(why, err)
+			}
+			if _, _, err := gitx.WorktreeFiles(context.Background(), wt); err == nil {
+				f.t.Fatal("git status doesn't warn")
+			}
+		}, nil},
 			testutil.Git(f.t, wt, "switch", "--quiet", "-c", "fix")
 			commit(f, wt)
 			writeFile(f.t, filepath.Join(wt, "file.txt"), "mine\n")

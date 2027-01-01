@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -322,13 +323,40 @@ func StatusPorcelain(ctx context.Context, dir string) (string, error) {
 // as a whole is one path. The user's git config can't hide any, and it's an
 // error if git had to leave some out, as it does for an unreadable subfolder.
 func WorktreeFiles(ctx context.Context, dir string) (changed, ignored []string, err error) {
-	out, warnings, err := runWarn(ctx, dir, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames",
-		"--untracked-files=normal", "--ignored", "--ignore-submodules=none")
+	changed, ignored, warning, err := worktreeFiles(ctx, dir)
+	if err == nil {
+		err = warning
+	}
 	if err != nil {
 		return nil, nil, err
 	}
+	return changed, ignored, nil
+}
+
+// ChangedFiles returns the first list of WorktreeFiles. A warning of git's is only an error if
+// some folder can't be read, since git also warns about what hides nothing, such as a pattern
+// in somebody else's .gitattributes.
+func ChangedFiles(ctx context.Context, dir string) ([]string, error) {
+	changed, _, warning, err := worktreeFiles(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	// Not by git's words, which are in the user's language.
+	if warning != nil && filepath.WalkDir(dir, func(_ string, _ fs.DirEntry, err error) error { return err }) != nil {
+		return nil, warning
+	}
+	return changed, nil
+}
+
+// worktreeFiles is WorktreeFiles with what git warned about apart from err.
+func worktreeFiles(ctx context.Context, dir string) (changed, ignored []string, warning, err error) {
+	out, warnings, err := runWarn(ctx, dir, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames",
+		"--untracked-files=normal", "--ignored", "--ignore-submodules=none")
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	if w := strings.TrimSpace(warnings); w != "" {
-		return nil, nil, fmt.Errorf("git status: %s", w)
+		warning = fmt.Errorf("git status: %s", w)
 	}
 	for rec := range strings.SplitSeq(out, "\x00") {
 		if len(rec) < 4 {
@@ -340,7 +368,7 @@ func WorktreeFiles(ctx context.Context, dir string) (changed, ignored []string, 
 			changed = append(changed, rec[3:])
 		}
 	}
-	return changed, ignored, nil
+	return changed, ignored, warning, nil
 }
 
 // AheadBehind counts commits on rev but not upstream (ahead), and on upstream

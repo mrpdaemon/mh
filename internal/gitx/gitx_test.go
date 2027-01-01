@@ -1306,6 +1306,41 @@ func TestWorktreeFiles(t *testing.T) {
 	}
 }
 
+// A harmless pattern in .gitattributes makes git status warn in a worktree that nobody touched.
+func TestChangedFiles(t *testing.T) {
+	_, clone := setup(t)
+	testutil.Commit(t, clone, ".gitattributes", "!foo text\n", "Attributes")
+	wt := filepath.Join(filepath.Dir(clone), "wt")
+	testutil.Git(t, clone, "worktree", "add", "--quiet", "--detach", wt)
+	if _, _, err := gitx.WorktreeFiles(ctx, wt); err == nil || !strings.Contains(err.Error(), "git status: warning: ") {
+		t.Fatalf("git status doesn't warn: %v", err)
+	}
+	if changed, err := gitx.ChangedFiles(ctx, wt); err != nil || len(changed) != 0 {
+		t.Errorf("clean: %q, %v", changed, err)
+	}
+	sub := filepath.Join(wt, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "mine.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := gitx.ChangedFiles(ctx, wt); err != nil || !slices.Equal(changed, []string{"sub/"}) {
+		t.Errorf("an untracked file: %q, %v", changed, err)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every folder")
+	}
+	if err := os.Chmod(sub, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sub, 0o755) })
+	if changed, err := gitx.ChangedFiles(ctx, wt); err == nil || !strings.Contains(err.Error(), "sub/") {
+		t.Errorf("a folder that can't be read: %q, %v", changed, err)
+	}
+}
+
 func TestCheckWorktree(t *testing.T) {
 	_, clone := setup(t)
 	parent := filepath.Dir(clone)

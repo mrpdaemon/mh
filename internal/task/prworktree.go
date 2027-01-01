@@ -208,7 +208,7 @@ type prTree struct {
 // readPRTree reads the worktree at path, without running a hook.
 func readPRTree(ctx context.Context, path string) (t prTree) {
 	ctx = gitx.WithoutHooks(ctx)
-	changed, _, err := gitx.WorktreeFiles(ctx, path)
+	changed, err := gitx.ChangedFiles(ctx, path)
 	if err != nil {
 		return prTree{err: err}
 	}
