@@ -219,22 +219,33 @@ func TestSymlinkedPaths(t *testing.T) {
 	}
 }
 
-// An mh that runs in the session of a review may create another task.
-func TestWithoutAgentSettings(t *testing.T) {
+// A builder's process keeps its push block for the init steps that it runs. An mh in the
+// session of a review passes on neither that nor the settings that turn off hooks.
+func TestAgentSettings(t *testing.T) {
 	f := setup(t)
-	vars, err := gitx.AddNoHooks(nil)
-	if err != nil {
-		t.Fatal(err)
+	set := func(vars []string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kv := range vars {
+			name, value, _ := strings.Cut(kv, "=")
+			t.Setenv(name, value)
+		}
 	}
-	for _, kv := range vars {
-		name, value, _ := strings.Cut(kv, "=")
-		t.Setenv(name, value)
+	prints := func(want string) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := Run(context.Background(), f.spec(&out, `echo "url: $(git config url.blocked.insteadOf), count: ${GIT_CONFIG_COUNT-unset}"`)); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), want+"\n") {
+			t.Errorf("output %q, want %q", &out, want)
+		}
 	}
-	var out bytes.Buffer
-	if err := Run(context.Background(), f.spec(&out, `echo "count: ${GIT_CONFIG_COUNT-unset}"`)); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "count: unset\n") {
-		t.Errorf("output %q", &out)
-	}
+	t.Setenv("MH_TASK_DIR", f.taskDir)
+	set(gitx.AddPushBlock(os.Environ(), []gitx.ConfigEntry{{Key: "url.blocked.insteadOf", Value: "origin"}}))
+	prints("url: origin, count: 2")
+	set(gitx.AddNoHooks(os.Environ()))
+	prints("url: , count: unset")
 }

@@ -106,8 +106,11 @@ func Run(ctx context.Context, s Spec) error {
 		return nil
 	}
 
-	// An mh that runs under an agent may prepare the worktree of another task.
-	env := append(gitx.StripConfig(os.Environ()),
+	env := os.Environ()
+	if gitx.HooksOff(env) { // mh runs under an agent of a review, which never has an init of its own
+		env = gitx.StripConfig(env)
+	}
+	env = append(env,
 		"MH_REPO="+s.Repo,
 		"MH_MAIN_CHECKOUT="+s.MainCheckout,
 		"MH_WORKTREE="+top,
