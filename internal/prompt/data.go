@@ -137,6 +137,7 @@ type Input struct {
 	Step          int
 	Cwd           string
 	Resolution    *task.Resolution // nil when no lookup ran
+	Repos         []repo.Info      // the config's repo.List, or nil to make it
 }
 
 // NewData builds the template data. The task comes from a Found resolution of
@@ -159,7 +160,11 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 	d.setTrackers(c, nil)
 
 	branches := map[string]string{}
-	for _, i := range repo.List(ctx, c) {
+	repos := in.Repos
+	if repos == nil {
+		repos = repo.List(ctx, c)
+	}
+	for _, i := range repos {
 		r := c.Repos[i.Name]
 		branches[i.Name] = i.DefaultBranch
 		d.Repos = append(d.Repos, Repo{

@@ -39,24 +39,35 @@ type TaskBranch struct {
 // records, then those that are only checked out, each once. Branches that are gone are
 // among them. f may be nil.
 func BranchesIn(ctx context.Context, c *config.Config, taskDir string, f *File, repoName, main string) ([]TaskBranch, error) {
-	dirs, err := WorktreeDirs(taskDir)
+	return (&Info{Dir: taskDir}).BranchesIn(ctx, c, f, repoName, main)
+}
+
+// BranchesIn is the function BranchesIn for in's task. It goes by what Describe found
+// checked out, so call it before anything changes that.
+func (in *Info) BranchesIn(ctx context.Context, c *config.Config, f *File, repoName, main string) ([]TaskBranch, error) {
+	dirs, err := WorktreeDirs(in.Dir)
 	if err != nil {
 		return nil, err
 	}
 	inRepo := map[string]bool{} // by folder, for those that git can tell about
 	var out, checkedOut []TaskBranch
 	for _, d := range dirs {
-		path := filepath.Join(taskDir, d)
-		common, err := gitx.CommonDir(ctx, path)
-		if err != nil {
+		path := filepath.Join(in.Dir, d)
+		w := in.home(d)
+		known := w != nil && w.common != ""
+		var common, b string
+		if known {
+			common, b = w.common, w.CurrentBranch
+		} else if common, err = gitx.CommonDir(ctx, path); err != nil {
 			continue // broken, and perhaps of another repo
 		}
 		if inRepo[d] = samePath(filepath.Dir(common), main); !inRepo[d] {
 			continue
 		}
-		b, err := gitx.CurrentBranch(ctx, path)
-		if err != nil {
-			return nil, err
+		if !known {
+			if b, err = gitx.CurrentBranch(ctx, path); err != nil {
+				return nil, err
+			}
 		}
 		if b != "" {
 			checkedOut = append(checkedOut, TaskBranch{Name: b, Worktree: d})

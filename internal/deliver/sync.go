@@ -154,8 +154,8 @@ func prepareSync(ctx context.Context, c *config.Config, e *task.Entry, only []st
 	for _, name := range names {
 		rc := c.Repos[name]
 		r := &syncRepo{name: name, main: rc.Path, taskDir: e.Dir, tracked: map[string][]string{}}
-		r.def = gitx.DefaultBranch(ctx, r.main, rc.DefaultBranch)
-		if r.branches, err = task.BranchesIn(ctx, c, e.Dir, e.File, name, r.main); err != nil {
+		r.def = in.DefaultBranch(ctx, r.main, rc.DefaultBranch)
+		if r.branches, err = in.BranchesIn(ctx, c, e.File, name, r.main); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		for _, b := range r.branches {
@@ -214,12 +214,8 @@ func syncedRepos(c *config.Config, in *task.Info, only []string) (names []string
 
 // remoteHeads returns the commits that origin/<branch> is and was at, as far as git knows.
 func remoteHeads(ctx context.Context, main, branch string) (heads []string, err error) {
-	_, remote, err := gitx.BranchExists(ctx, main, branch)
-	if err != nil || !remote {
-		return nil, err
-	}
-	head, err := gitx.RevParse(ctx, main, "refs/remotes/origin/"+branch)
-	if err != nil {
+	head, err := gitx.RemoteTip(ctx, main, branch)
+	if err != nil || head == "" {
 		return nil, err
 	}
 	log, err := gitx.RemoteReflog(ctx, main, branch)

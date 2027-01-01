@@ -12,6 +12,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/fsx"
 	"github.com/mrpdaemon/mh/internal/prompt"
+	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -46,11 +47,15 @@ func LoadSubagents(ctx context.Context, l *config.Loaded, in Launch) (Subagents,
 		return Subagents{}, nil, err
 	}
 	var warnings []string
+	var repos []repo.Info // the same for each role
 	load := func(role, model, effort string) (*Subagent, error) {
 		if !t.HasRole(role) || l.RunMode(role).As != config.RunSubagent {
 			return nil, nil
 		}
-		d, ws, err := prompt.Build(ctx, l, prompt.Request{Role: role, Version: in.Version, TaskDir: in.TaskDir, HasRoles: true, Definition: true})
+		if repos == nil {
+			repos = repo.List(ctx, l.Config)
+		}
+		d, ws, err := prompt.Build(ctx, l, prompt.Request{Role: role, Version: in.Version, TaskDir: in.TaskDir, HasRoles: true, Definition: true, Repos: repos})
 		if err != nil {
 			return nil, err
 		}

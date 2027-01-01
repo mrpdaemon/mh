@@ -165,7 +165,14 @@ func TestGuards(t *testing.T) {
 		t.Error("ran without a log path")
 	}
 
-	for _, dir := range []string{f.main, f.worktree} {
+	// The worktree is the repo's, but git takes the other checkout for its top level.
+	testutil.Git(t, f.main, "config", "extensions.worktreeConfig", "true")
+	testutil.Git(t, f.worktree, "config", "--worktree", "core.worktree", other)
+	if err := Run(context.Background(), f.spec(&out, "touch ran")); err == nil || !strings.Contains(err.Error(), "not of origin's main checkout") {
+		t.Errorf("core.worktree in another repo: %v", err)
+	}
+
+	for _, dir := range []string{f.main, f.worktree, other} {
 		if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
 			t.Errorf("init ran in %s despite a failed guard", dir)
 		}

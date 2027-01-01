@@ -338,6 +338,31 @@ func TestUnlandedUnknownRepo(t *testing.T) {
 	}
 }
 
+// A fetch by a newer git can set origin/HEAD.
+func TestDescribeDefaultBranchAfterFetch(t *testing.T) {
+	f := newFixture(t, "")
+	f.new(NewOptions{Name: "t1", Repos: []string{"app", "lib"}})
+	testutil.Git(t, f.app, "worktree", "add", "--quiet", "-b", "extra", filepath.Join(f.tasks, "t1", "extra"), "origin/main")
+	testutil.Git(t, f.app, "remote", "set-head", "origin", "--delete")
+	check := func(want string) {
+		t.Helper()
+		in := Describe(context.Background(), f.c, f.entry("t1"))
+		for _, w := range in.Worktrees {
+			if def := in.DefaultBranch(context.Background(), w.main, ""); w.Repo == "app" && (w.Upstream != "origin/"+want || def != want) ||
+				w.Repo == "lib" && w.Upstream != "origin/main" {
+				t.Errorf("%s: upstream %s, default branch %s; want %s for app", w.Dir, w.Upstream, def, want)
+			}
+		}
+		if got := in.DefaultBranch(context.Background(), f.app, "release"); got != "release" {
+			t.Errorf("with a configured one: %s", got)
+		}
+	}
+	check("main")
+	testutil.Git(t, f.app, "push", "--quiet", "origin", "origin/main:refs/heads/trunk")
+	testutil.Git(t, f.app, "remote", "set-head", "origin", "trunk")
+	check("trunk")
+}
+
 func TestDescribeLanding(t *testing.T) {
 	f := newFixture(t, "")
 	f.new(NewOptions{Name: "t1", Repos: []string{"app", "lib"}})

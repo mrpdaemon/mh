@@ -377,6 +377,10 @@ func TestBranchesIn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		described, err := Describe(ctx, b.c, b.entry("t1")).BranchesIn(ctx, b.c, b.entry("t1").File, repo, main)
+		if err != nil || !reflect.DeepEqual(described, branches) {
+			t.Errorf("%s after Describe: %+v, %v; want %+v", repo, described, err, branches)
+		}
 		var lines []string
 		for _, tb := range branches {
 			lines = append(lines, fmt.Sprintf("%s: for %q shared %v from %q in %q exists %v", tb.Name, tb.RecordedFor, tb.Shared, tb.Base, tb.Worktree, tb.Exists))
