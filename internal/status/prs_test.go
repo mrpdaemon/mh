@@ -444,7 +444,7 @@ func TestPRsNotLookedUp(t *testing.T) {
 			t.Fatal(err)
 		}
 		Activity(e, time.Now())
-		if _, err := Ready(context.Background(), f.l.Config, e, nil); err != nil {
+		if _, err := Ready(context.Background(), f.l.Config, e, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		f.wantRequests(0)
@@ -545,7 +545,7 @@ func TestReadyByMergedPR(t *testing.T) {
 		want(f, LookupNever, unlanded)
 		want(f, LookupAlways)
 		want(f, LookupNever)
-		if ready, err := Ready(context.Background(), f.l.Config, find(f), nil); err != nil || ready {
+		if ready, err := Ready(context.Background(), f.l.Config, find(f), nil, nil); err != nil || ready {
 			t.Errorf("Ready without pull requests: %v, %v", ready, err)
 		}
 		testutil.Commit(t, filepath.Join(dir, "app"), "more.txt", "more\n", "More")

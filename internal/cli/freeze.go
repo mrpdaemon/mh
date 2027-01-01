@@ -16,6 +16,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 func newTaskFreezeCmd() *cobra.Command {
@@ -182,11 +183,14 @@ func printNote(out io.Writer, f task.Frozen) {
 func newTaskUnfreezeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "unfreeze <task>",
-		Short: "Bring a frozen task back, and show how far its branches are behind",
+		Short: "Bring a frozen task back, and show the state of its worktrees",
 		Long: `Bring a frozen task back. It starts nothing: mh task run continues the task.
 
 It fetches the default branch of each of the task's repos, and shows how far each
-worktree is behind it. Refused if one of the task's own agents runs it.`,
+worktree is behind it. For a task with worktrees of pull requests, it fetches nothing:
+it shows the commit that each is at, and names the command that looks for new ones.
+
+Refused if one of the task's own agents runs it.`,
 		Args:              taskArgs(1),
 		ValidArgsFunction: completeArgs(completeFrozenTasks),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -240,7 +244,14 @@ func unfreezeTask(cmd *cobra.Command, l *config.Loaded, e *task.Entry) error {
 	if in.Error != "" {
 		fmt.Fprintf(errOut, "mh: warning: %s\n", in.Error)
 	}
-	if err := printBehind(out, in.Worktrees); err != nil {
+	if t := in.TaskType(); t != nil && t.Worktrees == tasktype.WorktreesPRHead {
+		if len(in.Worktrees) > 0 {
+			if err := printAtPRs(out, in.Worktrees); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "look for new commits with: mh review refresh %s\n", runner.Quote([]string{name}))
+		}
+	} else if err := printBehind(out, in.Worktrees); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "continue with: %s\n", runner.Quote([]string{"mh", "task", "run", name}))
@@ -268,4 +279,21 @@ func printBehind(out io.Writer, worktrees []task.WorktreeInfo) error {
 		rows = append(rows, row)
 	}
 	return table.Print(out, []string{"WORKTREE", "BRANCH", "BEHIND", "STATE"}, rows, terminalWidth(out))
+}
+
+// printAtPRs is printBehind for the worktrees of pull requests, which no branch is ahead of.
+func printAtPRs(out io.Writer, worktrees []task.WorktreeInfo) error {
+	rows := make([][]string, 0, len(worktrees))
+	for _, w := range worktrees {
+		pr := "-"
+		if w.PR != 0 {
+			pr = prName(w)
+		}
+		row := []string{w.Dir, pr, table.OrDash(shortSHA(w.Head)), worktreeState(w)}
+		for i := range row {
+			row[i] = table.Printable(row[i])
+		}
+		rows = append(rows, row)
+	}
+	return table.Print(out, []string{"WORKTREE", "PR", "COMMIT", "STATE"}, rows, terminalWidth(out))
 }

@@ -188,7 +188,7 @@ func TestReadyToArchive(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ready, err := Ready(context.Background(), f.l.Config, e, nil); err != nil || ready != tc.want {
+			if ready, err := Ready(context.Background(), f.l.Config, e, nil, nil); err != nil || ready != tc.want {
 				t.Errorf("Ready = %v, %v; want %v", ready, err, tc.want)
 			}
 			s := f.describe("t1")
@@ -227,7 +227,7 @@ func TestReadyToArchiveByType(t *testing.T) {
 	for _, tc := range []struct {
 		typ, phase   string
 		landed, bare bool
-		blocker      string // of bare
+		blocker      string // of the one that isn't ready
 	}{
 		{"development", "done", true, false, noWorktrees},
 		{"development", "", true, false, ""},
@@ -238,7 +238,7 @@ func TestReadyToArchiveByType(t *testing.T) {
 		{"errand", "shelved", true, true, ""},
 		{"errand", "sort", false, false, ""},
 		{"errand", "", true, false, ""},
-		{"review", "done", true, false, noWorktrees},
+		{"review", "done", false, true, "app: task.toml has no commit for it, so mh can't tell whether it's safe to lose"},
 		{"review", "posted", false, false, ""},
 		{"review", "", false, false, ""},
 		{"audit", "done", false, false, ""}, // unknown
@@ -266,10 +266,10 @@ func TestReadyToArchiveByType(t *testing.T) {
 				t.Fatal(err)
 			}
 			blockers := []string{}
-			if name == "bare" && tc.blocker != "" {
+			if !want && tc.blocker != "" {
 				blockers = append(blockers, tc.blocker)
 			}
-			ready, err := Ready(context.Background(), f.l.Config, e, nil)
+			ready, err := Ready(context.Background(), f.l.Config, e, nil, nil)
 			s := f.describe(name)
 			if err != nil || ready != want || s.ReadyToArchive != want || (s.Attention.State == ReadyToArchive) != want ||
 				!slices.Equal(s.ArchiveBlockers, blockers) || len(s.Warnings) > 0 {
@@ -545,7 +545,7 @@ func TestReadyKeepsDeadSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ready, err := Ready(context.Background(), f.l.Config, e, nil); err != nil || !ready {
+	if ready, err := Ready(context.Background(), f.l.Config, e, nil, nil); err != nil || !ready {
 		t.Errorf("Ready = %v, %v", ready, err)
 	}
 	if r, err := session.Load(dir, "s-1"); err != nil || !r.Ended.IsZero() {
@@ -971,4 +971,78 @@ func TestFrontMatterByType(t *testing.T) {
 
 	write(t, task.FilePath(res.Dir), "schema = 5\ntype = \"audit\"\n")
 	check("an unknown type", FrontMatter{State: frontmatter.None, Errors: []string{}, FrontMatter: frontmatter.FrontMatter{Steps: []frontmatter.Step{}}}, Unknown)
+}
+
+// TestReadyOnceClosed has a review of two pull requests that are still open in git's eyes.
+func TestReadyOnceClosed(t *testing.T) {
+	f := newFixture(t)
+	res, err := task.New(context.Background(), f.l, task.NewOptions{Name: "r1", Type: tasktype.Review})
+	if err != nil {
+		t.Fatal(err)
+	}
+	author := testutil.Clone(t, testutil.Git(t, f.app, "remote", "get-url", "origin"))
+	for _, n := range []int{1, 2} {
+		ref := fmt.Sprintf("refs/pull/%d/head", n)
+		head := testutil.Commit(t, author, fmt.Sprintf("%d.txt", n), "x\n", "Change")
+		testutil.Git(t, author, "push", "--quiet", "origin", "HEAD:"+ref)
+		testutil.Git(t, f.app, "fetch", "--quiet", "origin", ref)
+		err := task.Update(res.Dir, func(tf *task.File) error {
+			_, err := task.AddPRWorktree(context.Background(), f.l.Config, res.Dir, tf, "app", n, head)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, err := task.Find(context.Background(), f.l.Config, "r1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := func(numbers ...int) ClosedPRs {
+		return func(repo string, n int) bool { return repo == "app" && slices.Contains(numbers, n) }
+	}
+	check := func(what, phase string, closed ClosedPRs, want bool, blockers ...string) {
+		t.Helper()
+		if phase != "" {
+			progress(t, res.Dir, "phase: "+phase)
+		}
+		s := f.describe("r1")
+		ready, why, err := readyToArchive(context.Background(), s.Info, &s.FrontMatter, nil, closed)
+		var got []string
+		for _, b := range why {
+			got = append(got, b.Text)
+		}
+		if err != nil || ready != want || !slices.Equal(got, blockers) {
+			t.Errorf("%s: %v, blockers %q, %v", what, ready, got, err)
+		}
+		if ready, err := Ready(context.Background(), f.l.Config, e, nil, closed); err != nil || ready != want {
+			t.Errorf("%s: Ready = %v, %v", what, ready, err)
+		}
+	}
+	check("nothing known, no phase", "", nil, false)
+	check("all closed, no phase", "", closed(1, 2), true)
+	check("nothing known", "posted", nil, false)
+	check("one closed", "posted", closed(1), false)
+	check("all closed", "summary", closed(1, 2), true)
+	check("done", "done", nil, true)
+	if s := f.describe("r1"); !s.ReadyToArchive || s.Attention.State != ReadyToArchive {
+		t.Errorf("status: %v, %+v", s.ReadyToArchive, s.Attention)
+	}
+
+	write(t, filepath.Join(res.Dir, "app-pr-2", "mine.txt"), "")
+	const dirty = "app-pr-2: uncommitted changes"
+	check("done, with a file", "done", nil, false, dirty)
+	check("all closed, with a file", "posted", closed(1, 2), false, dirty)
+	check("one closed, with a file", "posted", closed(1), false)
+
+	// Without pull requests, none is closed.
+	if _, err := task.New(context.Background(), f.l, task.NewOptions{Name: "r2", Type: tasktype.Review}); err != nil {
+		t.Fatal(err)
+	}
+	if e, err = task.Find(context.Background(), f.l.Config, "r2", ""); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := Ready(context.Background(), f.l.Config, e, nil, closed(1, 2)); err != nil || ready {
+		t.Errorf("an empty review: %v, %v", ready, err)
+	}
 }

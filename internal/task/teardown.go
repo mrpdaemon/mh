@@ -22,6 +22,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/landing"
 	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/session"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // ArchiveFileName is written to .mh/ of an archived task.
@@ -105,7 +106,8 @@ type TornWorktree struct {
 }
 
 // Archive tears the task's worktrees down and moves its folder to
-// .archived-tasks (design §9.6).
+// .archived-tasks (design §9.6). It deletes the branches that the task owns; one at the heads
+// of pull requests owns none.
 func Archive(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions) (*TeardownResult, error) {
 	return teardown(ctx, c, e, o, true)
 }
@@ -124,6 +126,8 @@ type tearWorktree struct {
 	isTree    bool   // the folder exists and is a linked worktree
 	current   string // checked-out branch
 	recorded  string
+	pr        int // the recorded pull request and its commit, for a worktree that has one
+	head      string
 	shared    []string // the repo's [[branches]] records, for its main worktree
 	syncs     bool     // mh task sync covers its repo
 	leaving   []string // branches that would be deleted, before checking them
@@ -134,6 +138,8 @@ type tearWorktree struct {
 func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, archive bool) (*TeardownResult, error) {
 	res := &TeardownResult{Name: e.FullName(), Dir: e.Dir}
 	prs := &foundPRs{find: o.PRs, repos: map[string]*repoPRs{}}
+	t, _ := e.Type() // nil if this mh doesn't know it
+	ctx = gitContext(ctx, t)
 	run := func() error {
 		stamp := now()
 		var dest string
@@ -143,7 +149,7 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions
 				return err
 			}
 		}
-		wts, err := check(ctx, c, e, o, prs, res)
+		wts, err := check(ctx, c, e, t, o, prs, res)
 		if err != nil {
 			return err
 		}
@@ -157,7 +163,7 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions
 				return nil
 			}
 			// The agents may have edited or committed since the first check.
-			if wts, err = check(ctx, c, e, o, prs, res); err != nil {
+			if wts, err = check(ctx, c, e, t, o, prs, res); err != nil {
 				return err
 			}
 		}
@@ -168,6 +174,10 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions
 			return nil
 		}
 		tearDown(ctx, wts, o.Force, res)
+		if atPRHeads(t) && len(res.Errors) == 0 {
+			// Not before, since a second try after an error still needs them to tell what's safe.
+			deletePRRefs(ctx, c, e.FullName(), wts, o.Force, res)
+		}
 		if len(res.Errors) > 0 {
 			return nil
 		}
@@ -190,7 +200,7 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions
 
 // check finds the task's worktrees, problems and live sessions, replacing those
 // of an earlier check in res. It changes nothing except fetching.
-func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, prs *foundPRs, res *TeardownResult) ([]*tearWorktree, error) {
+func check(ctx context.Context, c *config.Config, e *Entry, t *tasktype.Type, o TeardownOptions, prs *foundPRs, res *TeardownResult) ([]*tearWorktree, error) {
 	res.Problems, res.Warnings, res.Notes = nil, nil, nil
 	var s *survivor
 	if o.AbsorbedBy != nil {
@@ -215,8 +225,12 @@ func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, p
 		res.Problems = append(res.Problems, fmt.Sprintf("%s: %v (recorded branches are unknown)", FileName, loadErr))
 		f = nil
 	}
-	wts := discover(ctx, c, e.Dir, f, res)
-	preflight(ctx, c, e.Dir, wts, s, prs, res)
+	wts := discover(ctx, c, e.Dir, t, f, res)
+	if atPRHeads(t) {
+		preflightPRs(ctx, e.FullName(), wts, res)
+	} else {
+		preflight(ctx, c, e.Dir, wts, s, prs, res)
+	}
 	res.Refused = len(res.Problems) > 0 && !o.Force
 	var err error
 	if res.Sessions, err = session.Live(e.Dir); err != nil {
@@ -232,8 +246,8 @@ func check(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions, p
 
 // discover lists the recorded worktrees plus unrecorded linked worktrees in
 // the folder, with the repo each belongs to. A repo with recorded branches also has its
-// main worktree listed if both the folder and its record are gone.
-func discover(ctx context.Context, c *config.Config, taskDir string, f *File, res *TeardownResult) []*tearWorktree {
+// main worktree listed if both the folder and its record are gone. t is the task's type, or nil.
+func discover(ctx context.Context, c *config.Config, taskDir string, t *tasktype.Type, f *File, res *TeardownResult) []*tearWorktree {
 	var wts []*tearWorktree
 	if f != nil {
 		for _, w := range f.Worktrees {
@@ -242,7 +256,7 @@ func discover(ctx context.Context, c *config.Config, taskDir string, f *File, re
 				continue
 			}
 			if !slices.ContainsFunc(wts, func(t *tearWorktree) bool { return t.dir == w.Dir }) {
-				wts = append(wts, &tearWorktree{dir: w.Dir, repo: w.Repo, recorded: w.Branch})
+				wts = append(wts, &tearWorktree{dir: w.Dir, repo: w.Repo, recorded: w.Branch, pr: w.PR, head: w.Head})
 			}
 		}
 		for _, b := range f.Branches {
@@ -296,6 +310,9 @@ func discover(ctx context.Context, c *config.Config, taskDir string, f *File, re
 			}
 			r := c.Repos[w.repo]
 			if r == nil {
+				if atPRHeads(t) {
+					continue // it has no branch to check
+				}
 				problem("%s", uncheckable(w.repo, w.allRecorded()))
 				continue
 			}
@@ -377,6 +394,49 @@ func preflight(ctx context.Context, c *config.Config, taskDir string, wts []*tea
 		res.Problems = append(res.Problems, w.problems...)
 	}
 	res.Warnings = append(res.Warnings, prs.warnings()...)
+}
+
+// preflightPRs is preflight for the worktrees of pull requests. It changes nothing, and has
+// nothing to fetch. A folder that's gone had nothing to lose.
+func preflightPRs(ctx context.Context, taskName string, wts []*tearWorktree, res *TeardownResult) {
+	for _, w := range wts {
+		if w.isTree {
+			tree := readPRTree(ctx, w.path)
+			why, _ := tree.wouldLose(ctx, w.main, taskName, w.pr, w.head)
+			for _, r := range why {
+				w.problem("%s", r)
+			}
+			if tree.branch != "" {
+				res.Notes = append(res.Notes, fmt.Sprintf("%s: keeping branch %s, which isn't the task's", w.dir, tree.branch))
+			}
+		}
+		res.Problems = append(res.Problems, w.problems...)
+	}
+}
+
+// deletePRRefs deletes the refs that kept the task's reviewed commits in each of its repos.
+func deletePRRefs(ctx context.Context, c *config.Config, taskName string, wts []*tearWorktree, force bool, res *TeardownResult) {
+	prefix := PRRefs(taskName)
+	var done []string
+	for _, w := range wts {
+		main := w.main
+		if r := c.Repos[w.repo]; main == "" && r != nil {
+			main = r.Path
+		}
+		switch {
+		case main == "":
+			res.Warnings = append(res.Warnings, fmt.Sprintf("%s: mh can't find its repo, so refs under %s may be left there", w.dir, prefix))
+			continue
+		case slices.Contains(done, main):
+			continue
+		}
+		done = append(done, main)
+		if err := gitx.DeleteRefs(ctx, main, prefix); err != nil && force {
+			res.Warnings = append(res.Warnings, w.dir+": "+err.Error())
+		} else if err != nil {
+			res.Errors = append(res.Errors, w.dir+": "+err.Error())
+		}
+	}
 }
 
 // foundPRs keeps what was looked up for the second check of a teardown that stops

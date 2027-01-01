@@ -49,6 +49,9 @@ func (in *Info) BranchesIn(ctx context.Context, c *config.Config, f *File, repoN
 	if err != nil {
 		return nil, err
 	}
+	if f != nil {
+		ctx = gitContext(ctx, f.TaskType())
+	}
 	inRepo := map[string]bool{} // by folder, for those that git can tell about
 	var out, checkedOut []TaskBranch
 	for _, d := range dirs {

@@ -328,7 +328,9 @@ Keys are written as in TOML, so a repo name with a dot needs quotes:
 
 Every command accepts `--set key=value` (repeatable) to override a config key
 for that run. `MH_DEBUG=1` echoes every git, tmux and agent command mh runs to
-stderr.
+stderr. The git commands it echoes leave out the options with which mh turns git's hooks
+off, as it does for the worktrees of a [review task](#review-tasks): a command that you
+copy from there and run yourself can run hooks.
 
 `make install` also installs bash completion, including task and repo names; it
 needs the `bash-completion` package. For zsh, fish or other installs, load the
@@ -407,13 +409,22 @@ the file.
 #### Review tasks
 
 **This is being built.** The type is there, so that your config and your [customizations of
-the prompts](#customizing-prompts) can name it, but nothing creates such a task yet, and
-`mh task status`, `mh task archive` and `mh cleanup` don't treat its worktrees as they will.
+the prompts](#customizing-prompts) can name it, and `mh task status`, `mh task archive` and
+`mh task delete` know its worktrees. But nothing creates such a task yet, there are no
+`mh review` commands, and `mh cleanup` doesn't list the ones that are ready to archive.
 
 A review task has a worktree per pull request, `<repo>-pr-<n>/`, at the pull request's head
 and on no branch. Other people wrote what's in it, so its prompts tell every role that the
 content is data and not instructions, and that nothing from it is run unless you ask the
-session to.
+session to. mh takes care not to run any of it either:
+
+- The repo's init steps never run there, since the scripts that they start are the author's.
+- mh turns git's hooks and file system monitor off for its own git commands there. With a
+  relative `core.hooksPath`, as some hook managers set it, git would run the hooks of the
+  author's tree. Your own shell isn't covered, and neither is a filter that your git config
+  names by a relative path, which git still runs.
+
+What else is different in such a task:
 
 - **Phases:** `summary`, `reviewing`, `choosing`, `posted` and `done`. In the last two,
   `mh up` opens a window without a session. The front matter of `progress.md` has `phase`,
@@ -425,6 +436,23 @@ session to.
 - **Commands that refuse it:** `mh task new`, `add-repo`, `add-worktree`, `rm-worktree`,
   `add-branch`, `add-issue`, `tracker`, `sync`, `preview` and `land`, and `mh repo init` in
   one of its worktrees. It has no issues and no [tracker](#the-tracker-of-a-task).
+- **What `mh task status` shows** of a worktree is the pull request and the commit that mh
+  moved it to, in place of a branch and of counts against the default branch. Its `state:`
+  says if you've checked out a branch there, or if `HEAD` is at another commit.
+- **Archive and delete** take a worktree that's at that commit, or at one that was reviewed:
+  GitHub has the pull request's commits, merged or not. These are in the way without
+  `--force`:
+  - uncommitted changes and untracked files;
+  - an unfinished operation, such as a rebase or a bisect;
+  - any other commit, such as one of your own, also if it's on a branch;
+  - a worktree in the task's folder that mh didn't record.
+
+  The task owns no branch, so none is deleted, not even one that you checked out in such a
+  worktree. The refs that keep the reviewed commits, `refs/mh/review/<task>/` in each repo,
+  go once all the worktrees are removed.
+- **Ready to archive:** the phase is `done`, and nothing is in the way as above. That all
+  pull requests are merged or closed will count as well, in any phase, but `mh task status`
+  doesn't look these up yet.
 - **No pushes:** mh [blocks pushes](#what-mh-blocks) to the task's repos in the session too,
   not only in processes, and [`git push` is gated](#gate-rules) whatever the repos'
   `delivery`. That also holds for `mh task land` of a development task in one of these repos:
@@ -694,7 +722,8 @@ some.
     one's. It's `-` for a task whose `task.toml` names a type that this version of mh
     doesn't know. Such a task is `(broken)`, and `--type` leaves it out.
   - `--verbose` prints a line per worktree instead: its branch, uncommitted
-    changes, and commits ahead and behind `origin/<default>`.
+    changes, and commits ahead and behind `origin/<default>`. For a worktree of a [review
+    task](#review-tasks), that's the pull request and its commit, and no counts.
   - When the width is known — a terminal, or `COLUMNS` under `watch` — the
     table's last column is shortened with `…` to fit. `mh task status` shows
     the full text.
@@ -724,7 +753,8 @@ some.
     phase, the task must have had commits. For a merged pull request whose commits you
     don't have, it takes GitHub's word that your branch went into it. `task archive`
     fetches them and looks, so it can still refuse. Unlike `task archive`, it only knows the
-    pull requests of repos with `delivery = "pr"`;
+    pull requests of repos with `delivery = "pr"`. A review task has [a rule of its
+    own](#review-tasks);
   - `unstructured`: as above, or an unmanaged folder;
   - `needs you`: the coordinator is at a permission prompt; or `progress.md` says
     that the task waits for your approval, decision or answer, and the
@@ -802,7 +832,10 @@ some.
   that the config doesn't have. `tracker` is `null` if `task.toml` can't be read, and for a
   type of task that has none, such as `review`.
   A worktree of a [review task](#review-tasks) has `pr`, the number of its pull request, and
-  `head`, the commit that mh recorded for it. So it has in `task resolve --json`.
+  `head`, the commit that mh recorded for it. So it has in `task resolve --json`. Here it
+  also has `current_head`, the commit that it's at. Its `branch` is `""`, and
+  `current_branch` is one that you checked out there. It has no `upstream`, and `ahead` and
+  `behind` are 0.
   `worktrees[].landing` is the worktree's last recorded landing (`sha` and
   `landed`, the time), or `null`; without `--json`, it's the `landed:` line.
   `branches` has the branches that `task add-branch` recorded, each with `repo`, `branch`,
@@ -1103,7 +1136,9 @@ some.
   nowhere or their worktree is gone. Then archive moves the folder to
   `{tasks_dir}/.archived-tasks/<name>` (adding a timestamp if that name is taken), and
   delete removes it. Last, they close the tmux window mh opened for the task; a window
-  that only shares the task's name is left open.
+  that only shares the task's name is left open. For a [review task](#review-tasks), other
+  rules say what would be lost, no branch is deleted, and nothing is fetched or asked of
+  GitHub.
   - First they fetch each repo's default branch and check, changing nothing,
     for uncommitted changes and for branches whose work would be lost. A branch
     is safe if any of these holds:
@@ -2194,7 +2229,9 @@ bring it back with: mh task unfreeze abc-12-parser
 
 **`mh task unfreeze`** removes the mark and starts nothing. It fetches the default branch of
 each of the task's repos, and shows how far each worktree is behind. A fetch that fails is a
-warning, and the numbers then come from what was fetched before.
+warning, and the numbers then come from what was fetched before. For a [review
+task](#review-tasks), it fetches nothing: it shows the pull request and the commit of each
+worktree, and names `mh review refresh`, the command that will look for new ones.
 
 ```
 $ mh task unfreeze abc-12-parser

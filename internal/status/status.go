@@ -32,7 +32,8 @@ type Status struct {
 	WindDown       *task.WindDown       `json:"wind_down"` // nil unless the task is winding down
 	Frozen         *task.Frozen         `json:"frozen"`    // nil unless the task is frozen
 	ReadyToArchive bool                 `json:"ready_to_archive"`
-	// ArchiveBlockers say why a task in its type's done phase isn't ready to archive.
+	// ArchiveBlockers say why a task isn't ready to archive that would be if nothing were in
+	// the way: one in its type's done phase, or whose pull requests are all closed.
 	ArchiveBlockers []string `json:"archive_blockers"`
 	// RemovableWorktree is the first worktree in ArchiveBlockers that
 	// mh task rm-worktree takes, or "".
@@ -189,7 +190,7 @@ func (s *Status) finish(ctx context.Context, e *task.Entry, known task.KnownPRs,
 	in.unreported = s.unreported(e)
 	in.prs, in.prChanged = s.PRs, s.prChanged
 
-	ready, blockers, err := readyToArchive(ctx, s.Info, &s.FrontMatter, known)
+	ready, blockers, err := readyToArchive(ctx, s.Info, &s.FrontMatter, known, nil)
 	if err != nil {
 		s.warn("checking whether the task has landed: %v", err)
 	}
@@ -241,12 +242,32 @@ func (s *Status) readActivity() (last *session.Record) {
 }
 
 // Ready is Describe's ReadyToArchive on its own, with what the caller knows about pull
-// requests, which may be nil. Unlike Describe, it looks nothing up and changes nothing.
-func Ready(ctx context.Context, c *config.Config, e *task.Entry, known task.KnownPRs) (bool, error) {
+// requests: known for a task that finds them by branch, closed for one that finds them by
+// number. Both may be nil. Unlike Describe, it looks nothing up and changes nothing.
+func Ready(ctx context.Context, c *config.Config, e *task.Entry, known task.KnownPRs, closed ClosedPRs) (bool, error) {
 	s := &Status{Info: task.Describe(ctx, c, e)}
 	s.readFrontMatter()
-	ready, _, err := readyToArchive(ctx, s.Info, &s.FrontMatter, known)
+	ready, _, err := readyToArchive(ctx, s.Info, &s.FrontMatter, known, closed)
 	return ready, err
+}
+
+// ClosedPRs reports whether the pull request with that number in a repo, by mh's name for it,
+// is known to be merged or closed.
+type ClosedPRs func(repo string, number int) bool
+
+// all reports whether the task has pull requests, and every one is closed.
+func (closed ClosedPRs) all(in *task.Info) bool {
+	some := false
+	for _, w := range in.Worktrees {
+		if w.PR == 0 {
+			continue
+		}
+		if closed == nil || !closed(w.Repo, w.PR) {
+			return false
+		}
+		some = true
+	}
+	return some
 }
 
 func (s *Status) warn(format string, args ...any) {
@@ -365,24 +386,21 @@ func (s *Status) readFrontMatter() {
 	s.FrontMatter = fm
 }
 
-// readyToArchive says whether the task is ready by its type's rule. Of ReadyClosed, it only
-// knows the done phase so far, and holds it to what ReadyLanded does there. With ReadyLanded,
+// readyToArchive says whether the task is ready by its type's rule. With ReadyLanded,
 // everything has landed and nothing is left to do; in the done phase, it also says what's
 // missing. Without a phase to say so, not even a stale one, the task must have had commits,
-// or a fresh one would be ready. A task whose type mh doesn't know is never ready.
-func readyToArchive(ctx context.Context, in *task.Info, fm *FrontMatter, known task.KnownPRs) (ready bool, blockers []task.Blocker, err error) {
+// or a fresh one would be ready. With ReadyClosed, it's the done phase or closed, in any phase,
+// and in both cases it says what's in the way. A task whose type mh doesn't know is never ready.
+func readyToArchive(ctx context.Context, in *task.Info, fm *FrontMatter, known task.KnownPRs, closed ClosedPRs) (ready bool, blockers []task.Blocker, err error) {
 	t := in.TaskType()
 	if t == nil || t.Ready == tasktype.ReadyNever {
 		return false, nil, nil
 	}
-	switch fm.Phase {
-	case t.DonePhase:
+	switch {
+	case fm.Phase == t.DonePhase, t.Ready == tasktype.ReadyClosed && closed.all(in):
 		blockers, err := task.Unlanded(ctx, in, known)
 		return len(blockers) == 0, blockers, err
-	case "":
-		if t.Ready != tasktype.ReadyLanded {
-			return false, nil, nil
-		}
+	case fm.Phase == "" && t.Ready == tasktype.ReadyLanded:
 		// Before Unlanded, since it needs no git for unmanaged folders.
 		if past, err := task.PastBase(ctx, in); err != nil || !past {
 			return false, nil, err

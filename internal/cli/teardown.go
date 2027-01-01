@@ -19,19 +19,27 @@ import (
 )
 
 func newTaskArchiveCmd() *cobra.Command {
-	return newTeardownCmd("archive", "Remove the task's worktrees and branches, and move its folder to .archived-tasks")
+	return newTeardownCmd("archive", "Remove the task's worktrees and its own branches, and move its folder to .archived-tasks")
 }
 
 func newTaskDeleteCmd() *cobra.Command {
-	return newTeardownCmd("delete", "Remove the task's worktrees and branches, and delete its folder")
+	return newTeardownCmd("delete", "Remove the task's worktrees and its own branches, and delete its folder")
 }
 
 func newTeardownCmd(verb, short string) *cobra.Command {
 	var o task.TeardownOptions
 	var absorbedBy string
 	cmd := &cobra.Command{
-		Use:               verb + " <task>",
-		Short:             short,
+		Use:   verb + " <task>",
+		Short: short,
+		Long: short + `.
+
+It first checks that nothing would be lost, such as uncommitted changes or commits that
+are nowhere else. If something would, it changes nothing.
+
+A task with worktrees of pull requests owns no branch, so none is deleted, not even one
+that you checked out there. Such a worktree is safe to lose while it's at the commit
+that mh moved it to, or at one that was reviewed.`,
 		Args:              taskArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -44,7 +52,7 @@ func newTeardownCmd(verb, short string) *cobra.Command {
 			return runTeardown(cmd, verb, args[0], absorbedBy, o)
 		},
 	}
-	cmd.Flags().BoolVar(&o.Force, "force", false, "go ahead despite uncommitted changes or unmerged branches")
+	cmd.Flags().BoolVar(&o.Force, "force", false, "go ahead despite uncommitted changes, or commits that would be lost")
 	cmd.Flags().BoolVar(&o.Stop, "stop", false, "end the task's running sessions first")
 	if verb == "archive" {
 		cmd.Flags().StringVar(&absorbedBy, "absorbed-by", "", "the active `task` this one continues in, whose commits are safe too")
