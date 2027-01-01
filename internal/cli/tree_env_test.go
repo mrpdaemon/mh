@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/gitx"
@@ -316,12 +317,19 @@ func TestReviewSessionBlockFails(t *testing.T) {
 	f.mh("task", "run", "r1")
 	f.launched(1)
 	agent := strings.Fields(tmuxOutput(t, sock, "list-panes", "-t", "=home:r1", "-F", "#{pane_id}"))[1]
-	waitShell(t, sock, agent)
-	screen := tmuxOutput(t, sock, "capture-pane", "-p", "-t", agent)
+	// waitShell takes the stub, a shell script, for a shell. Only with the prompt in front of it
+	// is the word at the real one.
+	tmuxOutput(t, sock, "send-keys", "-t", agent, "typed")
+	screen := func() string { return tmuxOutput(t, sock, "capture-pane", "-p", "-t", agent) }
+	for deadline := time.Now().Add(10 * time.Second); !strings.HasSuffix(screen(), " typed"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the text was never typed: %q", screen())
+		}
+	}
 	writeTestFile(t, gitFile, "gitdir: /nowhere\n")
 	fails("task", "run", "r1")
-	if got := tmuxOutput(t, sock, "capture-pane", "-p", "-t", agent); got != screen {
-		t.Errorf("the pane was reused:\n%s\nwas\n%s", got, screen)
+	if got := screen(); !strings.HasSuffix(got, " typed") {
+		t.Errorf("the pane was changed: %q", got)
 	}
 	tmuxOutput(t, sock, "kill-window", "-t", "=home:r1")
 	fails("up")
