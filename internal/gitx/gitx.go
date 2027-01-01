@@ -79,6 +79,7 @@ func run(ctx context.Context, dir string, args ...string) (string, error) {
 
 // runWarn is run that also returns stderr, where git warns even if it succeeds.
 func runWarn(ctx context.Context, dir string, args ...string) (string, string, error) {
+	args = append(contextArgs(ctx), args...)
 	if os.Getenv("MH_DEBUG") == "1" {
 		fmt.Fprintln(DebugOut, "+ "+CommandLine(dir, args))
 	}
