@@ -426,7 +426,8 @@ session to.
   `add-branch`, `add-issue`, `tracker`, `sync`, `preview` and `land`, and `mh repo init` in
   one of its worktrees. It has no issues and no [tracker](#the-tracker-of-a-task).
 - **No pushes:** mh [blocks pushes](#what-mh-blocks) to the task's repos in the session too,
-  not only in processes.
+  not only in processes, and [`git push` is gated](#gate-rules) whatever the repos'
+  `delivery`.
 - **No git hooks:** if your repo's `core.hooksPath` is a relative path, git would run the
   hooks that the pull request's author wrote. So git runs no hooks in the session and in the
   processes of the task, yours included, and no `core.fsmonitor` program. Filters and merge
@@ -2333,14 +2334,15 @@ differs, as described below):
 - `gh pr merge`, `gh pr ready`, `gh pr review`, `gh pr comment`, `gh pr close`,
   `gh pr reopen` and `gh stack merge`, also in a task without a `pr` repo;
 - `git push` and `git -C <dir> push`, unless one of the task's repos has `pr`
-  delivery, where every follow-up push would ask.
+  delivery, where every follow-up push would ask. In a [review task](#review-tasks), they
+  always ask.
 
 **They prompt in auto mode as well.** So a landing asks you twice: in the
 conversation, where you can still change the commit message, and then in a prompt
 with the exact `mh task land` command.
 
 **No rule covers** `gh pr create` and `gh pr edit`, `gh stack submit`, `gh stack sync`
-and `gh stack push`, or `git push` in a task with a `pr` repo. Before it opens pull
+and `gh stack push`, or `git push` in a development task with a `pr` repo. Before it opens pull
 requests, the coordinator asks you in the conversation to approve a PR plan. That also
 covers `git push --force-with-lease` to the task's own PR branches, and the force-pushes
 that `gh stack` makes to them. Any other force-push needs a yes of its own.
@@ -2372,8 +2374,8 @@ running with `permissions = "full"` (`--dangerously-skip-permissions`; its
 effect under `auto` is untested). Every process still gets
 [mh's own blocks](#what-mh-blocks). **Answer a subagent's
 prompt within 60 seconds:** after that it times out, and the command fails. If mh
-can't load its config, the hook doesn't ask about `git push`, only about the other
-commands.
+can't load its config, the hook doesn't ask about `git push`, except in a review task, only
+about the other commands.
 
 **In pi,** which has no permission prompts at all, mh's extension checks each
 command of the `bash` tool before it runs, also those that a `codemode` script
@@ -2384,7 +2386,8 @@ means no. The agent is then told that you declined, and its turn goes on. The di
 also comes up for a command that isn't one of these if mh
 can't tell:
 
-- for a `git push`, if mh can't load its config or the task's `task.toml`;
+- for a `git push`, if mh can't load the task's `task.toml`, or its config, which it doesn't
+  need in a review task;
 - for any command, if it can't be read, or if `mh` is missing, fails or takes longer
   than 10 seconds.
 

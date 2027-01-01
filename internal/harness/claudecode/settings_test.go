@@ -14,6 +14,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -214,6 +215,19 @@ func TestWriteTaskFilesSettings(t *testing.T) {
 		}
 	}
 
+	// A review gates pushes whatever the repos' delivery.
+	err := task.Update(dir, func(f *task.File) error { f.Type = tasktype.Review.Name; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := config.Load(ctx, config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := wantedSettings(l, dir); err != nil || string(got) != wantSettings {
+		t.Errorf("review with a pr repo: %v\n%s", err, got)
+	}
+
 	// A file from an mh that also put the read-only commands there.
 	old := strings.Replace(wantSettings, "\n    ]\n", "\n    ],\n    \"allow\": [\n      \"Bash(mh role *)\"\n    ]\n", 1)
 	writeTo(t, path, old)
@@ -239,8 +253,7 @@ func TestWriteTaskFilesSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTo(t, filepath.Join(filepath.Dir(e.ConfigFile), "roles", "builder.d"), "a file, not a folder")
-	l, err := config.Load(ctx, config.Options{})
-	if err != nil {
+	if l, err = config.Load(ctx, config.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = Harness{}.WriteTaskFiles(ctx, l, harness.Launch{Task: "t1", TaskDir: dir})

@@ -90,11 +90,14 @@ func (r *run) gatesPushes() (gated, known bool, err error) {
 	if err != nil {
 		return false, false, err
 	}
+	if gates.Untrusted(f) { // gated whatever the config says
+		return true, true, nil
+	}
 	ctx, cancel := context.WithTimeout(r.ctx, gateTimeout)
 	defer cancel()
 	l, err := config.Load(ctx, config.Options{})
 	if l == nil {
 		return false, false, err
 	}
-	return gates.GatesPushes(l.Config, f.Worktrees), true, err // an invalid config still says how the repos deliver
+	return gates.GatesPushes(l.Config, f), true, err // an invalid config still says how the repos deliver
 }

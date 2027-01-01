@@ -11,6 +11,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // The gated commands, as the user reads them.
@@ -206,6 +207,25 @@ func TestGatePushes(t *testing.T) {
 			f.wantAnswer("gh pr merge 12", f.asks(merge))
 		})
 	}
+}
+
+// In a review, pushes are gated whatever the repos' delivery, and without a config.
+func TestGatePushesInReview(t *testing.T) {
+	eachGate(t, func(t *testing.T, f gateFixture) {
+		f.repos("p")
+		err := task.Update(f.dir, func(file *task.File) error {
+			file.Type = tasktype.Review.Name
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.wantAnswer("git push", f.asks(push))
+		f.wantAnswer("git -C p push", f.asks(pushC))
+		f.wantAnswer("git fetch", f.pass)
+		write(t, f.e.ConfigFile, "[paths")
+		f.wantAnswer("git push", f.asks(push))
+	})
 }
 
 // A config with an error elsewhere still says how the repos deliver.
