@@ -75,6 +75,9 @@ func Run(ctx context.Context, o Options) error {
 			fmt.Fprintf(o.Out, "warning: %s\n", w)
 		}
 	}
+	if config.CutShort(err) {
+		return fmt.Errorf("the config files weren't fully checked (nothing was written):\n%w", err)
+	}
 	if err != nil {
 		return fmt.Errorf("the config files have errors; fix them first (nothing was written):\n%w", err)
 	}

@@ -268,6 +268,9 @@ func (r *Roles) keep(role, key string, use func(value string) (config.RoleOverri
 		return nil, nil
 	}
 	roles, err := use(value)
+	if config.CutShort(err) { // which says nothing about the value
+		return nil, err
+	}
 	if err != nil {
 		err = fmt.Errorf("%s = %q in %s can't move into the default profile: %w", config.KeyPath("roles", role, key), value, file, err)
 		if r.Yes {
@@ -293,6 +296,9 @@ func (r *Roles) proposeHarness(ctx context.Context, roles config.RoleOverrides, 
 		return kept, err
 	}
 	names, faults := r.harnessesFor(roles, role, func(name string) error { return r.fits(ctx, inHarness(roles, role, name), role) })
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(names) == 0 {
 		return nil, fmt.Errorf("no usable harness can run the %s with these config files: %s", role, strings.Join(faults, "; "))
 	}
