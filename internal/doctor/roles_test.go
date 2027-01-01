@@ -1,8 +1,12 @@
 package doctor
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -415,5 +419,14 @@ func checkProfileLine(t *testing.T, want string) {
 		}
 	} else if !strings.HasPrefix(got, "warn ") || !strings.HasSuffix(got, ")"+want) && !strings.HasSuffix(got, " permissions"+want) && !strings.HasSuffix(got, "high"+want) {
 		t.Errorf("got  %s\nwant …%s", got, want)
+	}
+}
+
+func TestKeyErrors(t *testing.T) {
+	plain := &config.KeyError{Key: "a", Message: "is wrong"}
+	cutShort := &config.KeyError{Key: "b", Message: "couldn't be checked", Err: context.Canceled}
+	err := fmt.Errorf("invalid config: %w", errors.Join(plain, errors.New("another"), cutShort))
+	if got := keyErrors(err, cutShort); !slices.Equal(got, []*config.KeyError{plain, cutShort, cutShort}) {
+		t.Errorf("got %q", got)
 	}
 }

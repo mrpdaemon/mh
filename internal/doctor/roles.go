@@ -266,13 +266,12 @@ func describeRole(l *config.Loaded, role string) string {
 func keyErrors(errs ...error) []*config.KeyError {
 	var found []*config.KeyError
 	for _, err := range errs {
-		var ke *config.KeyError
-		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		if ke, ok := err.(*config.KeyError); ok { //nolint:errorlint // what wraps several is taken apart below
+			found = append(found, ke)
+		} else if joined, ok := err.(interface{ Unwrap() []error }); ok {
 			found = append(found, keyErrors(joined.Unwrap()...)...)
 		} else if inner := errors.Unwrap(err); inner != nil {
 			found = append(found, keyErrors(inner)...)
-		} else if errors.As(err, &ke) {
-			found = append(found, ke)
 		}
 	}
 	return found
