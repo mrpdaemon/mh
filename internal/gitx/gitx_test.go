@@ -878,6 +878,46 @@ func TestMoveBranch(t *testing.T) {
 	}
 }
 
+func TestRemoteTip(t *testing.T) {
+	_, clone := setup(t)
+	head := testutil.Git(t, clone, "rev-parse", "HEAD")
+	testutil.Git(t, clone, "tag", "-a", "-m", "x", "annotated")
+	for name, id := range map[string]string{"remote": "HEAD", "both": "HEAD", "local-missing": "HEAD", "local-garbage": "HEAD",
+		"dir/below": "HEAD", "tag": "annotated", "tree": "HEAD^{tree}"} {
+		testutil.Git(t, clone, "update-ref", "refs/remotes/origin/"+name, testutil.Git(t, clone, "rev-parse", id))
+	}
+	testutil.Git(t, clone, "branch", "both")
+	testutil.Git(t, clone, "branch", "local")
+	// git finds this one for a ref that doesn't exist.
+	testutil.Git(t, clone, "update-ref", "refs/heads/refs/remotes/origin/nested", "HEAD")
+	missing := strings.Repeat("1", 40)
+	for ref, content := range map[string]string{"heads/local-missing": missing, "heads/local-garbage": "x", "remotes/origin/missing": missing,
+		"remotes/origin/garbage": "x", "remotes/origin/dangling": "ref: refs/remotes/origin/nowhere"} {
+		if err := os.WriteFile(filepath.Join(clone, ".git", "refs", filepath.FromSlash(ref)), []byte(content+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, want := range map[string]struct{ tip, err string }{
+		"remote": {tip: head}, "both": {tip: head}, "tag": {tip: head}, "local-garbage": {tip: head},
+		"local": {}, "none": {}, "dir": {}, "nested": {}, "garbage": {}, "dangling": {},
+		"local-missing": {err: "show-ref --verify --quiet refs/heads/local-missing: "},
+		"missing":       {err: "show-ref --verify --quiet refs/remotes/origin/missing: "},
+		"tree":          {err: "rev-parse --verify --end-of-options 'refs/remotes/origin/tree^{commit}': "},
+	} {
+		tip, err := gitx.RemoteTip(ctx, clone, name)
+		if tip != want.tip || (err == nil) != (want.err == "") || err != nil && !strings.Contains(err.Error(), want.err) {
+			t.Errorf("%s: %q, %v; want %q and the error %q", name, tip, err, want.tip, want.err)
+		}
+	}
+	if _, err := gitx.RemoteReflog(ctx, clone, "missing"); err == nil || !strings.Contains(err.Error(), "show-ref") {
+		t.Errorf("the reflog of a broken ref: %v", err)
+	}
+	if _, err := gitx.RemoteTip(ctx, t.TempDir(), "remote"); err == nil || !strings.Contains(err.Error(), "show-ref") {
+		t.Errorf("outside a repo: %v", err)
+	}
+}
+
 // GitHub replaces a branch that was pushed from here.
 func TestRemoteReflog(t *testing.T) {
 	origin, clone := setup(t)

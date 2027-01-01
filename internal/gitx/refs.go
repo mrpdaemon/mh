@@ -27,6 +27,27 @@ func refExists(ctx context.Context, repo, ref string) (bool, error) {
 	return false, err
 }
 
+// RemoteTip returns the commit that origin/<name> is at, or "" if that ref doesn't exist.
+// It fails where BranchExists does, so also if the local branch name is broken.
+func RemoteTip(ctx context.Context, repo, name string) (string, error) {
+	ref := "refs/remotes/origin/" + name
+	// %(tree) makes git read the objects, and is empty for what isn't a commit.
+	out, warnings, err := runWarn(ctx, repo, "for-each-ref", "--format=%(objectname) %(tree) %(refname)", "refs/heads/"+name, ref)
+	if err == nil && warnings == "" {
+		for line := range strings.Lines(out) {
+			f := strings.SplitN(strings.TrimSuffix(line, "\n"), " ", 3)
+			if len(f) == 3 && f[1] != "" && f[2] == ref { // not one below it
+				return f[0], nil
+			}
+		}
+	}
+	// It's missing or something is broken, which for-each-ref doesn't tell reliably.
+	if _, ok, err := BranchExists(ctx, repo, name); err != nil || !ok {
+		return "", err
+	}
+	return RevParse(ctx, repo, ref)
+}
+
 // Branch is a local branch.
 type Branch struct {
 	Name string
@@ -153,19 +174,29 @@ type ReflogEntry struct {
 // Reflog returns the entries of a local branch's reflog, newest first, or nil
 // if the branch doesn't exist. git drops old entries.
 func Reflog(ctx context.Context, repo, branch string) ([]ReflogEntry, error) {
-	return reflog(ctx, repo, "refs/heads/"+branch)
+	ref := "refs/heads/" + branch
+	if ok, err := refExists(ctx, repo, ref); err != nil || !ok {
+		return nil, err
+	}
+	return reflog(ctx, repo, ref)
 }
 
 // RemoteReflog is Reflog for origin/<branch>: what the repo has pushed there or fetched
 // from there. git drops it with the ref, as a fetch with --prune does.
 func RemoteReflog(ctx context.Context, repo, branch string) ([]ReflogEntry, error) {
-	return reflog(ctx, repo, "refs/remotes/origin/"+branch)
+	ref := "refs/remotes/origin/" + branch
+	log, err := reflog(ctx, repo, ref)
+	if err != nil {
+		// Only now, since the caller mostly knows that it exists.
+		if ok, existsErr := refExists(ctx, repo, ref); existsErr != nil || !ok {
+			return nil, existsErr
+		}
+	}
+	return log, err
 }
 
+// reflog is Reflog for a full ref name, and fails if there's no such ref.
 func reflog(ctx context.Context, repo, ref string) ([]ReflogEntry, error) {
-	if ok, err := refExists(ctx, repo, ref); err != nil || !ok {
-		return nil, err
-	}
 	// Not rev-list, which leaves %gs empty.
 	out, err := run(ctx, repo, "log", "-z", "--walk-reflogs", "--no-show-signature", "--no-color", "--encoding=UTF-8",
 		"--format=%H %gs", ref, "--")

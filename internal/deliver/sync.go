@@ -214,12 +214,8 @@ func syncedRepos(c *config.Config, in *task.Info, only []string) (names []string
 
 // remoteHeads returns the commits that origin/<branch> is and was at, as far as git knows.
 func remoteHeads(ctx context.Context, main, branch string) (heads []string, err error) {
-	_, remote, err := gitx.BranchExists(ctx, main, branch)
-	if err != nil || !remote {
-		return nil, err
-	}
-	head, err := gitx.RevParse(ctx, main, "refs/remotes/origin/"+branch)
-	if err != nil {
+	head, err := gitx.RemoteTip(ctx, main, branch)
+	if err != nil || head == "" {
 		return nil, err
 	}
 	log, err := gitx.RemoteReflog(ctx, main, branch)
