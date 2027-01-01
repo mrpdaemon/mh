@@ -118,8 +118,11 @@ so a test that's fast on Linux can be slow in CI.
   `testutil.Template` and give each test a copy, which starts no processes. That took
   `internal/deliver` from 33,979 git processes to 20,950, and from 62 to 37 s on
   Linux. `newSyncFixture` there is an example.
-- A `Template` rewrites the paths in text files and fails the test if one would be left.
-  Return the fixture's own paths through `Copy.Path`, and clone its maps and slices.
+- A `Template` rewrites the absolute paths in text files, and fails the test for most
+  that it can't. It doesn't see a path in a compressed file, such as a file with its own
+  path that the fixture commits, or a relative path from one temp folder to another: a
+  fixture can't have those. Return the fixture's own paths through `Copy.Path`, and clone
+  its maps and slices.
 
 ## Prompt authoring rules (design §11.4)
 

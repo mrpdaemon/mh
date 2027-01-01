@@ -62,19 +62,33 @@ func (c *Copy) Path(p string) string { return c.paths.Replace(p) }
 
 // Copy returns the value that build returned, which all tests share, and the
 // test's copy of the files behind it. The caller clones the value and passes its
-// paths through Copy.Path. The build has to call Env, can call FakeGH, and may
-// change nothing else outside the temp dirs that it makes, such as variables. Its
-// files may contain their paths only as plain text.
+// paths through Copy.Path.
+//
+// The build has to call Env, can call FakeGH, and may change nothing else outside
+// the temp dirs that it makes, such as variables. What it does to Env's files is in
+// the copies too, but another SetProfile in a test starts from Env's default
+// profile, not from the one that the build set.
+//
+// Files may contain paths of the temp dirs only as plain text, and absolute: a copy
+// has the dirs in other places relative to each other. Most other paths fail the
+// test that builds, but not relative ones, or ones in compressed files such as git's
+// objects.
 func (p *Template[T]) Copy(t testing.TB, build func() T) (T, *Copy) {
 	t.Helper()
+	rest := formsOf(t, t.TempDir())
+	parent := filepath.Dir(rest.given) // of all temp dirs of this test
+	// git's config and JSON escape these, so a path with one can't be replaced as it is.
+	if name := filepath.Base(parent); strings.ContainsAny(name, "#&") {
+		t.Fatal("testutil.Template: rename the test, so that its temp folder " + name + " has no # or & in its name; Go adds a #01 to a subtest whose name isn't unique, and #00 to one without a name")
+	}
 	if p.roots == nil {
-		p.build(t, build)
+		p.build(t, parent, build)
 	}
 	c := &Copy{Env: Env(t)}
+	emptyEnv(t, c.Env)
 	to := map[rootKind]forms{}
-	rest := formsOf(t, t.TempDir())
 	// Env only has the resolved form of its folder.
-	to[envRoot] = forms{filepath.Join(filepath.Dir(rest.given), filepath.Base(c.Env.Root)), c.Env.Root}
+	to[envRoot] = forms{filepath.Join(parent, filepath.Base(c.Env.Root)), c.Env.Root}
 	if slices.ContainsFunc(p.roots, func(r templateRoot) bool { return r.kind == hubRoot }) {
 		c.Hub = FakeGH(t)
 		to[hubRoot] = formsOf(t, os.Getenv(fakegh.EnvDir))
@@ -97,10 +111,23 @@ func (p *Template[T]) Copy(t testing.TB, build func() T) (T, *Copy) {
 	return p.value, c
 }
 
-// build runs build and moves the temp dirs that it makes into memory.
-func (p *Template[T]) build(t testing.TB, build func() T) {
+// emptyEnv removes what Env wrote, except for the guards, since the build may have
+// deleted some of it.
+func emptyEnv(t testing.TB, e *Environment) {
 	t.Helper()
-	parent := filepath.Dir(t.TempDir()) // of all temp dirs of this test
+	for _, name := range dirNames(t, e.Root) {
+		if name == guardDir {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(e.Root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// build runs build and moves the temp dirs that it makes in parent into memory.
+func (p *Template[T]) build(t testing.TB, parent string, build func() T) {
+	t.Helper()
 	before := dirNames(t, parent)
 	value := build()
 	var roots []templateRoot
@@ -110,8 +137,7 @@ func (p *Template[T]) build(t testing.TB, build func() T) {
 		}
 	}
 	env, hub := os.Getenv("GIT_CONFIG_GLOBAL"), os.Getenv(fakegh.EnvDir)
-	// Env and FakeGH write these for each copy.
-	skip := []string{env}
+	var skip []string // the guards and the fake gh, which Env and FakeGH write for each copy
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		if dir != "" {
 			skip = append(skip, dir)

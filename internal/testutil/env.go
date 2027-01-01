@@ -119,7 +119,7 @@ func Env(t testing.TB) *Environment {
 		t.Setenv(k, v)
 	}
 	traceGit(t)
-	installGuards(t, filepath.Join(root, "guard-bin"))
+	installGuards(t, filepath.Join(root, guardDir))
 	return e
 }
 
@@ -144,6 +144,9 @@ func traceGit(t testing.TB) {
 	}
 	t.Setenv("GIT_TRACE2_EVENT", dir)
 }
+
+// guardDir is the folder in Environment.Root that installGuards fills.
+const guardDir = "guard-bin"
 
 // installGuards puts scripts first on PATH that keep tests off the user's tmux
 // server and away from real, paid agent CLIs and from GitHub. tmux ignores an

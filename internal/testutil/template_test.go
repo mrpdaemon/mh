@@ -1,9 +1,11 @@
 package testutil
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,12 +13,15 @@ import (
 )
 
 // builtRepo is a clone of acme/app with a second worktree and an open PR.
-type builtRepo struct{ root, origin, clone, wt, given string }
+type builtRepo struct {
+	env                      *Environment
+	origin, clone, wt, given string
+}
 
 func buildRepo(t *testing.T) *builtRepo {
 	e := Env(t)
 	hub := FakeGH(t)
-	b := &builtRepo{root: e.Root, origin: OriginFor(t, "acme", "app"), wt: filepath.Join(e.Root, "wt"), given: t.TempDir()}
+	b := &builtRepo{env: e, origin: OriginFor(t, "acme", "app"), wt: filepath.Join(e.Root, "wt"), given: t.TempDir()}
 	b.clone = Clone(t, b.origin)
 	Git(t, b.clone, "worktree", "add", "--quiet", "-b", "topic", b.wt)
 	Commit(t, b.wt, "topic.txt", "x\n", "Topic")
@@ -75,13 +80,13 @@ func TestTemplate(t *testing.T) {
 func testCopy(t *testing.T, built *builtRepo, c *Copy) {
 	origin, clone, wt, given := c.Path(built.origin), c.Path(built.clone), c.Path(built.wt), c.Path(built.given)
 	parent := filepath.Dir(t.TempDir())
-	for _, p := range []string{built.root, built.origin, built.clone, built.given} {
+	for _, p := range []string{built.env.Root, built.origin, built.clone, built.given} {
 		if _, err := os.Stat(p); err == nil {
 			t.Errorf("the original %s is still there", p)
 		}
 	}
-	if c.Path(built.root) != c.Env.Root || filepath.Dir(wt) != c.Env.Root {
-		t.Errorf("root %s and worktree %s, want them at %s", c.Path(built.root), wt, c.Env.Root)
+	if c.Path(built.env.Root) != c.Env.Root || filepath.Dir(wt) != c.Env.Root {
+		t.Errorf("root %s and worktree %s, want them at %s", c.Path(built.env.Root), wt, c.Env.Root)
 	}
 	// A path keeps its form: with the symlink, or resolved.
 	if !within(given, parent) || !within(clone, resolve(t, parent)) {
@@ -120,6 +125,72 @@ func testCopy(t *testing.T, built *builtRepo, c *Copy) {
 	})
 }
 
+func TestTemplateCopiesAll(t *testing.T) {
+	var template Template[*builtRepo]
+	var left map[string]treeEntry
+	for _, name := range []string{"first", "second"} {
+		t.Run(name, func(t *testing.T) {
+			built, c := template.Copy(t, func() *builtRepo {
+				b := buildRepo(t)
+				NoProfile(t, b.env)
+				Git(t, b.env.Root, "config", "--global", "alias.a", "!"+b.clone+"/a")
+				left = tempTree(t, b.env)
+				return b
+			})
+			want := map[string]treeEntry{}
+			for path, e := range left {
+				if !isBinary(e.data) {
+					e.data = []byte(c.Path(string(e.data)))
+				}
+				if to := c.Path(path); to != path { // not a temp dir from before the build
+					want[to] = e
+				}
+			}
+			if _, ok := want[c.Env.GitConfig]; !ok || c.Path(built.env.Root) != c.Env.Root {
+				t.Errorf("no git config in the build's tree at %s", built.env.Root)
+			}
+			got := tempTree(t, c.Env)
+			for path, e := range want {
+				switch copied, ok := got[path]; {
+				case !ok:
+					t.Errorf("%s (%v) is missing in the copy", path, e.mode)
+				case copied.mode != e.mode:
+					t.Errorf("%s: mode %v in the copy, want %v", path, copied.mode, e.mode)
+				case !bytes.Equal(copied.data, e.data):
+					t.Errorf("%s: %q in the copy, want %q", path, copied.data, e.data)
+				}
+			}
+			for path, e := range got {
+				if _, ok := want[path]; !ok && filepath.Dir(path) != filepath.Dir(c.Env.Root) {
+					t.Errorf("%s (%v) is only in the copy", path, e.mode)
+				}
+			}
+		})
+	}
+}
+
+// tempTree returns what's in the temp dirs of the test that e is from, by path, without
+// what's on PATH.
+func tempTree(t *testing.T, e *Environment) map[string]treeEntry {
+	t.Helper()
+	var onPath []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir, err := filepath.EvalSymlinks(dir); err == nil {
+			onPath = append(onPath, dir)
+		}
+	}
+	parent := filepath.Dir(e.Root)
+	tree := map[string]treeEntry{}
+	for _, entry := range readTree(t, parent) {
+		path := filepath.Join(parent, entry.path)
+		if path != parent && !slices.ContainsFunc(onPath, func(dir string) bool { return within(path, dir) }) {
+			entry.path = ""
+			tree[path] = entry
+		}
+	}
+	return tree
+}
+
 func TestTemplateCheckPaths(t *testing.T) {
 	const name = "TestX_a_&_b123"
 	root := templateRoot{dir: forms{"/var/T/" + name + "/002", "/private/var/T/" + name + "/002"}}
@@ -156,6 +227,20 @@ func (f *failing) Fatal(args ...any) {
 	panic(f)
 }
 
+// failure returns what do fails the test with.
+func failure(t *testing.T, do func(t testing.TB)) (message string) {
+	t.Helper()
+	f := &failing{TB: t}
+	defer func() {
+		if r := recover(); r != nil && r != any(f) {
+			panic(r)
+		}
+		message = f.message
+	}()
+	do(f)
+	return ""
+}
+
 func TestTemplateRefuses(t *testing.T) {
 	for want, write := range map[string]func(root string) error{
 		"index would keep a path": func(root string) error {
@@ -165,25 +250,32 @@ func TestTemplateRefuses(t *testing.T) {
 	} {
 		t.Run(want, func(t *testing.T) {
 			var template Template[string]
-			f := &failing{TB: t}
-			func() {
-				defer func() {
-					if r := recover(); r != nil && r != any(f) {
-						panic(r)
-					}
-				}()
-				template.Copy(f, func() string {
+			message := failure(t, func(tb testing.TB) {
+				template.Copy(tb, func() string {
 					if err := write(Env(t).Root); err != nil {
 						t.Error(err)
 					}
 					return ""
 				})
-			}()
-			if !strings.Contains(f.message, want) {
-				t.Errorf("failed with %q", f.message)
+			})
+			if !strings.Contains(message, want) {
+				t.Errorf("failed with %q", message)
 			}
 			if template.roots != nil {
 				t.Error("the template counts as built")
+			}
+		})
+	}
+}
+
+func TestTemplateRefusesName(t *testing.T) {
+	var template Template[string]
+	copied := func(t testing.TB) { template.Copy(t, func() string { return Env(t).Root }) }
+	t.Run("fine", func(t *testing.T) { copied(t) })
+	for _, name := range []string{"a&b", "a#b", "fine"} { // the last one becomes fine#01
+		t.Run(name, func(t *testing.T) {
+			if message := failure(t, copied); !strings.Contains(message, "rename the test") {
+				t.Errorf("failed with %q", message)
 			}
 		})
 	}
