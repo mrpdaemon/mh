@@ -127,7 +127,7 @@ type Branch struct {
 	OwnerState     string   `json:"owner_state"`
 	Verdict        string   `json:"verdict"`   // landing.Unique also when the check failed, which is a warning
 	Commits        int      `json:"commits"`   // for unique: those in neither origin/<default> nor the pushed branch
-	Worktrees      []string `json:"worktrees"` // where it's in use, which can be the main checkout
+	Worktrees      []string `json:"worktrees"` // where it's in use; Inspect's Repo.Worktrees lacks the main checkout and active tasks' worktrees
 	ReadyToArchive bool     `json:"ready_to_archive"`
 
 	// PR is nil if there's none, and for a branch that's landed or contained, mostly

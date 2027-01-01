@@ -2942,7 +2942,9 @@ one fails, the warning names them, and the other branches aren't affected.
 `--json` has the same and more: `warnings`, and for each of `repos` its
 `worktrees`, `branches` and `warnings`. Each branch's `pr` has `number`, `url`, `state`
 (`open`, `merged` or `closed`) and `draft`, or is `null`. `ready_reviews` has the `task` of
-each review that's ready to archive, and the `command` that archives it.
+each review that's ready to archive, and the `command` that archives it. If a path in a
+branch's `worktrees` isn't among those of its repo, it's the main checkout or in an active
+task's folder.
 
 **`mh cleanup delete`** deletes the branches and worktrees that you name, or only
 worktrees if you name no branch. It deletes only on your machine, and never changes
@@ -3012,7 +3014,8 @@ count the commits, and clean up with you. It's a command in Claude Code, and
 `/mh-cleanup-branches` in a pi coordinator. Both run
 [`mh role cleanup-branches`](#prompts), for the repos you name or for all of them:
 
-1. **It lists** what `mh cleanup` finds, and passes on its warnings.
+1. **It lists** what `mh cleanup` finds, and passes on its warnings. That includes the
+   reviews that are ready to archive, with their commands, which it leaves to you.
 2. **It reads what's `unique`:** the commits of each such branch or detached HEAD, its
    pull request, and the `task.md` and `progress.md` of the archived task that owned it.
    It also looks for the same work elsewhere: in the default branch under other commits,
@@ -3022,8 +3025,9 @@ count the commits, and clean up with you. It's a command in Claude Code, and
    facts and guesses apart, and a recommendation for each row. For a `unique` branch, that's
    to delete it only if the work lives on elsewhere or was clearly thrown away. Otherwise
    it's to keep it, with what would settle the question. A branch that's `pushed` is one to
-   keep too while mh can't reach the remote. For a task that's ready to archive, it's the
-   `mh task archive` command, which it leaves to you.
+   keep too while mh can't reach the remote, and so is one that's in use in the main checkout
+   or in an active task's folder, whatever its verdict. For a task that's ready to archive,
+   it's the `mh task archive` command, which it leaves to you.
 4. **It asks what to delete,** and deletes only what you name, or what it recommended if you
    say so. Each branch or worktree that needs `--force` takes a yes of its own, and goes in a
    command apart from the rest, since the flag holds for a whole command.

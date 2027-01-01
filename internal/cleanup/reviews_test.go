@@ -233,6 +233,10 @@ func TestBranchInReview(t *testing.T) {
 		if fix.Owner != "" || fix.OwnerState != "" || fix.ReadyToArchive || fix.Verdict != "unique" || !slices.Equal(fix.Worktrees, []string{wt}) {
 			t.Errorf("checked out: %+v", fix)
 		}
+		// The prompt cleanup-branches tells by this that the branch can't go.
+		if len(r.Worktrees) != 0 {
+			t.Errorf("worktrees %+v", r.Worktrees)
+		}
 		if noted.Owner != "" || noted.ReadyToArchive || noted.Verdict != "landed" {
 			t.Errorf("recorded: %+v", noted)
 		}
