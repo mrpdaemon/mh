@@ -104,8 +104,31 @@ func Env(t testing.TB) *Environment {
 	} {
 		t.Setenv(k, v)
 	}
+	traceGit(t)
 	installGuards(t, filepath.Join(root, "guard-bin"))
 	return e
+}
+
+// gitTraceVar names a folder for counting git processes. AGENTS.md says how.
+const gitTraceVar = "MH_TEST_GIT_TRACE"
+
+// traceGit makes every git process, also one that git starts, write a file to the
+// test binary's own subfolder of gitTraceVar's folder, if that's set.
+func traceGit(t testing.TB) {
+	t.Helper()
+	dir := os.Getenv(gitTraceVar)
+	if dir == "" {
+		return
+	}
+	// git would ignore a relative path, with a warning on stderr.
+	if !filepath.IsAbs(dir) {
+		t.Fatalf("%s must be an absolute path, not %q", gitTraceVar, dir)
+	}
+	dir = filepath.Join(dir, filepath.Base(os.Args[0]))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_TRACE2_EVENT", dir)
 }
 
 // installGuards puts scripts first on PATH that keep tests off the user's tmux

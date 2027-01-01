@@ -33,6 +33,20 @@ available inside a toolbox container, and the Makefile is what reaches it
 environment or on the make command line, e.g. `MH_DEBUG=1 make test` or
 `make test MH_TEST_TMUX=0`.
 
+To count the git processes that tests start, per package, name an empty folder by its
+absolute path in `MH_TEST_GIT_TRACE`. It works for `make e2e` and with `PKG` too:
+
+```sh
+dir=$(mktemp -d)
+make test TESTFLAGS=-count=1 MH_TEST_GIT_TRACE="$dir"
+for d in "$dir"/*/; do echo "$(ls "$d" | wc -l) $(basename "$d" .test)"; done | sort -rn
+```
+
+Each process writes a file, also one that git itself starts. Unlike the time, the count
+doesn't vary from run to run. It misses the git that `internal/history` runs, which drops
+`GIT_*`, and everything that isn't git. Tracing slows the tests, so time them in another
+run.
+
 Don't run `make install`: it writes outside the repo.
 
 ## Dependencies

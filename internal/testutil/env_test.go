@@ -80,6 +80,36 @@ func TestEnvGitIsolated(t *testing.T) {
 	}
 }
 
+func TestEnvGitTrace(t *testing.T) {
+	RequireGit(t)
+	// run counts the files that three git processes leave in dir.
+	run := func(t *testing.T, dir string) int {
+		e := Env(t)
+		Git(t, e.Root, "version")
+		Git(t, e.Root, "-c", "alias.v=!git version", "v") // starts another git
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(files)
+	}
+	t.Run("set", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "trace")
+		t.Setenv(gitTraceVar, dir)
+		if n := run(t, filepath.Join(dir, filepath.Base(os.Args[0]))); n != 3 {
+			t.Errorf("%d files, want 3", n)
+		}
+	})
+	t.Run("unset", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv(gitTraceVar, "")
+		t.Setenv("GIT_TRACE2_EVENT", dir)
+		if n := run(t, dir); n != 0 {
+			t.Errorf("%d files, want none", n)
+		}
+	})
+}
+
 func TestGuards(t *testing.T) {
 	Env(t)
 	for _, argv := range [][]string{
