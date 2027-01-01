@@ -80,6 +80,11 @@ func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submi
 	if err != nil {
 		return runner.SessionSpec{}, Messages{}, err
 	}
+	if spec.AgentWrapper != nil {
+		if err := checkTree(ctx, l.Config, in.TaskDir); err != nil {
+			return runner.SessionSpec{}, Messages{}, err
+		}
+	}
 	h, err := Harness(l.Config.Roles.Coordinator.Harness)
 	if err != nil {
 		return runner.SessionSpec{}, Messages{}, err
@@ -196,7 +201,16 @@ func RemoveTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch, h
 // Command returns the command that Coordinator would run, or why there's none, such
 // as nothing to continue. It takes the coordinator's harness from l, not from
 // task.toml, and writes nothing.
-func Command(l *config.Loaded, in harness.Launch) ([]string, error) {
+func Command(ctx context.Context, l *config.Loaded, in harness.Launch) ([]string, error) {
+	f, err := task.Load(in.TaskDir)
+	if err != nil {
+		return nil, err
+	}
+	if gates.Untrusted(f) {
+		if err := checkTree(ctx, l.Config, in.TaskDir); err != nil {
+			return nil, err
+		}
+	}
 	h, err := Harness(l.Config.Roles.Coordinator.Harness)
 	if err != nil {
 		return nil, err

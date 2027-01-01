@@ -3375,8 +3375,8 @@ task gets later is only blocked from the next start on.
     the `git push` of an mh command is blocked.
   - A run, or the session of a review task, doesn't start if mh can't read a repo's
     remotes (for instance, a broken worktree or an unregistered repo whose worktree is
-    missing); repair or remove the broken worktree. A non-numeric `GIT_CONFIG_COUNT` in the
-    environment is also an error.
+    missing), and `mh task run` and `mh up` say so; repair or remove the broken worktree. A
+    non-numeric `GIT_CONFIG_COUNT` in the environment is also an error.
 
 In a review task, the same variables also [turn off git's hooks](#review-tasks), and mh removes
 `GIT_CONFIG_PARAMETERS`, with which `git -c` passes its settings on, since those would win.

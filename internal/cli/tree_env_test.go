@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -275,5 +276,56 @@ func TestReviewSessionFails(t *testing.T) {
 	writeTestFile(t, filepath.Join(f.tree, ".git"), "gitdir: /nowhere\n")
 	if code, _, errOut := run(t, "internal", "task-env", dir, "--", "true"); code != ExitFailure || !strings.Contains(errOut, "can't block pushes, since the remotes of "+f.tree+" can't be read") {
 		t.Errorf("a broken worktree: exit %d, %s", code, errOut)
+	}
+}
+
+// If the block can't be worked out, mh says so itself, and opens or changes nothing.
+func TestReviewSessionBlockFails(t *testing.T) {
+	f := newTreeFixture(t)
+	sock := testutil.Tmux(t)
+	t.Setenv("MH_SET", "runner.tmux.socket="+sock)
+	gitFile := filepath.Join(f.tree, ".git")
+	link, err := os.ReadFile(gitFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fails := func(args ...string) {
+		t.Helper()
+		before := testutil.Tree(t, filepath.Join(f.tasks, "r1"))
+		code, out, errOut := run(t, args...)
+		if want := "can't block pushes, since the remotes of " + f.tree + " can't be read"; code != ExitFailure || !strings.Contains(out+errOut, want) {
+			t.Errorf("mh %q: exit %d, stdout %q, stderr %q", args, code, out, errOut)
+		}
+		if after := testutil.Tree(t, filepath.Join(f.tasks, "r1")); !maps.Equal(before, after) {
+			t.Errorf("mh %q changed files: %v\nwas %v", args, after, before)
+		}
+	}
+	writeTestFile(t, gitFile, "gitdir: /nowhere\n")
+	fails("task", "run", "r1")
+	fails("task", "run", "r1", "--role", "reviewer.model=other")
+	if err := exec.Command("tmux", "-L", sock, "has-session").Run(); err == nil {
+		t.Error("a tmux session was opened")
+	}
+	setTerminal(t, true)
+	execs := countExecs(t)
+	if fails("task", "run", "--here", "r1"); *execs != 0 {
+		t.Error("the session was started")
+	}
+
+	writeTestFile(t, gitFile, string(link))
+	f.mh("task", "run", "r1")
+	f.launched(1)
+	agent := strings.Fields(tmuxOutput(t, sock, "list-panes", "-t", "=home:r1", "-F", "#{pane_id}"))[1]
+	waitShell(t, sock, agent)
+	screen := tmuxOutput(t, sock, "capture-pane", "-p", "-t", agent)
+	writeTestFile(t, gitFile, "gitdir: /nowhere\n")
+	fails("task", "run", "r1")
+	if got := tmuxOutput(t, sock, "capture-pane", "-p", "-t", agent); got != screen {
+		t.Errorf("the pane was reused:\n%s\nwas\n%s", got, screen)
+	}
+	tmuxOutput(t, sock, "kill-window", "-t", "=home:r1")
+	fails("up")
+	if out, _ := exec.Command("tmux", "-L", sock, "list-windows", "-a", "-F", "#{window_name}").Output(); slices.Contains(strings.Fields(string(out)), "r1") {
+		t.Errorf("mh up opened a window: %s", out)
 	}
 }

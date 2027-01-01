@@ -25,6 +25,13 @@ func treeWrapper(taskDir string) ([]string, error) {
 	return []string{self, "internal", TreeCommand, taskDir, "--"}, nil
 }
 
+// checkTree returns why ExecInTree would fail for the task, so that mh can say it before it
+// opens a window. Which entries the environment there has doesn't matter for that.
+func checkTree(ctx context.Context, c *config.Config, taskDir string) error {
+	_, err := gates.TreeEnv(ctx, c, taskDir, nil)
+	return err
+}
+
 // ExecInTree replaces mh with argv, in the environment of gates.TreeEnv. It only returns
 // on failure.
 func ExecInTree(ctx context.Context, c *config.Config, taskDir string, argv []string) error {
