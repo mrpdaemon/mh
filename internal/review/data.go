@@ -194,6 +194,9 @@ func (d *data) measure(ctx context.Context, pr github.PRDetails, def, head strin
 	var before prData
 	if d.before.DiffHead == head {
 		before = d.before
+		if before.Base != pr.Base {
+			before.BaseSHA = "" // it's where head branches off another branch
+		}
 	}
 	m := &diffs{head: head}
 	var err error

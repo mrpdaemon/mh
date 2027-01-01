@@ -803,6 +803,35 @@ func TestRefreshMerged(t *testing.T) {
 		f.refresh(Unchanged)
 		check(f, n, base)
 	})
+	t.Run("base changed", func(t *testing.T) {
+		f := newFixture(t, "r1")
+		lower := f.branch("fix", "lower.txt", "lower\n")
+		testutil.Git(t, f.author, "push", "--quiet", f.origin, "HEAD:refs/heads/lower")
+		testutil.Commit(t, f.author, "pr.txt", "one\n", "Add pr.txt")
+		head := f.push("fix")
+		n := f.hub.OpenFork(f.origin, f.fork, "fix", "lower")
+		f.add(n)
+		f.refresh(Unchanged)
+		open, fork := f.read(n, "pr.json"), f.main()
+		want := func(base string) {
+			t.Helper()
+			if pr := f.pr(n); pr.BaseSHA != base || pr.RulesSHA != fork {
+				t.Errorf("pr.json has %+v, want the base %s and the rules of %s", pr, base, fork)
+			}
+		}
+		want(lower)
+		f.hub.Edit(n, func(pr *fakegh.PR) { pr.Base = "main" })
+		land(f, n, "--no-ff", "-m", "Merge")
+		f.refresh(Unchanged)
+		want(fork)
+		f.wantDiffs(n, "+lower +one", "missing")
+
+		// If main was moved forward instead, only the rules are known from before.
+		testutil.Git(t, f.origin, "update-ref", "refs/heads/main", head)
+		f.write(f.path(n, "pr.json"), open)
+		f.refresh(Unchanged, "origin/main has all commits of the pull request")
+		want(head)
+	})
 	t.Run("base gone", func(t *testing.T) {
 		f := newFixture(t, "r1")
 		testutil.Git(t, f.origin, "branch", "release", "main")
