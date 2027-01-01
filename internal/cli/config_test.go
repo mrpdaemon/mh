@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
+	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -770,5 +774,21 @@ func TestConfigSetSymlink(t *testing.T) {
 	}
 	if fi, err := os.Stat(real); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v, %v", fi.Mode(), err)
+	}
+}
+
+func TestLoadConfigCancelled(t *testing.T) {
+	e := testutil.Env(t)
+	writeTestFile(t, e.ConfigFile, "[repos.r]\npath = \""+e.Root+"\"\n")
+	cmd := &cobra.Command{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd.SetContext(ctx)
+	if _, err := loadConfigWith(cmd, config.Options{}); err == nil || !strings.HasPrefix(err.Error(), "invalid config:\n") {
+		t.Errorf("error %v", err)
+	}
+	cancel()
+	_, err := loadConfigWith(cmd, config.Options{})
+	if !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "the config wasn't fully checked:\n") {
+		t.Errorf("cancelled: error %v", err)
 	}
 }

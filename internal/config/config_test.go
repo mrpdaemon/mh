@@ -334,6 +334,31 @@ func TestRepoCheckWithoutGit(t *testing.T) {
 	}
 }
 
+// A check that didn't finish says nothing about the path, and leaves the other errors.
+func TestRepoCheckCancelled(t *testing.T) {
+	e := setup(t, nil)
+	clone := testutil.Clone(t, testutil.Origin(t))
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	l, err := config.Load(cancelled, config.Options{Sets: []string{"repos.good.path=" + clone, "repos.r.path=" + e.Root, "tracker.kind=x"}})
+	if l == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("config %v, error %v", l, err)
+	}
+	var keys []string
+	for _, err := range err.(interface{ Unwrap() []error }).Unwrap() {
+		if ke, ok := errors.AsType[*config.KeyError](err); ok {
+			keys = append(keys, ke.Key)
+		}
+	}
+	if want := []string{"tracker.kind", "repos.r.path"}; !slices.Equal(keys, want) {
+		t.Errorf("errors about %q, want %q", keys, want)
+	}
+	if msg := err.Error(); strings.Contains(msg, "is not a git repository") ||
+		!strings.Contains(msg, "repos.r.path (from --set): couldn't check whether "+e.Root+" is a git repository: context canceled") {
+		t.Errorf("error %q", msg)
+	}
+}
+
 func TestInitAndHookConflict(t *testing.T) {
 	e := setup(t, nil)
 	hooks := filepath.Join(e.Root, "hooks")

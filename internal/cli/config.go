@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -79,7 +80,14 @@ func printWarnings(cmd *cobra.Command, warnings []config.Warning) {
 	}
 }
 
-func invalidConfig(err error) error { return fmt.Errorf("invalid config:\n%w", err) }
+// invalidConfig introduces err, config.Load's. A check that was cut short doesn't show
+// that the config is invalid.
+func invalidConfig(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("the config wasn't fully checked:\n%w", err)
+	}
+	return fmt.Errorf("invalid config:\n%w", err)
+}
 
 func newConfigCmd() *cobra.Command {
 	cmd := &cobra.Command{

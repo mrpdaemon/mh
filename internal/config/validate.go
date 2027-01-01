@@ -41,7 +41,11 @@ type KeyError struct {
 	NoProfile   bool // the config names no default profile
 	// Settings are the ones that don't work together, if it isn't about one value.
 	Settings []Setting
+	// Err is the context's error if the check of the key didn't finish, so the value may be fine.
+	Err error
 }
+
+func (e *KeyError) Unwrap() error { return e.Err }
 
 func (e *KeyError) Error() string {
 	if len(e.Settings) > 0 {
@@ -593,7 +597,13 @@ func (v *validator) repos(ctx context.Context) {
 		if _, err := os.Stat(r.Path); errors.Is(err, fs.ErrNotExist) {
 			v.warnf(key("path"), "repo %s: %s does not exist", name, r.Path)
 		} else if !hasGitDir(r.Path) && !gitx.IsRepo(ctx, r.Path) {
-			v.errorf(key("path"), "%s is not a git repository", r.Path)
+			if err := ctx.Err(); err != nil {
+				k := key("path")
+				v.errs = append(v.errs, &KeyError{Key: k, Source: v.source(k), Err: err,
+					Message: fmt.Sprintf("couldn't check whether %s is a git repository: %v", r.Path, err)})
+			} else {
+				v.errorf(key("path"), "%s is not a git repository", r.Path)
+			}
 		}
 		if hook := filepath.Join(c.Paths.HooksDir, "init-"+name); len(r.Init) > 0 && isExecutable(hook) {
 			v.errorf(key("init"), "both init and the hook %s are defined; keep one", hook)
