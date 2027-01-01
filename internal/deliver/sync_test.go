@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,14 +38,24 @@ type syncFixture struct {
 
 var syncLayers = []string{"t1", "t1-api", "t1-ui"}
 
+var syncTemplate testutil.Template[*syncFixture]
+
 func newSyncFixture(t *testing.T, stacked bool) *syncFixture {
 	t.Helper()
-	return syncFixtureWith(t, stacked, func(f *syncFixture, name string) {
-		base := syncLayers[slices.Index(syncLayers, "t1-"+name)-1]
-		if _, err := task.AddWorktree(t.Context(), f.config(), f.entry(), task.WorktreeOptions{Repo: "app", Name: name, Base: base}, task.Stdio{Out: &bytes.Buffer{}}); err != nil {
-			t.Fatal(err)
-		}
+	built, c := syncTemplate.Copy(t, func() *syncFixture {
+		return syncFixtureWith(t, false, func(f *syncFixture, name string) {
+			base := syncLayers[slices.Index(syncLayers, "t1-"+name)-1]
+			if _, err := task.AddWorktree(t.Context(), f.config(), f.entry(), task.WorktreeOptions{Repo: "app", Name: name, Base: base}, task.Stdio{Out: &bytes.Buffer{}}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	})
+	f := &syncFixture{T: t, hub: c.Hub, root: c.Env.Root, origin: c.Path(built.origin), app: c.Path(built.app),
+		dir: c.Path(built.dir), pr: maps.Clone(built.pr), old: maps.Clone(built.old)}
+	if stacked {
+		f.stack()
+	}
+	return f
 }
 
 func syncFixtureWith(t *testing.T, stacked bool, add func(f *syncFixture, name string)) *syncFixture {
@@ -78,9 +89,14 @@ func syncFixtureWith(t *testing.T, stacked bool, add func(f *syncFixture, name s
 		base = b
 	}
 	if stacked {
-		f.hub.Stack(f.pr["t1"], f.pr["t1-api"], f.pr["t1-ui"])
+		f.stack()
 	}
 	return f
+}
+
+func (f *syncFixture) stack() {
+	f.Helper()
+	f.hub.Stack(f.pr["t1"], f.pr["t1-api"], f.pr["t1-ui"])
 }
 
 // wt is the worktree that has the branch checked out, or else the main one.
@@ -893,7 +909,7 @@ func TestSyncNote(t *testing.T) {
 	t.Run("before GitHub's rebase", func(t *testing.T) {
 		f := newSyncFixture(t, false)
 		f.hub.SquashMerge(f.pr["t1"]) // not a stack yet, so there's no rebase
-		f.hub.Stack(f.pr["t1"], f.pr["t1-api"], f.pr["t1-ui"])
+		f.stack()
 		f.hub.Edit(f.pr["t1-api"], func(pr *fakegh.PR) { pr.Base = "main" })
 		by := f.want(SyncCurrent, SyncCurrent, SyncCurrent)
 		if want := note(f.pr["t1"], f.pr["t1-api"], "GitHub usually rebases it within seconds, so run this again, and restack this branch if it still says so after a minute"); by["t1-api"].Note != want {

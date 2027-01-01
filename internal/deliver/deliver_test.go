@@ -31,7 +31,21 @@ type fixture struct {
 	base, reviewed string // the base commit, and HEAD of the worktree
 }
 
+var fixtureTemplate testutil.Template[*fixture]
+
 func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	built, c := fixtureTemplate.Copy(t, func() *fixture { return buildFixture(t) })
+	return built.copied(t, c)
+}
+
+// copied is the fixture of a test that got copy c of f.
+func (f *fixture) copied(t *testing.T, c *testutil.Copy) *fixture {
+	return &fixture{T: t, config: c.Env.ConfigFile, tasks: c.Path(f.tasks), origin: c.Path(f.origin), app: c.Path(f.app),
+		taskDir: c.Path(f.taskDir), wt: c.Path(f.wt), base: f.base, reviewed: f.reviewed}
+}
+
+func buildFixture(t *testing.T) *fixture {
 	t.Helper()
 	e := testutil.Env(t)
 	f := &fixture{T: t, config: e.ConfigFile, tasks: filepath.Join(e.Root, "tasks"), origin: testutil.Origin(t)}

@@ -81,7 +81,8 @@ maintainer's approval.
   does.
 - **Git fixtures** come from `testutil` (bare origin plus clones). Tests drive the
   real git CLI, always with the command's directory inside a temp dir, never the
-  mh checkout itself.
+  mh checkout itself. A fixture that many tests of a package build goes through a
+  `testutil.Template`; see "What tests cost".
 - **Agents** are exercised with the fake headless adapter (`mh internal
   fake-agent`), never a real, paid harness. `scripts/pi-check` runs the installed
   pi with a fake model, to check mh's extension for pi by hand. No test calls it.
@@ -103,6 +104,22 @@ maintainer's approval.
   single process, which tells a real failure from one caused by load. So does
   `RUN`, and flags that need one process, such as `-failfast` or `-cover`.
 - Iterate with focused tests and run `make check` once at the end.
+
+## What tests cost
+
+Most of the slow packages' time goes to starting processes, and nearly all of those are
+git. Starting one took about 9 ms on GitHub's hosted Mac and 0.6 ms on its Ubuntu runner,
+so a test that's fast on Linux can be slow in CI.
+
+- Before and after a change that adds many tests or git calls, count the processes with
+  `MH_TEST_GIT_TRACE`, as described above. Don't go by the time in CI, which varies a lot
+  between two runs of the same code.
+- If many tests of a package need the same repos, build them once with a
+  `testutil.Template` and give each test a copy, which starts no processes. That took
+  `internal/deliver` from 33,979 git processes to 20,950, and from 62 to 37 s on
+  Linux. `newSyncFixture` there is an example.
+- A `Template` rewrites the paths in text files and fails the test if one would be left.
+  Return the fixture's own paths through `Copy.Path`, and clone its maps and slices.
 
 ## Prompt authoring rules (design §11.4)
 
