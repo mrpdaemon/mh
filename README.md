@@ -410,8 +410,8 @@ the file.
 
 **This is being built.** The type is there, so that your config and your [customizations of
 the prompts](#customizing-prompts) can name it, and `mh task status`, `mh task archive` and
-`mh task delete` know its worktrees. But nothing creates such a task yet, there are no
-`mh review` commands, and `mh cleanup` doesn't list the ones that are ready to archive.
+`mh task delete` know its worktrees, which `mh review refresh` brings up to date. But nothing
+creates such a task yet, and `mh cleanup` doesn't list the ones that are ready to archive.
 
 A review task has a worktree per pull request, `<repo>-pr-<n>/`, at the pull request's head
 and on no branch. Other people wrote what's in it, so its prompts tell every role that the
@@ -472,6 +472,61 @@ the shell after the session has ended, and a session that you start by hand don'
 the windows, [services](#services) and processes that mh starts for other tasks from inside
 the session.
 
+##### Refreshing
+
+```sh
+mh review refresh [<task>] [--json]
+```
+
+It looks up each of the task's pull requests, fetches it, and moves its worktree to the newest
+commit. `<task>` defaults to the task of the current folder, else `$MH_TASK`. It prints a line
+per pull request:
+
+```
+$ mh review refresh
+api#12: moved from 4f2c0ab81d3e to 9d3e1f7a2b60; 2 new answers; your review is requested
+api#13: not moved from 77ab01c2d4e5 to 0c9d8e7f6a5b: uncommitted changes
+web#7: unchanged at 51f0e9d8c7b6; merged
+```
+
+- **A worktree stays where it is** if it has uncommitted changes, an unfinished operation or a
+  branch checked out, or if `HEAD` isn't at the commit that mh moved it to.
+- **New answers** are those that others wrote since the last refresh: comments on the pull
+  request and in its threads, and the texts of reviews.
+- **If one can't be looked up or fetched,** it stays as it was, the others are still done, and
+  mh exits 1. For some seconds after a push, GitHub can name a commit that it doesn't give out
+  yet. Then run it again.
+- **Who may run it:** you and the task's session. mh [refuses it](#what-mh-blocks) to a process
+  of another role.
+- **`--json`** prints `task`, `prs` and `warnings`. Each of `prs` has `repo`, `number`, `url`,
+  `worktree`, `result` (`moved`, `unchanged`, `not-moved` or `failed`), `from` (the commit that
+  the worktree was recorded at), `to` (the pull request's commit on GitHub), `reasons`,
+  `state`, `requested`, `seen` (when the newest comment or answer was written, or `null`),
+  `new_answers` and `notes`. If it failed, `requested`, `seen` and `new_answers` say nothing.
+
+Refresh writes what it found to `prs/<repo>-pr-<n>/` in the task's folder, where only mh
+writes:
+
+| File | Content |
+|---|---|
+| `pr.json` | the title, description, author and state; `head`, its commit on GitHub; `base_sha`, where it branches off its base branch; `rules_sha`, where it branches off the default branch, whose `AGENTS.md` the agents go by; whether the repo is `public`; and when GitHub was `asked` |
+| `full.diff` | the whole change, from `base_sha` to the commit that the worktree is at |
+| `since.diff` | what the author changed since your last round |
+| `threads.json` | the review threads, the comments and the reviews, other people's included |
+| `rounds.json` | your rounds |
+
+- **If the worktree didn't move,** the diffs, `base_sha` and `rules_sha` fit the commit that
+  it's at, and the rest is new.
+- **A round** is a review of yours on GitHub whose text starts with `identity.review_marker`
+  in [your config](#configuration). Refresh adds the ones that `rounds.json` lacks, so a new
+  task for a pull request that you've reviewed before has them all. Without a marker in the
+  config it adds none, and says so. The ref `refs/mh/review/<task>/<n>/<round>` keeps the
+  commit of each round in your repo, unless GitHub no longer has it.
+- **`since.diff` leaves out** what came with a merge of the base branch. There's none before
+  the first round, and none if mh can't tell what's new, which the output then says: after a
+  force-push that replaced the commit of the last round, or if the merge of the base had a
+  conflict.
+
 ### Tasks
 
 ```sh
@@ -518,8 +573,8 @@ that the type doesn't have. The message names the types that the command is for:
 mh: mh task land is for development tasks; <task> is a review task
 ```
 
-Every command and every role fits a development task. A [review task](#review-tasks) lacks
-some.
+Every role fits a development task, and so does every command except
+[`mh review refresh`](#refreshing). A [review task](#review-tasks) lacks some.
 
 - `task new` creates the task, or adds to it when run again. Repos come from
   `--repos` (names or menu numbers) or, when stdin is a terminal, a menu. For
@@ -2233,7 +2288,7 @@ bring it back with: mh task unfreeze abc-12-parser
 each of the task's repos, and shows how far each worktree is behind. A fetch that fails is a
 warning, and the numbers then come from what was fetched before. For a [review
 task](#review-tasks), it fetches nothing: it shows the pull request and the commit of each
-worktree, and names `mh review refresh`, the command that will look for new ones.
+worktree, and names [`mh review refresh`](#refreshing), which looks for new ones.
 
 ```
 $ mh task unfreeze abc-12-parser
@@ -3394,9 +3449,9 @@ task](#review-tasks) has the second one, as it was when the session started: a r
 task gets later is only blocked from the next start on.
 
 - **Commands:** `mh task land`, `mh task archive`, `mh task delete`,
-  `mh task rm-worktree`, `mh task roles`, `mh task freeze`, `mh task unfreeze` and
-  `mh cleanup delete` refuse with exit 1 when `MH_ROLE` is `builder`, `explorer` or
-  `reviewer`, printing
+  `mh task rm-worktree`, `mh task roles`, `mh task freeze`, `mh task unfreeze`,
+  `mh review refresh` and `mh cleanup delete` refuse with exit 1 when `MH_ROLE` is `builder`,
+  `explorer` or `reviewer`, printing
   `<command> is refused for the <role> (MH_ROLE=<role>); only the coordinator does this`.
   `mh task roles` does so even if it would only show the roles. `mh task run` is
   refused in the same way with `--profile`, `--role` or a flag per role, but not without

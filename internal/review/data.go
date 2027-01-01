@@ -1,0 +1,310 @@
+package review
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mrpdaemon/mh/internal/fsx"
+	"github.com/mrpdaemon/mh/internal/github"
+	"github.com/mrpdaemon/mh/internal/gitx"
+)
+
+// dataDir has a folder per pull request, named like its worktree, with these files.
+const (
+	dataDir     = "prs"
+	prFile      = "pr.json"
+	threadsFile = "threads.json"
+	roundsFile  = "rounds.json"
+	fullFile    = "full.diff"
+	sinceFile   = "since.diff"
+)
+
+// prData is pr.json. BaseSHA and RulesSHA belong to the commit that the worktree is at, and
+// the rest is from GitHub, Head included.
+type prData struct {
+	Number      int       `json:"number"`
+	URL         string    `json:"url"`
+	Title       string    `json:"title"`
+	Description string    `json:"description"`
+	Author      string    `json:"author"`
+	State       string    `json:"state"`
+	Draft       bool      `json:"draft"`
+	Head        string    `json:"head"`
+	Base        string    `json:"base"`
+	BaseSHA     string    `json:"base_sha"`  // where the change begins
+	RulesSHA    string    `json:"rules_sha"` // the newest commit of the default branch that it's based on
+	Public      bool      `json:"public"`
+	Asked       time.Time `json:"asked"`
+}
+
+// Values of Round.Event.
+const (
+	EventComment = "comment"
+	EventApprove = "approve"
+)
+
+// Round is a review that the user has posted.
+type Round struct {
+	Round    int       `json:"round"`
+	Commit   string    `json:"commit"`
+	At       time.Time `json:"at"`
+	Event    string    `json:"event"`
+	Review   string    `json:"review"`   // the ID of the review
+	Comments []string  `json:"comments"` // the IDs of its comments in the code
+	Threads  []string  `json:"threads"`  // the IDs of the threads that they're in
+}
+
+type roundsData struct {
+	Rounds []Round `json:"rounds"`
+}
+
+// data is the folder of one pull request.
+type data struct {
+	dir    string
+	main   string // the repo's main checkout
+	before prData // as it was; zero if there was none
+	rounds []Round
+	notes  []string
+}
+
+// read reads what the next refresh builds on. Only rounds.json can have something that GitHub
+// can't give again: a round without the marker.
+func (d *data) read() error {
+	if b, err := os.ReadFile(filepath.Join(d.dir, prFile)); err == nil && json.Unmarshal(b, &d.before) != nil {
+		d.before = prData{}
+	}
+	path := filepath.Join(d.dir, roundsFile)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var file roundsData
+	if err := json.Unmarshal(b, &file); err != nil {
+		return fmt.Errorf("reading %s: %w; remove it, and mh builds it again from the reviews on GitHub", path, err)
+	}
+	d.rounds = file.Rounds
+	return nil
+}
+
+// addRounds adds the user's reviews that start with marker and aren't there yet.
+func (d *data) addRounds(talk github.Discussion, marker string) {
+	if marker == "" {
+		return
+	}
+	for _, review := range talk.Reviews {
+		if !review.Own || !strings.HasPrefix(review.Body, marker) ||
+			slices.ContainsFunc(d.rounds, func(r Round) bool { return r.Review == review.ID }) {
+			continue
+		}
+		round := Round{Round: 1, Commit: review.Commit, At: review.At, Event: EventComment, Review: review.ID, Comments: []string{}, Threads: []string{}}
+		for _, r := range d.rounds {
+			round.Round = max(round.Round, r.Round+1)
+		}
+		if review.State == github.Approved {
+			round.Event = EventApprove
+		}
+		for _, t := range talk.Threads {
+			for _, c := range t.Comments {
+				if c.ReviewID != review.ID {
+					continue
+				}
+				round.Comments = append(round.Comments, c.ID)
+				if !slices.Contains(round.Threads, t.ID) {
+					round.Threads = append(round.Threads, t.ID)
+				}
+			}
+		}
+		d.rounds = append(d.rounds, round)
+	}
+}
+
+// keep makes the refs under prefix that are missing, one per round. A round whose commit is
+// gone on GitHub too has none.
+func (d *data) keep(ctx context.Context, prefix string) (notes []string) {
+	if len(d.rounds) == 0 {
+		return nil
+	}
+	refs, err := gitx.Refs(ctx, d.main, prefix)
+	for _, r := range d.rounds {
+		ref := gitx.Ref{Name: fmt.Sprintf("%s%d", prefix, r.Round), SHA: r.Commit}
+		if err != nil || slices.Contains(refs, ref) || !d.has(ctx, r.Commit) {
+			continue
+		}
+		if err := gitx.CreateRef(ctx, d.main, ref.Name, ref.SHA); err != nil {
+			notes = append(notes, fmt.Sprintf("git may drop the commit of round %d: %v", r.Round, err))
+		}
+	}
+	if err != nil {
+		notes = append(notes, fmt.Sprintf("git may drop the commits of the rounds: %v", err))
+	}
+	return notes
+}
+
+// has reports whether the repo has the commit, and tries to fetch it if not.
+func (d *data) has(ctx context.Context, commit string) bool {
+	if commit == "" {
+		return false
+	}
+	if has, err := gitx.CommitExists(ctx, d.main, commit); err != nil || has {
+		return has
+	}
+	if err := gitx.FetchCommit(ctx, d.main, "origin", commit); err != nil {
+		return false
+	}
+	has, err := gitx.CommitExists(ctx, d.main, commit)
+	return has && err == nil
+}
+
+// write writes all files, for a worktree at the commit head.
+func (d *data) write(ctx context.Context, pr github.PRDetails, asOf time.Time, talk github.Discussion, def, head string, moved bool) error {
+	if !d.has(ctx, head) { // as after the worktree was removed by hand
+		return fmt.Errorf("%s doesn't have commit %s any more", d.main, short(head))
+	}
+	file := prData{
+		Number: pr.Number, URL: pr.URL, Title: pr.Title, Description: pr.Description, Author: pr.Author,
+		State: pr.State, Draft: pr.Draft, Head: pr.Head, Base: pr.Base, Public: pr.Public, Asked: asOf,
+	}
+	if moved {
+		d.before = prData{} // it's about another commit
+	}
+	var err error
+	if file.BaseSHA, err = d.branchedOff(ctx, head, pr.Base, d.before.BaseSHA); err != nil {
+		return err
+	}
+	if file.RulesSHA, err = d.branchedOff(ctx, head, def, d.before.RulesSHA); err != nil {
+		return err
+	}
+	full, err := gitx.Patch(ctx, d.main, file.BaseSHA, head)
+	if err != nil {
+		return err
+	}
+	since, err := d.since(ctx, file, head)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(d.dir, 0o755); err != nil {
+		return err
+	}
+	if err := d.put(fullFile, []byte(full)); err != nil {
+		return err
+	}
+	if since != nil {
+		err = d.put(sinceFile, []byte(*since))
+	} else if err = os.Remove(filepath.Join(d.dir, sinceFile)); errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	rounds := roundsData{Rounds: d.rounds}
+	if rounds.Rounds == nil {
+		rounds.Rounds = []Round{}
+	}
+	for _, f := range []struct {
+		name  string
+		value any
+	}{{threadsFile, talk}, {roundsFile, rounds}, {prFile, file}} {
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(f.value); err != nil {
+			return err
+		}
+		if err := d.put(f.name, b.Bytes()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *data) put(name string, content []byte) error {
+	return fsx.WriteFileAtomic(filepath.Join(d.dir, name), content, 0o644)
+}
+
+// branchedOff returns where head branches off origin/<branch>: their merge base. Once the
+// branch has head itself, that's what an earlier refresh found for the same head, if before
+// has it, or else the merge base with the branch as it was before the merge. It's head if the
+// branch was moved forward to it, so that nothing tells where the change began.
+func (d *data) branchedOff(ctx context.Context, head, branch, before string) (string, error) {
+	ref := "refs/remotes/origin/" + branch
+	base, err := gitx.MergeBase(ctx, d.main, head, ref)
+	if err != nil {
+		return "", err
+	}
+	if base == "" {
+		return "", fmt.Errorf("commit %s has no history in common with origin/%s", short(head), branch)
+	}
+	if base != head {
+		return base, nil
+	}
+	if before != "" {
+		return before, nil
+	}
+	if at, err := gitx.BeforeMerge(ctx, d.main, head, ref); err != nil || at == "" {
+		return head, err
+	} else if base, err = gitx.MergeBase(ctx, d.main, head, at); err != nil || base != "" {
+		return base, err
+	}
+	return head, nil
+}
+
+// since returns the patch of what the author changed between the last round and head, or nil
+// if there's no round or mh can't tell, which it then notes.
+func (d *data) since(ctx context.Context, pr prData, head string) (*string, error) {
+	if pr.BaseSHA == head {
+		d.notes = append(d.notes, fmt.Sprintf("origin/%s has all commits of the pull request, so mh can't tell where they began: %s is empty", pr.Base, fullFile))
+	}
+	if len(d.rounds) == 0 {
+		return nil, nil
+	}
+	// By time, since one whose posting timed out can be added after a later one.
+	last := d.rounds[0]
+	for _, r := range d.rounds[1:] {
+		if !r.At.Before(last.At) {
+			last = r
+		}
+	}
+	none := func(format string, a ...any) (*string, error) {
+		d.notes = append(d.notes, "no "+sinceFile+": "+fmt.Sprintf(format, a...))
+		return nil, nil
+	}
+	if !d.has(ctx, last.Commit) {
+		return none("the commit of round %d is gone, as after a force-push", last.Round)
+	}
+	if in, err := gitx.IsAncestor(ctx, d.main, last.Commit, head); err != nil {
+		return nil, err
+	} else if !in {
+		return none("the commit of round %d was replaced by a force-push", last.Round)
+	}
+	from := last.Commit
+	switch in, err := gitx.IsAncestor(ctx, d.main, pr.BaseSHA, last.Commit); {
+	case err != nil:
+		return nil, err
+	case !in && pr.BaseSHA == head:
+		return none("mh can't tell what's new since round %d from what came with origin/%s", last.Round, pr.Base)
+	case !in: // the base was merged in since, and isn't the author's change
+		tree, conflicted, err := gitx.MergeTree(ctx, d.main, last.Commit, pr.BaseSHA)
+		if err != nil {
+			return nil, err
+		}
+		if conflicted {
+			return none("origin/%s was merged into the pull request since round %d, with a conflict, so mh can't tell the author's changes from the rest", pr.Base, last.Round)
+		}
+		from = tree
+	}
+	patch, err := gitx.Patch(ctx, d.main, from, head)
+	return &patch, err
+}

@@ -38,7 +38,7 @@ func TestCommandsByType(t *testing.T) {
 		t.Setenv("MH_TASK", env)
 		before := testutil.Tree(t, tasks)
 		argv := append(strings.Fields(command)[1:], args...)
-		typ := map[string]string{"sur": "survey", "rev": "review"}[name]
+		typ := map[string]string{"dev": "development", "sur": "survey", "rev": "review"}[name]
 		want := "mh: " + command + " is for " + fits + " tasks; " + name + " is a " + typ + " task\n"
 		if code, stdout, errOut := run(t, argv...); code != ExitFailure || stdout != "" || errOut != want {
 			t.Errorf("%q in %s: exit %d, stderr %q, want %q, stdout:\n%s", argv, cwd, code, errOut, want, stdout)
@@ -63,6 +63,7 @@ func TestCommandsByType(t *testing.T) {
 		{"mh task add-branch", both, dev, []string{"app", "--name", "x"}},
 		{"mh task sync", both, dev, nil},
 		{"mh task tracker", []string{"rev"}, devSurvey, nil},
+		{"mh review refresh", []string{"dev", "sur"}, "review", nil},
 	} {
 		for _, name := range tc.names {
 			covered[name] = append(covered[name], tc.command)
@@ -83,7 +84,7 @@ func TestCommandsByType(t *testing.T) {
 	covered["rev"] = append(covered["rev"], "mh task add-issue")
 	refuses("rev", devSurvey, outside, "", "mh task add-issue", "rev", "acme/widgets#1")
 	survey, _ := tasktype.Get("survey")
-	for name, typ := range map[string]*tasktype.Type{"sur": survey, "rev": tasktype.Review} {
+	for name, typ := range map[string]*tasktype.Type{"dev": tasktype.Development, "sur": survey, "rev": tasktype.Review} {
 		for _, c := range typ.Excludes {
 			if !slices.Contains(covered[name], c) {
 				t.Errorf("%s has no test in %s", c, name)

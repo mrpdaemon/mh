@@ -29,6 +29,7 @@ var developmentUses = []string{
 // constants and variables, or one of its functions, as in developmentUses.
 var otherMeanings = map[string][]string{
 	"internal/cli/agent.go newAgentFinishCmd":                {"review"},               // a flag
+	"internal/cli/review.go newReviewCmd":                    {"review"},               // the command's name
 	"internal/frontmatter/frontmatter.go":                    {"implementing", "done"}, // the status of a step
 	"internal/frontmatter/parse.go waiting":                  {"summary"},              // a key
 	"internal/gates/gates.go":                                {"review"},               // gh's command
