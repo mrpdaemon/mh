@@ -291,6 +291,15 @@ func TestMovePRWorktree(t *testing.T) {
 		}
 		f.wantWarning(wt)
 	}
+	// A file that the move changes, touched but not edited.
+	next = f.pushed(12)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(wt, "pr.txt"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if why, err := f.move("app-pr-12", next); why != nil || err != nil || f.recorded()[0].Head != next || testutil.Git(t, wt, "rev-parse", "HEAD") != next {
+		t.Errorf("a touched file: %q, %v, recorded %+v", why, err, f.recorded())
+	}
 	// An earlier move that ended between the reset and the record.
 	next = f.pushed(12)
 	testutil.Git(t, wt, "reset", "--quiet", "--keep", next)
