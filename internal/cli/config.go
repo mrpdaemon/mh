@@ -79,7 +79,13 @@ func printWarnings(cmd *cobra.Command, warnings []config.Warning) {
 	}
 }
 
-func invalidConfig(err error) error { return fmt.Errorf("invalid config:\n%w", err) }
+// invalidConfig introduces err, config.Load's.
+func invalidConfig(err error) error {
+	if config.CutShort(err) {
+		return fmt.Errorf("the config wasn't fully checked:\n%w", err)
+	}
+	return fmt.Errorf("invalid config:\n%w", err)
+}
 
 func newConfigCmd() *cobra.Command {
 	cmd := &cobra.Command{

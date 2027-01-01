@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/gitx"
+	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -123,9 +124,12 @@ func TestRepoThatHangs(t *testing.T) {
 	if err := os.MkdirAll(app, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	newTask(t, e, "a", task.File{})
 	setFor(t, &gitTimeout, 300*time.Millisecond)
 	script(t, bin, "git", `[ "$1" = --version ] && { echo git version 2.40.1; exit; }`+"\nexec sleep 1000")
 	findings := run()
+	// Not that the path isn't valid, which nobody knows.
+	wantIn(t, findings, "tasks", "warn tasks: generated files and models not checked, since git didn't answer within 300ms [find out why git hangs in the repos]")
 	wantIn(t, findings, "repos", "fail repo app: git didn't answer within 300ms in ~/Code/app [find out why git -C "+app+" status hangs]")
 	if got := in(findings, "config"); !strings.HasPrefix(got[0], "ok files: ") {
 		t.Errorf("config: %q", got)

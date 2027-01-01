@@ -77,6 +77,9 @@ func Set(ctx context.Context, path []string, raw, file string) (SetResult, error
 		candidate, err := Load(ctx, Options{
 			Replace: map[string]string{target: text}, FilesOnly: true, AllowNoProfile: l.Config.Roles.Profile == "",
 		})
+		if CutShort(err) {
+			return unchanged(fmt.Errorf("with %s = %s in %s, the config wasn't fully checked:\n%w", key, res.Value.TOML(), target, err))
+		}
 		if err != nil {
 			return unchanged(fmt.Errorf("with %s = %s in %s, the config is invalid:\n%w\nTo change several keys at once, %s",
 				key, res.Value.TOML(), target, err, byHand))

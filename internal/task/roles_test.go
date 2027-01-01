@@ -914,3 +914,52 @@ func TestChangeRolesCheckLaunch(t *testing.T) {
 		t.Errorf("allowed: %+v, %v, calls %q", res, err, calls)
 	}
 }
+
+// Roles whose check didn't finish aren't called invalid, and nothing is recorded.
+func TestRoleChecksCancelled(t *testing.T) {
+	f := newFixture(t, "")
+	sub := filepath.Join(f.app, "sub") // git has to tell that it's in a repo
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(f.env.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, f.env.ConfigFile, string(text)+"[repos.sub]\npath = \""+sub+"\"\n")
+	f.reload()
+	dir := f.new(NewOptions{Name: "t1", Repos: []string{"app"}}).Dir
+	file, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tt := range []struct {
+		name, want string
+		run        func() error
+	}{
+		{"config", "the config with the roles in " + FilePath(dir) + " wasn't fully checked:\n", func() error {
+			_, err := Config(ctx, f.l, dir, file)
+			return err
+		}},
+		{"new task", "the roles for the new task weren't fully checked (nothing was changed):\n", func() error {
+			_, err := New(ctx, f.l, NewOptions{Name: "t2", Repos: []string{"app"}})
+			return err
+		}},
+		{"change", "the roles for t1 weren't fully checked:\n", func() error {
+			_, err := ChangeRoles(ctx, f.l, dir, ChangeOptions{Roles: config.RoleOverrides{"reviewer": {"effort": "low"}}})
+			return err
+		}},
+	} {
+		if err := tt.run(); !config.CutShort(err) || !strings.HasPrefix(err.Error(), tt.want) {
+			t.Errorf("%s: error %v", tt.name, err)
+		}
+	}
+	if got, err := Load(dir); err != nil || !reflect.DeepEqual(got, file) {
+		t.Errorf("task.toml: %+v, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.tasks, "t2")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("t2's folder: %v", err)
+	}
+}

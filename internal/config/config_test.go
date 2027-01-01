@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -253,6 +254,159 @@ func TestRepoPathMustBeGit(t *testing.T) {
 	}
 	mustLoad(t, "repos.good.path="+clone)
 	loadErr(t, "is not a git repository", "repos.bad.path="+plain)
+}
+
+func TestRepoCheckWithoutGit(t *testing.T) {
+	e := setup(t, nil)
+	clone := testutil.Clone(t, testutil.Origin(t))
+	testutil.Git(t, clone, "branch", "a")
+	testutil.Git(t, clone, "branch", "b")
+	worktree, relative, bare := filepath.Join(e.Root, "wt"), filepath.Join(e.Root, "rel"), testutil.Clone(t, testutil.Origin(t))
+	testutil.Git(t, clone, "worktree", "add", worktree, "a")
+	testutil.Git(t, clone, "worktree", "add", relative, "b")
+	testutil.Git(t, bare, "config", "core.bare", "true")
+	elsewhere, unknown := testutil.Clone(t, testutil.Origin(t)), testutil.Clone(t, testutil.Origin(t))
+	testutil.Git(t, elsewhere, "config", "core.worktree", e.Root)
+	testutil.Git(t, unknown, "config", "core.repositoryFormatVersion", "99")
+
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, path string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	record, err := filepath.Rel(relative, testutil.Git(t, relative, "rev-parse", "--absolute-git-dir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(relative, ".git"), "gitdir: "+record+"\n")
+	write(filepath.Join(clone, "sub", "file"), "")
+	dirs := filepath.Join(e.Root, "dirs")
+	write(filepath.Join(dirs, "plain", "file"), "")
+	write(filepath.Join(dirs, "nowhere", ".git"), "gitdir: "+filepath.Join(e.Root, "gone")+"\n")
+	write(filepath.Join(dirs, "garbage", ".git"), "garbage\n")
+	write(filepath.Join(dirs, "no-target", ".git"), "gitdir: \n")
+	write(filepath.Join(dirs, "no-target", "HEAD"), "ref: refs/heads/main\n")
+	write(filepath.Join(dirs, "empty", ".git", "file"), "")
+
+	tests := []struct {
+		name, path  string
+		fast, valid bool // without a git to run, and with one
+	}{
+		{"main checkout", clone, true, true},
+		{"symlink to one", link(clone, filepath.Join(e.Root, "links", "clone")), true, true},
+		{"linked worktree", worktree, true, true},
+		{"relative gitdir", relative, true, true},
+		{"relative gitdir behind a symlink", link(relative, filepath.Join(e.Root, "links", "deep", "er", "rel")), true, true},
+		// git wouldn't take these three.
+		{"core.bare", bare, true, true},
+		{"core.worktree elsewhere", elsewhere, true, true},
+		{"unknown repo format", unknown, true, true},
+		{"subfolder", filepath.Join(clone, "sub"), false, true},
+		{"plain folder", filepath.Join(dirs, "plain"), false, false},
+		{"bare repo", testutil.Origin(t), false, false},
+		{".git folder", filepath.Join(clone, ".git"), false, false},
+		{".git file that points nowhere", filepath.Join(dirs, "nowhere"), false, false},
+		{".git file with garbage", filepath.Join(dirs, "garbage"), false, false},
+		{".git file without a target", filepath.Join(dirs, "no-target"), false, false},
+		{".git folder without HEAD", filepath.Join(dirs, "empty"), false, false},
+	}
+	for _, path := range []string{bare, elsewhere, unknown} {
+		if gitx.IsRepo(ctx, path) {
+			t.Errorf("git takes %s", path)
+		}
+	}
+	check := func(t *testing.T, path string, valid bool) {
+		t.Helper()
+		if valid {
+			mustLoad(t, "repos.r.path="+path)
+		} else {
+			loadErr(t, path+" is not a git repository", "repos.r.path="+path)
+		}
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			check(t, tt.path, tt.valid)
+			t.Setenv("PATH", t.TempDir())
+			check(t, tt.path, tt.fast)
+		})
+	}
+}
+
+// A check that didn't finish says nothing about the path, and leaves the other errors.
+func TestRepoCheckCancelled(t *testing.T) {
+	e := setup(t, nil)
+	clone := testutil.Clone(t, testutil.Origin(t))
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	l, err := config.Load(cancelled, config.Options{Sets: []string{"repos.good.path=" + clone, "repos.r.path=" + e.Root, "tracker.kind=x"}})
+	if l == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("config %v, error %v", l, err)
+	}
+	var keys []string
+	for _, err := range err.(interface{ Unwrap() []error }).Unwrap() {
+		if ke, ok := errors.AsType[*config.KeyError](err); ok {
+			keys = append(keys, ke.Key)
+		}
+	}
+	if want := []string{"tracker.kind", "repos.r.path"}; !slices.Equal(keys, want) {
+		t.Errorf("errors about %q, want %q", keys, want)
+	}
+	if msg := err.Error(); strings.Contains(msg, "is not a git repository") ||
+		!strings.Contains(msg, "repos.r.path (from --set): couldn't check whether "+e.Root+" is a git repository: context canceled") {
+		t.Errorf("error %q", msg)
+	}
+}
+
+// A change isn't made if its check didn't finish, but it isn't called invalid either.
+func TestChangeCancelled(t *testing.T) {
+	e := setup(t, nil)
+	text := "[repos.r]\npath = \"" + e.Root + "\"\n"
+	if err := os.WriteFile(e.ConfigFile, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(context.Context) error
+	}{
+		{"set", func(ctx context.Context) error {
+			_, err := config.Set(ctx, []string{"runner", "kind"}, "tmux", "")
+			return err
+		}},
+		{"profile", func(ctx context.Context) error {
+			_, err := config.EditProfile(ctx, config.ProfileEdit{Name: "quick", Create: true, Set: config.RoleOverrides{"reviewer": {"effort": "low"}}})
+			return err
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.change(ctx); err == nil || config.CutShort(err) || !strings.Contains(err.Error(), "the config is invalid") {
+				t.Errorf("error %v", err)
+			}
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			err := tt.change(cancelled)
+			if !config.CutShort(err) || strings.Contains(err.Error(), "invalid") ||
+				!strings.Contains(err.Error(), "the config wasn't fully checked") || !strings.Contains(err.Error(), "nothing was changed") {
+				t.Errorf("cancelled: error %v", err)
+			}
+			if got, err := os.ReadFile(e.ConfigFile); err != nil || string(got) != text {
+				t.Errorf("config.toml: %v, %q", err, got)
+			}
+		})
+	}
 }
 
 func TestInitAndHookConflict(t *testing.T) {

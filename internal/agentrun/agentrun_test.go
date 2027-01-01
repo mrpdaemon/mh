@@ -370,8 +370,16 @@ func TestTimeoutKillsChild(t *testing.T) {
 
 func TestCancel(t *testing.T) {
 	f := newFixture(t, "")
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(f.record); err == nil { // the agent runs, and has its prompt
+				cancel()
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
 	o, err := f.runCtx(ctx, `{"delay":"60s","session_id":"s-1"}`, false)
 	if err != nil || o.Failure != "cancelled" || len(o.Warnings) != 0 {
 		t.Fatalf("outcome %+v, err %v", o, err)
