@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/task"
 )
 
@@ -24,6 +25,7 @@ type Request struct {
 	Task          string // --task: a name or issue reference that must match one managed task
 	EnvTask       string // $MH_TASK: like Task, but only matching no task is an error
 	Cwd           string
+	Repos         []repo.Info // the config's repo.List, if the caller has it; it runs git for each repo
 }
 
 // Build finds the task and returns the template data, with the task's roles
@@ -36,7 +38,7 @@ type Request struct {
 // problems with EnvTask or the working directory are warnings, and the prompt
 // renders without a task.
 func Build(ctx context.Context, l *config.Loaded, r Request) (*Data, []string, error) {
-	in := Input{Role: r.Role, Version: r.Version}
+	in := Input{Role: r.Role, Version: r.Version, Repos: r.Repos}
 	var warnings []string
 	var err error
 	if !TaskIndependent(r.Role) {

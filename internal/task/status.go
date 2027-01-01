@@ -45,6 +45,8 @@ type Info struct {
 	// homeless are the main worktrees of repos that have Branches but no main worktree,
 	// neither recorded nor on disk.
 	homeless []WorktreeInfo
+	// defaults has the default branches that git detected, by main checkout.
+	defaults map[string]string
 }
 
 // TaskType is the task's type, or nil if this mh doesn't know it.
@@ -143,7 +145,7 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 				w.Landing = &LandingInfo{SHA: l.SHA, Landed: l.Landed}
 			}
 		}
-		liveState(ctx, c, w)
+		in.liveState(ctx, c, w)
 	}
 	in.describeBranches(ctx, c, e.File)
 	return in
@@ -163,7 +165,7 @@ func (in *Info) describeBranches(ctx context.Context, c *config.Config, f *File)
 		if in.home(b.Repo) == nil {
 			w := WorktreeInfo{Dir: b.Repo, Repo: b.Repo, Path: filepath.Join(in.Dir, b.Repo), Recorded: true}
 			if isFolderName(w.Dir) { // or it could be a folder outside the task
-				liveState(ctx, c, &w)
+				in.liveState(ctx, c, &w)
 			}
 			in.homeless = append(in.homeless, w)
 		}
@@ -247,13 +249,28 @@ func FetchDefaults(ctx context.Context, in *Info) (warnings []string) {
 	return warnings
 }
 
-func liveState(ctx context.Context, c *config.Config, w *WorktreeInfo) {
+// DefaultBranch is gitx.DefaultBranch for a main checkout, but asks git only once. A fetch
+// can change the answer, so after one, use a new Info.
+func (in *Info) DefaultBranch(ctx context.Context, main, configured string) string {
+	if configured != "" {
+		return configured
+	}
+	if in.defaults == nil {
+		in.defaults = map[string]string{}
+	}
+	if in.defaults[main] == "" {
+		in.defaults[main] = gitx.DefaultBranch(ctx, main, "")
+	}
+	return in.defaults[main]
+}
+
+func (in *Info) liveState(ctx context.Context, c *config.Config, w *WorktreeInfo) {
 	_, err := os.Lstat(w.Path)
 	if errors.Is(err, fs.ErrNotExist) {
 		w.Error = "missing"
 		// Its recorded branch can still be there.
 		if r := c.Repos[w.Repo]; r != nil {
-			w.main, w.Upstream = r.Path, "origin/"+gitx.DefaultBranch(ctx, r.Path, r.DefaultBranch)
+			w.main, w.Upstream = r.Path, "origin/"+in.DefaultBranch(ctx, r.Path, r.DefaultBranch)
 		}
 		return
 	}
@@ -288,7 +305,7 @@ func liveState(ctx context.Context, c *config.Config, w *WorktreeInfo) {
 	if w.main == "" {
 		return
 	}
-	w.Upstream = "origin/" + gitx.DefaultBranch(ctx, w.main, configured)
+	w.Upstream = "origin/" + in.DefaultBranch(ctx, w.main, configured)
 	if w.Ahead, w.Behind, err = gitx.AheadBehind(ctx, w.Path, "HEAD", w.Upstream); err != nil {
 		w.Error = err.Error()
 	}
