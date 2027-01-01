@@ -29,6 +29,13 @@ func newTaskDeleteCmd() *cobra.Command {
 func newTeardownCmd(verb, short string) *cobra.Command {
 	var o task.TeardownOptions
 	var absorbedBy string
+	absorbed := ""
+	if verb == "archive" {
+		absorbed = `
+
+For such a task, --absorbed-by only records which task it continues in. It doesn't make
+that task's commits safe to lose here.`
+	}
 	cmd := &cobra.Command{
 		Use:   verb + " <task>",
 		Short: short,
@@ -39,7 +46,7 @@ are nowhere else. If something would, it changes nothing.
 
 A task with worktrees of pull requests owns no branch, so none is deleted, not even one
 that you checked out there. Such a worktree is safe to lose while it's at the commit
-that mh moved it to, or at one that was reviewed.`,
+that mh moved it to, or at one that was reviewed.` + absorbed,
 		Args:              taskArgs(1),
 		ValidArgsFunction: completeArgs(completeTaskNames),
 		RunE: func(cmd *cobra.Command, args []string) error {

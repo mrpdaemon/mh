@@ -449,7 +449,9 @@ What else is different in such a task:
 
   The task owns no branch, so none is deleted, not even one that you checked out in such a
   worktree. The refs that keep the reviewed commits, `refs/mh/review/<task>/` in each repo,
-  go once all the worktrees are removed.
+  go once all the worktrees are removed. `--absorbed-by` records the task that this one
+  continues in, as for other tasks, but doesn't change what's safe to lose: a commit of
+  your own is in the way even if the other task has it.
 - **Ready to archive:** the phase is `done`, and nothing is in the way as above. That all
   pull requests are merged or closed will count as well, in any phase, but `mh task status`
   doesn't look these up yet.
