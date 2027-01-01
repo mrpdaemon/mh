@@ -619,7 +619,9 @@ func (v *validator) repos(ctx context.Context) {
 
 // hasGitDir reports whether path is the top of a main checkout or a linked worktree,
 // without starting git: every mh command checks every repo, several times. False only
-// means that git has to tell. A repo that git refuses, such as another user's, passes.
+// means that git has to tell. What git would refuse can pass: another user's repo, one
+// that is bare by its config, damaged, unreadable or in a format that this git doesn't
+// know, and one whose core.worktree is elsewhere. GIT_DIR and GIT_WORK_TREE don't count.
 func hasGitDir(path string) bool {
 	gitDir := path + "/.git"
 	if b, err := os.ReadFile(gitDir); err == nil {

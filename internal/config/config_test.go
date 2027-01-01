@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -264,6 +265,9 @@ func TestRepoCheckWithoutGit(t *testing.T) {
 	testutil.Git(t, clone, "worktree", "add", worktree, "a")
 	testutil.Git(t, clone, "worktree", "add", relative, "b")
 	testutil.Git(t, bare, "config", "core.bare", "true")
+	elsewhere, unknown := testutil.Clone(t, testutil.Origin(t)), testutil.Clone(t, testutil.Origin(t))
+	testutil.Git(t, elsewhere, "config", "core.worktree", e.Root)
+	testutil.Git(t, unknown, "config", "core.repositoryFormatVersion", "99")
 
 	write := func(path, text string) {
 		t.Helper()
@@ -307,7 +311,10 @@ func TestRepoCheckWithoutGit(t *testing.T) {
 		{"linked worktree", worktree, true, true},
 		{"relative gitdir", relative, true, true},
 		{"relative gitdir behind a symlink", link(relative, filepath.Join(e.Root, "links", "deep", "er", "rel")), true, true},
-		{"core.bare, which git refuses", bare, true, true},
+		// git wouldn't take these three.
+		{"core.bare", bare, true, true},
+		{"core.worktree elsewhere", elsewhere, true, true},
+		{"unknown repo format", unknown, true, true},
 		{"subfolder", filepath.Join(clone, "sub"), false, true},
 		{"plain folder", filepath.Join(dirs, "plain"), false, false},
 		{"bare repo", testutil.Origin(t), false, false},
@@ -316,6 +323,11 @@ func TestRepoCheckWithoutGit(t *testing.T) {
 		{".git file with garbage", filepath.Join(dirs, "garbage"), false, false},
 		{".git file without a target", filepath.Join(dirs, "no-target"), false, false},
 		{".git folder without HEAD", filepath.Join(dirs, "empty"), false, false},
+	}
+	for _, path := range []string{bare, elsewhere, unknown} {
+		if gitx.IsRepo(ctx, path) {
+			t.Errorf("git takes %s", path)
+		}
 	}
 	check := func(t *testing.T, path string, valid bool) {
 		t.Helper()
