@@ -15,9 +15,12 @@ var hookEvents = []string{
 
 // NoHooks returns the settings that keep git from running hooks and a file system
 // monitor. With a relative path in the user's config, git would run the ones in the
-// worktree, whoever wrote them. Filters and merge drivers still run, and so do hooks that
-// the config names with hook.<name>.command in git 2.54, the first version that has them:
-// hook.<event>.enabled came with 2.55. Older versions ignore it and have no such hooks.
+// worktree, whoever wrote them. What still runs:
+//   - filters and merge drivers;
+//   - in git 2.54, hooks that the config names with hook.<name>.command. They're new there,
+//     but hook.<event>.enabled came with 2.55. Older versions ignore it;
+//   - in later versions, those of an event if the config also has hook.<event>.command, as
+//     if the event were a hook's name. git then takes the setting for that hook alone.
 func NoHooks() []ConfigEntry {
 	off := []ConfigEntry{{"core.hooksPath", os.DevNull}, {"core.fsmonitor", "false"}}
 	for _, event := range hookEvents {
