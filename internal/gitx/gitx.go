@@ -83,6 +83,7 @@ func runWarn(ctx context.Context, dir string, args ...string) (string, string, e
 		fmt.Fprintln(DebugOut, "+ "+CommandLine(dir, args))
 	}
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	setEnv(ctx, cmd)
 	// Don't wait on children such as ssh that keep the pipes open after git is killed.
 	cmd.WaitDelay = 5 * time.Second
 	var stdout, stderr bytes.Buffer

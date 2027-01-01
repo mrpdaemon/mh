@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/gitx"
@@ -36,10 +34,6 @@ const pushBlock = "/mh blocks pushes to this repo; only the coordinator pushes: 
 // the task in taskDir, by remote name or URL. env is the rest of the process's
 // environment, whose GIT_CONFIG_* entries stay in effect.
 func PushBlock(ctx context.Context, c *config.Config, taskDir string, env []string) ([]string, error) {
-	n, err := configCount(env)
-	if err != nil {
-		return nil, err
-	}
 	dirs, err := repoDirs(c, taskDir)
 	if err != nil {
 		return nil, err
@@ -53,40 +47,22 @@ func PushBlock(ctx context.Context, c *config.Config, taskDir string, env []stri
 		urls, pushURLs = append(urls, u...), append(pushURLs, p...)
 	}
 
-	var block []string
+	var block []gitx.ConfigEntry
 	add := func(key string, values []string) {
 		slices.Sort(values)
 		for _, v := range slices.Compact(values) {
-			block = append(block, fmt.Sprintf("GIT_CONFIG_KEY_%d=url.%s.%s", n, pushBlock, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, v))
-			n++
+			block = append(block, gitx.ConfigEntry{Key: "url." + pushBlock + "." + key, Value: v})
 		}
 	}
 	add("pushInsteadOf", urls)
 	// git ignores pushInsteadOf for a remote with a pushurl. If that's also a
-	// remote's url, this blocks fetching from it too.
+	// remote's url, this blocks fetching from it too, except for mh itself.
 	add("insteadOf", pushURLs)
-	if block == nil {
-		return nil, nil
+	vars, err := gitx.AddConfig(env, block)
+	if err != nil {
+		return nil, fmt.Errorf("can't block pushes, since %w", err)
 	}
-	return append(block, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n)), nil
-}
-
-// configCount returns how many GIT_CONFIG_KEY_<n> entries env has.
-func configCount(env []string) (int, error) {
-	count := ""
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "GIT_CONFIG_COUNT="); ok {
-			count = v // the last one wins, as in os/exec
-		}
-	}
-	if count == "" {
-		return 0, nil
-	}
-	n, err := strconv.Atoi(count)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("can't block pushes, since GIT_CONFIG_COUNT is %q, not a number", count)
-	}
-	return n, nil
+	return vars, nil
 }
 
 // repoDirs returns a checkout of each of the task's repos: its worktrees,

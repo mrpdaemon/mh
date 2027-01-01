@@ -2,6 +2,7 @@ package gates
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/task"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -163,6 +165,52 @@ func TestPushBlockPushURL(t *testing.T) {
 	}
 }
 
+// An mh that runs under the block can fetch and sees the real URLs, but can't push.
+func TestPushBlockAndOwnGit(t *testing.T) {
+	ctx := context.Background()
+	f := newBlockFixture(t)
+	libURL := testutil.Git(t, f.lib, "config", "remote.origin.url")
+	testutil.Git(t, f.app, "config", "remote.origin.pushurl", f.appURL)
+	// git matches by prefix, so this one also covers the URL of lib.
+	testutil.Git(t, f.app, "config", "--add", "remote.origin.pushurl", strings.TrimSuffix(libURL, ".git"))
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "url."+libURL+".insteadOf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "lib:")
+	heads := map[string]string{}
+	for _, dir := range []string{f.app, f.lib} {
+		heads[dir] = testutil.Commit(t, dir, "new.txt", "new\n", "New")
+	}
+
+	env := f.environ()
+	for _, kv := range env {
+		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "GIT_CONFIG_") {
+			t.Setenv(k, v)
+		}
+	}
+	for dir, url := range map[string]string{f.app: f.appURL, f.lib: libURL} {
+		if out, err := git(dir, env, "fetch", "origin"); err == nil || !strings.Contains(out, "mh blocks") {
+			t.Errorf("control: git fetch in %s: %v, %s", dir, err, out)
+		}
+		if err := gitx.Fetch(ctx, dir, "main"); err != nil {
+			t.Error(err)
+		}
+		if got, err := gitx.RemoteURL(ctx, dir, "origin"); err != nil || got != url {
+			t.Errorf("origin of %s: %q, %v, want %q", dir, got, err, url)
+		}
+		f.blocked(dir, env, "origin")
+		var pe *gitx.PushError
+		if err := gitx.PushCommit(ctx, dir, heads[dir], "pushed"); !errors.As(err, &pe) || !strings.Contains(err.Error(), "'"+pushBlock) {
+			t.Errorf("push from %s: %v", dir, err)
+		}
+		if refs := testutil.Git(t, url, "for-each-ref", "refs/heads/pushed"); refs != "" {
+			t.Errorf("%s got a push: %s", url, refs)
+		}
+	}
+	if got, err := gitx.ExpandURL(ctx, f.app, "lib:"); err != nil || got != libURL {
+		t.Errorf("the user's own entry: %q, %v", got, err)
+	}
+}
+
 // The user's own rules rewrite URLs too, and git compares each rule with the URL in the config.
 func TestPushBlockUserRules(t *testing.T) {
 	f := newBlockFixture(t)
@@ -185,7 +233,7 @@ func TestPushBlockKeepsGitConfig(t *testing.T) {
 	}
 	f.blocked(f.app, env, "origin")
 	f.blocked(f.lib, env, "origin")
-	if env[len(env)-1] != "GIT_CONFIG_COUNT=4" {
+	if env[len(env)-1] != "GIT_CONFIG_COUNT=5" {
 		t.Errorf("last entry %q", env[len(env)-1])
 	}
 
@@ -210,7 +258,7 @@ func TestPushBlockWorktrees(t *testing.T) {
 		}
 	}
 	all, err := block()
-	if err != nil || len(all) != 5 {
+	if err != nil || len(all) != 7 {
 		t.Fatalf("%q, %v", all, err)
 	}
 
