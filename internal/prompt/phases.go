@@ -38,11 +38,11 @@ func sectionName(file string) string {
 }
 
 // roleFiles returns the files of a role's own sections, in prompt order. A prompt that's the
-// same in every type knows nothing of worktrees that aren't trusted, so a role of a type that
-// has such ones gets the section about them at the end.
+// same in every type knows nothing of worktrees that aren't trusted, so in a type that has
+// such ones, it gets the section about them at the end if the role is about a task.
 func roleFiles(all []string, t *tasktype.Type, role string) []string {
 	files := filesIn(all, t, "roles/"+role)
-	if len(files) > 0 && t.Worktrees == tasktype.WorktreesPRHead && t.HasRole(role) && !strings.HasPrefix(files[0], typeDir(t)) {
+	if len(files) > 0 && t.Worktrees == tasktype.WorktreesPRHead && !TaskIndependent(role) && !strings.HasPrefix(files[0], typeDir(t)) {
 		files = append(files, untrusted)
 	}
 	return files

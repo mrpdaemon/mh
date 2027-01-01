@@ -449,7 +449,7 @@ func TestUntrusted(t *testing.T) {
 	const text = "## Untrusted content\n"
 	for _, typ := range tasktype.All() {
 		want := typ.Worktrees == tasktype.WorktreesPRHead
-		for _, role := range typ.Roles {
+		for _, role := range append(slices.Clone(typ.Roles), RoleTaskSummary) {
 			data := func(ls *Layers) *Data {
 				d := sampleData(role, true, "none")
 				if want {
@@ -486,11 +486,12 @@ func TestUntrusted(t *testing.T) {
 		}
 	}
 
-	// Only the session may run something, and only it refreshes.
-	session, explorer := render(t, reviewPhase(PhaseAll, false)), render(t, reviewData(sampleData(RoleExplorer, true, "none")))
-	const unless, leave = "unless the user asks for it", "Leave the worktrees at their commits."
-	if !strings.Contains(session, unless) || strings.Contains(session, leave) || strings.Contains(explorer, unless) || !strings.Contains(explorer, leave) {
-		t.Error("the session and the explorer are told the same")
+	// Only the session may run something, and the agents it starts leave the refresh to it.
+	for role, want := range map[string][2]bool{RoleCoordinator: {true, false}, RoleExplorer: {false, true}, RoleReviewer: {false, true}, RoleTaskSummary: {false, false}} {
+		out := render(t, reviewData(sampleData(role, true, "none")))
+		if got := [2]bool{strings.Contains(out, "unless the user asks for it"), strings.Contains(out, "Leave the worktrees at their commits.")}; got != want {
+			t.Errorf("%s: may run something on request, leaves the worktrees: %v, want %v", role, got, want)
+		}
 	}
 }
 

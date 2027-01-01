@@ -454,6 +454,8 @@ func TestSectionNames(t *testing.T) {
 		"coordinator": "role, state*, untrusted*, gates*, agents, summary, full-review, choices, posted, finish",
 		"explorer":    "role, report, untrusted*",
 		"reviewer":    "role, scope, untrusted*, read-only*, format*",
+
+		"task-summary": "role, untrusted*",
 	}
 	for role, want := range review {
 		var got []string
@@ -519,7 +521,7 @@ func TestReadmeSectionNames(t *testing.T) {
 		roles  []string
 	}{
 		{tasktype.Development, "| Role | Sections |", Roles},
-		{tasktype.Review, "| Role in a review task | Sections |", tasktype.Review.Roles},
+		{tasktype.Review, "| Role in a review task | Sections |", append(slices.Clone(tasktype.Review.Roles), RoleTaskSummary)},
 	} {
 		_, rest, _ := strings.Cut(string(readme), "\n"+table.header+"\n|---|---|\n")
 		got, _, ok := strings.Cut(rest, "\n\n")

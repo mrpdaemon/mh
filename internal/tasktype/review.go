@@ -42,11 +42,12 @@ var Review = &Type{
 			"posted":      {"posted"},
 			"finish":      {"done"},
 		}},
-		// The explorer's untrusted is added to its common prompt (§11.2).
+		// Those of the explorer and task-summary are added to their common prompts (§11.2).
 		Protected: map[string][]string{
-			"coordinator": {"state", "untrusted", "gates"},
-			"explorer":    {"untrusted"},
-			"reviewer":    {"untrusted", "read-only", "format"},
+			"coordinator":  {"state", "untrusted", "gates"},
+			"explorer":     {"untrusted"},
+			"reviewer":     {"untrusted", "read-only", "format"},
+			"task-summary": {"untrusted"},
 		},
 	},
 }

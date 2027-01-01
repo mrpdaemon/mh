@@ -1575,9 +1575,10 @@ finished, except for those of the protected sections:
 | coordinator | `role`, `state`\*, `untrusted`\*, `gates`\*, `agents`, `summary`, `full-review`, `choices`, `posted`, `finish` |
 | explorer | `role`, `report`, `untrusted`\* |
 | reviewer | `role`, `scope`, `untrusted`\*, `read-only`\*, `format`\* |
+| task-summary | `role`, `untrusted`\* |
 
-`untrusted` says how to treat what other people wrote. The explorer's prompt is otherwise the
-same as in a development task.
+`untrusted` says how to treat what other people wrote. The prompts of the explorer and of
+task-summary are otherwise the same as in a development task.
 
 `mh role <role> --sections` lists them with their source, and for the coordinator
 with their phases, where `core` means every phase:
