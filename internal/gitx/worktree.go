@@ -45,6 +45,12 @@ func WorktreeAdd(ctx context.Context, repo, dir, branch, base string, create boo
 	return err
 }
 
+// WorktreeAddDetached adds a worktree at dir with commit checked out and no branch.
+func WorktreeAddDetached(ctx context.Context, repo, dir, commit string) error {
+	_, err := run(ctx, repo, "worktree", "add", "--quiet", "--detach", "--", dir, commit)
+	return err
+}
+
 // WorktreeRemove removes the worktree at dir. force removes it even when it is
 // dirty or locked. If git can't delete all of the folder, that's an error, but
 // it drops the worktree's record all the same.
