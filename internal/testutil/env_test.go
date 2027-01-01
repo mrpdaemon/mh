@@ -1,6 +1,8 @@
 package testutil
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,6 +62,9 @@ func TestEnvGitIsolated(t *testing.T) {
 	e := Env(t)
 	for key, want := range map[string]string{
 		"init.defaultBranch": "main",
+		"maintenance.auto":   "false",
+		"gc.auto":            "0",
+		"receive.autogc":     "false",
 		"user.name":          "",
 	} {
 		cmd := exec.Command("git", "config", "--get", key)
@@ -68,6 +73,11 @@ func TestEnvGitIsolated(t *testing.T) {
 		if got := strings.TrimSpace(string(out)); got != want {
 			t.Errorf("git config %s = %q, want %q", key, got, want)
 		}
+	}
+	repo := filepath.Join(e.Root, "repo")
+	Git(t, e.Root, "init", "--quiet", repo)
+	if _, err := os.Stat(filepath.Join(repo, ".git", "hooks")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a new repo has a hooks folder: %v", err)
 	}
 	cmd := exec.Command("git", "var", "GIT_AUTHOR_IDENT")
 	cmd.Dir = e.Root
