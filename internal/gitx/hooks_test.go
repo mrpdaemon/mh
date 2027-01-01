@@ -58,7 +58,7 @@ func TestWithoutHooks(t *testing.T) {
 	if err := gitx.WorktreeAddDetached(ctx, clone, wt, head); err != nil {
 		t.Fatal(err)
 	}
-	if ran := code.Ran(t); !slices.Contains(ran, "author post-index-change") {
+	if ran := code.Ran(t); !slices.Contains(ran, "author post-index-change") || code.Named && !slices.Contains(ran, "author named") {
 		t.Errorf("control: add ran %q", ran)
 	}
 	if _, err := gitx.StatusPorcelain(ctx, wt); err != nil {
@@ -69,8 +69,8 @@ func TestWithoutHooks(t *testing.T) {
 	}
 }
 
-// core.hooksPath alone doesn't stop a file system monitor, which is why NoHooks has both.
-func TestFSMonitorIsNoHook(t *testing.T) {
+// core.hooksPath alone stops neither a file system monitor nor hooks that the config names.
+func TestHooksPathIsNotEnough(t *testing.T) {
 	code, clone, wt, head, _ := prWorktree(t)
 	off := gitx.WithoutHooks(ctx)
 	if err := gitx.FetchCommit(off, clone, "origin", "refs/pull/1/head"); err != nil {
@@ -81,7 +81,11 @@ func TestFSMonitorIsNoHook(t *testing.T) {
 	}
 	code.Ran(t)
 	testutil.Git(t, wt, "-c", "core.hooksPath="+os.DevNull, "status")
-	if ran := code.Ran(t); !slices.Equal(ran, []string{"author fsmonitor"}) {
+	want := []string{"author fsmonitor"}
+	if code.Named {
+		want = append(want, "author named")
+	}
+	if ran := code.Ran(t); !slices.Equal(ran, want) {
 		t.Errorf("status ran %q", ran)
 	}
 }

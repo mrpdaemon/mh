@@ -5,12 +5,25 @@ import (
 	"os"
 )
 
+// hookEvents are all events that git knows (githooks(5)).
+var hookEvents = []string{
+	"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg",
+	"post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update", "proc-receive", "post-receive",
+	"post-update", "reference-transaction", "receive-report", "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate",
+	"fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit", "post-index-change",
+}
+
 // NoHooks returns the settings that keep git from running hooks and a file system
 // monitor. With a relative path in the user's config, git would run the ones in the
-// worktree, whoever wrote them. Hooks that the config names with hook.<name>.command,
-// filters and merge drivers still run.
+// worktree, whoever wrote them. Filters and merge drivers still run, and so do hooks that
+// the config names with hook.<name>.command in git 2.54, the first version that has them:
+// hook.<event>.enabled came with 2.55. Older versions ignore it and have no such hooks.
 func NoHooks() []ConfigEntry {
-	return []ConfigEntry{{"core.hooksPath", os.DevNull}, {"core.fsmonitor", "false"}}
+	off := []ConfigEntry{{"core.hooksPath", os.DevNull}, {"core.fsmonitor", "false"}}
+	for _, event := range hookEvents {
+		off = append(off, ConfigEntry{"hook." + event + ".enabled", "false"})
+	}
+	return off
 }
 
 type noHooksKey struct{}

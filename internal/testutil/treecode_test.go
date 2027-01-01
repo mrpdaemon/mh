@@ -33,7 +33,7 @@ func TestTreeCode(t *testing.T) {
 		t.Errorf("worktree add ran %q", ran)
 	}
 	Git(t, wt, "status")
-	if ran := c.Ran(t); !slices.Contains(ran, "author fsmonitor") || !slices.Contains(ran, "author post-index-change") {
+	if ran := c.Ran(t); !slices.Contains(ran, "author fsmonitor") || !slices.Contains(ran, "author post-index-change") || c.Named && !slices.Contains(ran, "author named") {
 		t.Errorf("status ran %q", ran)
 	}
 	cmd := exec.Command("sh", "-c", TreeInit)
