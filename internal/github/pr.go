@@ -70,13 +70,13 @@ func Shown(prs []PR) (PR, bool) {
 	return prs[0], true
 }
 
-// prFields is what a query asks for each PR, as a fragment.
-func prFields(stacks bool) string {
-	stack := ""
-	if stacks {
-		stack = "\n  stack { number size }\n  stackEntry { position }"
-	}
-	return `fragment pr on PullRequest {
+// stackFields is the part of prFields that GitHub may refuse, see noStacks.
+const stackFields = `
+  stack { number size }
+  stackEntry { position }`
+
+// prFields is what a query asks for each PR.
+const prFields = `on PullRequest {
   number url title state isDraft mergeable isCrossRepository
   baseRefName headRefName headRefOid
   reviewDecision
@@ -84,12 +84,10 @@ func prFields(stacks bool) string {
   reviewThreads(first: 100) { nodes { isResolved } }
   headRef { target { ... on Commit { committedDate } } }
   reviews(last: 20) { nodes { url author { login } viewerDidAuthor state submittedAt commit { oid } comments { totalCount } } }
-  comments(last: 20) { nodes { url author { login } viewerDidAuthor createdAt } }` + stack + `
+  comments(last: 20) { nodes { url author { login } viewerDidAuthor createdAt } }` + stackFields + `
   mergeCommit { oid }
   mergedAt
-}
-`
-}
+}`
 
 type commit struct{ OID string }
 
