@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Cancels a pull request's superseded runs. On main, each commit has its own group.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   check:
     strategy:
@@ -15,6 +20,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -31,4 +37,5 @@ jobs:
         with:
           version: v2.15.0
           install-only: true
-      - run: make -k lint test e2e
+      # Hosted Macs can need more than go test's default of 10 minutes per package.
+      - run: make -k lint test e2e TESTFLAGS=-timeout=20m
