@@ -38,7 +38,7 @@ exec env -i HOME=$home XDG_CONFIG_HOME=$home/.config XDG_DATA_HOME=$home/.local/
 END
 cat > "$root/stop" <<END
 #!/bin/sh
-$root/in tmux -L $socket kill-server
+$root/in tmux -L $socket kill-server 2>/dev/null
 kill \$(cat $root/server.pid) 2>/dev/null
 # Runs outlive a killed pi. mh gives a run's harness 10 seconds to end.
 pkill -f '^$root/mh-real agent run '
@@ -79,19 +79,19 @@ path = "$home/app"
 delivery = "merge"
 [runner.tmux]
 socket = "$socket"
-[roles.coordinator]
+[roles]
+profile = "check"
+[profiles.check.roles.coordinator]
 harness = "pi"
 model = "fake/coordinator"
 effort = "medium"
-[roles.builder]
+[profiles.check.roles.builder]
 harness = "pi"
 model = "fake/builder"
-[roles.explorer]
+[profiles.check.roles.explorer]
 harness = "fake"
-model = ""
-[roles.reviewer]
+[profiles.check.roles.reviewer]
 harness = "fake"
-model = ""
 [harnesses.pi]
 launch_args = [${PI_CHECK_ARGS:-}]
 END
