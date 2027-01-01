@@ -116,7 +116,7 @@ func TestDetailsErrors(t *testing.T) {
 
 func TestSearch(t *testing.T) {
 	hub, origin, _ := fixture(t)
-	if found, err := Search(t.Context(), Run); err != nil || found == nil || len(found) != 0 {
+	if found, leftOut, err := Search(t.Context(), Run); err != nil || found == nil || leftOut != 0 || len(found) != 0 {
 		t.Errorf("nothing requested: %v, %v", found, err)
 	}
 	hub.SetLogin("octocat") // for PRs by somebody else
@@ -135,15 +135,15 @@ func TestSearch(t *testing.T) {
 		{PRRef: PRRef{Slug{"acme", "lib"}, last}, URL: fmt.Sprintf("https://github.com/acme/lib/pull/%d", last), Title: "Add file.txt", Author: "ghost", Draft: true},
 		{PRRef: PRRef{app, first}, URL: fmt.Sprintf("https://github.com/acme/app/pull/%d", first), Title: "Add file.txt", Author: "octocat"},
 	}
-	if found, err := Search(t.Context(), Run); err != nil || !reflect.DeepEqual(found, want) {
+	if found, leftOut, err := Search(t.Context(), Run); err != nil || leftOut != 0 || !reflect.DeepEqual(found, want) {
 		t.Errorf(" got %+v, %v\nwant %+v", found, err, want)
 	}
 
 	page := func(n int, next string) string {
-		return fmt.Sprintf(`{"data":{"search":{"pageInfo":{"hasNextPage":%v,"endCursor":"c%d"},"nodes":[{"number":%d,"repository":{"nameWithOwner":"acme/app"}},null]}}}`, next != "", n, n)
+		return fmt.Sprintf(`{"data":{"search":{"pageInfo":{"hasNextPage":%v,"endCursor":"c%d"},"nodes":[{"number":%d,"repository":{"nameWithOwner":"acme/app"}}]}}}`, next != "", n, n)
 	}
 	gh := &answers{t: t, out: []string{page(1, "more"), page(2, "")}}
-	found, err := Search(t.Context(), gh.run)
+	found, _, err := Search(t.Context(), gh.run)
 	if err != nil || len(found) != 2 || found[1].Number != 2 {
 		t.Errorf("two pages: %+v, %v", found, err)
 	}
@@ -155,8 +155,23 @@ func TestSearch(t *testing.T) {
 		page(1, "more"):            "doesn't say where the next one starts",
 		`{"data":{"search":{"nodes":[{"number":1,"repository":{"nameWithOwner":"app"}}]}}}`: `names a repo "app"`,
 	} {
-		if _, err := Search(t.Context(), (&answers{t: t, out: []string{out, out}}).run); err == nil || !strings.Contains(err.Error(), want) {
+		if _, _, err := Search(t.Context(), (&answers{t: t, out: []string{out, out}}).run); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", out, err, want)
+		}
+	}
+
+	// An organization that gh's token may not see, and a repo that's gone.
+	refused := func(errs string) string {
+		return `{"data":{"search":{"pageInfo":{"hasNextPage":false,"endCursor":"c"},"nodes":[null,{"number":1,"repository":{"nameWithOwner":"acme/app"}},null]}},"errors":[` + errs + `]}`
+	}
+	const saml = `{"type":"FORBIDDEN","path":["search","nodes",0],"message":"SAML"},{"type":"NOT_FOUND","path":["search","nodes",2,"repository"],"message":"gone"}`
+	found, leftOut, err := Search(t.Context(), (&answers{t: t, out: []string{refused(saml)}}).run)
+	if err != nil || leftOut != 2 || len(found) != 1 || found[0].Number != 1 {
+		t.Errorf("with results that gh can't see: %+v, %d left out, %v", found, leftOut, err)
+	}
+	for _, other := range []string{`{"type":"RATE_LIMITED","message":"no"}`, `{"type":"SERVICE","path":["search","nodes",0],"message":"no"}`, `{"type":"FORBIDDEN","path":["viewer","name"],"message":"no"}`} {
+		if _, _, err := Search(t.Context(), (&answers{t: t, out: []string{refused(saml + "," + other)}}).run); err == nil {
+			t.Errorf("no error for %s", other)
 		}
 	}
 }

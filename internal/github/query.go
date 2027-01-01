@@ -24,6 +24,7 @@ type query struct {
 	params []string
 	vars   map[string]any
 	repos  int
+	accept func(graphError) bool // says whether the answer is of use despite an error; may be nil
 }
 
 func newQuery() *query { return &query{vars: map[string]any{}} }
@@ -83,7 +84,7 @@ var noStacks atomic.Bool
 
 // ask sends the query and decodes the answer's data. missing has the aliases of what
 // doesn't exist or can't be seen, such as "r0" or "r0/p3"; any other error in the answer
-// is returned.
+// is returned, unless q.accept accepts it.
 func (q *query) ask(ctx context.Context, run Runner, data any) (missing map[string]bool, err error) {
 	stacks := !noStacks.Load()
 	errs, err := q.send(ctx, run, stacks, data)
@@ -99,6 +100,9 @@ func (q *query) ask(ctx context.Context, run Runner, data any) (missing map[stri
 		notFound := e.Type == "NOT_FOUND" && len(e.Path) <= 2
 		noAccess := e.Type == "FORBIDDEN" && len(e.Path) == 1 // such as an organization that wants SAML
 		if !notFound && !noAccess || len(e.Path) == 0 {
+			if q.accept != nil && q.accept(e) {
+				continue
+			}
 			if err == nil {
 				err = errors.New(e.Message)
 			}

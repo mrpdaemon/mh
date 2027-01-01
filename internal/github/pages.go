@@ -23,6 +23,7 @@ const pageFields = "pageInfo { hasNextPage endCursor }"
 // cursor of an empty page is null, which would start it again at its first page.
 type pages[T any] struct {
 	nodes  []*T
+	nulls  int // how many items GitHub gave as null
 	cursor string
 	done   bool
 }
@@ -41,9 +42,11 @@ func (p *pages[T]) add(page *connection[T]) error {
 		return errors.New("GitHub's answer lacks a list")
 	}
 	for _, n := range page.Nodes {
-		if n != nil {
-			p.nodes = append(p.nodes, n)
+		if n == nil {
+			p.nulls++
+			continue
 		}
+		p.nodes = append(p.nodes, n)
 	}
 	next := page.PageInfo.EndCursor
 	p.done = !page.PageInfo.HasNextPage
