@@ -13,6 +13,8 @@ import (
 // fragments are the sets of fields that a query can spread, each as "...<name> ".
 var fragments = []struct{ name, fields string }{
 	{"pr", prFields},
+	{"details", detailsFields},
+	{"threadComment", threadCommentFields},
 }
 
 // query is a GraphQL query under construction. Names go in as variables, never as

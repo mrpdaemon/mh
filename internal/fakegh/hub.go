@@ -25,7 +25,7 @@ type TB interface {
 
 // Hub is GitHub for a test: it opens and changes the PRs that the fake gh reports.
 // Repos are bare ones on disk, and the last two segments of their path are owner and
-// name. The PRs and stacks of all repos are numbered together. Every method fails the
+// name. The PRs, issues and stacks of all repos are numbered together. Every method fails the
 // test if it can't do its work. A Hub isn't for use by several goroutines at once.
 type Hub struct {
 	tb  TB
@@ -35,26 +35,54 @@ type Hub struct {
 // NewHub returns the Hub of the state folder dir, which must exist.
 func NewHub(tb TB, dir string) *Hub { return &Hub{tb: tb, dir: dir} }
 
-// Open opens a PR for a branch of the bare repo at origin, and returns its number.
+// Open opens a PR of the user's own for a branch of the bare repo at origin, and returns its
+// number. Its title is the subject of the last commit.
 func (h *Hub) Open(origin, branch, base string) int {
 	h.tb.Helper()
-	h.git(origin, "rev-parse", "--verify", "refs/heads/"+base)
-	pr := &PR{
-		Repo: slug(origin), Origin: origin, Branch: branch, Base: base,
-		Title: h.git(origin, "log", "-1", "--format=%s", "refs/heads/"+branch, "--"),
-		State: "OPEN", Mergeable: "MERGEABLE",
-	}
+	return h.open(&PR{Origin: origin, Branch: branch, Base: base}, origin)
+}
+
+// OpenFork is Open for a branch of fork, another bare repo that shares history with the one
+// at origin, such as from testutil.Fork. As on GitHub, the PR's commits are in origin only
+// at refs/pull/<n>/head. The author is the fork's owner.
+func (h *Hub) OpenFork(origin, fork, branch, base string) int {
+	h.tb.Helper()
+	owner, _, _ := strings.Cut(slug(fork), "/")
+	return h.open(&PR{Origin: origin, Fork: true, ForkOrigin: fork, Author: owner, Branch: branch, Base: base}, fork)
+}
+
+// open opens a PR for a branch of the bare repo from.
+func (h *Hub) open(pr *PR, from string) int {
+	h.tb.Helper()
+	h.git(pr.Origin, "rev-parse", "--verify", "refs/heads/"+pr.Base)
+	pr.Repo, pr.State, pr.Mergeable = slug(pr.Origin), "OPEN", "MERGEABLE"
+	pr.Title = h.git(from, "log", "-1", "--format=%s", "refs/heads/"+pr.Branch, "--")
 	h.update(func(s *state) {
 		s.Last++
 		pr.Number = s.Last
-		h.setHead(pr, h.git(origin, "rev-parse", "--verify", "refs/heads/"+branch))
+		if !pr.Fork {
+			pr.Author = s.login()
+		}
+		h.setHead(pr, h.git(from, "rev-parse", "--verify", "refs/heads/"+pr.Branch))
 		s.PRs = append(s.PRs, pr)
 	})
 	return pr.Number
 }
 
+// OpenIssue opens an issue in the repo at origin and returns its number.
+func (h *Hub) OpenIssue(origin string) (number int) {
+	h.tb.Helper()
+	h.update(func(s *state) {
+		s.Last++
+		number = s.Last
+		s.Issues = append(s.Issues, Issue{Number: number, Repo: slug(origin)})
+	})
+	return number
+}
+
 // Push force-pushes HEAD of the checkout dir to a branch of its origin, and moves the
-// head of the branch's open PRs. A push without a Hub leaves the PRs as they were.
+// head of the branch's open PRs, also of those from a fork if that's the origin. A push
+// without a Hub leaves the PRs as they were.
 //
 // GitHub has the committer date of a PR's head, in whole seconds, and none of the push. So
 // that tests needn't wait between a comment and a push that answers it, a new head that
@@ -66,16 +94,23 @@ func (h *Hub) Push(dir, branch string) {
 	repo := slug(h.git(dir, "remote", "get-url", "origin"))
 	h.update(func(s *state) {
 		for _, pr := range s.PRs {
-			if pr.Repo == repo && pr.Branch == branch && pr.State == "OPEN" && !pr.Fork {
+			from := pr.Repo
+			if pr.Fork {
+				from = slug(pr.ForkOrigin)
+			}
+			if from == repo && pr.Branch == branch && pr.State == "OPEN" {
 				h.setHead(pr, h.git(dir, "rev-parse", "HEAD"))
 			}
 		}
 	})
 }
 
-// setHead moves a PR to a commit that its origin has.
+// setHead moves a PR to a commit that its origin, or the fork that it's from, has.
 func (h *Hub) setHead(pr *PR, head string) {
 	h.tb.Helper()
+	if pr.ForkOrigin != "" {
+		h.git(pr.Origin, "-c", "maintenance.auto=false", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", pr.ForkOrigin, "refs/heads/"+pr.Branch)
+	}
 	if pr.Head != head {
 		date := h.git(pr.Origin, "show", "--no-patch", "--format=%cI", head)
 		at, err := time.Parse(time.RFC3339, date)
@@ -197,6 +232,22 @@ func (h *Hub) Unhide(origin string) {
 	h.update(func(s *state) {
 		s.Hidden = slices.DeleteFunc(s.Hidden, func(hidden string) bool { return hidden == slug(origin) })
 	})
+}
+
+// SetPrivate makes the repo at origin a private one.
+func (h *Hub) SetPrivate(origin string) {
+	h.tb.Helper()
+	h.update(func(s *state) { s.Private = append(s.Private, slug(origin)) })
+}
+
+// Forget drops a commit that a force-push has replaced from the repo at origin, which GitHub
+// can do at any time. Fetching it by its ID then fails as it does on GitHub.
+func (h *Hub) Forget(origin, commit string) {
+	h.tb.Helper()
+	if refs := h.git(origin, "for-each-ref", "--contains", commit); refs != "" {
+		h.tb.Fatalf("fakegh: %s still has %s:\n%s", origin, commit, refs)
+	}
+	h.git(origin, "gc", "--quiet", "--prune=now")
 }
 
 // NoStacks makes GitHub refuse the fields for stacks.

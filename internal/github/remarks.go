@@ -30,6 +30,13 @@ type Remark struct {
 
 type author struct{ Login string }
 
+func (a *author) name() string {
+	if a == nil {
+		return "ghost"
+	}
+	return a.Login
+}
+
 // remarkNode is a review or a comment in GitHub's answer.
 type remarkNode struct {
 	URL             string
@@ -51,11 +58,7 @@ const pending = "PENDING"
 var reviewStates = map[string]string{"COMMENTED": Commented, "APPROVED": Approved, "CHANGES_REQUESTED": ChangesRequested, "DISMISSED": Dismissed}
 
 func (n *remarkNode) remark(kind string) Remark {
-	r := Remark{Kind: kind, URL: n.URL, Author: "ghost", Own: n.ViewerDidAuthor}
-	if n.Author != nil {
-		r.Author = n.Author.Login
-	}
-	return r
+	return Remark{Kind: kind, URL: n.URL, Author: n.Author.name(), Own: n.ViewerDidAuthor}
 }
 
 // remarks returns the PR's reviews and comments, oldest first, without the user's draft
