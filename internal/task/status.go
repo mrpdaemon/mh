@@ -74,8 +74,9 @@ type WorktreeInfo struct {
 	// Landing is the last recorded landing from this folder, or nil.
 	Landing *LandingInfo `json:"landing"`
 
-	main  string // main checkout; "" when unknown
-	extra bool   // recorded as an extra worktree
+	main   string // main checkout; "" when unknown
+	common string // git's common dir of Path; if it's set, CurrentBranch is known too
+	extra  bool   // recorded as an extra worktree
 }
 
 // BranchInfo is a recorded branch that shares its repo's main worktree with others.
@@ -171,7 +172,7 @@ func (in *Info) describeBranches(ctx context.Context, c *config.Config, f *File)
 			if main := in.mainOf(c, b.Repo); main == "" {
 				found.err = errors.New("mh can't find its repo")
 			} else {
-				found.branches, found.err = BranchesIn(ctx, c, in.Dir, f, b.Repo, main)
+				found.branches, found.err = in.BranchesIn(ctx, c, f, b.Repo, main)
 			}
 			repos[b.Repo] = found
 		}
@@ -276,7 +277,7 @@ func liveState(ctx context.Context, c *config.Config, w *WorktreeInfo) {
 	w.Dirty = status != ""
 
 	if common, err := gitx.CommonDir(ctx, w.Path); err == nil {
-		w.main = filepath.Dir(common)
+		w.common, w.main = common, filepath.Dir(common)
 	}
 	configured := ""
 	if r := c.Repos[w.Repo]; r != nil {

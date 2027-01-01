@@ -155,7 +155,7 @@ func prepareSync(ctx context.Context, c *config.Config, e *task.Entry, only []st
 		rc := c.Repos[name]
 		r := &syncRepo{name: name, main: rc.Path, taskDir: e.Dir, tracked: map[string][]string{}}
 		r.def = gitx.DefaultBranch(ctx, r.main, rc.DefaultBranch)
-		if r.branches, err = task.BranchesIn(ctx, c, e.Dir, e.File, name, r.main); err != nil {
+		if r.branches, err = in.BranchesIn(ctx, c, e.File, name, r.main); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		for _, b := range r.branches {

@@ -66,7 +66,7 @@ func inspectLayers(ctx context.Context, c *config.Config, f *task.File, in *task
 		return r, nil
 	}
 	r.ByPR, r.MergeStyle, r.Required, r.path = true, rc.MergeStyle, rc.FinalReview, rc.Path
-	found, err := task.BranchesIn(ctx, c, in.Dir, f, name, r.path)
+	found, err := in.BranchesIn(ctx, c, f, name, r.path)
 	if err != nil {
 		r.problem(CheckRepo, "can't read the branches of %s at %s: %v", name, r.path, err)
 		return r, nil
