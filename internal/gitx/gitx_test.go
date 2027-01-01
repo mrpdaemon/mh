@@ -1310,6 +1310,10 @@ func TestWorktreeFiles(t *testing.T) {
 // A harmless pattern in .gitattributes makes git status warn in a clean worktree.
 func TestChangedFiles(t *testing.T) {
 	_, clone := setup(t)
+	if err := os.Mkdir(filepath.Join(clone, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Commit(t, clone, "docs/a.md", "a\n", "Docs")
 	testutil.Commit(t, clone, ".gitattributes", "!foo text\n", "Attributes")
 	wt := filepath.Join(filepath.Dir(clone), "wt")
 	testutil.Git(t, clone, "worktree", "add", "--quiet", "--detach", wt)
@@ -1344,6 +1348,24 @@ func TestChangedFiles(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(sub, 0o755) })
 	if changed, err := gitx.ChangedFiles(ctx, wt); err == nil || !strings.Contains(err.Error(), "sub/") {
 		t.Errorf("a folder that can't be read: %q, %v", changed, err)
+	}
+	if err := os.Chmod(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(sub); err != nil {
+		t.Fatal(err)
+	}
+
+	docs := filepath.Join(wt, "docs")
+	if err := os.WriteFile(filepath.Join(docs, "a.md"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(docs, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(docs, 0o755) })
+	if changed, err := gitx.ChangedFiles(ctx, wt); err == nil || !strings.Contains(err.Error(), "docs/a.md: ") {
+		t.Errorf("a folder that can be listed but not entered: %q, %v", changed, err)
 	}
 }
 

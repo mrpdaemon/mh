@@ -334,15 +334,23 @@ func WorktreeFiles(ctx context.Context, dir string) (changed, ignored []string, 
 }
 
 // ChangedFiles returns the first list of WorktreeFiles. A warning of git's is only an error if
-// some folder can't be read, since git also warns about what hides nothing, such as a pattern
-// in somebody else's .gitattributes.
+// some folder can't be listed or entered, which makes git leave files out. git also warns about
+// what hides nothing, such as a pattern in somebody else's .gitattributes.
 func ChangedFiles(ctx context.Context, dir string) ([]string, error) {
 	changed, _, warning, err := worktreeFiles(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
+	if warning == nil {
+		return changed, nil
+	}
 	// Not by git's words, which are in the user's language.
-	if warning != nil && filepath.WalkDir(dir, func(_ string, _ fs.DirEntry, err error) error { return err }) != nil {
+	if filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil {
+			_, err = d.Info() // fails in a folder that can only be listed
+		}
+		return err
+	}) != nil {
 		return nil, warning
 	}
 	return changed, nil
