@@ -108,6 +108,28 @@ func TestRepoDirs(t *testing.T) {
 	}
 }
 
+func TestTopLevelAndCommonDir(t *testing.T) {
+	_, clone := setup(t)
+	root := filepath.Dir(clone)
+	wt, newline := filepath.Join(root, "wt"), filepath.Join(root, "new\nline")
+	for branch, dir := range map[string]string{"a": wt, "b": newline} {
+		if err := gitx.WorktreeAdd(ctx, clone, dir, branch, "origin/main", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for dir, want := range map[string]string{clone: filepath.Join(clone, ".git"), wt: filepath.Join(clone, ".git"), newline: ""} {
+		if top, common, err := gitx.TopLevelAndCommonDir(ctx, dir); err != nil || top != dir || common != want {
+			t.Errorf("%q: %q, %q, %v; want the common dir %q", dir, top, common, err, want)
+		}
+	}
+	for _, dir := range []string{t.TempDir(), filepath.Join(clone, ".git")} {
+		_, want := gitx.TopLevel(ctx, dir)
+		if top, common, err := gitx.TopLevelAndCommonDir(ctx, dir); err == nil || err.Error() != want.Error() || top != "" || common != "" {
+			t.Errorf("%s: %q, %q, %v; want the error of TopLevel: %v", dir, top, common, err, want)
+		}
+	}
+}
+
 func TestDefaultBranch(t *testing.T) {
 	origin, clone := setup(t)
 	if got := gitx.DefaultBranch(ctx, clone, ""); got != "main" {

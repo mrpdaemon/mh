@@ -138,16 +138,18 @@ func checkGuards(ctx context.Context, s Spec) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("main checkout: %w", err)
 	}
-	top, err := gitx.TopLevel(ctx, s.Worktree)
+	top, common, err := gitx.TopLevelAndCommonDir(ctx, s.Worktree)
 	if err != nil {
 		return "", fmt.Errorf("%s is not a git worktree: %w", s.Worktree, err)
 	}
 	if top, err = filepath.EvalSymlinks(top); err != nil {
 		return "", err
 	}
-	common, err := gitx.CommonDir(ctx, top)
-	if err != nil {
-		return "", err
+	// git can answer differently at the top level than below it, as with core.worktree.
+	if at, err := filepath.EvalSymlinks(s.Worktree); err != nil || at != top || common == "" {
+		if common, err = gitx.CommonDir(ctx, top); err != nil {
+			return "", err
+		}
 	}
 	owner, err := filepath.EvalSymlinks(filepath.Dir(common))
 	if err != nil {

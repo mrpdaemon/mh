@@ -131,6 +131,18 @@ func TopLevel(ctx context.Context, dir string) (string, error) {
 	return runLine(ctx, dir, "rev-parse", "--show-toplevel")
 }
 
+// TopLevelAndCommonDir is TopLevel, and the CommonDir of dir if git could tell both at
+// once. Otherwise common is "", and CommonDir says why.
+func TopLevelAndCommonDir(ctx context.Context, dir string) (top, common string, err error) {
+	out, err := run(ctx, dir, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir")
+	// A path with a newline in it gives more lines.
+	if lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); err == nil && len(lines) == 2 {
+		return strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), nil
+	}
+	top, err = TopLevel(ctx, dir)
+	return top, "", err
+}
+
 // IsRepo reports whether dir is inside a git working tree.
 func IsRepo(ctx context.Context, dir string) bool {
 	out, err := runLine(ctx, dir, "rev-parse", "--is-inside-work-tree")
