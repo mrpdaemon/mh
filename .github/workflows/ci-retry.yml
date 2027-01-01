@@ -1,0 +1,30 @@
+# GitHub is short of Macs, and cancels a job that gets no runner within about 15
+# minutes. This re-runs such a job. Delete it, with its script, when that's over.
+name: ci-retry
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+# The token can write even if the run came from a fork, so nothing from the pull
+# request may run here: checkout gets the default branch, and the script gets two numbers.
+permissions:
+  actions: write # re-run jobs
+  contents: read # checkout
+  pull-requests: read # is the pull request still open?
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sh scripts/ci-retry.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}

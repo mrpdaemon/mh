@@ -1,0 +1,33 @@
+# Measures process start on the hosted runners (scripts/probe-runner.sh).
+name: probe
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/probe.yml
+      - scripts/probe-runner.sh
+      - internal/gitx/probe_test.go
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false # or it could save a partial cache under the key that ci uses
+      - run: sh scripts/probe-runner.sh
