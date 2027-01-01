@@ -99,6 +99,7 @@ func TestPromptsByType(t *testing.T) {
 	put("survey/coordinator/sections/design.md")
 	put("survey/builder.md")
 	put("explorer/sections/nope.md")
+	put("explorer/sections/untrusted.md") // only a review has it
 	put("development/explorer.md")
 	put("task-summary/sections/role.md")
 	put("review/explorer/sections/untrusted.md")
@@ -119,6 +120,7 @@ func TestPromptsByType(t *testing.T) {
 		"ok cleanup-branches: built in",
 		`warn roles/audit: ignored: there's no role or type of task "audit"; use one of the roles `+known+`, one of the types development, review, survey, or _all [rename, move or remove ~/.config/mh/roles/audit]`,
 		`warn roles/explorer/sections/nope.md: ignored: the explorer has no section "nope"; it can replace role, report [rename, move or remove ~/.config/mh/roles/explorer/sections/nope.md]`,
+		`warn roles/explorer/sections/untrusted.md: ignored: the explorer's section "untrusted" is protected and can't be replaced; roles/explorer.d can add to it [rename, move or remove ~/.config/mh/roles/explorer/sections/untrusted.md]`,
 		`warn roles/review/explorer/sections/untrusted.md: ignored: the explorer's section "untrusted" is protected and can't be replaced; roles/review/explorer.d can add to it [rename, move or remove ~/.config/mh/roles/review/explorer/sections/untrusted.md]`,
 		`warn roles/survey/builder.md: ignored: the type survey has no role "builder"; use one of coordinator, explorer [rename, move or remove ~/.config/mh/roles/survey/builder.md]`)
 }
