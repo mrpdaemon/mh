@@ -132,7 +132,7 @@ func Load(ctx context.Context, opts Options) (*Loaded, error) {
 }
 
 // LoadPaths returns the paths that Load would, without checking the rest of the
-// config, which runs git for each repo. Like Load, it returns them along with
+// config, which can run git for each repo. Like Load, it returns them along with
 // their validation errors; a path that isn't valid is left as written.
 func LoadPaths() (Paths, error) {
 	l, err := parse(Options{})

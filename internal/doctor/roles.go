@@ -181,7 +181,7 @@ func (c *checker) checkProfiles(ctx context.Context) {
 		c.warn("profiles", "fix git first", "not checked, since git doesn't work")
 		return
 	}
-	// WithRoles also runs git for each repo, but only its errors about roles count here.
+	// WithRoles can also run git for each repo, but only its errors about roles count here.
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	for _, name := range profiles {

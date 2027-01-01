@@ -255,6 +255,85 @@ func TestRepoPathMustBeGit(t *testing.T) {
 	loadErr(t, "is not a git repository", "repos.bad.path="+plain)
 }
 
+func TestRepoCheckWithoutGit(t *testing.T) {
+	e := setup(t, nil)
+	clone := testutil.Clone(t, testutil.Origin(t))
+	testutil.Git(t, clone, "branch", "a")
+	testutil.Git(t, clone, "branch", "b")
+	worktree, relative, bare := filepath.Join(e.Root, "wt"), filepath.Join(e.Root, "rel"), testutil.Clone(t, testutil.Origin(t))
+	testutil.Git(t, clone, "worktree", "add", worktree, "a")
+	testutil.Git(t, clone, "worktree", "add", relative, "b")
+	testutil.Git(t, bare, "config", "core.bare", "true")
+
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, path string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	record, err := filepath.Rel(relative, testutil.Git(t, relative, "rev-parse", "--absolute-git-dir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(relative, ".git"), "gitdir: "+record+"\n")
+	write(filepath.Join(clone, "sub", "file"), "")
+	dirs := filepath.Join(e.Root, "dirs")
+	write(filepath.Join(dirs, "plain", "file"), "")
+	write(filepath.Join(dirs, "nowhere", ".git"), "gitdir: "+filepath.Join(e.Root, "gone")+"\n")
+	write(filepath.Join(dirs, "garbage", ".git"), "garbage\n")
+	write(filepath.Join(dirs, "no-target", ".git"), "gitdir: \n")
+	write(filepath.Join(dirs, "no-target", "HEAD"), "ref: refs/heads/main\n")
+	write(filepath.Join(dirs, "empty", ".git", "file"), "")
+
+	tests := []struct {
+		name, path  string
+		fast, valid bool // without a git to run, and with one
+	}{
+		{"main checkout", clone, true, true},
+		{"symlink to one", link(clone, filepath.Join(e.Root, "links", "clone")), true, true},
+		{"linked worktree", worktree, true, true},
+		{"relative gitdir", relative, true, true},
+		{"relative gitdir behind a symlink", link(relative, filepath.Join(e.Root, "links", "deep", "er", "rel")), true, true},
+		{"core.bare, which git refuses", bare, true, true},
+		{"subfolder", filepath.Join(clone, "sub"), false, true},
+		{"plain folder", filepath.Join(dirs, "plain"), false, false},
+		{"bare repo", testutil.Origin(t), false, false},
+		{".git folder", filepath.Join(clone, ".git"), false, false},
+		{".git file that points nowhere", filepath.Join(dirs, "nowhere"), false, false},
+		{".git file with garbage", filepath.Join(dirs, "garbage"), false, false},
+		{".git file without a target", filepath.Join(dirs, "no-target"), false, false},
+		{".git folder without HEAD", filepath.Join(dirs, "empty"), false, false},
+	}
+	check := func(t *testing.T, path string, valid bool) {
+		t.Helper()
+		if valid {
+			mustLoad(t, "repos.r.path="+path)
+		} else {
+			loadErr(t, path+" is not a git repository", "repos.r.path="+path)
+		}
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			check(t, tt.path, tt.valid)
+			t.Setenv("PATH", t.TempDir())
+			check(t, tt.path, tt.fast)
+		})
+	}
+}
+
 func TestInitAndHookConflict(t *testing.T) {
 	e := setup(t, nil)
 	hooks := filepath.Join(e.Root, "hooks")

@@ -676,7 +676,7 @@ func fullyReplaced(t *tasktype.Type) bool {
 
 // instructions returns what `mh role coordinator --phase` prints: the phase's
 // sections, and a note if the generated files are out of date. It loads the whole
-// config, which runs git for each repo, so only a reminder that is due may call it.
+// config, which can run git for each repo, so only a reminder that is due may call it.
 func (r *run) instructions(phase string) (string, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, promptTimeout)
 	defer cancel()

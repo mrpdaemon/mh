@@ -592,13 +592,32 @@ func (v *validator) repos(ctx context.Context) {
 		}
 		if _, err := os.Stat(r.Path); errors.Is(err, fs.ErrNotExist) {
 			v.warnf(key("path"), "repo %s: %s does not exist", name, r.Path)
-		} else if !gitx.IsRepo(ctx, r.Path) {
+		} else if !hasGitDir(r.Path) && !gitx.IsRepo(ctx, r.Path) {
 			v.errorf(key("path"), "%s is not a git repository", r.Path)
 		}
 		if hook := filepath.Join(c.Paths.HooksDir, "init-"+name); len(r.Init) > 0 && isExecutable(hook) {
 			v.errorf(key("init"), "both init and the hook %s are defined; keep one", hook)
 		}
 	}
+}
+
+// hasGitDir reports whether path is the top of a main checkout or a linked worktree,
+// without starting git: every mh command checks every repo, several times. False only
+// means that git has to tell. A repo that git refuses, such as another user's, passes.
+func hasGitDir(path string) bool {
+	gitDir := path + "/.git"
+	if b, err := os.ReadFile(gitDir); err == nil {
+		dir, ok := strings.CutPrefix(strings.TrimRight(string(b), "\r\n"), "gitdir: ")
+		if !ok || dir == "" {
+			return false
+		}
+		if !filepath.IsAbs(dir) {
+			dir = path + "/" + dir // not Join: its Clean is wrong for .. after a symlink
+		}
+		gitDir = dir
+	}
+	_, err := os.Stat(gitDir + "/HEAD")
+	return err == nil
 }
 
 func isExecutable(path string) bool {

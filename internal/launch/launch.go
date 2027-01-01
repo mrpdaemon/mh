@@ -154,7 +154,7 @@ const StaleFilesNote = "**Generated files out of date.** The files that mh gener
 
 // CheckTaskFiles returns what a launch, or WriteTaskFiles if in.Refresh is set, would
 // write, remove or leave alone, as harness.Interactive describes. It writes nothing. As for a launch, reading the
-// task's config runs git in its repos.
+// task's config can run git in its repos.
 func CheckTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch) (stale []string, warnings []harness.FileWarning, err error) {
 	l, _, err = session(ctx, l, in)
 	if err != nil {
