@@ -81,12 +81,20 @@ func run(ctx context.Context, dir string, args ...string) (string, error) {
 
 // runWarn is run that also returns stderr, where git warns even if it succeeds.
 func runWarn(ctx context.Context, dir string, args ...string) (string, string, error) {
+	return runInput(ctx, dir, "", args...)
+}
+
+// runInput is runWarn with something for git to read from stdin.
+func runInput(ctx context.Context, dir, stdin string, args ...string) (string, string, error) {
 	if os.Getenv("MH_DEBUG") == "1" {
 		fmt.Fprintln(DebugOut, "+ "+CommandLine(dir, args))
 	}
 	// The context's options are in no message, since they're long and the same each time.
 	cmd := exec.CommandContext(ctx, "git", slices.Concat([]string{"-C", dir}, contextOptions(ctx), args)...)
 	cmd.Env = environ(ctx)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	// Don't wait on children such as ssh that keep the pipes open after git is killed.
 	cmd.WaitDelay = 5 * time.Second
 	var stdout, stderr bytes.Buffer

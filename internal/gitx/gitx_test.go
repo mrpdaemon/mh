@@ -1632,6 +1632,23 @@ func TestOwnRefs(t *testing.T) {
 	list("refs/mh/review/app*/")
 	list("refs/mh/review//")
 
+	one, two := gitx.Ref{Name: "refs/mh/review/app/1/1", SHA: second}, gitx.Ref{Name: "refs/mh/review/app/1/2", SHA: first}
+	if err := gitx.SetRefs(ctx, clone, []gitx.Ref{one, two}); err != nil {
+		t.Error(err)
+	}
+	list("refs/mh/review/app/", one, two)
+	for _, bad := range []gitx.Ref{
+		{Name: "refs/heads/x", SHA: first}, {Name: "refs/mh/review/app/1/2", SHA: "main"}, {Name: "refs/mh/review/app/1/2", SHA: strings.Repeat("ab", 20)},
+	} {
+		if err := gitx.SetRefs(ctx, clone, []gitx.Ref{{Name: one.Name, SHA: first}, bad}); err == nil {
+			t.Errorf("set %+v", bad)
+		}
+	}
+	list("refs/mh/review/app/", one, two) // none of them
+	if err := gitx.SetRefs(ctx, clone, nil); err != nil {
+		t.Error(err)
+	}
+
 	before := testutil.Git(t, clone, "for-each-ref")
 	for _, prefix := range []string{"", "refs/heads/", "refs/", "refs/mh/review/app"} {
 		if err := gitx.DeleteRefs(ctx, clone, prefix); err == nil {

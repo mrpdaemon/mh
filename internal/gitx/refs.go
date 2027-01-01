@@ -176,11 +176,8 @@ type Ref struct {
 // CreateRef makes name, a full ref name under refs/mh/, point at commit. It's an error if
 // it's there already with another commit.
 func CreateRef(ctx context.Context, repo, name, commit string) error {
-	if !strings.HasPrefix(name, ownRefs) {
-		return fmt.Errorf("%q isn't under %s", name, ownRefs)
-	}
-	if !fullID.MatchString(commit) {
-		return fmt.Errorf("%q isn't a full commit ID", commit)
+	if err := checkOwnRef(name, commit); err != nil {
+		return err
 	}
 	_, err := run(ctx, repo, "update-ref", name, commit, strings.Repeat("0", len(commit)))
 	if err != nil {
@@ -188,6 +185,34 @@ func CreateRef(ctx context.Context, repo, name, commit string) error {
 			return nil
 		}
 	}
+	return err
+}
+
+func checkOwnRef(name, commit string) error {
+	if !strings.HasPrefix(name, ownRefs) {
+		return fmt.Errorf("%q isn't under %s", name, ownRefs)
+	}
+	if !fullID.MatchString(commit) {
+		return fmt.Errorf("%q isn't a full commit ID", commit)
+	}
+	return nil
+}
+
+// SetRefs makes refs, which are under refs/mh/, point at their commits, wherever they were.
+// It changes all of them at once, or none after an error, so that they can swap commits
+// that nothing else keeps.
+func SetRefs(ctx context.Context, repo string, refs []Ref) error {
+	if len(refs) == 0 {
+		return nil
+	}
+	var updates strings.Builder
+	for _, r := range refs {
+		if err := checkOwnRef(r.Name, r.SHA); err != nil {
+			return err
+		}
+		fmt.Fprintf(&updates, "update %s\x00%s\x00\x00", r.Name, r.SHA)
+	}
+	_, _, err := runInput(ctx, repo, updates.String(), "update-ref", "-z", "--stdin")
 	return err
 }
 
