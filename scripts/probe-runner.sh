@@ -1,14 +1,14 @@
 #!/bin/sh
 # Measure what a process start costs on this machine, from sh and from a Go test
-# binary, and print it as Markdown tables. On GitHub's Macs, also time a git-heavy
-# package with and without Spotlight. The workflow "probe" runs it. macOS's sh and
-# make 3.81 must run it.
+# binary, and print it as Markdown tables. On GitHub's Macs, also time three
+# git-heavy packages with and without Spotlight. The workflow "probe" runs it.
+# macOS's sh and make 3.81 must run it.
 
 cd "$(dirname "$0")/.." || exit 1
 export LC_ALL=C
 
 starts=300
-ab_pkg=./internal/landing
+ab_pkgs='./internal/landing ./internal/cleanup ./internal/task' # three at once, as CI does on 3 CPUs
 failed=
 
 dir=$(mktemp -d "${TMPDIR:-/tmp}/mh-probe.XXXXXX") || exit 1
@@ -18,6 +18,13 @@ report=$dir/report.md
 
 say() {
 	printf '%s\n' "$*" >>"$report"
+}
+
+# Print the report so far, so that a job that's cancelled later keeps it.
+publish() {
+	cat "$report"
+	[ -z "$GITHUB_STEP_SUMMARY" ] || cat "$report" >>"$GITHUB_STEP_SUMMARY"
+	: >"$report"
 }
 
 progress() {
@@ -80,13 +87,22 @@ spotlight() {
 	mdutil -a -s 2>&1 | tr -s '\n\t ' ' '
 }
 
-# ab_run <label>: time the tests of $ab_pkg, as go reports it, without the build.
-ab_run() {
-	progress "$ab_pkg, $1"
-	make test PKG=$ab_pkg TESTFLAGS=-count=1 >"$dir/out" 2>&1
-	seconds=$(awk '$1 == "ok" { sub(/s$/, "", $3); print $3 }' "$dir/out")
-	[ -n "$seconds" ] || failure "$ab_pkg, $1"
-	say "$(printf '| %8s | %s |' "${seconds:-failed}" "$1")"
+# Run the tests of $ab_pkgs at once. Sets $each to the time of each package as go
+# reports it, without the build, and $sum to their sum, or to nothing if one failed.
+ab_time() {
+	progress "$ab_pkgs, $1"
+	make test PKG="$ab_pkgs" TESTFLAGS=-count=1 >"$dir/out" 2>&1
+	each=$(awk '$1 == "ok" { sub(/.*\//, "", $2); sub(/s$/, "", $3); printf "%s%s %.1f", sep, $2, $3; sep = ", " }' "$dir/out")
+	sum=$(awk -v pkgs="$ab_pkgs" '
+		$1 == "ok" { sub(/s$/, "", $3); sum += $3; n++ }
+		END { if (n == split(pkgs, p, " ")) printf "%.1f", sum }' "$dir/out")
+	[ -n "$sum" ] || failure "$ab_pkgs, $1"
+	progress "$1: ${sum:-failed} ($each)"
+}
+
+ab_row() {
+	ab_time "$1"
+	say "$(printf '| %8s | %-44s | %s |' "${sum:-failed}" "$each" "$1")"
 }
 
 os=$(uname -s)
@@ -123,29 +139,31 @@ done
 from_go "$git_path" ''
 [ -z "$xcode_git" ] || from_go "$xcode_git" skip-true
 
+publish
+
 # Only on a hosted runner: it turns Spotlight off for good.
 if [ "$os" = Darwin ] && [ "$GITHUB_ACTIONS" = true ]; then
 	say
-	say "### Spotlight: \`make test PKG=$ab_pkg TESTFLAGS=-count=1\`"
+	say "### Spotlight: \`make test PKG='$ab_pkgs' TESTFLAGS=-count=1\`"
 	say
 	before=$(spotlight)
-	say '|  seconds | run |'
-	say '|---------:|-----|'
-	ab_run 'before, 1st'
-	ab_run 'before, 2nd'
+	say '|  sum (s) | each package (s)                             | run |'
+	say '|---------:|----------------------------------------------|-----|'
+	ab_time 'warm-up, not measured'
+	ab_row 'before, 1st'
+	ab_row 'before, 2nd'
 	progress 'sudo mdutil -a -i off'
 	sudo mdutil -a -i off >&2 # the status below says whether it worked
 	after=$(spotlight)
-	ab_run 'after `mdutil -a -i off`, 1st'
-	ab_run 'after `mdutil -a -i off`, 2nd'
+	ab_row 'after `mdutil -a -i off`, 1st'
+	ab_row 'after `mdutil -a -i off`, 2nd'
 	say
 	say "- \`mdutil -a -s\` before: $before"
 	say "- \`mdutil -a -s\` after: $after"
+	publish
 fi
 
-cat "$report"
-[ -z "$GITHUB_STEP_SUMMARY" ] || cat "$report" >>"$GITHUB_STEP_SUMMARY"
 if [ -n "$failed" ]; then
-	echo 'probe: FAILED: see the output above the tables' >&2
+	echo 'probe: FAILED: see the output of what failed above' >&2
 	exit 1
 fi

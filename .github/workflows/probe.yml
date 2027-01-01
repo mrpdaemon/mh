@@ -29,4 +29,5 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false # or it could save a partial cache under the key that ci uses
       - run: sh scripts/probe-runner.sh
