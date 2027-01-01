@@ -37,7 +37,7 @@ func PushCommit(ctx context.Context, dir, sha, branch string) error {
 	if err := CheckRefFormatBranch(ctx, dir, branch); err != nil {
 		return &PushError{Err: err, Rejected: true}
 	}
-	ctx = underPushBlock(ctx) // also for usesHelper, which asks where the push went
+	ctx = underPushBlock(ctx)
 	// Tags and submodules would otherwise follow if the user's config says so.
 	out, err := run(ctx, dir, "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=check",
 		"origin", sha+":refs/heads/"+branch)
@@ -71,14 +71,24 @@ func PushCommit(ctx context.Context, dir, sha, branch string) error {
 	return pe
 }
 
+// PushURLs returns where PushCommit pushes to from the checkout at dir, which may be what
+// AddPushBlock put in place of a URL.
+func PushURLs(ctx context.Context, dir string) ([]string, error) {
+	out, err := run(underPushBlock(ctx), dir, "remote", "get-url", "--push", "--all", "origin")
+	if err != nil {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(out, "\n"), "\n"), nil // not trimmed further: a URL can end with a space
+}
+
 // usesHelper reports whether origin is pushed to through a remote helper, as
 // for https, rather than by git itself.
 func usesHelper(ctx context.Context, dir string) bool {
-	urls, err := runLine(ctx, dir, "remote", "get-url", "--push", "--all", "origin")
+	urls, err := PushURLs(ctx, dir)
 	if err != nil {
 		return true
 	}
-	for url := range strings.Lines(urls) {
+	for _, url := range urls {
 		if strings.Contains(url, "::") {
 			return true
 		}

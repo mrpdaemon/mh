@@ -128,6 +128,9 @@ func newTaskLandCmd() *cobra.Command {
 			if err := task.CheckFrozen(e.Dir, e.FullName()); err != nil {
 				return err
 			}
+			if r := l.Config.Repos[o.Repo]; r != nil && gates.PushBlocked(cmd.Context(), r.Path) {
+				return fmt.Errorf("can't land %s from here, since mh blocks pushes to it in the session of a review task and in agents' processes; run this command outside the review session, such as in a terminal of your own %s", o.Repo, deliver.NothingPushed)
+			}
 			if ask {
 				r, err := deliver.Check(cmd.Context(), l.Config, e, o)
 				if err != nil {

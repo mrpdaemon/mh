@@ -427,7 +427,8 @@ session to.
   one of its worktrees. It has no issues and no [tracker](#the-tracker-of-a-task).
 - **No pushes:** mh [blocks pushes](#what-mh-blocks) to the task's repos in the session too,
   not only in processes, and [`git push` is gated](#gate-rules) whatever the repos'
-  `delivery`.
+  `delivery`. That also holds for `mh task land` of a development task in one of these repos:
+  mh refuses it in the session, so run it outside, such as in a terminal of your own.
 - **No git hooks:** if your repo's `core.hooksPath` is a relative path, git would run the
   hooks that the pull request's author wrote. So git runs no hooks in the session and in the
   processes of the task, yours included, and no `core.fsmonitor` program. Filters and merge
@@ -1065,7 +1066,8 @@ some.
     [hooks](#hooks-in-fx) or [a rule of your own](#what-isnt-guarded-in-fx), and with
     hooks, a subagent's landing is refused. Run inside a
     builder, explorer or reviewer process, mh refuses it (see
-    [What mh blocks](#what-mh-blocks)).
+    [What mh blocks](#what-mh-blocks)), and so it does in the session of a [review
+    task](#review-tasks) of the same repo.
   - `--unreviewed` skips the `final-review` check, for a landing that can't wait
     for a review.
   - If the default branch has moved, rebase, run the repo's checks, and land
@@ -3364,7 +3366,7 @@ task gets later is only blocked from the next start on.
   (preserving any that are already there) for every remote of each of the task's
   repos, `pr` repos included. A `git push` to any of them — by remote name or
   URL — fails with
-  `fatal: '/mh blocks pushes to this repo; only the coordinator pushes: …' does not appear to be a git repository`.
+  `fatal: '/mh blocks pushes to this repo in this session or process: …' does not appear to be a git repository`.
   Fetches and pushes to other repos (such as a test suite's scratch repos) still
   work.
   - For a remote with its own `pushurl`, git ignores `pushInsteadOf`, so mh uses

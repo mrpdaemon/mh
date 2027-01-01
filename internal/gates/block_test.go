@@ -95,7 +95,7 @@ func git(dir string, env []string, args ...string) (string, error) {
 func (f *blockFixture) blocked(dir string, env []string, remote string) {
 	f.t.Helper()
 	out, err := git(dir, env, "push", remote, "HEAD:refs/heads/pushed")
-	if err == nil || !strings.Contains(out, "'/mh blocks pushes to this repo; only the coordinator pushes: ") {
+	if err == nil || !strings.Contains(out, "'/mh blocks pushes to this repo in this session or process: ") {
 		f.t.Errorf("push %s from %s: %v, %s", remote, dir, err, out)
 	}
 }
@@ -179,6 +179,9 @@ func TestPushBlockAndOwnGit(t *testing.T) {
 	heads := map[string]string{}
 	for _, dir := range []string{f.app, f.lib} {
 		heads[dir] = testutil.Commit(t, dir, "new.txt", "new\n", "New")
+		if PushBlocked(ctx, dir) {
+			t.Errorf("control: the push from %s counts as blocked", dir)
+		}
 	}
 
 	env := f.environ()
@@ -198,6 +201,9 @@ func TestPushBlockAndOwnGit(t *testing.T) {
 			t.Errorf("origin of %s: %q, %v, want %q", dir, got, err, url)
 		}
 		f.blocked(dir, env, "origin")
+		if !PushBlocked(ctx, dir) {
+			t.Errorf("the push from %s doesn't count as blocked", dir)
+		}
 		var pe *gitx.PushError
 		if err := gitx.PushCommit(ctx, dir, heads[dir], "pushed"); !errors.As(err, &pe) || !strings.Contains(err.Error(), "'"+pushBlock) {
 			t.Errorf("push from %s: %v", dir, err)

@@ -195,6 +195,21 @@ func TestReviewSessionTmux(t *testing.T) {
 		t.Fatalf("launched %q", d1)
 	}
 	f.clean("another task's session", d1)
+	// Landing it from there is refused before the checks, which would find that it has no review.
+	land := func(repo string) string {
+		t.Helper()
+		code, out, errOut := run(t, "task", "land", "d1", "--repo", repo, "--approved", testutil.Git(t, f.app, "rev-parse", "HEAD"))
+		if code != ExitFailure || out != "" {
+			t.Errorf("land %s: exit %d, stdout %q", repo, code, out)
+		}
+		return errOut
+	}
+	if got := land("app"); !strings.HasPrefix(got, "mh: can't land app from here, ") || !strings.Contains(got, "outside the review session") || !strings.HasSuffix(got, " (nothing was pushed)\n") {
+		t.Errorf("land: %q", got)
+	}
+	if got := land("lib"); strings.Contains(got, "from here") {
+		t.Errorf("land in a repo that the review doesn't have: %q", got)
+	}
 	f.clean("another task's shell", shell("d1", panes("d1")[0]))
 }
 

@@ -92,9 +92,9 @@ func TestAgentRunRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for s, n := range map[string]int{
-		"mh: another builder is running in worktree app; ":              1,
-		"fatal: '/mh blocks pushes to this repo; only the coordinator ": 2,
-		"mh: mh task land is refused for the builder ":                  1,
+		"mh: another builder is running in worktree app; ":                    1,
+		"fatal: '/mh blocks pushes to this repo in this session or process: ": 2,
+		"mh: mh task land is refused for the builder ":                        1,
 	} {
 		if strings.Count(string(b), s) != n {
 			t.Errorf("want %q %d times in the log:\n%s", s, n, b)

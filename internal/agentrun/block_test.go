@@ -52,7 +52,7 @@ output.format = "text"
 		if got, want := read(t, f.out()), "failed\nfailed\nok\nok\n"+c.kept+"\n"; got != want {
 			t.Errorf("unset_env %s: %q, want %q", c.unset, got, want)
 		}
-		if log := read(t, f.paths().Log); strings.Count(log, "fatal: '/mh blocks pushes to this repo; only the coordinator pushes: ") != 2 {
+		if log := read(t, f.paths().Log); strings.Count(log, "fatal: '/mh blocks pushes to this repo in this session or process: ") != 2 {
 			t.Errorf("unset_env %s: log:\n%s", c.unset, log)
 		}
 	}
@@ -119,7 +119,7 @@ output.format = "text"
 		if o := f.mustRun("{}", false); o.Failure != "" {
 			t.Fatalf("%+v", o)
 		}
-		if log := read(t, f.paths().Log); !strings.Contains(log, "fatal: '/mh blocks pushes to this repo; only the coordinator pushes: ") {
+		if log := read(t, f.paths().Log); !strings.Contains(log, "fatal: '/mh blocks pushes to this repo in this session or process: ") {
 			t.Errorf("the push wasn't blocked:\n%s", log)
 		}
 		return read(t, f.out())
