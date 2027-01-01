@@ -124,7 +124,7 @@ type Comment struct {
 // Place is where a thread is in the diff.
 type Place struct {
 	Path      string `json:"path"`
-	Line      int    `json:"line"`
+	Line      int    `json:"line"`       // 0 for a thread on the whole file
 	StartLine int    `json:"start_line"` // 0 for a thread on one line
 	Old       bool   `json:"old"`        // the lines are those of the file before the change
 }

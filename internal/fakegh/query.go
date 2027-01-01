@@ -13,8 +13,8 @@ type response struct {
 	Errors []map[string]any `json:"errors,omitempty"`
 }
 
-// answer has the fields that the queries of internal/github ask for. Whoever changes one
-// there changes the objects here.
+// answer has the fields that the queries of internal/github ask for. Whoever needs another
+// one there adds it to the objects here and to schemaText, which a test compares.
 func (s *state) answer(req Request) (*response, error) {
 	d, err := parse(req.Query, req.Variables)
 	if err != nil {
@@ -27,11 +27,18 @@ func (s *state) answer(req Request) (*response, error) {
 	if errs := d.refusal(missing...); errs != nil {
 		return &response{Errors: errs}, nil
 	}
-	return d.answer(object{
+	if err := d.check(); err != nil {
+		return nil, err
+	}
+	return d.answer(s.root())
+}
+
+func (s *state) root() object {
+	return object{
 		"repository": resolver(func(args map[string]any) (any, error) {
 			return s.repository(take[string](args, "owner") + "/" + take[string](args, "name"))
 		}),
-		"viewer": object{"login": s.login()},
+		"viewer": object{"__typename": "User", "login": s.login(), "isViewer": true},
 		"search": resolver(s.search),
 		"node": resolver(func(args map[string]any) (any, error) {
 			id := take[string](args, "id")
@@ -44,7 +51,7 @@ func (s *state) answer(req Request) (*response, error) {
 			}
 			return nil, notFound(fmt.Sprintf("Could not resolve to a node with the global id of '%s'.", id))
 		}),
-	})
+	}
 }
 
 // search finds the open PRs where the user's review is requested, and nothing else.
@@ -83,8 +90,8 @@ func (s *state) repository(name string) (any, error) {
 		"visibility":    s.visibility(name),
 		"pullRequests": resolver(func(args map[string]any) (any, error) {
 			branch, order := take[string](args, "headRefName"), take[map[string]any](args, "orderBy")
-			if branch == "" || !reflect.DeepEqual(order, map[string]any{"field": "CREATED_AT", "direction": "DESC"}) {
-				return nil, fmt.Errorf("it can't be asked for branch %q, ordered by %v", branch, order)
+			if !reflect.DeepEqual(order, map[string]any{"field": "CREATED_AT", "direction": "DESC"}) {
+				return nil, fmt.Errorf("it can't be ordered by %v", order)
 			}
 			nodes := []any{}
 			for _, pr := range slices.Backward(s.PRs) {
@@ -201,13 +208,17 @@ func (s *state) threads(pr *PR) []any {
 			"__typename": "PullRequestReviewThread", "id": t.ID, "path": t.Path,
 			"line": t.Line, "startLine": t.Line, "startDiffSide": nil, "diffSide": side,
 			"originalLine": t.Line, "originalStartLine": nil,
-			"isResolved": t.Resolved, "isOutdated": t.Outdated, "comments": connection(t.ID, comments),
+			"subjectType": "LINE", "isResolved": t.Resolved, "isOutdated": t.Outdated, "comments": connection(t.ID, comments),
 		}
 		if t.StartLine != 0 {
 			n["startLine"], n["originalStartLine"], n["startDiffSide"] = t.StartLine, t.StartLine, side
 		}
 		if t.Outdated {
 			n["line"], n["startLine"] = nil, nil
+		}
+		if t.Line == 0 { // a guess: no such thread has been seen
+			n["subjectType"] = "FILE"
+			n["line"], n["startLine"], n["originalLine"] = nil, nil, nil
 		}
 		threads = append(threads, n)
 	}

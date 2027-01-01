@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -12,8 +11,8 @@ import (
 )
 
 // This file reads as much of GraphQL as the queries of internal/github use, and picks the
-// fields that they ask for from objects. What it doesn't know is an error, and never an
-// answer that GitHub wouldn't give.
+// fields that they ask for from objects. A query is checked against the schema before that, so
+// that a field, a type or an argument that it lacks is an error whatever there is to answer.
 
 // object is a GraphQL object: its fields by name, and its type as "__typename" if a query
 // can ask by type. A field that takes arguments is a resolver.
@@ -30,10 +29,17 @@ func (e notFound) Error() string { return string(e) }
 // selection is a field, an inline fragment, which has only on and fields, or a spread.
 type selection struct {
 	alias, name string
-	args        map[string]any
+	args        map[string]argument
 	on          string
 	spread      string
 	fields      []selection
+}
+
+// argument is a value with the type of its variable or literal: String, Int or ID, or "" for
+// an enum's value or an object.
+type argument struct {
+	value any
+	kind  string
 }
 
 // document is a query whose variables have been filled in.
@@ -42,18 +48,26 @@ type document struct {
 	fragments []selection // each with its name, type and fields
 }
 
-var token = regexp.MustCompile(`^[\s,]*(\.\.\.|\$?\w+|[(){}:!])`)
+var token = regexp.MustCompile(`^[\s,]*(\.\.\.|\$?\w+|"[^"\\]*"|[(){}:!])`)
 
-func parse(query string, vars map[string]any) (*document, error) {
-	p := &parser{vars: vars, declared: map[string]any{}, used: map[string]bool{}}
-	for rest := strings.TrimSpace(query); rest != ""; {
+func tokenize(text string) (tokens []string, err error) {
+	for rest := strings.TrimSpace(text); rest != ""; {
 		m := token.FindStringSubmatch(rest)
 		if m == nil {
 			return nil, fmt.Errorf("unexpected %q", rest)
 		}
-		p.tokens = append(p.tokens, m[1])
+		tokens = append(tokens, m[1])
 		rest = rest[len(m[0]):]
 	}
+	return tokens, nil
+}
+
+func parse(query string, vars map[string]any) (*document, error) {
+	tokens, err := tokenize(query)
+	if err != nil {
+		return nil, err
+	}
+	p := &parser{tokens: tokens, vars: vars, declared: map[string]argument{}, used: map[string]bool{}}
 	p.expect("query")
 	if p.skip("(") {
 		for p.until(")") {
@@ -78,10 +92,11 @@ func parse(query string, vars map[string]any) (*document, error) {
 
 // parser consumes tokens. After an error there are none left.
 type parser struct {
-	tokens         []string
-	vars, declared map[string]any
-	used           map[string]bool
-	err            error
+	tokens   []string
+	vars     map[string]any
+	declared map[string]argument
+	used     map[string]bool
+	err      error
 }
 
 func (p *parser) fail(format string, a ...any) {
@@ -129,14 +144,14 @@ func (p *parser) parameter() {
 	switch v := p.vars[name].(type) {
 	case string:
 		if kind == "String" || kind == "ID" {
-			p.declared[name] = v
+			p.declared[name] = argument{v, kind}
 		}
 	case float64:
 		if kind == "Int" && v == float64(int32(v)) {
-			p.declared[name] = int(v)
+			p.declared[name] = argument{int(v), kind}
 		}
 	}
-	if p.declared[name] == nil {
+	if p.declared[name].value == nil {
 		p.fail("variable $%s of type %s! was given %v", name, kind, p.vars[name])
 	}
 }
@@ -172,26 +187,33 @@ func (p *parser) selections() []selection {
 	return all
 }
 
-// values reads the arguments of a field, or the fields of an object in one.
-func (p *parser) values(end string) map[string]any {
-	values := map[string]any{}
+// values reads the arguments of a field, or the fields of an object in one, where variables
+// aren't supported.
+func (p *parser) values(end string) map[string]argument {
+	values := map[string]argument{}
 	for p.until(end) {
 		name := p.next()
 		p.expect(":")
 		if p.skip("{") {
-			values[name] = p.values("}")
+			fields := map[string]any{}
+			for field, v := range p.values("}") {
+				fields[field] = v.value
+			}
+			values[name] = argument{fields, ""}
 			continue
 		}
 		t := p.next()
 		if v, ok := strings.CutPrefix(t, "$"); ok {
-			if p.declared[v] == nil {
-				p.fail("variable $%s isn't declared", v)
+			if p.declared[v].value == nil || end != ")" {
+				p.fail("variable $%s isn't declared, or can't be used there", v)
 			}
 			values[name], p.used[v] = p.declared[v], true
+		} else if s, ok := strings.CutPrefix(t, `"`); ok {
+			values[name] = argument{strings.TrimSuffix(s, `"`), "String"}
 		} else if n, err := strconv.Atoi(t); err == nil {
-			values[name] = n
+			values[name] = argument{n, "Int"}
 		} else {
-			values[name] = t
+			values[name] = argument{t, ""}
 		}
 	}
 	return values
@@ -257,14 +279,8 @@ func (d *document) pick(a *response, value any, fields []selection, path []any) 
 		}
 		return list, nil
 	case object:
-		if fields == nil {
-			return nil, fmt.Errorf("it selects nothing of %v", path)
-		}
 		picked := map[string]any{}
 		return picked, d.pickFields(a, picked, v, fields, path)
-	}
-	if fields != nil {
-		return nil, fmt.Errorf("%v has no fields", path)
 	}
 	return value, nil
 }
@@ -272,16 +288,9 @@ func (d *document) pick(a *response, value any, fields []selection, path []any) 
 func (d *document) pickFields(a *response, to map[string]any, from object, fields []selection, path []any) error {
 	for _, f := range fields {
 		if f.spread != "" {
-			i := slices.IndexFunc(d.fragments, func(other selection) bool { return other.name == f.spread })
-			if i < 0 {
-				return fmt.Errorf("it has no fragment %s", f.spread)
-			}
-			f = selection{on: d.fragments[i].on, fields: d.fragments[i].fields}
+			f = d.fragment(f.spread)
 		}
 		if f.on != "" {
-			if from["__typename"] == nil {
-				return fmt.Errorf("%v has no type", path)
-			}
 			if is(from["__typename"], f.on) {
 				if err := d.pickFields(a, to, from, f.fields, path); err != nil {
 					return err
@@ -296,14 +305,16 @@ func (d *document) pickFields(a *response, to map[string]any, from object, field
 		}
 		if resolve, ok := value.(resolver); ok {
 			var err error
-			value, err = resolve(maps.Clone(f.args))
+			args := map[string]any{}
+			for name, arg := range f.args {
+				args[name] = arg.value
+			}
+			value, err = resolve(args)
 			if missing := notFound(""); errors.As(err, &missing) {
 				a.Errors = append(a.Errors, map[string]any{"type": "NOT_FOUND", "path": at, "message": missing.Error()})
 			} else if err != nil {
 				return fmt.Errorf("%v: %w", at, err)
 			}
-		} else if f.args != nil {
-			return fmt.Errorf("%v takes no arguments", at)
 		}
 		picked, err := d.pick(a, value, f.fields, at)
 		if err != nil {
@@ -314,15 +325,18 @@ func (d *document) pickFields(a *response, to map[string]any, from object, field
 	return nil
 }
 
-func is(typename any, on string) bool {
-	return typename == on || on == "IssueOrPullRequest" && (typename == "Issue" || typename == "PullRequest")
+func (d *document) fragment(name string) selection {
+	for _, f := range d.fragments {
+		if f.name == name {
+			return selection{on: f.on, fields: f.fields}
+		}
+	}
+	return selection{}
 }
 
-// take removes the argument name from args and returns it. It's the zero value if it's
-// missing or has another type, which GitHub refuses for those that it needs.
+// take returns an argument, or the zero value without it. The schema has its type.
 func take[T any](args map[string]any, name string) T {
 	v, _ := args[name].(T)
-	delete(args, name)
 	return v
 }
 
@@ -331,11 +345,10 @@ func take[T any](args map[string]any, name string) T {
 func connection(kind string, nodes []any) resolver {
 	return func(args map[string]any) (any, error) {
 		first, last, after := take[int](args, "first"), take[int](args, "last"), take[string](args, "after")
-		size := first + last
-		if len(args) > 0 || first != 0 && last != 0 || last != 0 && after != "" || size < 1 || size > 100 {
-			return nil, fmt.Errorf("it can't be asked for %d or the last %d after %q, with %v", first, last, after, args)
+		start := max(0, len(nodes)-last)
+		if last == 0 {
+			start = 0
 		}
-		start := 0
 		if after != "" {
 			n, err := strconv.Atoi(strings.TrimPrefix(after, kind+":"))
 			if err != nil {
@@ -343,10 +356,7 @@ func connection(kind string, nodes []any) resolver {
 			}
 			start = n
 		}
-		if last != 0 {
-			start = max(0, len(nodes)-last)
-		}
-		end := min(len(nodes), start+size)
+		end := min(len(nodes), start+first+last)
 		page := object{"hasNextPage": end < len(nodes), "endCursor": nil}
 		if start < end {
 			page["endCursor"] = fmt.Sprintf("%s:%d", kind, end)
