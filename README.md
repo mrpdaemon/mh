@@ -2929,6 +2929,8 @@ With `--repo`, it's the reviews with a pull request in one of these repos, and m
 looks up those that they have in other repos. Pull requests are looked up in repos with
 `kind = "github"`. If GitHub can't be asked, only the phase counts. If one in a repo can't be
 read, a warning says so, and only the phase counts for the reviews with a pull request there.
+The same goes for a review with a pull request that GitHub doesn't have, such as after a
+change of the repo's `origin`.
 
 If a remote can't be reached, mh warns and uses the refs it has, so `pushed` may
 then be out of date. It also warns about a task whose `task.toml` can't be read,

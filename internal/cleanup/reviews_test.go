@@ -58,15 +58,21 @@ func (f *reviewFixture) review(name string, repos ...*prFixture) (dir string, nu
 		if r == f.lib {
 			repo = "lib"
 		}
-		if err := task.Update(res.Dir, func(tf *task.File) error {
-			_, err := task.AddPRWorktree(ctx, f.l.Config, res.Dir, tf, repo, n, head)
-			return err
-		}); err != nil {
-			f.Fatal(err)
-		}
+		f.add(res.Dir, repo, n, head)
 		numbers = append(numbers, n)
 	}
 	return res.Dir, numbers
+}
+
+// add adds a PR's worktree to the review in dir.
+func (f *reviewFixture) add(dir, repo string, number int, head string) {
+	f.Helper()
+	if err := task.Update(dir, func(tf *task.File) error {
+		_, err := task.AddPRWorktree(ctx, f.l.Config, dir, tf, repo, number, head)
+		return err
+	}); err != nil {
+		f.Fatal(err)
+	}
 }
 
 func (f *reviewFixture) phase(dir, phase string) {
@@ -191,6 +197,20 @@ func TestReviewedPRFails(t *testing.T) {
 	}
 	f.phase(filepath.Join(f.tasks, "same"), "done")
 	f.ready(1, warning, nil, "other", "same")
+}
+
+// TestReviewedPRMissing has a PR that isn't in the repo, as after a change of its origin.
+func TestReviewedPRMissing(t *testing.T) {
+	f := newReviewFixture(t)
+	dir, prs := f.review("moved", f.prFixture)
+	_, other := f.review("other", f.prFixture)
+	f.hub.Close(prs[0])
+	f.hub.Close(other[0])
+	f.ready(1, nil, nil, "moved", "other")
+	f.add(dir, "app", 99, f.git("rev-parse", "origin/main"))
+	f.ready(1, []string{"in app: pull requests in review: GitHub has no pull request #99 in acme/app; checking without it"}, nil, "other")
+	f.phase(dir, "done")
+	f.ready(1, nil, nil, "moved", "other")
 }
 
 // TestBranchInReview has branches that somebody checked out or recorded in a review, which

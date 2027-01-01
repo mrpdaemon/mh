@@ -158,6 +158,8 @@ func (inv *inventory) noteClosed(refs map[reviewedPR]github.PRRef, answer github
 			inv.warnFor(pr.repo, fmt.Sprintf("pull requests in review: %s; checking without them", github.Reason(err)))
 		} else if found, ok := answer.Numbered[ref]; ok {
 			inv.report.closed[pr] = found.State != github.Open
+		} else {
+			inv.warnFor(pr.repo, fmt.Sprintf("pull requests in review: GitHub has no pull request #%d in %s; checking without it", pr.number, ref.Slug))
 		}
 	}
 }
