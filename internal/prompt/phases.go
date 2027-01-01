@@ -25,17 +25,34 @@ func isProtected(t *tasktype.Type, role, section string) bool {
 	return slices.Contains(t.Prompts.Protected[role], section)
 }
 
+// untrusted is the section about worktrees whose content isn't trusted.
+const untrusted = "shared/untrusted.md"
+
 // sectionName is the file name without its number and extension.
 func sectionName(file string) string {
+	if file == untrusted {
+		return strings.TrimSuffix(path.Base(file), ".md")
+	}
 	_, name, _ := strings.Cut(strings.TrimSuffix(path.Base(file), ".md"), "-")
 	return name
+}
+
+// roleFiles returns the files of a role's own sections, in prompt order. A prompt that's the
+// same in every type knows nothing of worktrees that aren't trusted, so a role of a type that
+// has such ones gets the section about them at the end.
+func roleFiles(all []string, t *tasktype.Type, role string) []string {
+	files := filesIn(all, t, "roles/"+role)
+	if len(files) > 0 && t.Worktrees == tasktype.WorktreesPRHead && t.HasRole(role) && !strings.HasPrefix(files[0], typeDir(t)) {
+		files = append(files, untrusted)
+	}
+	return files
 }
 
 // sectionNames returns the names of the role's sections, in prompt order. The
 // coordinator has those of every playbook of the type.
 func sectionNames(t *tasktype.Type, role string) []string {
 	_, all, _ := templates(t) // Sections and Render report the error
-	files := filesIn(all, t, "roles/"+role)
+	files := roleFiles(all, t, role)
 	if role == RoleCoordinator {
 		for _, pb := range t.Playbooks {
 			files = append(files, filesIn(all, t, "playbooks/"+pb)...)

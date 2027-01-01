@@ -339,7 +339,7 @@ func TestSnapshot(t *testing.T) {
 func TestSnapshotByType(t *testing.T) {
 	f := newFixture(t, "next", "sur")
 	survey := tasktypetest.Register(t)
-	for name, typ := range map[string]string{"next": "review", "sur": survey.Name} {
+	for name, typ := range map[string]string{"next": "audit", "sur": survey.Name} {
 		f.write(task.FilePath(f.dir(name)), fmt.Sprintf("schema = 5\ntype = %q\nname = %q\n[roles.coordinator]\nharness = %q\n", typ, name, config.HarnessClaudeCode))
 		f.write(filepath.Join(f.dir(name), "task.md"), "Not a survey's.\n")
 		f.write(filepath.Join(f.dir(name), "survey.md"), "Ask them.\n")
@@ -352,7 +352,7 @@ func TestSnapshotByType(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.dir("next"), ".mh", "history")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a snapshot of an unknown type: %v", err)
 	}
-	if got := f.out.String(); !strings.Contains(got, "mh: warning: next: saving the documents to the history: ") || !strings.Contains(got, `unknown type "review"`) {
+	if got := f.out.String(); !strings.Contains(got, "mh: warning: next: saving the documents to the history: ") || !strings.Contains(got, `unknown type "audit"`) {
 		t.Errorf("progress:\n%s", got)
 	}
 }

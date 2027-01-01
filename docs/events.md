@@ -61,7 +61,7 @@ These are the types for `v` 1.
 | Type | `data` | Written by |
 |---|---|---|
 | `task.created` | `type` (optional), `source`, `issues`, `playbook`, `tracker` (optional) | `mh task new`, when it creates the task |
-| `worktree.added` | `dir`, `repo`, `branch`, `base` (optional), `base_sha` (optional), `outcome` | `mh task new`, `add-repo`, `add-worktree` |
+| `worktree.added` | `dir`, `repo`, `branch`, `base` (optional), `base_sha` (optional), `pr` (optional), `head` (optional), `outcome` | `mh task new`, `add-repo`, `add-worktree` |
 | `worktree.removed` | `dir`, `repo`, `branch`, `branches`, `detached_head` (optional), `autostash` (optional), `forced` | `mh task rm-worktree`, once the worktree is gone and no longer recorded |
 | `branch.added` | `repo`, `dir`, `branch`, `base`, `base_sha` | `mh task add-branch`, once the branch is checked out and recorded |
 | `branch.moved` | `repo`, `branch`, `from`, `to`, `number` | `mh task sync`, for each branch that it moved after its pull request |
@@ -104,7 +104,10 @@ These are the types for `v` 1.
   folder. `base` and `base_sha` are the task's base for the branch, the one it
   was or would have been cut from. `outcome`
   is `ready` (a new worktree), `reused` (an existing branch checked out) or
-  `adopted` (an existing worktree recorded as is, which has no base).
+  `adopted` (an existing worktree recorded as is, which has no base). The worktree of a pull
+  request, in a task of the type `review`, has no branch and no base: `branch` is `""`, `pr`
+  is the pull request's number, and `head` the commit that the worktree was made at. No
+  command makes one yet.
 - **`worktree.removed`:** `dir` and `repo` are as in `worktree.added`, and `branch`
   is the branch that the task recorded for the worktree. `branches` are the ones
   that were deleted (an array, possibly empty), each with its `name` and `sha`, the

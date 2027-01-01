@@ -35,7 +35,7 @@ type Info struct {
 	Roles     config.RoleOverrides `json:"roles,omitempty"`
 	Issues    []string             `json:"issues"`
 	Source    string               `json:"source,omitempty"`
-	Tracker   *TrackerChoice       `json:"tracker"` // nil if task.toml can't be read
+	Tracker   *TrackerChoice       `json:"tracker"` // nil if task.toml can't be read, or the task's type has none
 	Worktrees []WorktreeInfo       `json:"worktrees"`
 	Branches  []BranchInfo         `json:"branches"` // the [[branches]] records
 
@@ -66,6 +66,8 @@ type WorktreeInfo struct {
 	Base          string     `json:"base,omitempty"`
 	BaseSHA       string     `json:"base_sha,omitempty"`
 	Created       *time.Time `json:"created,omitempty"`
+	PR            int        `json:"pr,omitempty"`   // the pull request that it's for, which has no Branch recorded
+	Head          string     `json:"head,omitempty"` // the recorded commit of that
 	Exists        bool       `json:"exists"`
 	CurrentBranch string     `json:"current_branch"`
 	Dirty         bool       `json:"dirty"`
@@ -106,7 +108,9 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 	if e.Err != nil {
 		in.Error = e.Err.Error()
 	} else {
-		in.Tracker = new(TrackerOf(c, e.File))
+		if t := TrackerOf(c, e.File); t.Name != "" {
+			in.Tracker = &t
+		}
 	}
 	if t, err := e.Type(); err == nil {
 		in.Type = t.Name
@@ -122,7 +126,7 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 		}
 		for _, w := range f.Worktrees {
 			wi := WorktreeInfo{Dir: w.Dir, Repo: w.Repo, Path: filepath.Join(e.Dir, w.Dir), Recorded: true,
-				Branch: w.Branch, Base: w.Base, BaseSHA: w.BaseSHA, extra: w.Extra()}
+				Branch: w.Branch, Base: w.Base, BaseSHA: w.BaseSHA, PR: w.PR, Head: w.Head, extra: f.Extra(w)}
 			if !w.Created.IsZero() {
 				wi.Created = &w.Created
 			}

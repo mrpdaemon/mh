@@ -43,7 +43,7 @@ func TestTaskFromBeforeTypes(t *testing.T) {
 	check("schema 5")
 }
 
-// TestUnknownType has review, which this mh doesn't know, in each place that can name a type.
+// TestUnknownType has audit, which this mh doesn't know, in each place that can name a type.
 func TestUnknownType(t *testing.T) {
 	e := testutil.Env(t)
 	tasks := filepath.Join(e.Root, "tasks")
@@ -56,16 +56,16 @@ func TestUnknownType(t *testing.T) {
 		}
 	}
 
-	writeFile(t, e.ConfigFile, config+"[types.review]\nprofile = \"test\"\n")
-	fails(1, `unknown type of task "review"; the types are: development`, "task", "list")
+	writeFile(t, e.ConfigFile, config+"[types.audit]\nprofile = \"test\"\n")
+	fails(1, `unknown type of task "audit"; the types are: development, review`, "task", "list")
 	writeFile(t, e.ConfigFile, config)
 
-	fails(2, `mh: --type: unknown type "review"; the types are: development`, "task", "list", "--type", "review")
+	fails(2, `mh: --type: unknown type "audit"; the types are: development, review`, "task", "list", "--type", "audit")
 
-	folder := filepath.Join(filepath.Dir(e.ConfigFile), "roles", "review")
+	folder := filepath.Join(filepath.Dir(e.ConfigFile), "roles", "audit")
 	writeFile(t, filepath.Join(folder, "coordinator.d", "x.md"), "Mine.\n")
 	r := mustMH(t, e.Root, "role", "coordinator")
-	if !strings.HasPrefix(r.stderr, "mh: warning: "+folder+` is ignored: there's no role or type of task "review"; `) || strings.Contains(r.stdout, "Mine.") {
+	if !strings.HasPrefix(r.stderr, "mh: warning: "+folder+` is ignored: there's no role or type of task "audit"; `) || strings.Contains(r.stdout, "Mine.") {
 		t.Errorf("a folder in roles_dir: stderr %q\n%s", r.stderr, r.stdout)
 	}
 	if err := os.RemoveAll(folder); err != nil {
@@ -73,8 +73,8 @@ func TestUnknownType(t *testing.T) {
 	}
 
 	file := filepath.Join(tasks, "next", ".mh", "task.toml")
-	writeFile(t, file, "schema = 5\ntype = \"review\"\nname = \"next\"\n[roles.coordinator]\nharness = \"claude-code\"\n")
-	unknown := file + ` has the unknown type "review"; this mh knows: development`
+	writeFile(t, file, "schema = 5\ntype = \"audit\"\nname = \"next\"\n[roles.coordinator]\nharness = \"claude-code\"\n")
+	unknown := file + ` has the unknown type "audit"; this mh knows: development, review`
 	fails(1, unknown, "role", "coordinator", "--task", "next")
 	fails(1, unknown, "task", "add-issue", "next", "ABC-12")
 	r = mh(t, e.Root, nil, "task", "status", "next", "--json")

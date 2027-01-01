@@ -1,0 +1,18 @@
+## Facts
+
+From mh {{.Version}}.
+
+{{with .Task -}}
+- **Task:** `{{.FullName}}` in `{{.Dir}}`.
+{{- if $.Definition}}
+- **Worktrees,** one per PR, are in the task folder; the brief names the ones to review. The data of the one in `<dir>/` is in `prs/<dir>/`.
+{{- else}}
+- **Pull requests,** each with its worktree:
+{{- range .Worktrees}}
+  - `{{.Dir}}/`: #{{.PR}} in repo `{{.Repo}}`, recorded at `{{.Head}}`; its data is in `prs/{{.Dir}}/`
+{{- else}} none.
+{{- end}}
+{{- end}}
+{{- else -}}
+- **Task:** none found; the brief says where to look.
+{{- end}}

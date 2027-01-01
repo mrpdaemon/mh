@@ -119,6 +119,7 @@ func TestNewData(t *testing.T) {
 		{IssuesAddedData{}, `{"ids":[]}`},
 		{&IssuesAddedData{IDs: []string{"ABC-1"}}, `{"ids":["ABC-1"]}`},
 		{WorktreeAddedData{Dir: "mh", Repo: "mh", Branch: "b", Outcome: OutcomeAdopted}, `{"dir":"mh","repo":"mh","branch":"b","outcome":"adopted"}`},
+		{WorktreeAddedData{Dir: "mh-pr-12", Repo: "mh", PR: 12, Head: "4f2c", Outcome: OutcomeReady}, `{"dir":"mh-pr-12","repo":"mh","branch":"","pr":12,"head":"4f2c","outcome":"ready"}`},
 		{WorktreeRemovedData{Dir: "mh-x", Repo: "mh", Branch: "b-x"}, `{"dir":"mh-x","repo":"mh","branch":"b-x","branches":[],"forced":false}`},
 		{WorktreeRemovedData{Dir: "mh-x", Repo: "mh", Branch: "b-x", Branches: []DeletedBranch{{Name: "b-x", SHA: "3f2a"}}, DetachedHead: "4f2c", Autostash: "5f2c", Forced: true},
 			`{"dir":"mh-x","repo":"mh","branch":"b-x","branches":[{"name":"b-x","sha":"3f2a"}],"detached_head":"4f2c","autostash":"5f2c","forced":true}`},

@@ -78,9 +78,9 @@ func TestType(t *testing.T) {
 		{"schema = 4\n" + rest, tasktype.Development, false},
 		{"schema = 4\ntype = \"survey\"\n" + rest, tasktype.Development, false},
 		{"schema = 1\n", tasktype.Development, false},
-		{"schema = 5\ntype = \"review\"\n" + rest, nil, false},
-		{"schema = 5\ntype = \"review\"\nname = 7\n", nil, true},
-		{"schema = 6\ntype = \"review\"\n" + rest, nil, true},
+		{"schema = 5\ntype = \"audit\"\n" + rest, nil, false},
+		{"schema = 5\ntype = \"audit\"\nname = 7\n", nil, true},
+		{"schema = 6\ntype = \"audit\"\n" + rest, nil, true},
 		{"schema = 6\ntype = \"survey\"\n" + rest, survey, true},
 		{"schema = 5\ntype = \"survey\"\n[roles.nope]\nharness = \"x\"\n", survey, true},
 		{"schema = 5\ntype = 7\n" + rest, tasktype.Development, true},
@@ -88,7 +88,7 @@ func TestType(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		writeTaskFile(t, dir, tc.content)
-		unknown := FilePath(dir) + ` has the unknown type "review"; this mh knows: development, survey`
+		unknown := FilePath(dir) + ` has the unknown type "audit"; this mh knows: development, review, survey`
 
 		f, err := Load(dir)
 		switch {
@@ -128,7 +128,7 @@ func TestTypeWritten(t *testing.T) {
 		t.Errorf("%v:\n%s", err, b)
 	}
 
-	const unknown = "schema = 5\ntype = \"review\"\nname = \"x\"\n"
+	const unknown = "schema = 5\ntype = \"audit\"\nname = \"x\"\n"
 	writeTaskFile(t, dir, unknown)
 	if err := Update(dir, func(*File) error { return nil }); err == nil {
 		t.Error("changed a task whose type is unknown")
@@ -168,10 +168,14 @@ func TestContaining(t *testing.T) {
 	}
 }
 
-func TestWorktreeExtra(t *testing.T) {
+func TestExtra(t *testing.T) {
 	for dir, want := range map[string]bool{"app": false, "app-step": true, "../app-step": false, "": false} {
-		if got := (Worktree{Dir: dir, Repo: "app"}).Extra(); got != want {
-			t.Errorf("Extra() of %q = %v, want %v", dir, got, want)
+		w := Worktree{Dir: dir, Repo: "app"}
+		if got := (&File{}).Extra(w); got != want {
+			t.Errorf("%q: %v, want %v", dir, got, want)
+		}
+		if (&File{Type: tasktype.Review.Name}).Extra(w) {
+			t.Errorf("%q is an extra worktree of a review", dir)
 		}
 	}
 }

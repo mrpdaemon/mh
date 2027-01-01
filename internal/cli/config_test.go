@@ -500,7 +500,7 @@ func TestConfigSetTypeProfile(t *testing.T) {
 	const key = "types.development.profile"
 	from := " (from " + c.path("config.toml") + "): "
 	c.refuses(t, ExitFailure, key+from+`no profile named "nope"; want one of quick, test`, key, "nope")
-	c.refuses(t, ExitFailure, "types.review"+from+`unknown type of task "review"; the types are: development`, "types.review.profile", "quick")
+	c.refuses(t, ExitFailure, "types.audit"+from+`unknown type of task "audit"; the types are: development, review`, "types.audit.profile", "quick")
 	c.refuses(t, ExitFailure, "types.development is a table; set its keys instead", "types.development", "quick")
 	if code, out, _ := run(t, "config", "show"); code != ExitOK || strings.Contains(out, "types") {
 		t.Errorf("show without the key: exit %d\n%s", code, out)

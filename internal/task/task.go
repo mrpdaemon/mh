@@ -62,10 +62,16 @@ type DefaultProfile struct {
 type Worktree struct {
 	Dir     string    `toml:"dir"` // relative to the task folder
 	Repo    string    `toml:"repo"`
-	Branch  string    `toml:"branch"`
-	Base    string    `toml:"base"`
-	BaseSHA string    `toml:"base_sha"`
+	Branch  string    `toml:"branch,omitempty"`
+	Base    string    `toml:"base,omitempty"`
+	BaseSHA string    `toml:"base_sha,omitempty"`
 	Created time.Time `toml:"created"`
+
+	// Only for a pull request's worktree, which has no branch (docs/design/task-types.md §9.2).
+	PR        int       `toml:"pr,omitzero"`         // its number
+	Head      string    `toml:"head,omitempty"`      // the commit that mh last moved the worktree to
+	Seen      time.Time `toml:"seen,omitempty"`      // the newest comment at the last refresh
+	Requested bool      `toml:"requested,omitempty"` // whether the user's review was requested then
 }
 
 // Branch is a recorded branch of a task that has no worktree of its own: it takes turns
@@ -78,10 +84,12 @@ type Branch struct {
 	Created time.Time `toml:"created"`
 }
 
-// Extra reports whether w is an additional worktree of its repo, such as a step's,
-// rather than the task's main one. A record that doesn't name a folder in the task,
-// as after an edit by hand, isn't one.
-func (w Worktree) Extra() bool { return isFolderName(w.Dir) && w.Dir != w.Repo }
+// Extra reports whether w, one of f's worktrees, is an additional one of its repo, such as
+// a step's, rather than the task's main one. Only a task that owns branches has any. A
+// record that doesn't name a folder in the task, as after an edit by hand, isn't one.
+func (f *File) Extra(w Worktree) bool {
+	return f.TaskType().Worktrees == tasktype.WorktreesBranch && isFolderName(w.Dir) && w.Dir != w.Repo
+}
 
 // FilePath returns the path of task.toml in taskDir.
 func FilePath(taskDir string) string { return filepath.Join(taskDir, MetaDir, FileName) }

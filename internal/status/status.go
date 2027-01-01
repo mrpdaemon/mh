@@ -365,7 +365,8 @@ func (s *Status) readFrontMatter() {
 	s.FrontMatter = fm
 }
 
-// readyToArchive says whether the task is ready by its type's rule. With ReadyLanded,
+// readyToArchive says whether the task is ready by its type's rule. Of ReadyClosed, it only
+// knows the done phase so far, and holds it to what ReadyLanded does there. With ReadyLanded,
 // everything has landed and nothing is left to do; in the done phase, it also says what's
 // missing. Without a phase to say so, not even a stale one, the task must have had commits,
 // or a fresh one would be ready. A task whose type mh doesn't know is never ready.
@@ -379,6 +380,9 @@ func readyToArchive(ctx context.Context, in *task.Info, fm *FrontMatter, known t
 		blockers, err := task.Unlanded(ctx, in, known)
 		return len(blockers) == 0, blockers, err
 	case "":
+		if t.Ready != tasktype.ReadyLanded {
+			return false, nil, nil
+		}
 		// Before Unlanded, since it needs no git for unmanaged folders.
 		if past, err := task.PastBase(ctx, in); err != nil || !past {
 			return false, nil, err

@@ -17,30 +17,29 @@ import (
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
-// Each command that doesn't fit a survey, or is for a role that it lacks, refuses before it
-// changes anything, however it finds the task.
+// Each command that doesn't fit a survey or a review, or is for a role that it lacks, refuses
+// before it changes anything, however it finds the task.
 func TestCommandsByType(t *testing.T) {
 	tasks := typeSetup(t)
-	sur := filepath.Join(tasks, "sur")
-	inside := filepath.Join(sur, "app")
-	testutil.Git(t, tasks, "init", "--quiet", inside) // for mh repo init
-	brief := filepath.Join(sur, "notes", "brief.md")
-	writeTestFile(t, brief, "Look at it.\n")
+	newReview(t, "rev")
 	outside, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := filepath.Join(sur, "notes", "out.md")
+	for _, name := range []string{"sur", "rev"} {
+		dir := filepath.Join(tasks, name)
+		testutil.Git(t, tasks, "init", "--quiet", filepath.Join(dir, "app")) // for mh repo init
+		writeTestFile(t, filepath.Join(dir, "notes", "brief.md"), "Look at it.\n")
+	}
 
-	covered := map[string]bool{}
-	refuses := func(cwd, env, command string, args ...string) {
+	refuses := func(name, fits, cwd, env, command string, args ...string) {
 		t.Helper()
-		covered[command] = true
 		t.Chdir(cwd)
 		t.Setenv("MH_TASK", env)
 		before := testutil.Tree(t, tasks)
 		argv := append(strings.Fields(command)[1:], args...)
-		want := "mh: " + command + " is for development tasks; sur is a survey task\n"
+		typ := map[string]string{"sur": "survey", "rev": "review"}[name]
+		want := "mh: " + command + " is for " + fits + " tasks; " + name + " is a " + typ + " task\n"
 		if code, stdout, errOut := run(t, argv...); code != ExitFailure || stdout != "" || errOut != want {
 			t.Errorf("%q in %s: exit %d, stderr %q, want %q, stdout:\n%s", argv, cwd, code, errOut, want, stdout)
 		}
@@ -48,49 +47,74 @@ func TestCommandsByType(t *testing.T) {
 			t.Errorf("%q changed something", argv)
 		}
 	}
-	land := []string{"--repo", "app", "--approved", "0123456789"}
+	const dev, devSurvey, devReview = "development", "development and survey", "development and review"
+	both := []string{"sur", "rev"}
+	covered := map[string][]string{}
 	for _, tc := range []struct {
 		command string
+		names   []string // the tasks that it doesn't fit
+		fits    string
 		args    []string // after the task
 	}{
-		{"mh task land", land},
-		{"mh task preview", nil},
-		{"mh task add-worktree", []string{"app", "--name", "x"}},
-		{"mh task rm-worktree", []string{"app-x"}},
-		{"mh task add-branch", []string{"app", "--name", "x"}},
-		{"mh task sync", nil},
+		{"mh task land", both, dev, []string{"--repo", "app", "--approved", "0123456789"}},
+		{"mh task preview", both, dev, nil},
+		{"mh task add-worktree", both, dev, []string{"app", "--name", "x"}},
+		{"mh task rm-worktree", both, dev, []string{"app-x"}},
+		{"mh task add-branch", both, dev, []string{"app", "--name", "x"}},
+		{"mh task sync", both, dev, nil},
+		{"mh task tracker", []string{"rev"}, devSurvey, nil},
 	} {
-		refuses(outside, "", tc.command, append([]string{"sur"}, tc.args...)...)
-		refuses(sur, "", tc.command, tc.args...)
-		refuses(sur, "dev", tc.command, tc.args...)
-		refuses(outside, "sur", tc.command, tc.args...)
+		for _, name := range tc.names {
+			covered[name] = append(covered[name], tc.command)
+			dir := filepath.Join(tasks, name)
+			refuses(name, tc.fits, outside, "", tc.command, append([]string{name}, tc.args...)...)
+			refuses(name, tc.fits, dir, "", tc.command, tc.args...)
+			refuses(name, tc.fits, dir, "dev", tc.command, tc.args...)
+			refuses(name, tc.fits, outside, name, tc.command, tc.args...)
+		}
 	}
-	refuses(outside, "", "mh task add-repo", "sur", "app")
-	refuses(outside, "", "mh task new", "sur", "--repos", "app", "--issue", "acme/widgets#1", "--no-run")
-	refuses(inside, "", "mh repo init")
+	for _, name := range both {
+		covered[name] = append(covered[name], "mh task add-repo", "mh task new", "mh repo init")
+		refuses(name, dev, outside, "", "mh task add-repo", name, "app")
+		refuses(name, dev, outside, "", "mh task new", name, "--repos", "app", "--issue", "acme/widgets#1", "--no-run")
+		refuses(name, dev, outside, "", "mh task new", name) // before it asks for the repos
+		refuses(name, dev, filepath.Join(tasks, name, "app"), "", "mh repo init")
+	}
+	covered["rev"] = append(covered["rev"], "mh task add-issue")
+	refuses("rev", devSurvey, outside, "", "mh task add-issue", "rev", "acme/widgets#1")
 	survey, _ := tasktype.Get("survey")
-	for _, c := range survey.Excludes {
-		if !covered[c] {
-			t.Errorf("%s has no test", c)
+	for name, typ := range map[string]*tasktype.Type{"sur": survey, "rev": tasktype.Review} {
+		for _, c := range typ.Excludes {
+			if !slices.Contains(covered[name], c) {
+				t.Errorf("%s has no test in %s", c, name)
+			}
 		}
 	}
 
-	for _, role := range []string{"builder", "reviewer"} {
-		refuses(outside, "", "mh role "+role, "--task", "sur")
-		refuses(outside, "", "mh role "+role, "--task", "sur", "--sections")
-		refuses(sur, "", "mh role "+role)
-		refuses(outside, "sur", "mh role "+role)
+	for _, tc := range []struct{ name, role, fits string }{{"sur", "builder", dev}, {"sur", "reviewer", devReview}, {"rev", "builder", dev}} {
+		dir := filepath.Join(tasks, tc.name)
+		brief, out := filepath.Join(dir, "notes", "brief.md"), filepath.Join(dir, "notes", "out.md")
+		command := "mh role " + tc.role
+		refuses(tc.name, tc.fits, outside, "", command, "--task", tc.name)
+		refuses(tc.name, tc.fits, outside, "", command, "--task", tc.name, "--sections")
+		refuses(tc.name, tc.fits, dir, "", command)
+		refuses(tc.name, tc.fits, outside, tc.name, command)
+		args := []string{"--brief", brief, "--out", out}
+		if tc.role == "reviewer" {
+			refuses(tc.name, tc.fits, outside, "", "mh agent begin reviewer", args...)
+			refuses(tc.name, tc.fits, outside, "", "mh agent finish", "--out", out, "--review", "01234567")
+		} else {
+			args = append(args, "--worktree", filepath.Join(dir, "app"))
+		}
+		refuses(tc.name, tc.fits, outside, "", "mh agent run "+tc.role, args...)
 	}
-	refuses(outside, "", "mh agent run builder", "--brief", brief, "--out", out, "--worktree", inside)
-	refuses(outside, "", "mh agent run reviewer", "--brief", brief, "--out", out)
-	refuses(outside, "", "mh agent begin reviewer", "--brief", brief, "--out", out)
-	refuses(outside, "", "mh agent finish", "--out", out, "--review", "01234567")
 
 	t.Chdir(outside)
 	t.Setenv("MH_TASK", "")
 	for _, args := range [][]string{
 		{"task", "preview", "dev"}, {"task", "sync", "dev"}, {"role", "builder", "--task", "dev"}, {"role", "builder"},
 		{"role", "explorer", "--task", "sur"}, {"role", "task-summary", "--task", "sur"}, {"task", "status", "sur"},
+		{"role", "explorer", "--task", "rev"}, {"role", "reviewer", "--task", "rev"}, {"role", "task-summary", "--task", "rev"}, {"task", "status", "rev"},
 	} {
 		if code, _, errOut := run(t, args...); code != ExitOK || strings.Contains(errOut, " is for ") {
 			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)

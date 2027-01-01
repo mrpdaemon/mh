@@ -34,12 +34,12 @@ func TestTypeErrors(t *testing.T) {
 		survey     bool // register it
 		want       []string
 	}{
-		{name: "unknown type", more: "[types.review]\nprofile = \"quick\"\n",
-			want: []string{`types.review (from $CONFIG/config.d/more.toml): unknown type of task "review"; the types are: development`}},
-		{name: "without keys", more: "[types.review]\n",
-			want: []string{`types.review (from $CONFIG/config.d/more.toml): unknown type of task "review"; the types are: development`}},
-		{name: "from --set, with another type", sets: []string{"types.review.profile=nope"}, survey: true,
-			want: []string{`types.review (from --set): unknown type of task "review"; the types are: development, survey`}},
+		{name: "unknown type", more: "[types.audit]\nprofile = \"quick\"\n",
+			want: []string{`types.audit (from $CONFIG/config.d/more.toml): unknown type of task "audit"; the types are: development, review`}},
+		{name: "without keys", more: "[types.audit]\n",
+			want: []string{`types.audit (from $CONFIG/config.d/more.toml): unknown type of task "audit"; the types are: development, review`}},
+		{name: "from --set, with another type", sets: []string{"types.audit.profile=nope"}, survey: true,
+			want: []string{`types.audit (from --set): unknown type of task "audit"; the types are: development, review, survey`}},
 		{name: "unknown profile", more: "[types.development]\nprofile = \"nope\"\n",
 			want: []string{`types.development.profile (from $CONFIG/config.d/more.toml): no profile named "nope"; want one of quick, test`}},
 		{name: "of another type", more: "[types.survey]\nprofile = \"nope\"\n[types.development]\nprofile = \"quick\"\n", survey: true,

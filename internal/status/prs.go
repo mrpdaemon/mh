@@ -68,10 +68,10 @@ func (o origins) of(ctx context.Context, c *config.Config, name string) (github.
 
 // newPRFacts finds the branches of s to look up. An unmanaged task has none, since it
 // has no .mh/ for the answer, and creating one would make it managed. Nor has one whose
-// type has no pull requests.
+// type doesn't find them by branch.
 func newPRFacts(ctx context.Context, c *config.Config, s *Status, repos origins) *prFacts {
 	f := &prFacts{s: s}
-	if t := s.TaskType(); !s.Managed || t != nil && t.PRs == tasktype.PRsNone {
+	if t := s.TaskType(); !s.Managed || t != nil && t.PRs != tasktype.PRsByBranch {
 		return f
 	}
 	var failed []string

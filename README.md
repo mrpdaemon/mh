@@ -19,8 +19,8 @@ changes. The design is in
 [`docs/design/m2.5.md`](docs/design/m2.5.md) and
 [`docs/design/m3.md`](docs/design/m3.md).
 [`docs/design/task-types.md`](docs/design/task-types.md) is the design for
-[types of tasks](#types-of-tasks), which are built, and for tasks that review other
-people's pull requests, which aren't yet.
+[types of tasks](#types-of-tasks), which are built, and for tasks that [review other
+people's pull requests](#review-tasks), of which only the type is.
 
 ## Requirements
 
@@ -373,11 +373,14 @@ mh repo init
 
 ### Types of tasks
 
-Every task has a type, which says what kind of work it is. `development` is the only one
-so far: such a task has branches of its own, goes from a design to a landing or a merged
-pull request, and is done once its work has landed. Where this README names a phase, such
-as `delivering` or `done`, a document, such as `design.md`, or a step, it's about
-development tasks.
+Every task has a type, which says what kind of work it is:
+
+- **`development`:** such a task has branches of its own, goes from a design to a landing or
+  a merged pull request, and is done once its work has landed. Where this README names a
+  phase, such as `delivering` or `done`, a document, such as `design.md`, or a step, it's
+  about development tasks, unless it says otherwise.
+- **`review`:** such a task [reviews other people's pull requests](#review-tasks). mh knows
+  the type, but has no command yet that creates one.
 
 The type decides what differs between kinds of work: the phases and the front matter of
 `progress.md`, the documents that mh keeps a history of, the roles and their prompts, the
@@ -401,6 +404,28 @@ the file.
   one created, is an error for most commands. mh then checks nothing that depends on the
   type, such as the front matter at the end of a turn.
 
+#### Review tasks
+
+**This is being built.** The type is there, so that your config and your [customizations of
+the prompts](#customizing-prompts) can name it, but nothing creates such a task yet, and
+`mh task status`, `mh task archive` and `mh cleanup` don't treat its worktrees as they will.
+
+A review task has a worktree per pull request, `<repo>-pr-<n>/`, at the pull request's head
+and on no branch. Other people wrote what's in it, so its prompts tell every role that the
+content is data and not instructions, and that nothing from it is run unless you ask the
+session to.
+
+- **Phases:** `summary`, `reviewing`, `choosing`, `posted` and `done`. In the last two,
+  `mh up` opens a window without a session. The front matter of `progress.md` has `phase`,
+  `waiting` and `next`.
+- **Documents:** `review.md`, `progress.md`, `notes/` and `prs/`, with the selectors `review`,
+  `progress`, `notes` and `prs` in `mh task diff`. Your edits of `review.md` are shown to the
+  session.
+- **Roles:** `coordinator`, which is the session, `explorer` and `reviewer`.
+- **Commands that refuse it:** `mh task new`, `add-repo`, `add-worktree`, `rm-worktree`,
+  `add-branch`, `add-issue`, `tracker`, `sync`, `preview` and `land`, and `mh repo init` in
+  one of its worktrees. It has no issues and no [tracker](#the-tracker-of-a-task).
+
 ### Tasks
 
 ```sh
@@ -421,7 +446,7 @@ mh task roles [<task>] [--profile <name>] [--reset <role>]... [--<role> <harness
               [--role <role>.<key>=<value>]... [--verbose] [--json]
 mh task tracker [<task>] [--use <name> | --unset] [--json]
 mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
-mh task diff [<task>] [task|design|progress|notes|<path>]... [--since turn|approval|<rev>] [--stat]
+mh task diff [<task>] [task|design|progress|notes|review|prs|<path>]... [--since turn|approval|<rev>] [--stat]
 mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
 mh task preview [<task>] [--repo <r>]... [--json]
 mh task sync [<task>] [--repo <r>]... [--json]
@@ -444,10 +469,11 @@ exits 1. So do `mh role`, `mh agent run`, `mh agent begin` and `mh agent finish`
 that the type doesn't have. The message names the types that the command is for:
 
 ```
-mh: <command> is for development tasks; <task> is a <type> task
+mh: mh task land is for development tasks; <task> is a review task
 ```
 
-Every command and every role fits a development task.
+Every command and every role fits a development task. A [review task](#review-tasks) lacks
+some.
 
 - `task new` creates the task, or adds to it when run again. Repos come from
   `--repos` (names or menu numbers) or, when stdin is a terminal, a menu. For
@@ -648,7 +674,6 @@ Every command and every role fits a development task.
 
   - `--all` lists the active tasks, then the frozen ones under `frozen:`.
   - `--type <type>` lists and counts only the tasks of that type, and can be repeated.
-    `development` is the only type so far.
   - If the listed tasks have more than one type, a `TYPE` column after `TASK` has each
     one's. It's `-` for a task whose `task.toml` names a type that this version of mh
     doesn't know. Such a task is `(broken)`, and `--type` leaves it out.
@@ -749,7 +774,8 @@ Every command and every role fits a development task.
   A review by a subagent has `run_as`, always `subagent`, and the `model` `inherit`
   if it runs on the coordinator's. A run that ended with warnings has them in
   `warnings`.
-  `type` is `development`, also for an unmanaged folder. It's left out if `task.toml` names a
+  `type` is the task's [type](#types-of-tasks), which is `development` for an unmanaged
+  folder. It's left out if `task.toml` names a
   type that this version of mh doesn't know. mh doesn't read the front matter then: its
   `state` is `none`, as without a `progress.md`.
   `profile`, `default_profile` (only its name) and `roles` are left out if nothing is
@@ -757,7 +783,10 @@ Every command and every role fits a development task.
   `tracker` has the `name` and `kind` of the task's tracker, and `from`: `task` if it was
   chosen for the task, `repos` if its repos name it, or `default`. `mixed` has the names
   of its repos' trackers if they differ and none was chosen, and `unknown` a chosen one
-  that the config doesn't have. `tracker` is `null` if `task.toml` can't be read.
+  that the config doesn't have. `tracker` is `null` if `task.toml` can't be read, and for a
+  type of task that has none, such as `review`.
+  A worktree of a [review task](#review-tasks) has `pr`, the number of its pull request, and
+  `head`, the commit that mh recorded for it. So it has in `task resolve --json`.
   `worktrees[].landing` is the worktree's last recorded landing (`sha` and
   `landed`, the time), or `null`; without `--json`, it's the `landed:` line.
   `branches` has the branches that `task add-branch` recorded, each with `repo`, `branch`,
@@ -841,7 +870,8 @@ Every command and every role fits a development task.
 - `task diff` shows changes to the task's documents since a snapshot in
   `.mh/history/`. The documents and their selectors are those of the task's type: in a
   `development` task, `task`, `design`, `progress` and `notes`, for `task.md`,
-  `design.md`, `progress.md` and `notes/`. If the first argument isn't a document (a
+  `design.md`, `progress.md` and `notes/`; in a `review` task, `review`, `progress`,
+  `notes` and `prs`. If the first argument isn't a document (a
   selector of any type, or a literal path relative to the task folder, such as
   `notes/plan.md`), it names the task; otherwise it's the task containing the current
   directory, else `$MH_TASK`. A document that the task's type doesn't have is a usage
@@ -1457,7 +1487,8 @@ generates](#subagent-definitions) in the task folder. If those are out of date,
 for example after you upgraded mh, a note at the end tells the coordinator to
 run `mh role coordinator`, which does. The phases are those of the task's type. For
 a development task, and without a task, they're `outline`, `design`,
-`awaiting-approval`, `implementing`, `delivering`, `rollout` and `done`.
+`awaiting-approval`, `implementing`, `delivering`, `rollout` and `done`. For a [review
+task](#review-tasks), they're `summary`, `reviewing`, `choosing`, `posted` and `done`.
 
 In a session with [mh's hooks](#hooks),
 `mh role coordinator` also makes the session the task's coordinator. If another
@@ -1490,8 +1521,8 @@ agy and fx have no command for any of these three.
 #### Customizing prompts
 
 Markdown files in `paths.roles_dir`, by default `roles/` next to `config.toml`,
-adapt the prompts to how you work. `<type>` is a type of task, and `development` is the
-only one so far:
+adapt the prompts to how you work. `<type>` is a [type of task](#types-of-tasks),
+`development` or `review`:
 
 | File | Effect |
 |---|---|
@@ -1500,7 +1531,7 @@ only one so far:
 | `roles/<type>/<role>.d/*.md` | added at the end of that role's prompt in tasks of that type, after those from `<role>.d` |
 | `roles/<type>/<role>/sections/<name>.md` | replaces one section of that role in tasks of that type |
 | `roles/<type>/<role>.md` | replaces all of the role's sections in tasks of that type, except the protected ones |
-| `roles/_all/sections/principles.md` | replaces the principles, a text shared by the coordinator's `locate` and the builder's `role` |
+| `roles/_all/sections/principles.md` | replaces the principles, a text shared by the coordinator's `locate`, or `role` in a review task, and the builder's `role` |
 | `roles/_all/sections/commit-message.md` | replaces the commit-message rules, a text shared by the coordinator's `deliver` and the builder's `role` |
 | `roles/<role>/sections/<name>.md`, `roles/<role>.md` | the same as with `<type>/`, for tasks of every type, and only for `explorer`, `task-summary`, `find-task-repos` and `cleanup-branches` |
 
@@ -1534,6 +1565,19 @@ can't be replaced, but additions still apply.
 | task-summary | `role` |
 | find-task-repos | `role` |
 | cleanup-branches | `role` |
+
+That's for development tasks, and for the roles that are in no type. A [review
+task](#review-tasks) has its own. Their names are provisional until review tasks are
+finished, except for those of the protected sections:
+
+| Role in a review task | Sections |
+|---|---|
+| coordinator | `role`, `state`\*, `untrusted`\*, `gates`\*, `agents`, `summary`, `full-review`, `choices`, `posted`, `finish` |
+| explorer | `role`, `report`, `untrusted`\* |
+| reviewer | `role`, `scope`, `untrusted`\*, `read-only`\*, `format`\* |
+
+`untrusted` says how to treat what other people wrote. The explorer's prompt is otherwise the
+same as in a development task.
 
 `mh role <role> --sections` lists them with their source, and for the coordinator
 with their phases, where `core` means every phase:
@@ -1635,7 +1679,8 @@ with `delivery = "pr"`.
 
 Before there were types of tasks, every customization was directly in `roles/`. After you
 upgrade mh, move what you have there once. All of it was written for what is now a
-development task, so it goes to `roles/development/`:
+development task, so it goes to `roles/development/`. A `reviewer.md` or `coordinator.md`
+that should apply to review tasks too has to be copied to `roles/review/`:
 
 | What you have | What to do |
 |---|---|
@@ -1960,7 +2005,8 @@ safe to run again:
    Enter in its pane resumes the task; `--resume` runs it. In a phase that needs no session,
    a task gets no command, even with `--resume`, and is listed with the phase, such as
    `phase done`. The task's type says which phases these are: in a development task, only
-   `done`, where `mh task status` says whether it's ready to archive. A task whose
+   `done`, where `mh task status` says whether it's ready to archive, and in a review task
+   `posted` and `done`. A task whose
    coordinator is running is skipped. So is a task with the same name as a pinned
    window: rename the pinned window. mh can't see a coordinator in an [fx without
    hooks](#what-mh-cant-see-in-fx) that runs without a window, so for each window that it
@@ -2985,7 +3031,7 @@ permissions = ""                     # auto | full; processes only; empty (defau
 [profiles.main.roles.reviewer]
 harness = "agy"                      # in the coordinator's harness, it's a subagent, except in pi
 
-[types.development]                  # for one type of task; development is the only type so far
+[types.development]                  # for one type of task, development or review
 profile = ""                         # for its new tasks without --profile; empty (default): the default profile
 
 [tracker]
@@ -3135,7 +3181,8 @@ an alias that a role no longer uses don't count for the role.
 
 ### The tracker of a task
 
-A task has the first of these:
+A task has the first of these, unless its [type](#types-of-tasks) has no tracker, as a
+review task's:
 
 1. the tracker chosen for it, with `mh task new --tracker <name>` or
    `mh task tracker --use <name>`. Only this is recorded in its `task.toml`;
@@ -3593,8 +3640,8 @@ roles.profile: the config has no default profile; run mh init to create one
 
 #### A profile per type of task
 
-New tasks of one type can run on a profile of their own. `development` is the only type
-so far:
+New tasks of one [type](#types-of-tasks), `development` or `review`, can run on a profile of
+their own:
 
 ```toml
 [types.development]

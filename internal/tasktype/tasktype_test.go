@@ -21,10 +21,10 @@ func TestTable(t *testing.T) {
 			t.Errorf("Get(%q) = %v, %v", typ.Name, got, ok)
 		}
 	}
-	if got := Names(); !slices.Equal(got, []string{"development"}) {
+	if got := Names(); !slices.Equal(got, []string{"development", "review"}) {
 		t.Errorf("names %q", got)
 	}
-	for _, name := range []string{"review", ""} {
+	for _, name := range []string{"audit", ""} {
 		if got, ok := Get(name); ok || got != nil {
 			t.Errorf("Get(%q) = %v, %v", name, got, ok)
 		}
@@ -34,12 +34,12 @@ func TestTable(t *testing.T) {
 func TestRegister(t *testing.T) {
 	other := valid()
 	remove := Register(other)
-	if got, ok := Get("other"); !ok || got != other || !slices.Equal(Names(), []string{"development", "other"}) {
+	if got, ok := Get("other"); !ok || got != other || !slices.Equal(Names(), []string{"development", "review", "other"}) {
 		t.Errorf("registered: %v, %v, names %q", got, ok, Names())
 	}
 	panics(t, "already registered", valid())
 	remove()
-	if _, ok := Get("other"); ok || len(All()) != 1 {
+	if _, ok := Get("other"); ok || len(All()) != 2 {
 		t.Errorf("still there after its removal: %q", Names())
 	}
 	remove()
@@ -75,6 +75,10 @@ func TestRegisterChecks(t *testing.T) {
 		"unknown worktree policy 0":              func(t *Type) { t.Worktrees = 0 },
 		"unknown ready rule 0":                   func(t *Type) { t.Ready = 0 },
 		"unknown pull request rule 9":            func(t *Type) { t.PRs = 9 },
+		"by number need each other":              func(t *Type) { t.PRs = PRsByNumber },
+		"need each other":                        func(t *Type) { t.Worktrees = WorktreesPRHead },
+		"ready to archive needs pull requests":   func(t *Type) { t.Ready, t.PRs, t.PRPhases = ReadyClosed, PRsNone, nil },
+		"unknown ready rule 4":                   func(t *Type) { t.Ready = 4 },
 		"needs a done phase":                     func(t *Type) { t.DonePhase = "" },
 		"but no pull requests":                   func(t *Type) { t.PRs = PRsNone },
 		"rules for the key approved":             func(t *Type) { t.Keys = []string{KeySteps, KeyWaiting} },

@@ -11,6 +11,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/events"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -65,6 +66,10 @@ func TestTrackerOf(t *testing.T) {
 		if got := TrackerOf(c, f); !reflect.DeepEqual(got, tc.want) || got.Plain() != tc.plain {
 			t.Errorf("%s: %+v, plain %v\nwant %+v, plain %v", tc.name, got, got.Plain(), tc.want, tc.plain)
 		}
+	}
+	review := &File{Type: tasktype.Review.Name, Tracker: "other", Worktrees: []Worktree{{Repo: "gh"}}}
+	if got := TrackerOf(c, review); !reflect.DeepEqual(got, TrackerChoice{Tracker: config.Tracker{Kind: "none"}}) || !got.Plain() {
+		t.Errorf("a type without a tracker: %+v", got)
 	}
 	if got := TrackerOf(c, nil); !reflect.DeepEqual(got, byDefault) || !got.Plain() {
 		t.Errorf("without a task.toml: %+v", got)

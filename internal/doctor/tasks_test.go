@@ -229,9 +229,9 @@ func TestTasksWithABrokenReviewer(t *testing.T) {
 	remove(t, link)
 	write(t, link, "Mine.")
 	wantIn(t, run("roles.reviewer.run_as=process"), "tasks", "ok task a: its generated files are up to date")
-	wantIn(t, run(), "tasks", "warn tasks: generated files not checked, since roles/reviewer.md isn't in the folder of a type of task [move it to ~/.config/mh/roles/development/reviewer.md]")
+	wantIn(t, run(), "tasks", "warn tasks: generated files not checked, since roles/reviewer.md isn't in the folder of a type of task [move it to ~/.config/mh/roles/development/reviewer.md or ~/.config/mh/roles/review/reviewer.md, or copy it to each one that should have it]")
 	remove(t, link)
-	write(t, filepath.Join(filepath.Dir(link), "review", "reviewer.md"), "x") // of no type that mh has
+	write(t, filepath.Join(filepath.Dir(link), "audit", "reviewer.md"), "x") // of no type that mh has
 	wantIn(t, run(), "tasks", "ok task a: its generated files are up to date")
 }
 

@@ -238,8 +238,11 @@ func TestReadyToArchiveByType(t *testing.T) {
 		{"errand", "shelved", true, true, ""},
 		{"errand", "sort", false, false, ""},
 		{"errand", "", true, false, ""},
-		{"review", "done", false, false, ""}, // unknown
+		{"review", "done", true, false, noWorktrees},
+		{"review", "posted", false, false, ""},
 		{"review", "", false, false, ""},
+		{"audit", "done", false, false, ""}, // unknown
+		{"audit", "", false, false, ""},
 	} {
 		for name, want := range map[string]bool{"landed": tc.landed, "bare": tc.bare} {
 			dir := filepath.Join(f.tasks, name)
@@ -252,7 +255,11 @@ func TestReadyToArchiveByType(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.phase != "" {
-				progress(t, dir, "phase: "+tc.phase+"\napproved: 2026-12-18")
+				front := "phase: " + tc.phase
+				if typ, ok := tasktype.Get(tc.typ); !ok || typ.HasKey(tasktype.KeyApproved) {
+					front += "\napproved: 2026-12-18"
+				}
+				progress(t, dir, front)
 			}
 			e, err := task.Find(context.Background(), f.l.Config, name, "")
 			if err != nil {
@@ -962,6 +969,6 @@ func TestFrontMatterByType(t *testing.T) {
 		`progress.md front matter, line 3: unknown key "next"; the allowed keys are phase, approved and waiting`,
 	}}, NeedsYou)
 
-	write(t, task.FilePath(res.Dir), "schema = 5\ntype = \"review\"\n")
+	write(t, task.FilePath(res.Dir), "schema = 5\ntype = \"audit\"\n")
 	check("an unknown type", FrontMatter{State: frontmatter.None, Errors: []string{}, FrontMatter: frontmatter.FrontMatter{Steps: []frontmatter.Step{}}}, Unknown)
 }

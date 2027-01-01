@@ -385,7 +385,7 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 		}
 		if e != nil {
 			b.Owner, b.OwnerState = e.FullName(), OwnerActive
-			if recorded.Extra() && !inv.landedFrom[filepath.Join(e.Dir, recorded.Dir)] {
+			if e.File != nil && e.File.Extra(recorded) && !inv.landedFrom[filepath.Join(e.Dir, recorded.Dir)] {
 				b.removable = recorded.Dir
 			}
 			if b.ReadyToArchive = inv.readyToArchive(ctx, e); !b.ReadyToArchive {

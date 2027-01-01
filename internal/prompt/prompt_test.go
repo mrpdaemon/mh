@@ -195,6 +195,29 @@ func surveyPhase(phase string, only bool) *Data {
 	return d
 }
 
+// reviewData turns d into the data for a review of two pull requests.
+func reviewData(d *Data) *Data {
+	d.Type = tasktype.Review
+	dir := "/code/tasks/review-api-12"
+	d.Resolution = Resolution{Status: "found", Cwd: dir, Matches: []string{"review-api-12"}}
+	d.Task = &Task{
+		Name: "review-api-12", FullName: "review-api-12", Dir: dir, Playbook: d.Type.DefaultPlaybook,
+		Worktrees: []Worktree{
+			{Dir: "api-pr-12", Path: dir + "/api-pr-12", Repo: "api", PR: 12, Head: "4f2c9e1a7b3d5f60718293a4b5c6d7e8f9012345",
+				Delivery: "pr", DefaultBranch: "main", Stacking: "manual"},
+			{Dir: "lib-pr-3", Path: dir + "/lib-pr-3", Repo: "lib", PR: 3, Head: "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+				Delivery: "merge", DefaultBranch: "main", Stacking: "manual"},
+		},
+	}
+	return d
+}
+
+func reviewPhase(phase string, only bool) *Data {
+	d := reviewData(sampleData(RoleCoordinator, true, "none"))
+	d.Phase, d.PhaseOnly = phase, only
+	return d
+}
+
 // largeData is a coordinator's task with many repos and worktrees.
 func largeData(phase string) *Data {
 	d := sampleData(RoleCoordinator, true, "linear")
@@ -369,6 +392,30 @@ func TestGolden(t *testing.T) {
 		}
 	}
 	golden["survey-task-summary"] = surveyData(RoleTaskSummary)
+	for _, phase := range tasktype.Review.Phases {
+		golden["review-coordinator-phase-"+phase] = reviewPhase(phase, false)
+		golden["review-coordinator-only-"+phase] = reviewPhase(phase, true)
+	}
+	for suffix, base := range map[string]func(role string) *Data{
+		"":     func(role string) *Data { return sampleData(role, true, "none") },
+		"-agy": agySampleData,
+		"-fx":  fxSampleData,
+	} {
+		harness := base(RoleCoordinator).Harness
+		golden["review-coordinator-subagents"+suffix] = reviewData(withSubagentReviewer(base(RoleCoordinator), harness))
+		golden["review-coordinator-processes"+suffix] = reviewData(withProcesses(base(RoleCoordinator), RoleExplorer))
+		golden["review-reviewer-definition"+suffix] = reviewData(definitionData(withSubagentReviewer(base(RoleReviewer), harness)))
+		reviewer := base(RoleReviewer)
+		reviewer.Harness = harness
+		golden["review-reviewer-process"+suffix] = reviewData(inProcess(reviewer))
+		golden["review-explorer-definition"+suffix] = reviewData(definitionData(base(RoleExplorer)))
+		golden["review-explorer-process"+suffix] = reviewData(inProcess(base(RoleExplorer)))
+	}
+	golden["review-coordinator-processes-pi"] = reviewData(piSampleData(RoleCoordinator))
+	golden["review-coordinator-recorded-fx"] = reviewData(withSubagentReviewer(fxSampleData(RoleCoordinator), "fx"))
+	golden["review-coordinator-recorded-fx"].Recorded = true
+	golden["review-reviewer-subagent"] = reviewData(withSubagentReviewer(sampleData(RoleReviewer, true, "none"), "claude-code"))
+	golden["review-task-summary"] = reviewData(sampleData(RoleTaskSummary, true, "none"))
 	for name, d := range golden {
 		t.Run(name, func(t *testing.T) {
 			out := render(t, d)
@@ -393,6 +440,69 @@ func TestGolden(t *testing.T) {
 				t.Errorf("output differs from %s; run make golden and review the diff", path)
 			}
 		})
+	}
+}
+
+// Every role in a type whose worktrees aren't trusted is told so, whatever the user replaces
+// (docs/design/task-types.md §11.2), and no role elsewhere.
+func TestUntrusted(t *testing.T) {
+	const text = "## Untrusted content\n"
+	for _, typ := range tasktype.All() {
+		want := typ.Worktrees == tasktype.WorktreesPRHead
+		for _, role := range typ.Roles {
+			data := func(ls *Layers) *Data {
+				d := sampleData(role, true, "none")
+				if want {
+					d = reviewData(d)
+				}
+				d.Type, d.Layers = typ, ls
+				return d
+			}
+			d := data(nil)
+			sections, err := Sections(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(sections, func(s Section) bool { return s.Name == "untrusted" })
+			if (i >= 0) != want || want && (!sections[i].Protected || sections[i].Phases != nil) {
+				t.Errorf("%s's %s has the sections %+v", typ.Name, role, sections)
+			}
+			if got := strings.Count(render(t, d), text); got != map[bool]int{true: 1}[want] {
+				t.Errorf("%s's %s has the text %d times", typ.Name, role, got)
+			}
+			if !want {
+				continue
+			}
+			mine := &File{Label: "roles/mine.md", Text: "Mine."}
+			all := map[string]*File{}
+			for _, name := range sectionNames(typ, role) {
+				all[name] = mine
+			}
+			for what, ls := range map[string]*Layers{"sections": {Sections: all}, "a full replacement": {Replacement: mine}} {
+				if out := render(t, data(ls)); strings.Count(out, text) != 1 || !strings.Contains(out, "Mine.") {
+					t.Errorf("%s's %s with %s:\n%s", typ.Name, role, what, out)
+				}
+			}
+		}
+	}
+
+	// Only the session may run something, and only it refreshes.
+	session, explorer := render(t, reviewPhase(PhaseAll, false)), render(t, reviewData(sampleData(RoleExplorer, true, "none")))
+	const unless, leave = "unless the user asks for it", "Leave the worktrees at their commits."
+	if !strings.Contains(session, unless) || strings.Contains(session, leave) || strings.Contains(explorer, unless) || !strings.Contains(explorer, leave) {
+		t.Error("the session and the explorer are told the same")
+	}
+}
+
+// A pull request's worktree has no branch to name.
+func TestPullRequestFacts(t *testing.T) {
+	for _, role := range []string{RoleCoordinator, RoleExplorer, RoleReviewer, RoleTaskSummary} {
+		out := render(t, reviewData(sampleData(role, true, "none")))
+		facts := out[strings.LastIndex(out, "## Facts"):]
+		if !strings.Contains(facts, "`api-pr-12/`: ") || !strings.Contains(facts, "#12") || !strings.Contains(facts, "`4f2c9e1a7b3d5f60718293a4b5c6d7e8f9012345`") ||
+			!strings.Contains(facts, "`prs/api-pr-12/`") || strings.Contains(facts, "``") || strings.Contains(facts, " branch `,") {
+			t.Errorf("%s:\n%s", role, facts)
+		}
 	}
 }
 
@@ -1071,9 +1181,9 @@ func TestFileSet(t *testing.T) {
 		"roles/explorer/10-role.md", "roles/explorer/20-report.md",
 		"roles/find-task-repos/10-role.md",
 		"roles/task-summary/10-role.md",
-		"shared/close-issues.md", "shared/commit-message.md", "shared/file-protocol.md", "shared/gates.md",
+		"shared/close-issues.md", "shared/commit-message.md", "shared/file-protocol.md", "shared/findings-format.md", "shared/findings-hand-in.md", "shared/gates.md",
 		"shared/github-issues.md", "shared/github-tracker.md", "shared/other-trackers.md", "shared/phase.md",
-		"shared/principles.md", "shared/process.md", "shared/stop-and-report.md", "shared/tracker-facts.md",
+		"shared/principles.md", "shared/process.md", "shared/read-only.md", "shared/stop-and-report.md", "shared/tracker-facts.md", "shared/untrusted.md",
 		"types/development/facts/builder.md.tmpl", "types/development/facts/coordinator.md.tmpl", "types/development/facts/reviewer.md.tmpl",
 		"types/development/harness/agy/builder.md", "types/development/harness/agy/coordinator.md", "types/development/harness/agy/reviewer.md",
 		"types/development/harness/claude-code/builder.md", "types/development/harness/claude-code/coordinator.md",
@@ -1086,6 +1196,17 @@ func TestFileSet(t *testing.T) {
 		"types/development/roles/coordinator/27-agents.md", "types/development/roles/coordinator/30-sources.md", "types/development/roles/coordinator/40-task-doc.md", "types/development/roles/coordinator/50-design.md",
 		"types/development/roles/coordinator/60-approval.md",
 		"types/development/roles/reviewer/10-role.md", "types/development/roles/reviewer/20-scope.md", "types/development/roles/reviewer/30-read-only.md", "types/development/roles/reviewer/40-format.md",
+		"types/review/facts/coordinator.md.tmpl", "types/review/facts/reviewer.md.tmpl",
+		"types/review/harness/agy/coordinator.md", "types/review/harness/agy/reviewer.md",
+		"types/review/harness/claude-code/coordinator.md", "types/review/harness/claude-code/reviewer.md",
+		"types/review/harness/fx/coordinator.md", "types/review/harness/fx/reviewer.md",
+		"types/review/harness/pi/coordinator.md",
+		"types/review/playbooks/guided/10-summary.md", "types/review/playbooks/guided/20-full-review.md", "types/review/playbooks/guided/30-choices.md",
+		"types/review/playbooks/guided/40-posted.md", "types/review/playbooks/guided/50-finish.md",
+		"types/review/roles/coordinator/10-role.md", "types/review/roles/coordinator/20-state.md", "types/review/roles/coordinator/30-untrusted.md",
+		"types/review/roles/coordinator/40-gates.md", "types/review/roles/coordinator/50-agents.md",
+		"types/review/roles/reviewer/10-role.md", "types/review/roles/reviewer/20-scope.md", "types/review/roles/reviewer/30-untrusted.md",
+		"types/review/roles/reviewer/40-read-only.md", "types/review/roles/reviewer/50-format.md",
 	}
 	_, got, err := templates(tasktype.Development)
 	if err != nil {
@@ -1133,17 +1254,19 @@ func TestNoToolNamesOutsideHarness(t *testing.T) {
 
 // The front matter example has to stay valid as the parser changes (design M1 §7.5).
 func TestFrontMatterExample(t *testing.T) {
-	out := render(t, sampleData(RoleCoordinator, true, "none"))
-	_, rest, found := strings.Cut(out, "```yaml\n")
-	example, _, closed := strings.Cut(rest, "```\n")
-	if !found || !closed {
-		t.Fatal("no yaml example in the coordinator prompt")
-	}
-	r := frontmatter.Parse([]byte(example), tasktype.Development)
-	if r.State != frontmatter.OK {
-		t.Fatalf("example is %s: %v", r.State, r.Errors)
-	}
-	if w := r.Warnings([]string{"api", "api-step-2"}); len(w) > 0 {
-		t.Errorf("example has warnings: %v", w)
+	for _, d := range []*Data{sampleData(RoleCoordinator, true, "none"), reviewPhase(PhaseAll, false)} {
+		typ := d.TaskType()
+		_, rest, found := strings.Cut(render(t, d), "```yaml\n")
+		example, _, closed := strings.Cut(rest, "```\n")
+		if !found || !closed {
+			t.Fatalf("no yaml example in %s's coordinator prompt", typ.Name)
+		}
+		r := frontmatter.Parse([]byte(example), typ)
+		if r.State != frontmatter.OK {
+			t.Fatalf("%s's example is %s: %v", typ.Name, r.State, r.Errors)
+		}
+		if w := r.Warnings([]string{"api", "api-step-2"}); len(w) > 0 {
+			t.Errorf("%s's example has warnings: %v", typ.Name, w)
+		}
 	}
 }

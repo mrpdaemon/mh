@@ -150,9 +150,9 @@ func TestFrozenByType(t *testing.T) {
 	}
 
 	f = setup(t)
-	f.log = `unknown type "review"`
+	f.log = `unknown type "audit"`
 	f.freeze()
-	write(t, task.FilePath(f.dir), "schema = 5\ntype = \"review\"\nname = \"fix-foo\"\n")
+	write(t, task.FilePath(f.dir), "schema = 5\ntype = \"audit\"\nname = \"fix-foo\"\n")
 	if out := f.run("prompt-submit", f.payload("UserPromptSubmit")); out != promptContext(session.FrozenNotice(filepath.Base(f.dir), nil)) {
 		t.Errorf("an unknown type: %s", out)
 	}
@@ -162,7 +162,7 @@ func TestFrozenByType(t *testing.T) {
 func TestWindDownUnknownType(t *testing.T) {
 	f := setup(t)
 	f.set(func(*session.Record) {})
-	write(t, task.FilePath(f.dir), "schema = 5\ntype = \"review\"\nname = \"fix-foo\"\n")
+	write(t, task.FilePath(f.dir), "schema = 5\ntype = \"audit\"\nname = \"fix-foo\"\n")
 	f.windDown()
 	if got := f.blockReason(); got != session.WindDownNotice(nil) {
 		t.Errorf("at the end of a turn: %s", got)
@@ -185,9 +185,9 @@ func TestStopUnknownType(t *testing.T) {
 	for name, progress := range map[string]string{"valid": validFM, "invalid": badFM} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
-			f.log = `unknown type "review"`
+			f.log = `unknown type "audit"`
 			f.set(func(*session.Record) {})
-			write(t, task.FilePath(f.dir), "schema = 5\ntype = \"review\"\nname = \"fix-foo\"\n")
+			write(t, task.FilePath(f.dir), "schema = 5\ntype = \"audit\"\nname = \"fix-foo\"\n")
 			f.progress(progress)
 			f.quiet("stop", f.payload("Stop"))
 			if got := f.logged(); !slices.Equal(got, []string{"turn.ended"}) {
@@ -210,8 +210,8 @@ func TestHistoryUnknownType(t *testing.T) {
 	write(t, filepath.Join(f.dir, "task.md"), "v1\n")
 	f.quiet("stop", f.payload("Stop"))
 
-	f.log = `unknown type "review"`
-	write(t, task.FilePath(f.dir), "schema = 5\ntype = \"review\"\nname = \"fix-foo\"\n")
+	f.log = `unknown type "audit"`
+	write(t, task.FilePath(f.dir), "schema = 5\ntype = \"audit\"\nname = \"fix-foo\"\n")
 	write(t, filepath.Join(f.dir, "task.md"), "v2\n")
 	f.quiet("prompt-submit", f.payload("UserPromptSubmit"))
 	f.quiet("stop", f.payload("Stop"))

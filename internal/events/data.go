@@ -30,13 +30,16 @@ const (
 	OutcomeAdopted = "adopted"
 )
 
-// WorktreeAddedData is worktree.added's data. Adopted worktrees have no base.
+// WorktreeAddedData is worktree.added's data. Adopted worktrees have no base, and a pull
+// request's has PR and Head in place of a branch.
 type WorktreeAddedData struct {
 	Dir     string `json:"dir"`
 	Repo    string `json:"repo"`
 	Branch  string `json:"branch"`
 	Base    string `json:"base,omitempty"`
 	BaseSHA string `json:"base_sha,omitempty"`
+	PR      int    `json:"pr,omitempty"`
+	Head    string `json:"head,omitempty"`
 	Outcome string `json:"outcome"`
 }
 

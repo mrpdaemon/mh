@@ -21,7 +21,7 @@ func TestFit(t *testing.T) {
 	t.Cleanup(tasktype.Register(chore))
 
 	unknown := filepath.Join(t.TempDir(), "next")
-	writeTaskFile(t, unknown, "schema = 5\ntype = \"review\"\n")
+	writeTaskFile(t, unknown, "schema = 5\ntype = \"audit\"\n")
 	_, err := Load(unknown)
 	entries := map[string]*Entry{
 		"dev":     {Name: "dev", File: &File{FullName: "demo-dev", Type: "development"}},
@@ -41,7 +41,7 @@ func TestFit(t *testing.T) {
 		{"unknown", "mh task land", "", ""},
 		{"dev", "mh role builder", "builder", ""},
 		{"sur", "mh role builder", "builder", "mh role builder is for development tasks; demo-sur is a survey task"},
-		{"sur", "mh agent finish", "reviewer", "mh agent finish is for development and chore tasks; demo-sur is a survey task"},
+		{"sur", "mh agent finish", "reviewer", "mh agent finish is for development, review and chore tasks; demo-sur is a survey task"},
 		{"sur", "mh role explorer", "explorer", ""},
 		{"sur", "mh role task-summary", "task-summary", ""},
 		{"unknown", "mh role builder", "builder", ""},

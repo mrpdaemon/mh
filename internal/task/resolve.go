@@ -141,8 +141,10 @@ type Match struct {
 type MatchWorktree struct {
 	Dir    string `json:"dir"`
 	Repo   string `json:"repo"`
-	Branch string `json:"branch"`
+	Branch string `json:"branch"` // "" for a pull request's worktree
 	Path   string `json:"path"`
+	PR     int    `json:"pr,omitempty"`
+	Head   string `json:"head,omitempty"` // the recorded commit of the pull request
 }
 
 // MatchBranch is a recorded branch that shares its repo's main worktree with others.
@@ -260,7 +262,7 @@ func newMatch(ctx context.Context, c *config.Config, e *Entry) *Match {
 	if e.File != nil {
 		m.Issues = append(m.Issues, e.File.Issues...)
 		for _, w := range e.File.Worktrees {
-			m.Worktrees = append(m.Worktrees, MatchWorktree{Dir: w.Dir, Repo: w.Repo, Branch: w.Branch, Path: filepath.Join(e.Dir, w.Dir)})
+			m.Worktrees = append(m.Worktrees, MatchWorktree{Dir: w.Dir, Repo: w.Repo, Branch: w.Branch, Path: filepath.Join(e.Dir, w.Dir), PR: w.PR, Head: w.Head})
 		}
 		for _, b := range e.File.Branches {
 			m.Branches = append(m.Branches, MatchBranch{Repo: b.Repo, Branch: b.Branch})

@@ -851,7 +851,7 @@ func TestListTypes(t *testing.T) {
 	}
 	write(t, filepath.Join(f.tasks, "aside", ".mh", task.FrozenName), "since = [")
 	write(t, task.FilePath(filepath.Join(f.tasks, "broken")), "not toml [")
-	write(t, task.FilePath(filepath.Join(f.tasks, "next")), "schema = 5\ntype = \"review\"\n")
+	write(t, task.FilePath(filepath.Join(f.tasks, "next")), "schema = 5\ntype = \"audit\"\n")
 
 	list := func(want string, frozen, warnings int, types ...*tasktype.Type) {
 		t.Helper()
@@ -877,8 +877,9 @@ func TestListTypes(t *testing.T) {
 	list("broken:development dev:development next: sur:survey", 1, 1)
 }
 
-// A task whose type has no pull requests takes no part in the lookup, and the lookup of the
-// others is the same with it as without it.
+// A task whose type has no pull requests, or doesn't find them by branch, takes no part in
+// the lookup, also with a branch checked out. The lookup of the others is the same with it as
+// without it.
 func TestPRsByType(t *testing.T) {
 	f := newPRFixture(t, "kind = \"github\"\n")
 	survey := tasktypetest.Register(t)
@@ -911,22 +912,24 @@ func TestPRsByType(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	setType(survey.Name)
-	progress(t, sur, "phase: sort\napproved: 2026-12-18")
-	tasks, both := list()
-	if both != alone {
-		t.Errorf("the query with a survey:\n%s\nwithout one:\n%s", both, alone)
+	for typ, front := range map[*tasktype.Type]string{survey: "phase: sort\napproved: 2026-12-18", tasktype.Review: "phase: choosing"} {
+		setType(typ.Name)
+		progress(t, sur, front)
+		tasks, both := list()
+		if both != alone {
+			t.Errorf("the query with a %s:\n%s\nwithout one:\n%s", typ.Name, both, alone)
+		}
+		if s := tasks["sur"]; s.Type != typ.Name || s.PRs == nil || len(s.PRs) != 0 || s.Attention.State != Stopped || len(s.Warnings) > 0 {
+			t.Errorf("a %s: PRs %+v, attention %+v, warnings %q", typ.Name, s.PRs, s.Attention, s.Warnings)
+		}
+		wantLogged(t, sur)
+		if _, err := os.Stat(cachePath(sur)); !os.IsNotExist(err) {
+			t.Errorf("an answer was saved for the %s: %v", typ.Name, err)
+		}
+		requests := len(f.hub.Requests())
+		f.look("sur", LookupAlways)
+		f.wantRequests(requests)
 	}
-	if s := tasks["sur"]; s.Type != survey.Name || s.PRs == nil || len(s.PRs) != 0 || s.Attention.State != Stopped || len(s.Warnings) > 0 {
-		t.Errorf("sur: PRs %+v, attention %+v, warnings %q", s.PRs, s.Attention, s.Warnings)
-	}
-	wantLogged(t, sur)
-	if _, err := os.Stat(cachePath(sur)); !os.IsNotExist(err) {
-		t.Errorf("an answer was saved for the survey: %v", err)
-	}
-	requests := len(f.hub.Requests())
-	f.look("sur", LookupAlways)
-	f.wantRequests(requests)
 
 	setType(tasktype.Development.Name)
 	if s := f.look("sur", LookupAlways); len(s.PRs) != 1 {
