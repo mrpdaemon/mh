@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -614,14 +615,22 @@ func TestServerWithoutTaskVars(t *testing.T) {
 	for _, k := range []string{"MH_TASK", "MH_TASK_DIR", "MH_ROLE", "MH_OTHER"} {
 		t.Setenv(k, "leaked")
 	}
+	vars, err := gitx.AddNoHooks(nil) // as in the session of a review
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range vars {
+		name, value, _ := strings.Cut(kv, "=")
+		t.Setenv(name, value)
+	}
 	out := filepath.Join(e.Root, "out")
-	_, err := (&Runner{Socket: sock}).OpenWindow(context.Background(), WindowSpec{Session: "home", Name: "w", Dir: e.Root, Panes: []Pane{
-		{Keys: `echo "${MH_TASK-unset} ${MH_TASK_DIR-unset} ${MH_ROLE-unset} $MH_OTHER" > ` + out, Submit: true},
+	_, err = (&Runner{Socket: sock}).OpenWindow(context.Background(), WindowSpec{Session: "home", Name: "w", Dir: e.Root, Panes: []Pane{
+		{Keys: `echo "${MH_TASK-unset} ${MH_TASK_DIR-unset} ${MH_ROLE-unset} $MH_OTHER ${GIT_CONFIG_COUNT-unset} ${GIT_CONFIG_KEY_0-unset}" > ` + out, Submit: true},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitFile(t, out); got != "unset unset unset leaked\n" {
+	if got := waitFile(t, out); got != "unset unset unset leaked unset unset\n" {
 		t.Errorf("pane has %q", got)
 	}
 }
@@ -835,7 +844,15 @@ func TestAgentServices(t *testing.T) {
 	if p := agentPane(s); p.Keys != "" {
 		t.Errorf("without a command, the agent pane gets %q", p.Keys)
 	}
+	s.AgentWrapper = []string{"wrap", "--"}
+	if p := agentPane(s); p.Keys != "" {
+		t.Errorf("without a command, the agent pane gets %q", p.Keys)
+	}
 	s.AgentCommand, s.AgentUnset = []string{"agent", "it's"}, []string{"X"}
+	if p := agentPane(s); p.Keys != `mh service start a b && env -u X wrap -- agent 'it'\''s'` {
+		t.Errorf("keys with a wrapper = %s", p.Keys)
+	}
+	s.AgentWrapper = nil
 	if p := agentPane(s); p.Keys != `mh service start a b && env -u X agent 'it'\''s'` {
 		t.Errorf("keys = %s", p.Keys)
 	}

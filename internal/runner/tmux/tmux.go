@@ -91,7 +91,11 @@ func agentPane(s runner.SessionSpec) Pane {
 		env = map[string]string{}
 	}
 	maps.Copy(env, s.AgentEnv)
-	keys := runner.Quote(withoutEnv(s.AgentCommand, s.AgentUnset))
+	command := s.AgentCommand
+	if len(command) > 0 {
+		command = slices.Concat(s.AgentWrapper, command)
+	}
+	keys := runner.Quote(withoutEnv(command, s.AgentUnset))
 	if keys != "" && len(s.Services) > 0 {
 		keys = runner.Quote(append([]string{"mh", "service", "start"}, s.Services...)) + " && " + keys
 	}
@@ -738,7 +742,7 @@ func (r *Runner) run(ctx context.Context, args ...string) (string, error) {
 	}
 	cmd := exec.CommandContext(ctx, "tmux", argv...)
 	// Or a server that mh starts from a coordinator's shell would pass them to every window.
-	cmd.Env = runner.Unset(os.Environ(), runner.TaskVars)
+	cmd.Env = runner.Outside()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

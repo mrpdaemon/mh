@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"syscall"
 
 	"github.com/mrpdaemon/mh/internal/runner"
@@ -38,15 +39,22 @@ func (r *Runner) Open(_ context.Context, s runner.SessionSpec) (runner.Handle, e
 	if err != nil {
 		return runner.Handle{}, err
 	}
-	env := runner.Environ(runner.Unset(os.Environ(), s.AgentUnset), s.Env, s.AgentEnv)
+	argv := s.AgentCommand
+	if len(s.AgentWrapper) > 0 {
+		argv = slices.Concat(s.AgentWrapper, argv)
+		if path, err = LookUp(argv); err != nil {
+			return runner.Handle{}, err
+		}
+	}
+	env := runner.Environ(runner.Unset(runner.Outside(), s.AgentUnset), s.Env, s.AgentEnv)
 	if os.Getenv("MH_DEBUG") == "1" && r.DebugOut != nil {
-		fmt.Fprintln(r.DebugOut, "+ "+runner.Quote(s.AgentCommand))
+		fmt.Fprintln(r.DebugOut, "+ "+runner.Quote(argv))
 	}
 	execFn := r.Exec
 	if execFn == nil {
 		execFn = execIn
 	}
-	return runner.Handle{}, execFn(s.TaskDir, path, s.AgentCommand, env)
+	return runner.Handle{}, execFn(s.TaskDir, path, argv, env)
 }
 
 func execIn(dir, argv0 string, argv, env []string) error {

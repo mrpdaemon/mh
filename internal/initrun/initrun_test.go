@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -215,5 +216,25 @@ func TestSymlinkedPaths(t *testing.T) {
 	s.Worktree = mainLink
 	if err := Run(context.Background(), s); err == nil || !strings.Contains(err.Error(), "main checkout") {
 		t.Errorf("symlinked main checkout as worktree: %v", err)
+	}
+}
+
+// An mh that runs in the session of a review may create another task.
+func TestWithoutAgentSettings(t *testing.T) {
+	f := setup(t)
+	vars, err := gitx.AddNoHooks(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range vars {
+		name, value, _ := strings.Cut(kv, "=")
+		t.Setenv(name, value)
+	}
+	var out bytes.Buffer
+	if err := Run(context.Background(), f.spec(&out, `echo "count: ${GIT_CONFIG_COUNT-unset}"`)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "count: unset\n") {
+		t.Errorf("output %q", &out)
 	}
 }

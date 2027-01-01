@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/gates"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/harness/agy"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
@@ -253,13 +254,19 @@ func session(ctx context.Context, l *config.Loaded, in harness.Launch) (*config.
 	if h := l.Config.Harnesses[l.Config.Roles.Coordinator.Harness]; h != nil {
 		unset = h.UnsetEnv
 	}
+	var wrapper []string
+	if gates.Untrusted(f) {
+		if wrapper, err = treeWrapper(in.TaskDir); err != nil {
+			return nil, runner.SessionSpec{}, err
+		}
+	}
 	return l, runner.SessionSpec{
 		Task: in.Task, TaskDir: in.TaskDir,
 		Session:  l.Config.Runner.Tmux.TaskSession(f.Project),
 		Stacked:  l.Config.Runner.Tmux.Split == config.SplitStacked,
 		Zoom:     l.Config.Runner.Tmux.Zoom,
 		Env:      map[string]string{"MH_TASK": in.Task, "MH_TASK_DIR": in.TaskDir},
-		AgentEnv: map[string]string{"MH_ROLE": "coordinator"}, AgentUnset: unset,
+		AgentEnv: map[string]string{"MH_ROLE": "coordinator"}, AgentUnset: unset, AgentWrapper: wrapper,
 		Services: l.CoordinatorNeeds(f.TaskType().Roles),
 	}, nil
 }

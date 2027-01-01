@@ -425,6 +425,20 @@ session to.
 - **Commands that refuse it:** `mh task new`, `add-repo`, `add-worktree`, `rm-worktree`,
   `add-branch`, `add-issue`, `tracker`, `sync`, `preview` and `land`, and `mh repo init` in
   one of its worktrees. It has no issues and no [tracker](#the-tracker-of-a-task).
+- **No pushes:** mh [blocks pushes](#what-mh-blocks) to the task's repos in the session too,
+  not only in processes.
+- **No git hooks:** if your repo's `core.hooksPath` is a relative path, git would run the
+  hooks that the pull request's author wrote. So git runs no hooks in the session and in the
+  processes of the task, yours included, and no `core.fsmonitor` program. Filters and merge
+  drivers with a relative path still run, and in git 2.54 so do hooks that your config names
+  with `hook.<name>.command`.
+
+mh sets both up with `GIT_CONFIG_*` variables, by starting the session's command behind one of
+its own, `mh internal task-env`. So a shell alias or function for your harness isn't used
+there. Only the session and what it starts have these variables. The window's other pane,
+the shell after the session has ended, and a session that you start by hand don't. Neither do
+the windows, [services](#services) and processes that mh starts for other tasks from inside
+the session.
 
 ### Tasks
 
@@ -3331,7 +3345,9 @@ mh doesn't end a subagent that hangs, so if one seems stuck, ask the coordinator
 #### What mh blocks
 
 Every process started by `mh agent run` — builder, explorer and reviewer alike,
-in any harness — has two blocks set by mh itself:
+in any harness — has two blocks set by mh itself. The session of a [review
+task](#review-tasks) has the second one, as it was when the session started: a repo that the
+task gets later is only blocked from the next start on.
 
 - **Commands:** `mh task land`, `mh task archive`, `mh task delete`,
   `mh task rm-worktree`, `mh task roles`, `mh task freeze`, `mh task unfreeze` and
@@ -3352,17 +3368,20 @@ in any harness — has two blocks set by mh itself:
     `insteadOf` on the `pushurl`; if that URL is also a fetch URL, fetching from
     it fails in a process too. mh's own commands can still fetch from it: only
     the `git push` of an mh command is blocked.
-  - A run doesn't start if mh can't read a repo's remotes (for instance, a
-    broken worktree or an unregistered repo whose worktree is missing); repair
-    or remove the broken worktree. A non-numeric `GIT_CONFIG_COUNT` in the
+  - A run, or the session of a review task, doesn't start if mh can't read a repo's
+    remotes (for instance, a broken worktree or an unregistered repo whose worktree is
+    missing); repair or remove the broken worktree. A non-numeric `GIT_CONFIG_COUNT` in the
     environment is also an error.
 
-**Subagents have neither block,** since they run in the coordinator's environment,
-with its `MH_ROLE`. Only the harness's [gate rules](#gate-rules), which fx only has with
+In a review task, the same variables also [turn off git's hooks](#review-tasks), and mh removes
+`GIT_CONFIG_PARAMETERS`, with which `git -c` passes its settings on, since those would win.
+
+**Subagents have neither block,** except for the one on pushes in a review task, since they
+run in the coordinator's environment, with its `MH_ROLE`. Only the harness's [gate rules](#gate-rules), which fx only has with
 its hooks, and their prompts keep a builder, explorer or reviewer that's a subagent from
 landing, deleting or pushing. The rules don't cover `mh task roles`, `mh task run` with
-flags that change the roles, nor `git push` in a task with a `pr` repo, so there it's only
-the prompt.
+flags that change the roles, nor `git push` in a development task with a `pr` repo, so
+there it's only the prompt.
 
 **Known gaps — this isn't a security boundary:**
 

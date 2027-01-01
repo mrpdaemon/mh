@@ -1,6 +1,7 @@
 // Package gates lists the commands that need the user's yes each time, for the
 // harnesses' own permission checks (design M2 §8.2). It also has what mh itself
-// blocks in the processes of other roles than the coordinator (design M2.5 §6.3).
+// blocks in the processes of other roles than the coordinator (design M2.5 §6.3), and in
+// every agent of a task whose worktrees other people wrote (docs/design/task-types.md §9.5).
 // Both catch what an agent normally does. They aren't a security boundary.
 package gates
 
@@ -10,6 +11,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // AnyWord in a Command stands for one word, whatever it is.
@@ -58,6 +60,12 @@ var PRs = []Command{
 var Pushes = []Command{
 	{"git", "push"},
 	{"git", "-C", AnyWord, "push"},
+}
+
+// Untrusted reports whether the task's worktrees have commits that other people wrote.
+// Pushes are blocked in the session too then, and git runs no hooks.
+func Untrusted(f *task.File) bool {
+	return f.TaskType().Worktrees == tasktype.WorktreesPRHead
 }
 
 // GatesPushes reports whether a task with these worktrees should push only

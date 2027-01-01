@@ -610,12 +610,21 @@ func (r *run) buildPrompt(ctx context.Context, l *config.Loaded, o *Outcome) err
 	return nil
 }
 
-// environ returns the variables that the harness gets on top of mh's own.
+// environ returns the harness's environment.
 func (r *run) environ(ctx context.Context) ([]string, error) {
+	f, err := task.Load(r.taskDir)
+	if err != nil {
+		return nil, err
+	}
+	// mh may run under an agent of another task, whose git settings don't belong here.
+	env := runner.Unset(gitx.StripConfig(os.Environ()), r.unsetEnv)
 	// The coordinator's shell passes on its own MH_ROLE, and mh's hooks would
 	// take the harness for a second coordinator.
-	env := append([]string{"MH_ROLE=" + r.req.Role}, r.req.Env...)
-	block, err := gates.PushBlock(ctx, r.config, r.taskDir, append(runner.Unset(os.Environ(), r.unsetEnv), env...))
+	env = append(append(env, "MH_ROLE="+r.req.Role), r.req.Env...)
+	if gates.Untrusted(f) {
+		return gates.TreeEnv(ctx, r.config, r.taskDir, env)
+	}
+	block, err := gates.PushBlock(ctx, r.config, r.taskDir, env)
 	return append(env, block...), err
 }
 
@@ -640,7 +649,7 @@ func (r *run) invoke(ctx context.Context) (*headless.Result, error) {
 		Prompt: r.promptText, Model: r.model, Effort: r.effort, Session: r.session,
 		Access: r.access, ReadOnly: r.req.Role != prompt.RoleBuilder,
 		PromptFile: r.paths.Prompt, MH: r.req.MH, Dir: r.taskDir,
-		UnsetEnv: r.unsetEnv, Env: r.env,
+		Env:     r.env,
 		Timeout: r.timeout, KillGrace: r.req.KillGrace, Stdout: stdout, Stderr: stderr,
 	})
 	if err != nil && r.givesNewSession() {

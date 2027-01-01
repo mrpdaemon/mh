@@ -88,7 +88,7 @@ func RunProcess(command string) error {
 	if err := os.Chdir(home); err != nil {
 		return err
 	}
-	return syscall.Exec(sh, []string{"sh", "-c", string(start)}, runner.Unset(os.Environ(), runner.TaskVars))
+	return syscall.Exec(sh, []string{"sh", "-c", string(start)}, runner.Outside())
 }
 
 // Stop ends a service that mh started, also while another mh still waits for it

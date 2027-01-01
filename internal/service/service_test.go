@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/procx"
 	"github.com/mrpdaemon/mh/internal/runner/tmux"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -215,11 +216,19 @@ func TestAlreadyUp(t *testing.T) {
 
 func TestStart(t *testing.T) {
 	eachLauncher(t, func(t *testing.T, launcher string) {
-		env := `echo "${MH_TASK-unset} ${MH_TASK_DIR-unset} ${MH_ROLE-unset} $PWD" > "$STUB/env"; `
+		env := `echo "${MH_TASK-unset} ${MH_TASK_DIR-unset} ${MH_ROLE-unset} ${GIT_CONFIG_COUNT-unset} $PWD" > "$STUB/env"; `
 		f := newFixture(t, launcher, config.Service{Start: script(env + ready)})
 		t.Setenv("MH_TASK", "t")
 		t.Setenv("MH_TASK_DIR", "/t")
 		t.Setenv("MH_ROLE", "coordinator")
+		vars, err := gitx.AddNoHooks(nil) // as in the session of a review
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kv := range vars {
+			name, value, _ := strings.Cut(kv, "=")
+			t.Setenv(name, value)
+		}
 		f.wantStatus(StateDown, 0)
 		calls := 0
 		if err := f.Up(context.Background(), "a", func() { calls++ }); err != nil {
@@ -230,7 +239,7 @@ func TestStart(t *testing.T) {
 		}
 		pid := f.wantStarts(1)[0]
 		f.wantStatus(StateUp, pid)
-		if b, _ := os.ReadFile(filepath.Join(f.stub, "env")); string(b) != "unset unset unset "+os.Getenv("HOME")+"\n" {
+		if b, _ := os.ReadFile(filepath.Join(f.stub, "env")); string(b) != "unset unset unset unset "+os.Getenv("HOME")+"\n" {
 			t.Errorf("the service's variables and folder: %q", b)
 		}
 		where := map[string]string{"tmux": "tmux session home, window a", "background": "~/.local/state/mh/services/a/log"}[launcher]

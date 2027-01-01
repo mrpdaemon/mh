@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -298,7 +297,7 @@ func (f *fake) run(script string, inv Invocation) *Result {
 	}
 	inv.MH = exe
 	// GORACE: under -race, each exit otherwise sleeps a second.
-	inv.Env = append(inv.Env, "MH_TEST_FAKEAGENT=1", "GORACE=atexit_sleep_ms=0",
+	inv.Env = append(os.Environ(), "MH_TEST_FAKEAGENT=1", "GORACE=atexit_sleep_ms=0",
 		fakeagent.EnvScript+"="+path, fakeagent.EnvRecord+"="+f.record)
 	res, err := Run(context.Background(), f.h, inv)
 	if err != nil {
@@ -465,24 +464,20 @@ func TestDebugElidesPrompt(t *testing.T) {
 	}
 }
 
-func TestUnsetEnv(t *testing.T) {
+func TestEnv(t *testing.T) {
 	testutil.Env(t)
-	testutil.SetSSHVars(t)
-	t.Setenv("CONTROL", "kept")
-	h := textAdapter(ViaStdin, "env")
-	for _, unset := range [][]string{nil, testutil.SSHVars} {
-		res, err := Run(context.Background(), h, Invocation{UnsetEnv: unset})
+	t.Setenv("CONTROL", "own")
+	h := textAdapter(ViaStdin, "/usr/bin/env")
+	for _, c := range []struct {
+		env  []string
+		want string
+	}{{nil, "CONTROL=own\n"}, {[]string{"CONTROL=given"}, "CONTROL=given\n"}} {
+		res, err := Run(context.Background(), h, Invocation{Env: c.env})
 		if err != nil || res.Failure() != "" {
-			t.Fatalf("unset %q: %v, %+v", unset, err, res)
+			t.Fatalf("%q: %v, %+v", c.env, err, res)
 		}
-		env := string(res.Stdout)
-		testutil.CheckSSHVars(t, fmt.Sprintf("unset %q", unset), env, unset == nil)
-		if !strings.Contains(env, "CONTROL=kept\n") {
-			t.Errorf("unset %q: CONTROL is missing", unset)
+		if got := string(res.Stdout); !strings.Contains(got, c.want) || c.env != nil && got != c.want {
+			t.Errorf("%q: %q", c.env, got)
 		}
-	}
-	res, err := Run(context.Background(), h, Invocation{UnsetEnv: []string{"CONTROL"}, Env: []string{"CONTROL=added"}})
-	if err != nil || !strings.Contains(string(res.Stdout), "CONTROL=added\n") {
-		t.Errorf("Env doesn't win over UnsetEnv: %v", err)
 	}
 }
