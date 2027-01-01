@@ -338,11 +338,12 @@ func diff(ctx context.Context, repo, from, to string, format ...string) (string,
 }
 
 // Patch returns the changes between two commits or trees for people and agents to read,
-// with renames and context, and with a binary file only named. The user's git config
-// doesn't change it, but attributes do, and those come from the checkout at repo. In a
-// worktree with somebody else's files, these could hide changes from the patch.
+// with renames and context, and with a binary file only named. The user's git config and
+// global attributes don't change it. The attributes of the checkout at repo and of its
+// .git/info/attributes do, so in a worktree with somebody else's files, these could hide
+// changes from the patch.
 func Patch(ctx context.Context, repo, from, to string) (string, error) {
-	return run(ctx, repo, "-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false",
+	return run(ctx, repo, "-c", "core.attributesFile="+os.DevNull, "-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false",
 		"diff", "--patch", "--unified=3", "--inter-hunk-context=0", "--full-index", "--find-renames", "-l1000",
 		"--diff-algorithm=myers", "--indent-heuristic", "-O"+os.DevNull, "--src-prefix=a/", "--dst-prefix=b/",
 		"--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--submodule=short", "--ignore-submodules=none",

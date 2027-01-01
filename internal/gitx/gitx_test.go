@@ -1409,14 +1409,17 @@ func TestPatch(t *testing.T) {
 		t.Errorf("of trees: %v\n%s", err, got)
 	}
 
-	order := filepath.Join(filepath.Dir(clone), "order")
-	if err := os.WriteFile(order, []byte("moved.md\n"), 0o644); err != nil {
-		t.Fatal(err)
+	order, attributes := filepath.Join(filepath.Dir(clone), "order"), filepath.Join(filepath.Dir(clone), "attributes")
+	for path, content := range map[string]string{order: "moved.md\n", attributes: "*.txt -diff\n"} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, kv := range []string{"diff.context=0", "diff.interHunkContext=5", "diff.renames=false", "diff.renameLimit=1", "diff.external=false",
 		"diff.noprefix=true", "diff.mnemonicPrefix=true", "diff.srcPrefix=x/", "diff.dstPrefix=y/", "diff.algorithm=patience",
 		"diff.indentHeuristic=false", "diff.suppressBlankEmpty=true", "diff.orderFile=" + order, "diff.relative=true",
-		"diff.submodule=log", "diff.ignoreSubmodules=all", "color.ui=always", "core.abbrev=5", "core.quotePath=true"} {
+		"diff.submodule=log", "diff.ignoreSubmodules=all", "color.ui=always", "core.abbrev=5", "core.quotePath=true",
+		"core.attributesFile=" + attributes} {
 		k, v, _ := strings.Cut(kv, "=")
 		testutil.Git(t, clone, "config", k, v)
 		if got, err := gitx.Patch(ctx, clone, from, to); err != nil || got != want {
