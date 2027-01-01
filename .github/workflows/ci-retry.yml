@@ -12,6 +12,7 @@ on:
 permissions:
   actions: write # re-run jobs
   contents: read # checkout
+  pull-requests: read # is the pull request still open?
 
 jobs:
   retry:

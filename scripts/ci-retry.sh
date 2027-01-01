@@ -30,7 +30,8 @@ echo "run $RUN_ID, attempt $RUN_ATTEMPT: $(field .conclusion)"
 [ "$(field .conclusion)" = failure ] || no_retry "the run didn't fail"
 [ "$RUN_ATTEMPT" -lt "$max_attempts" ] || no_retry "this was attempt $RUN_ATTEMPT of at most $max_attempts"
 
-jobs=$(gh api "$attempt_url/jobs?per_page=100" --jq '.jobs[] | select(.conclusion != "success") | {
+# A job that needs one without a runner is skipped, and re-runs with it.
+jobs=$(gh api "$attempt_url/jobs?per_page=100" --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | {
 	id, name, conclusion,
 	never_ran: (.conclusion == "cancelled" and (.runner_id // 0) == 0 and (.steps | length) == 0)
 }')
@@ -47,6 +48,19 @@ newer=$(gh api -X GET "$api/workflows/$(field .workflow_id)/runs" \
 	--jq ".workflow_runs[] | select(.run_number > $(field .run_number)
 		and .head_repository.id == $(field .head_repository.id)) | .id")
 [ -z "$newer" ] || no_retry "the branch has a newer run"
+
+# The run itself doesn't name its pull request if that's closed or comes from a fork.
+if [ "$(field .event)" = pull_request ]; then
+	owner=$(field '.head_repository.owner.login // empty')
+	[ -n "$owner" ] || no_retry "can't tell if the pull request is open: its repository is gone"
+	open=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" \
+		-f state=open -f head="$owner:$(field .head_branch)" \
+		--jq ".[] | select(.head.repo.id == $(field .head_repository.id)) | .number") || {
+		echo "no retry: can't tell if the pull request is open: the lookup failed"
+		exit 1
+	}
+	[ -n "$open" ] || no_retry "the pull request is no longer open"
+fi
 
 # Re-running a job starts a new attempt, and GitHub then refuses the old attempt's
 # other jobs. So if there are several, re-run everything.
