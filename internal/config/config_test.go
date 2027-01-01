@@ -359,6 +359,44 @@ func TestRepoCheckCancelled(t *testing.T) {
 	}
 }
 
+// A change isn't made if its check didn't finish, but it isn't called invalid either.
+func TestChangeCancelled(t *testing.T) {
+	e := setup(t, nil)
+	text := "[repos.r]\npath = \"" + e.Root + "\"\n"
+	if err := os.WriteFile(e.ConfigFile, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(context.Context) error
+	}{
+		{"set", func(ctx context.Context) error {
+			_, err := config.Set(ctx, []string{"runner", "kind"}, "tmux", "")
+			return err
+		}},
+		{"profile", func(ctx context.Context) error {
+			_, err := config.EditProfile(ctx, config.ProfileEdit{Name: "quick", Create: true, Set: config.RoleOverrides{"reviewer": {"effort": "low"}}})
+			return err
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.change(ctx); err == nil || config.CutShort(err) || !strings.Contains(err.Error(), "the config is invalid") {
+				t.Errorf("error %v", err)
+			}
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			err := tt.change(cancelled)
+			if !config.CutShort(err) || strings.Contains(err.Error(), "invalid") ||
+				!strings.Contains(err.Error(), "the config wasn't fully checked") || !strings.Contains(err.Error(), "nothing was changed") {
+				t.Errorf("cancelled: error %v", err)
+			}
+			if got, err := os.ReadFile(e.ConfigFile); err != nil || string(got) != text {
+				t.Errorf("config.toml: %v, %q", err, got)
+			}
+		})
+	}
+}
+
 func TestInitAndHookConflict(t *testing.T) {
 	e := setup(t, nil)
 	hooks := filepath.Join(e.Root, "hooks")

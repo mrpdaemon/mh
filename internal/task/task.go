@@ -194,7 +194,9 @@ func Base(l *config.Loaded, taskDir string, f *File) *config.Loaded {
 // validation errors, but not those about roles that the task's type lacks.
 func Config(ctx context.Context, l *config.Loaded, taskDir string, f *File) (*config.Loaded, error) {
 	t, err := withRoles(ctx, Base(l, taskDir, f), f.nameIn(taskDir), f.TaskType(), f.Roles)
-	if err != nil {
+	if config.CutShort(err) {
+		err = fmt.Errorf("the config with the roles in %s wasn't fully checked:\n%w", FilePath(taskDir), err)
+	} else if err != nil {
 		err = fmt.Errorf("invalid config with the roles in %s:\n%w", FilePath(taskDir), err)
 	}
 	return t, err

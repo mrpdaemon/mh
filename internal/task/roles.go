@@ -24,6 +24,9 @@ func newRoles(ctx context.Context, l *config.Loaded, t *tasktype.Type, o NewOpti
 	}
 	roles := RolesToRecord(l, profile, o.Roles)
 	merged, err := withRoles(ctx, l, o.Name, t, roles)
+	if config.CutShort(err) {
+		return nil, nil, fmt.Errorf("the roles for the new task weren't fully checked (nothing was changed):\n%w", err)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid roles for the new task (nothing was changed):\n%w", err)
 	}
@@ -169,7 +172,9 @@ func ChangeRoles(ctx context.Context, l *config.Loaded, taskDir string, o Change
 		if sameRoles(l, f, changed) {
 			return errUnchanged
 		}
-		if res.New, err = withRoles(ctx, Base(l, taskDir, changed), f.nameIn(taskDir), f.TaskType(), changed.Roles); err != nil {
+		if res.New, err = withRoles(ctx, Base(l, taskDir, changed), f.nameIn(taskDir), f.TaskType(), changed.Roles); config.CutShort(err) {
+			return fmt.Errorf("the roles for %s weren't fully checked:\n%w", f.nameIn(taskDir), err)
+		} else if err != nil {
 			return fmt.Errorf("invalid roles for %s:\n%w", f.nameIn(taskDir), err)
 		}
 		if res.Old, _ = Config(ctx, l, taskDir, f); res.Old == nil {

@@ -30,6 +30,9 @@ func NewProfile(ctx context.Context, o NewProfileOptions) (config.ProfileResult,
 	if l == nil {
 		return unchanged(err)
 	}
+	if config.CutShort(err) {
+		return config.ProfileResult{}, fmt.Errorf("the config wasn't fully checked (nothing was changed):\n%w", err)
+	}
 	if err != nil {
 		return config.ProfileResult{}, fmt.Errorf("invalid config (nothing was changed):\n%w\nfix these, or create the profile with flags: --%s, --role or --from",
 			err, strings.Join(config.RoleNames, ", --"))

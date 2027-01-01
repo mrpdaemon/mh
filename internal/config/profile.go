@@ -108,7 +108,9 @@ func EditProfile(ctx context.Context, e ProfileEdit) (ProfileResult, error) {
 		opts.Replace = map[string]string{}
 		maps.Copy(opts.Replace, e.Replace)
 		maps.Copy(opts.Replace, texts)
-		if after, err = Load(ctx, opts); err != nil {
+		if after, err = Load(ctx, opts); CutShort(err) {
+			return ProfileResult{}, fmt.Errorf("with this change, the config wasn't fully checked (nothing was changed):\n%w", err)
+		} else if err != nil {
 			return ProfileResult{}, fmt.Errorf("with this change, the config is invalid (nothing was changed):\n%w", err)
 		}
 		res.Warnings = after.Warnings

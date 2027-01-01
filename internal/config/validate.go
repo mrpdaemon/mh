@@ -47,6 +47,12 @@ type KeyError struct {
 
 func (e *KeyError) Unwrap() error { return e.Err }
 
+// CutShort reports whether err, from Load or a change of the config, has a check that the
+// context ended, so that it doesn't show that the config is invalid.
+func CutShort(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 func (e *KeyError) Error() string {
 	if len(e.Settings) > 0 {
 		return e.Key + ": " + e.Detail()

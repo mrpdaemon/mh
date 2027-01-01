@@ -21,6 +21,10 @@ type skipped struct {
 	onlyFiles bool // the task's models were still noted for checkModels
 }
 
+func gitHangs() skipped {
+	return skipped{why: fmt.Sprintf("git didn't answer within %s", gitTimeout), fix: "find out why git hangs in the repos"}
+}
+
 func (c *checker) checkTasks(ctx context.Context) {
 	const name = "tasks"
 	if c.tasksErr != nil || c.keyError("paths.tasks_dir") != nil {
@@ -33,6 +37,8 @@ func (c *checker) checkTasks(ctx context.Context) {
 		skip = skipped{why: "git doesn't work", fix: "fix git first"}
 	case c.configInvalid():
 		skip = skipped{why: "the config isn't valid", fix: "correct the config first"}
+	case slices.ContainsFunc(c.loadErrs, config.CutShort):
+		skip = gitHangs()
 	case len(c.loadErrs) > 0:
 		skip = skipped{why: "a repo's path isn't valid", fix: "correct the repos' paths first"}
 	}
@@ -99,7 +105,7 @@ func (c *checker) checkTask(ctx context.Context, e *task.Entry) (skip skipped, g
 		}
 	}
 	if ctx.Err() != nil { // then the errors blame the repos
-		return skipped{why: fmt.Sprintf("git didn't answer within %s", gitTimeout), fix: "find out why git hangs in the repos"}, false
+		return gitHangs(), false
 	}
 	roles := roleErrors(err)
 	var misplaced *prompt.MisplacedError
