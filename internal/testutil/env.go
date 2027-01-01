@@ -16,6 +16,20 @@ const (
 	GitEmail = "mh-test@example.com"
 )
 
+// gitConfig starts no maintenance after commits, fetches and pushes, which costs
+// processes and can change a repo behind a test, and gives new repos no sample
+// hooks, and so no hooks folder.
+const gitConfig = `[init]
+	defaultBranch = main
+	templateDir =
+[maintenance]
+	auto = false
+[gc]
+	auto = 0
+[receive]
+	autogc = false
+`
+
 // Environment describes the temp directories Env set up.
 type Environment struct {
 	Root       string // parent of everything below
@@ -77,7 +91,7 @@ func Env(t testing.TB) *Environment {
 	}
 	writeFile(t, e.ConfigFile, "")
 	SetProfile(t, e)
-	writeFile(t, e.GitConfig, "[init]\n\tdefaultBranch = main\n")
+	writeFile(t, e.GitConfig, gitConfig)
 
 	for _, kv := range os.Environ() {
 		if name, _, _ := strings.Cut(kv, "="); !keepVar(name) {

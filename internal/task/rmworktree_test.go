@@ -307,8 +307,6 @@ func TestRemoveWorktreeKeepsOtherRecords(t *testing.T) {
 // git leaves a record without a path out of its list, so the check can't look there.
 func TestRemoveWorktreeMissingUnreadableRecord(t *testing.T) {
 	s := newStepTask(t)
-	// Else git's detached maintenance after a commit can prune the record first.
-	testutil.Git(t, s.app, "config", "maintenance.auto", "false")
 	s.integrate()
 	if err := os.RemoveAll(s.step); err != nil {
 		t.Fatal(err)

@@ -104,12 +104,12 @@ func originTemplate(t testing.TB, branch string) []treeEntry {
 	return tree
 }
 
-// readTree returns everything under root, except git's sample hooks.
+// readTree returns everything under root.
 func readTree(t testing.TB, root string) []treeEntry {
 	t.Helper()
 	var tree []treeEntry
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || strings.HasSuffix(path, ".sample") {
+		if err != nil {
 			return err
 		}
 		fi, err := d.Info()
@@ -143,9 +143,7 @@ func buildOrigin(t testing.TB, branch string) string {
 	Git(t, root, "clone", "--quiet", origin, seed)
 	Commit(t, seed, "README.md", "# origin\n", "Initial commit")
 	Commit(t, seed, "file.txt", "one\ntwo\nthree\n", "Add file.txt")
-	// Without autogc, no detached maintenance changes the origin after the push.
-	// A local push doesn't pass -c on to the receiving side.
-	Git(t, seed, "push", "--quiet", "--receive-pack=git -c receive.autogc=false receive-pack", "origin", branch)
+	Git(t, seed, "push", "--quiet", "origin", branch)
 	return origin
 }
 
