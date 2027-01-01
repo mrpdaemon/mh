@@ -414,7 +414,7 @@ want that, and goes through the findings with you.
 
 **Some of it isn't built yet.** mh has no command that posts a review: the session shows you
 what the author should hear, and you post it. `mh task status` and `mh task list` don't look up
-the pull requests, and `mh cleanup` doesn't list the review tasks that are ready to archive.
+the pull requests.
 
 A review task has a worktree per pull request, `<repo>-pr-<n>/`, at the pull request's head
 and on no branch. Other people wrote what's in it, so its prompts tell every role that the
@@ -455,9 +455,10 @@ What else is different in such a task:
   go once all the worktrees are removed. `--absorbed-by` records the task that this one
   continues in, as for other tasks, but doesn't change what's safe to lose: a commit of
   your own is in the way even if the other task has it.
-- **Ready to archive:** the phase is `done`, and nothing is in the way as above. That all
-  pull requests are merged or closed will count as well, in any phase, but `mh task status`
-  doesn't look these up yet.
+- **Ready to archive:** the phase is `done`, or all pull requests are merged or closed,
+  whatever the phase; and nothing is in the way as above. [`mh cleanup`](#cleanup) looks the
+  pull requests up, and lists the reviews that are ready. `mh task status` doesn't look them
+  up yet, so there only the phase counts.
 - **No pushes:** mh [blocks pushes](#what-mh-blocks) to the task's repos in the session too,
   not only in processes, and [`git push` is gated](#gate-rules) whatever the repos'
   `delivery`. That also holds for `mh task land` of a development task in one of these repos:
@@ -1388,8 +1389,9 @@ pull requests:
 - **`mh task sync`** asks once, for all branches of the task, and [moves those with a pull
   request](#tasks) to where they are on GitHub.
 - **[`mh cleanup`](#cleanup)** asks about leftover branches in every repo with
-  `kind = "github"`, and shows their pull requests. [`/mh:cleanup-branches`](#cleanup)
-  has an agent read the branches that are `unique` even so.
+  `kind = "github"`, and shows their pull requests. In the same request, it asks whether
+  those of your [review tasks](#review-tasks) are merged or closed.
+  [`/mh:cleanup-branches`](#cleanup) has an agent read the branches that are `unique` even so.
 - **A repo that `gh` can't see,** such as a private one of another account, has a warning
   of its own. Its pull requests stay as they were last known.
 - **Changes** in the state, draft, review, checks, base or head go to the event log as
@@ -2846,7 +2848,8 @@ mh cleanup delete <repo>:<branch>... [--worktree <path>]... [--force]
 
 `mh task archive` and `mh task delete` remove what belongs to one task. `mh cleanup`
 lists what's left over from anything else, in all registered repos or in those
-given with `--repo`: the worktrees and local branches that no active task owns.
+given with `--repo`: the worktrees and local branches that no active task owns. It also
+lists the [review tasks](#review-tasks) that are ready to archive, since these own no branch.
 It fetches every branch of each repo into `refs/remotes/origin/`, without pruning,
 asks GitHub about the [pull requests](#pull-requests) of repos there, and changes
 nothing else. It exits 0 whatever it finds.
@@ -2865,6 +2868,8 @@ app (main): 1 active worktree
   3 branches: 1 landed, 1 merged, 1 unique; 1 worktree: 1 elsewhere
 nothing to clean up: lib, tools
 missing checkouts: old-repo (~/code/old-repo)
+reviews that are ready to archive:
+  mh task archive app-pr-31
 ```
 
 **Worktrees** are listed by class. Those in an active task's folder are only
@@ -2884,13 +2889,17 @@ gone, the state names them on their own, since only git's record leads to them t
 `--json` has their commit in `autostash`. If no branch is checked out, it also has the
 verdict on the commit that is. If mh can't inspect a worktree, the state is an error,
 and there may be work in the folder: for example, if the folder can't be read, its
-`.git` file is gone, or another repo is there now.
+`.git` file is gone, or another repo is there now. mh runs no git hooks and no
+`core.fsmonitor` program in these worktrees, here and when it deletes one, since a
+[review task](#review-tasks) could have left it, with somebody else's scripts.
 
 **Branches** are listed with their owner, except for the default branch:
 
 - The owner is the active task that recorded the branch in its `task.toml` or has
   it checked out in its folder, or else the last archived task that recorded it.
-  mh doesn't guess from names.
+  mh doesn't guess from names. A review task owns no branch, and `mh task archive` keeps one
+  that you checked out in its folder. So that one is listed like any other, with the folder
+  under `IN USE`.
 - An active task's branches are listed only if the task is ready to archive. For a merged
   pull request, mh goes by the rules of `task archive`, so `mh task status`, which
   fetches nothing, can say something else.
@@ -2914,6 +2923,13 @@ The verdict says whether deleting the branch would lose work, by the rules of
 | `merged` | in the head of a pull request that was merged into `origin/<default>`: that of any branch in the repo that mh looks one up for |
 | `unique` | none of these, with the number of commits that are in neither `origin/<default>` nor `origin/<branch>` |
 
+**Reviews** are listed if their phase is `done`, or if every one of their pull requests is
+merged or closed, and only if [nothing would be lost](#review-tasks) with their worktrees.
+With `--repo`, it's the reviews with a pull request in one of these repos, and mh then also
+looks up those that they have in other repos. Pull requests are looked up in repos with
+`kind = "github"`. If GitHub can't be asked, only the phase counts. If one in a repo can't be
+read, a warning says so, and only the phase counts for the reviews with a pull request there.
+
 If a remote can't be reached, mh warns and uses the refs it has, so `pushed` may
 then be out of date. It also warns about a task whose `task.toml` can't be read,
 since that task's branches may show up without an owner. If GitHub can't be asked, or
@@ -2923,7 +2939,8 @@ one fails, the warning names them, and the other branches aren't affected.
 
 `--json` has the same and more: `warnings`, and for each of `repos` its
 `worktrees`, `branches` and `warnings`. Each branch's `pr` has `number`, `url`, `state`
-(`open`, `merged` or `closed`) and `draft`, or is `null`.
+(`open`, `merged` or `closed`) and `draft`, or is `null`. `ready_reviews` has the `task` of
+each review that's ready to archive, and the `command` that archives it.
 
 **`mh cleanup delete`** deletes the branches and worktrees that you name, or only
 worktrees if you name no branch. It deletes only on your machine, and never changes
@@ -2960,7 +2977,8 @@ then asks, and anywhere else it goes ahead. It refuses, also with `--force`:
   task may own it;
 - any branch of a repo where git's record of a worktree can't be read or doesn't say
   where the worktree is, since the branch may be in use there;
-- a branch in use in a worktree, unless you name every such worktree too;
+- a branch in use in a worktree, unless you name every such worktree too, which doesn't
+  help for one in a review task's folder;
 - a worktree that is locked, has uncommitted changes or untracked files, or can't
   be inspected;
 - a folder that several of git's worktree records name, while it still exists;

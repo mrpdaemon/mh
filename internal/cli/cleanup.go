@@ -20,11 +20,13 @@ func newCleanupCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "cleanup",
-		Short: "List the worktrees and local branches that no active task owns",
+		Short: "List the worktrees and local branches that no active task owns, and finished reviews",
 		Long: "List the worktrees and local branches of the registered repos that no active task owns,\n" +
 			"and whether deleting each branch would lose work. It fetches every branch of each repo,\n" +
 			"asks GitHub about the pull requests of repos there, and changes nothing else. It exits 0\n" +
 			"whatever it finds.\n\n" +
+			"It also lists the review tasks that are ready to archive. With --repo, those are the ones\n" +
+			"with a pull request in one of these repos.\n\n" +
 			"mh cleanup delete deletes those that you name.",
 		// Also what makes a mistyped subcommand a usage error, since this isn't a plain group.
 		Args: cobra.NoArgs,
@@ -70,6 +72,16 @@ func printCleanupWarnings(w io.Writer, rep *cleanup.Report) {
 }
 
 func printCleanup(out io.Writer, rep *cleanup.Report) {
+	printRepos(out, rep)
+	if len(rep.ReadyReviews) > 0 {
+		fmt.Fprintln(out, "reviews that are ready to archive:")
+		for _, r := range rep.ReadyReviews {
+			fmt.Fprintf(out, "  %s\n", table.Printable(r.Command))
+		}
+	}
+}
+
+func printRepos(out io.Writer, rep *cleanup.Report) {
 	if len(rep.Repos) == 0 {
 		fmt.Fprintln(out, "no repos registered; add one with mh repo add <path|url>")
 		return

@@ -106,11 +106,7 @@ func Delete(ctx context.Context, plan *Plan) (*Result, error) {
 	if len(plan.Problems) > 0 {
 		return &Result{Problems: plan.Problems}, nil
 	}
-	fetched := map[string]*Repo{}
-	for _, r := range plan.Report.Repos {
-		fetched[r.Repo] = r
-	}
-	now, err := check(ctx, plan.c, plan.req, fetched)
+	now, err := check(ctx, plan.c, plan.req, plan.Report)
 	if err != nil {
 		return &Result{}, err
 	}
@@ -132,7 +128,7 @@ func Delete(ctx context.Context, plan *Plan) (*Result, error) {
 		if signalled.Err() != nil {
 			return res, errInterrupted
 		}
-		err := gitx.WorktreeRemove(ctx, w.Repo.Path, w.Path, false)
+		err := gitx.WorktreeRemove(gitx.WithoutHooks(ctx), w.Repo.Path, w.Path, false)
 		// git may drop the record in spite of an error. With several for one path, it takes any of them.
 		dropped := slices.IndexFunc(left, func(o PlannedWorktree) bool { return gone(filepath.Join(o.adminDir, "gitdir")) })
 		if dropped >= 0 {
@@ -212,7 +208,7 @@ type place struct{ path, what string }
 // key tells items of repos apart, also if two names lead to one checkout.
 func key(repoPath, item string) string { return gitx.RealPath(repoPath) + "\x00" + item }
 
-func check(ctx context.Context, c *config.Config, req Request, fetched map[string]*Repo) (*Plan, error) {
+func check(ctx context.Context, c *config.Config, req Request, before *Report) (*Plan, error) {
 	k := &checker{Plan: &Plan{Report: &Report{}, c: c, req: req}, worktrees: map[string]bool{}, branches: map[string]bool{}}
 	var repos []string
 	var branches []Target
@@ -236,7 +232,7 @@ func check(ctx context.Context, c *config.Config, req Request, fetched map[strin
 		return k.Plan, ctx.Err()
 	}
 	var err error
-	if k.Report, k.inv, err = scan(ctx, c, repos, fetched); err != nil {
+	if k.Report, k.inv, err = scan(ctx, c, repos, before); err != nil {
 		return nil, err
 	}
 	for _, e := range slices.Concat(k.inv.active, k.inv.archived) {
@@ -307,7 +303,7 @@ func (k *checker) locate(ctx context.Context) []location {
 				continue
 			}
 			// Another repo may have a stale record for the same path.
-			if w, dup := found[path]; !dup || w.repo != name && adminDirs[i] != "" && gitx.CheckWorktree(ctx, adminDirs[i], g.Path) == nil {
+			if w, dup := found[path]; !dup || w.repo != name && adminDirs[i] != "" && gitx.CheckWorktree(gitx.WithoutHooks(ctx), adminDirs[i], g.Path) == nil {
 				found[path] = location{name, g.Path}
 			}
 		}
@@ -435,9 +431,12 @@ func (k *checker) checkBranch(ctx context.Context, r *Repo, t Target) {
 		return
 	}
 	for _, path := range b.Worktrees {
-		switch linked := slices.ContainsFunc(r.Worktrees, func(w Worktree) bool { return w.Path == path }); {
-		case !linked:
+		i := slices.IndexFunc(r.Worktrees, func(w Worktree) bool { return w.Path == path })
+		switch {
+		case i < 0:
 			k.problem(item, "in use in the main checkout, %s", path)
+		case r.Worktrees[i].Class == ClassActive: // a review's, which doesn't own the branch
+			k.problem(item, "in use in %s, in the folder of active task %s", path, containing(k.inv.active, gitx.RealPath(path)).FullName())
 		case !k.worktrees[key(r.Path, gitx.RealPath(path))]:
 			k.problem(item, "in use in %s; to delete both, name that with --worktree", path)
 		}
@@ -484,8 +483,10 @@ func (k *checker) archiveHint(ctx context.Context, e *task.Entry) string {
 }
 
 func archiveHint(name string) string {
-	return ", which is ready to archive: mh task archive " + name
+	return ", which is ready to archive: " + archiveCommand(name)
 }
+
+func archiveCommand(name string) string { return "mh task archive " + name }
 
 func gone(path string) bool {
 	_, err := os.Lstat(path)
