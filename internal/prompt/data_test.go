@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 	"github.com/mrpdaemon/mh/internal/tasktype/tasktypetest"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
@@ -114,6 +116,49 @@ harness = "claude-code"
 	}
 }
 
+// What a review records about its pull requests gets into the facts of each role.
+func TestNewDataOfReview(t *testing.T) {
+	e := testutil.Env(t)
+	const sha = "4f2c9e1a7b3d5f60718293a4b5c6d7e8f9012345"
+	writeFile(t, e.ConfigFile, "[tracker]\nkind = \"linear\"\n[repos.app]\npath = \""+testutil.Clone(t, testutil.Origin(t))+"\"\n")
+	l, err := config.Load(context.Background(), config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeFile(t, task.FilePath(dir), `schema = 5
+type = "review"
+name = "review-app-12"
+[[worktrees]]
+dir = "app-pr-12"
+repo = "app"
+pr = 12
+head = "`+sha+`"
+[roles.coordinator]
+harness = "claude-code"
+`)
+	f, err := task.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := &task.Resolution{Status: task.Found, Matches: []*task.Match{{Name: "x", Entry: &task.Entry{Name: "x", Dir: dir, File: f}}}}
+	for _, role := range []string{RoleCoordinator, RoleExplorer, RoleReviewer, RoleTaskSummary} {
+		d := NewData(context.Background(), l, Input{Role: role, Resolution: res})
+		if role == RoleCoordinator {
+			d.Phase = PhaseAll
+		}
+		want := Worktree{Dir: "app-pr-12", Path: filepath.Join(dir, "app-pr-12"), Repo: "app", PR: 12, Head: sha, Delivery: "merge", DefaultBranch: "main", Stacking: "manual"}
+		if d.Task == nil || len(d.Task.Worktrees) != 1 || d.Task.Worktrees[0] != want {
+			t.Fatalf("task %+v, want the worktree %+v", d.Task, want)
+		}
+		out := render(t, d)
+		facts := out[strings.LastIndex(out, "## Facts"):]
+		if !strings.Contains(facts, "#12 ") || !strings.Contains(facts, "recorded at `"+sha+"`") || strings.Contains(facts, "linear") {
+			t.Errorf("%s:\n%s", role, facts)
+		}
+	}
+}
+
 func TestNewDataPlaybook(t *testing.T) {
 	testutil.Env(t)
 	tasktypetest.Register(t)
@@ -189,6 +234,8 @@ func TestSetTrackers(t *testing.T) {
 	}
 	chosen := worktrees("lib")
 	chosen.Tracker = "other"
+	review := worktrees("web")
+	review.Type = tasktype.Review.Name
 	for _, tc := range []struct {
 		name   string
 		file   *task.File
@@ -201,6 +248,7 @@ func TestSetTrackers(t *testing.T) {
 		{"a repo on kind github", worktrees("docs"), from(issues, task.TrackerFromRepos), []Tracker{byDefault, more, other}},
 		{"repos that differ", worktrees("web", "lib"), from(byDefault, task.TrackerFromDefault, "github", "other"), []Tracker{issues, more, other}},
 		{"chosen", chosen, from(other, task.TrackerFromTask), []Tracker{byDefault, issues, more}},
+		{"a type without a tracker", review, Tracker{Kind: "none"}, nil},
 	} {
 		d := &Data{}
 		d.setTrackers(c, nil) // as NewData does before it has the task
