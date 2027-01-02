@@ -3,6 +3,7 @@ package gitx
 import (
 	"context"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -154,6 +155,70 @@ func DeleteBranch(ctx context.Context, repo, name string) error {
 	return err
 }
 
+// ownRefs is where mh's own refs are, which keep commits that are in no branch.
+const ownRefs = "refs/mh/"
+
+// Ref is a ref by its full name.
+type Ref struct {
+	Name string
+	SHA  string
+}
+
+// CreateRef makes name, a full ref name under refs/mh/, point at commit. It's an error if
+// it's there already with another commit.
+func CreateRef(ctx context.Context, repo, name, commit string) error {
+	if !strings.HasPrefix(name, ownRefs) {
+		return fmt.Errorf("%q isn't under %s", name, ownRefs)
+	}
+	if !fullID.MatchString(commit) {
+		return fmt.Errorf("%q isn't a full commit ID", commit)
+	}
+	_, err := run(ctx, repo, "update-ref", name, commit, strings.Repeat("0", len(commit)))
+	if err != nil {
+		if at, atErr := RevParse(ctx, repo, name); atErr == nil && at == commit {
+			return nil
+		}
+	}
+	return err
+}
+
+// Refs lists the refs under prefix, which ends with a slash, by name.
+func Refs(ctx context.Context, repo, prefix string) ([]Ref, error) {
+	if !strings.HasPrefix(prefix, "refs/") || !strings.HasSuffix(prefix, "/") {
+		return nil, fmt.Errorf("%q isn't a folder of refs", prefix)
+	}
+	out, err := run(ctx, repo, "for-each-ref", "--format=%(objectname) %(refname)", prefix)
+	if err != nil {
+		return nil, err
+	}
+	var refs []Ref
+	for line := range strings.Lines(out) {
+		sha, name, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if strings.HasPrefix(name, prefix) { // git takes prefix for a pattern
+			refs = append(refs, Ref{Name: name, SHA: sha})
+		}
+	}
+	return refs, nil
+}
+
+// DeleteRefs deletes the refs under prefix, which is under refs/mh/ and ends with a slash.
+// After an error, some may be left.
+func DeleteRefs(ctx context.Context, repo, prefix string) error {
+	if !strings.HasPrefix(prefix, ownRefs) {
+		return fmt.Errorf("%q isn't under %s", prefix, ownRefs)
+	}
+	refs, err := Refs(ctx, repo, prefix)
+	if err != nil {
+		return err
+	}
+	for _, r := range refs {
+		if _, err := run(ctx, repo, "update-ref", "-d", r.Name, r.SHA); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // RevParse resolves ref to a commit ID.
 func RevParse(ctx context.Context, repo, ref string) (string, error) {
 	return runLine(ctx, repo, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
@@ -272,6 +337,19 @@ func diff(ctx context.Context, repo, from, to string, format ...string) (string,
 		"--submodule=short", "--ignore-submodules=none", from, to, "--")...)
 }
 
+// Patch returns the changes between two commits or trees for people and agents to read,
+// with renames and context, and with a binary file only named. The user's git config and
+// global attributes don't change it. The attributes of the checkout at repo and of its
+// .git/info/attributes do, so in a worktree with somebody else's files, these could hide
+// changes from the patch.
+func Patch(ctx context.Context, repo, from, to string) (string, error) {
+	return run(ctx, repo, "-c", "core.attributesFile="+os.DevNull, "-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false",
+		"diff", "--patch", "--unified=3", "--inter-hunk-context=0", "--full-index", "--find-renames", "-l1000",
+		"--diff-algorithm=myers", "--indent-heuristic", "-O"+os.DevNull, "--src-prefix=a/", "--dst-prefix=b/",
+		"--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--submodule=short", "--ignore-submodules=none",
+		from, to, "--")
+}
+
 // FileStat is a changed file's line counts, which are nil for a binary file.
 type FileStat struct {
 	Path    string `json:"path"`
@@ -346,18 +424,29 @@ func Missing(ctx context.Context, repo, rev string, refs ...string) ([]Commit, e
 // which also catches squash and rebase landings. A conflict or any difference
 // counts as not contained, as does a branch with unrelated history that adds anything.
 func ContainedIn(ctx context.Context, repo, branch, target string) (bool, error) {
-	out, err := run(ctx, repo, "merge-tree", "--write-tree", "--no-messages", "--allow-unrelated-histories", target, branch)
-	if err != nil {
-		// Exit 1 also covers unknown refs; only a conflict prints a tree ID.
-		if exitCode(err) == 1 && strings.TrimSpace(out) != "" {
-			return false, nil
-		}
+	merged, conflicted, err := MergeTree(ctx, repo, target, branch)
+	if err != nil || conflicted {
 		return false, err
 	}
-	merged, _, _ := strings.Cut(out, "\n")
 	targetTree, err := runLine(ctx, repo, "rev-parse", "--verify", target+"^{tree}")
 	if err != nil {
 		return false, err
 	}
-	return strings.TrimSpace(merged) == targetTree, nil
+	return merged == targetTree, nil
+}
+
+// MergeTree merges theirs into ours without touching a worktree or a ref, and returns the
+// resulting tree. After a conflict, the tree has files with conflict markers.
+func MergeTree(ctx context.Context, repo, ours, theirs string) (tree string, conflicted bool, err error) {
+	out, err := run(ctx, repo, "merge-tree", "--write-tree", "--no-messages", "--allow-unrelated-histories", ours, theirs)
+	tree, _, _ = strings.Cut(out, "\n")
+	tree = strings.TrimSpace(tree)
+	// Exit 1 also covers unknown refs; only a conflict prints a tree ID.
+	if exitCode(err) == 1 && tree != "" {
+		return tree, true, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return tree, false, nil
 }

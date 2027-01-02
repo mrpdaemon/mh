@@ -1361,3 +1361,152 @@ func TestRemoteURLs(t *testing.T) {
 		t.Errorf("in a subfolder: %v", err)
 	}
 }
+
+func TestWorktreeAddDetached(t *testing.T) {
+	_, clone := setup(t)
+	first := testutil.Git(t, clone, "rev-parse", "main~1")
+	wt := filepath.Join(filepath.Dir(clone), "wt")
+	if err := gitx.WorktreeAddDetached(ctx, clone, wt, first); err != nil {
+		t.Fatal(err)
+	}
+	list, err := gitx.WorktreeList(ctx, clone)
+	if err != nil || len(list) != 2 || list[1].Path != wt || list[1].Head != first || !list[1].Detached {
+		t.Errorf("%+v, %v", list, err)
+	}
+	if b := testutil.Git(t, clone, "for-each-ref", "--format=%(refname)", "refs/heads/"); b != "refs/heads/main" {
+		t.Errorf("branches: %q", b)
+	}
+	if err := gitx.WorktreeAddDetached(ctx, clone, wt, first); err == nil {
+		t.Error("added a worktree in a folder that's there")
+	}
+	gone := filepath.Join(filepath.Dir(clone), "gone")
+	if err := gitx.WorktreeAddDetached(ctx, clone, gone, strings.Repeat("ab", 20)); err == nil {
+		t.Error("added a worktree at an unknown commit")
+	}
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Errorf("the folder is there: %v", err)
+	}
+}
+
+func TestPatch(t *testing.T) {
+	_, clone := setup(t)
+	from := testutil.Commit(t, clone, "é.txt", "1\n2\n3\n4\n\n6\n7\n8\n", "From")
+	testutil.Git(t, clone, "mv", "README.md", "moved.md")
+	testutil.Commit(t, clone, "é.txt", "1\n2\n3\n4\n\nsix\n7\n8\n", "Edit and rename")
+	to := testutil.Commit(t, clone, "a.bin", "\x00\x01", "Binary")
+
+	want, err := gitx.Patch(ctx, clone, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"rename from README.md\nrename to moved.md\n", "--- a/é.txt\n+++ b/é.txt\n@@ -3,6 +3,6 @@",
+		"\n 4\n \n-6\n+six\n 7\n 8\n", "Binary files /dev/null and b/a.bin differ\n"} {
+		if !strings.Contains(want, sub) {
+			t.Errorf("no %q in:\n%s", sub, want)
+		}
+	}
+	if got, err := gitx.Patch(ctx, clone, from+"^{tree}", to+"^{tree}"); err != nil || got != want {
+		t.Errorf("of trees: %v\n%s", err, got)
+	}
+
+	order, attributes := filepath.Join(filepath.Dir(clone), "order"), filepath.Join(filepath.Dir(clone), "attributes")
+	for path, content := range map[string]string{order: "moved.md\n", attributes: "*.txt -diff\n"} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kv := range []string{"diff.context=0", "diff.interHunkContext=5", "diff.renames=false", "diff.renameLimit=1", "diff.external=false",
+		"diff.noprefix=true", "diff.mnemonicPrefix=true", "diff.srcPrefix=x/", "diff.dstPrefix=y/", "diff.algorithm=patience",
+		"diff.indentHeuristic=false", "diff.suppressBlankEmpty=true", "diff.orderFile=" + order, "diff.relative=true",
+		"diff.submodule=log", "diff.ignoreSubmodules=all", "color.ui=always", "core.abbrev=5", "core.quotePath=true",
+		"core.attributesFile=" + attributes} {
+		k, v, _ := strings.Cut(kv, "=")
+		testutil.Git(t, clone, "config", k, v)
+		if got, err := gitx.Patch(ctx, clone, from, to); err != nil || got != want {
+			t.Errorf("with %s: %v\n%s\nwant:\n%s", kv, err, got, want)
+		}
+	}
+}
+
+func TestMergeTree(t *testing.T) {
+	_, clone := setup(t)
+	testutil.Git(t, clone, "switch", "--quiet", "-c", "side")
+	testutil.Commit(t, clone, "side.txt", "side\n", "Side")
+	testutil.Git(t, clone, "switch", "--quiet", "main")
+	main := testutil.Commit(t, clone, "file.txt", "ONE\ntwo\nthree\n", "Main")
+
+	tree, conflicted, err := gitx.MergeTree(ctx, clone, main, "side")
+	if err != nil || conflicted {
+		t.Fatalf("%v, %v", conflicted, err)
+	}
+	if got := testutil.Git(t, clone, "ls-tree", "--name-only", tree); got != "README.md\nfile.txt\nside.txt" {
+		t.Errorf("merged tree: %q", got)
+	}
+	if out, err := gitx.Patch(ctx, clone, tree, "side"); err != nil || strings.Contains(out, "side.txt") || !strings.Contains(out, "-ONE\n+one\n") {
+		t.Errorf("%v\n%s", err, out)
+	}
+
+	testutil.Git(t, clone, "switch", "--quiet", "side")
+	testutil.Commit(t, clone, "file.txt", "eins\ntwo\nthree\n", "Conflict")
+	tree, conflicted, err = gitx.MergeTree(ctx, clone, main, "side")
+	if err != nil || !conflicted || testutil.Git(t, clone, "cat-file", "-t", tree) != "tree" {
+		t.Errorf("conflict: %q, %v, %v", tree, conflicted, err)
+	}
+	if _, _, err := gitx.MergeTree(ctx, clone, main, "no-such-branch"); err == nil {
+		t.Error("merged an unknown branch")
+	}
+}
+
+func TestOwnRefs(t *testing.T) {
+	_, clone := setup(t)
+	first, second := testutil.Git(t, clone, "rev-parse", "main~1"), testutil.Git(t, clone, "rev-parse", "main")
+	create := func(name, commit string) {
+		t.Helper()
+		if err := gitx.CreateRef(ctx, clone, name, commit); err != nil {
+			t.Error(err)
+		}
+	}
+	create("refs/mh/review/app/1/1", first)
+	create("refs/mh/review/app/1/1", first)
+	create("refs/mh/review/app/1/2", second)
+	create("refs/mh/review/app-2/1/1", first)
+	for _, c := range [][2]string{
+		{"refs/mh/review/app/1/1", second}, // another commit
+		{"refs/mh/review/app", first},      // a folder of refs
+		{"refs/mh/review/a..b/1", first},
+		{"refs/heads/x", first},
+		{"refs/mh/review/app/1/3", "main"},
+		{"refs/mh/review/app/1/3", strings.Repeat("ab", 20)},
+	} {
+		if err := gitx.CreateRef(ctx, clone, c[0], c[1]); err == nil {
+			t.Errorf("created %s at %s", c[0], c[1])
+		}
+	}
+
+	list := func(prefix string, want ...gitx.Ref) {
+		t.Helper()
+		if got, err := gitx.Refs(ctx, clone, prefix); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: %+v, %v, want %+v", prefix, got, err, want)
+		}
+	}
+	other := gitx.Ref{Name: "refs/mh/review/app-2/1/1", SHA: first}
+	list("refs/mh/review/app/", gitx.Ref{Name: "refs/mh/review/app/1/1", SHA: first}, gitx.Ref{Name: "refs/mh/review/app/1/2", SHA: second})
+	list("refs/mh/review/app*/")
+	list("refs/mh/review//")
+
+	before := testutil.Git(t, clone, "for-each-ref")
+	for _, prefix := range []string{"", "refs/heads/", "refs/", "refs/mh/review/app"} {
+		if err := gitx.DeleteRefs(ctx, clone, prefix); err == nil {
+			t.Errorf("deleted %q", prefix)
+		}
+	}
+	if after := testutil.Git(t, clone, "for-each-ref"); after != before {
+		t.Errorf("refs:\n%s\nwant:\n%s", after, before)
+	}
+	for range 2 {
+		if err := gitx.DeleteRefs(ctx, clone, "refs/mh/review/app/"); err != nil {
+			t.Error(err)
+		}
+	}
+	list("refs/mh/", other)
+}

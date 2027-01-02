@@ -48,10 +48,12 @@ type state struct {
 	Failure  string   `json:"failure"`
 	NoStacks bool     `json:"no_stacks"`
 	Hidden   []string `json:"hidden"`  // repos, as owner/name
+	Private  []string `json:"private"` // the same
 	Delete   bool     `json:"delete"`  // the head branches of merged PRs
-	Last     int      `json:"last"`    // the last number that a PR or a stack got
-	Remarks  int      `json:"remarks"` // how many reviews and comments were written, for their URLs
+	Last     int      `json:"last"`    // the last number that a PR, an issue or a stack got
+	Remarks  int      `json:"remarks"` // how many reviews, threads and comments were written, for their IDs and URLs
 	PRs      []*PR    `json:"prs"`     // oldest first
+	Issues   []Issue  `json:"issues"`
 
 	Extensions []string `json:"extensions"` // see Hub.SetExtensions
 }
@@ -62,42 +64,78 @@ type PR struct {
 	Repo        string     `json:"repo"`   // owner/name, from the path of Origin
 	Origin      string     `json:"origin"` // the bare repo
 	Title       string     `json:"title"`
-	State       string     `json:"state"` // OPEN, MERGED or CLOSED
+	Body        string     `json:"body"`
+	Author      string     `json:"author"` // "" for a deleted account
+	State       string     `json:"state"`  // OPEN, MERGED or CLOSED
 	Draft       bool       `json:"draft"`
 	Fork        bool       `json:"fork"`
+	ForkOrigin  string     `json:"fork_origin"` // the fork's bare repo, if it's from Hub.OpenFork
 	Branch      string     `json:"branch"`
 	Head        string     `json:"head"` // a commit ID, also at refs/pull/<n>/head in Origin
 	Base        string     `json:"base"`
 	Mergeable   string     `json:"mergeable"`        // MERGEABLE, CONFLICTING or UNKNOWN
 	Review      string     `json:"review"`           // a reviewDecision, or "" for null
 	Checks      string     `json:"checks"`           // a statusCheckRollup's state, or "" for null
-	Open        int        `json:"open_threads"`     // unresolved review threads
-	Resolved    int        `json:"resolved_threads"` //
+	Open        int        `json:"open_threads"`     // unresolved review threads that only count, next to Threads
+	Resolved    int        `json:"resolved_threads"` // the same for resolved ones
 	Stack       int        `json:"stack"`            // the stack's number, or 0
 	Position    int        `json:"position"`         // in the stack, from 1 at the bottom
 	MergeCommit string     `json:"merge_commit"`
 	MergedAt    *time.Time `json:"merged_at"`
 
-	HeadAt   *time.Time `json:"head_at"` // see Hub.Push; nil if DeleteBranches deleted the branch
-	Reviews  []Review   `json:"reviews"` // oldest first, as are Comments
-	Comments []Comment  `json:"comments"`
+	HeadAt    *time.Time `json:"head_at"`   // see Hub.Push; nil if DeleteBranches deleted the branch
+	Reviews   []Review   `json:"reviews"`   // oldest first, as are Threads and Comments
+	Threads   []Thread   `json:"threads"`   //
+	Comments  []Comment  `json:"comments"`  // on the PR itself
+	Requested []string   `json:"requested"` // see Hub.RequestReview
+}
+
+// Issue is an issue, of which only its number matters.
+type Issue struct {
+	Number int    `json:"number"`
+	Repo   string `json:"repo"`
 }
 
 // Review is a review of a PR, or a reply in one of its threads.
 type Review struct {
+	ID       string    `json:"id"`
 	URL      string    `json:"url"`
-	Author   string    `json:"author"`   // "" for a deleted account
+	Author   string    `json:"author"` // "" for a deleted account
+	Body     string    `json:"body"`
 	State    string    `json:"state"`    // COMMENTED, APPROVED, CHANGES_REQUESTED, DISMISSED or PENDING
 	Commit   string    `json:"commit"`   // the PR's head at the time, until Hub.SetReviewCommit
 	Comments int       `json:"comments"` // inline ones
 	At       time.Time `json:"at"`
 }
 
-// Comment is a comment on a PR itself.
+// Comment is a comment on a PR itself, or in a thread.
 type Comment struct {
+	ID     string    `json:"id"`
 	URL    string    `json:"url"`
 	Author string    `json:"author"` // "" for a deleted account
+	Body   string    `json:"body"`
 	At     time.Time `json:"at"`
+
+	// in a thread
+	Commit string `json:"commit"` // the one that it was written on
+	Review string `json:"review"` // the ID of the review that it's part of
+}
+
+// Place is where a thread is in the diff.
+type Place struct {
+	Path      string `json:"path"`
+	Line      int    `json:"line"`       // 0 for a thread on the whole file
+	StartLine int    `json:"start_line"` // 0 for a thread on one line
+	Old       bool   `json:"old"`        // the lines are those of the file before the change
+}
+
+// Thread is a review thread.
+type Thread struct {
+	Place
+	ID       string    `json:"id"`
+	Resolved bool      `json:"resolved"`
+	Outdated bool      `json:"outdated"`
+	Comments []Comment `json:"comments"` // oldest first
 }
 
 // Request is what one `gh api graphql` asked.

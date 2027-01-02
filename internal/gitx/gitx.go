@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -82,7 +83,9 @@ func runWarn(ctx context.Context, dir string, args ...string) (string, string, e
 	if os.Getenv("MH_DEBUG") == "1" {
 		fmt.Fprintln(DebugOut, "+ "+CommandLine(dir, args))
 	}
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	// The context's options are in no message, since they're long and the same each time.
+	cmd := exec.CommandContext(ctx, "git", slices.Concat([]string{"-C", dir}, contextOptions(ctx), args)...)
+	cmd.Env = environ(ctx)
 	// Don't wait on children such as ssh that keep the pipes open after git is killed.
 	cmd.WaitDelay = 5 * time.Second
 	var stdout, stderr bytes.Buffer

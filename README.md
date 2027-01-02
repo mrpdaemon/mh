@@ -3302,7 +3302,8 @@ in any harness — has two blocks set by mh itself:
   work.
   - For a remote with its own `pushurl`, git ignores `pushInsteadOf`, so mh uses
     `insteadOf` on the `pushurl`; if that URL is also a fetch URL, fetching from
-    it fails in a process too.
+    it fails in a process too. mh's own commands can still fetch from it: only
+    the `git push` of an mh command is blocked.
   - A run doesn't start if mh can't read a repo's remotes (for instance, a
     broken worktree or an unregistered repo whose worktree is missing); repair
     or remove the broken worktree. A non-numeric `GIT_CONFIG_COUNT` in the

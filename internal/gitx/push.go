@@ -37,6 +37,7 @@ func PushCommit(ctx context.Context, dir, sha, branch string) error {
 	if err := CheckRefFormatBranch(ctx, dir, branch); err != nil {
 		return &PushError{Err: err, Rejected: true}
 	}
+	ctx = underPushBlock(ctx) // also for usesHelper, which asks where the push went
 	// Tags and submodules would otherwise follow if the user's config says so.
 	out, err := run(ctx, dir, "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=check",
 		"origin", sha+":refs/heads/"+branch)
