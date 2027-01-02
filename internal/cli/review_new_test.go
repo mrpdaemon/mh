@@ -636,7 +636,6 @@ func TestReviewAddBroken(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	clone := func(to string) { testutil.Git(t, dir, "clone", "--quiet", f.origins["app"], to) }
 	broken := func(number int, want string) {
 		t.Helper()
 		before := testutil.Tree(t, dir)
@@ -652,15 +651,14 @@ func TestReviewAddBroken(t *testing.T) {
 
 	// The main checkout was cloned again, and knows nothing of the worktrees.
 	remove(f.app)
-	clone(f.app)
+	testutil.Git(t, dir, "clone", "--quiet", f.origins["app"], f.app)
 	broken(f.own, filepath.Join(dir, own)+" exists and isn't a worktree: ")
 	// Something else is in the folder's place.
 	remove(fork)
 	writeTestFile(t, filepath.Join(fork, "notes.txt"), "mine\n")
 	broken(f.fork, filepath.Join(dir, fork)+" exists and isn't a worktree")
 	remove(fork)
-	other := filepath.Join(t.TempDir(), "app")
-	clone(other)
+	other := testutil.Clone(t, f.origins["app"])
 	testutil.Git(t, other, "worktree", "add", "--quiet", "--detach", filepath.Join(dir, fork))
 	broken(f.fork, filepath.Join(dir, fork)+" is a worktree of "+other+", not of app's main checkout "+f.app)
 
