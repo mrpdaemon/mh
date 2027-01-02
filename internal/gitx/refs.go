@@ -176,11 +176,8 @@ type Ref struct {
 // CreateRef makes name, a full ref name under refs/mh/, point at commit. It's an error if
 // it's there already with another commit.
 func CreateRef(ctx context.Context, repo, name, commit string) error {
-	if !strings.HasPrefix(name, ownRefs) {
-		return fmt.Errorf("%q isn't under %s", name, ownRefs)
-	}
-	if !fullID.MatchString(commit) {
-		return fmt.Errorf("%q isn't a full commit ID", commit)
+	if err := checkOwnRef(name, commit); err != nil {
+		return err
 	}
 	_, err := run(ctx, repo, "update-ref", name, commit, strings.Repeat("0", len(commit)))
 	if err != nil {
@@ -188,6 +185,34 @@ func CreateRef(ctx context.Context, repo, name, commit string) error {
 			return nil
 		}
 	}
+	return err
+}
+
+func checkOwnRef(name, commit string) error {
+	if !strings.HasPrefix(name, ownRefs) {
+		return fmt.Errorf("%q isn't under %s", name, ownRefs)
+	}
+	if !fullID.MatchString(commit) {
+		return fmt.Errorf("%q isn't a full commit ID", commit)
+	}
+	return nil
+}
+
+// SetRefs makes refs, which are under refs/mh/, point at their commits, wherever they were.
+// It changes all of them at once, or none after an error, so that they can swap commits
+// that nothing else keeps.
+func SetRefs(ctx context.Context, repo string, refs []Ref) error {
+	if len(refs) == 0 {
+		return nil
+	}
+	var updates strings.Builder
+	for _, r := range refs {
+		if err := checkOwnRef(r.Name, r.SHA); err != nil {
+			return err
+		}
+		fmt.Fprintf(&updates, "update %s\x00%s\x00\x00", r.Name, r.SHA)
+	}
+	_, _, err := runInput(ctx, repo, updates.String(), "update-ref", "-z", "--stdin")
 	return err
 }
 
@@ -332,6 +357,35 @@ func MergeBase(ctx context.Context, repo, a, b string) (string, error) {
 		return "", nil
 	}
 	return out, err
+}
+
+// BeforeMerge returns the commit at which branch was before it got commit id, by first
+// parents. That's id itself if the branch was only moved forward to it, and "" if the branch
+// has nothing on top of id, or doesn't have it.
+func BeforeMerge(ctx context.Context, repo, id, branch string) (string, error) {
+	// Not both options at once: git then misses an id that came in through an earlier merge.
+	line, err := run(ctx, repo, "rev-list", "--first-parent", id+".."+branch)
+	if err != nil {
+		return "", err
+	}
+	with, err := run(ctx, repo, "rev-list", "--ancestry-path", id+".."+branch)
+	if err != nil {
+		return "", err
+	}
+	later := map[string]bool{}
+	for _, c := range strings.Fields(with) {
+		later[c] = true
+	}
+	merge := ""
+	for _, c := range strings.Fields(line) { // the newest first
+		if later[c] {
+			merge = c
+		}
+	}
+	if merge == "" {
+		return "", nil
+	}
+	return RevParse(ctx, repo, merge+"^1")
 }
 
 // Diff returns the changes between two commits without context lines.

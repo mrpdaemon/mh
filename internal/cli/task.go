@@ -154,7 +154,11 @@ func taskArgs(n int) cobra.PositionalArgs {
 
 // findManagedTask is findTask for commands that need a readable task.toml.
 func findManagedTask(cmd *cobra.Command, c *config.Config, hint string) (*task.Entry, error) {
-	e, err := findTask(cmd, c, hint)
+	return managed(findTask(cmd, c, hint))
+}
+
+// managed returns what a lookup found, unless it has no readable task.toml.
+func managed(e *task.Entry, err error) (*task.Entry, error) {
 	switch {
 	case err != nil:
 		return nil, err
@@ -234,25 +238,7 @@ func newTaskNewCmd(version string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out := cmd.OutOrStdout()
-			state := "existing task"
-			if res.Created {
-				state = "created"
-			}
-			fmt.Fprintf(out, "\ntask %s: %s (%s)\n", args[0], res.Dir, state)
-			if len(res.Added) > 0 {
-				fmt.Fprintf(out, "  issues added: %s\n", strings.Join(res.Added, ", "))
-			}
-			for _, r := range res.Roles {
-				fmt.Fprintf(out, "  role %s: %s\n", r.Role, r.Text)
-			}
-			if !res.Tracker.Plain() {
-				fmt.Fprintf(out, "  tracker: %s\n", trackerText(args[0], res.Tracker))
-			}
-			for _, w := range res.Warnings {
-				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
-			}
-			noteSharedHarness(cmd, res.SharedHarness)
+			printNewTask(cmd, args[0], res)
 			for _, r := range res.Repos {
 				printRepoResult(cmd, r)
 			}
@@ -265,22 +251,7 @@ func newTaskNewCmd(version string) *cobra.Command {
 			if noRun {
 				return nil
 			}
-			name := args[0]
-			if f, err := task.Load(res.Dir); err == nil && f.FullName != "" {
-				name = f.FullName
-			}
-			// The task exists either way, so a launch failure is only a warning (§10.1).
-			err = startCoordinator(cmd, l, harness.Launch{Task: name, TaskDir: res.Dir, Source: from, Version: version}, runFlags{here: here, created: res.Created})
-			if _, ok := errors.AsType[*noTerminalError](err); ok {
-				fmt.Fprintln(out, err)
-			} else if err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err)
-				_, refused := errors.AsType[refusedError](err)
-				_, unfocused := errors.AsType[*focusError](err)
-				if !refused && !unfocused {
-					fmt.Fprintf(cmd.ErrOrStderr(), "mh: start it later with: %s\n", taskRunCommand(args[0], runFlags{here: here}))
-				}
-			}
+			startNew(cmd, l, args[0], res, harness.Launch{Source: from, Version: version}, here)
 			return nil
 		},
 	}
@@ -298,6 +269,49 @@ func newTaskNewCmd(version string) *cobra.Command {
 	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
 	_ = cmd.RegisterFlagCompletionFunc("tracker", completeTrackers)
 	return cmd
+}
+
+// printNewTask prints what task.New did, apart from the worktrees.
+func printNewTask(cmd *cobra.Command, name string, res *task.NewResult) {
+	out := cmd.OutOrStdout()
+	state := "existing task"
+	if res.Created {
+		state = "created"
+	}
+	fmt.Fprintf(out, "\ntask %s: %s (%s)\n", name, res.Dir, state)
+	if len(res.Added) > 0 {
+		fmt.Fprintf(out, "  issues added: %s\n", strings.Join(res.Added, ", "))
+	}
+	for _, r := range res.Roles {
+		fmt.Fprintf(out, "  role %s: %s\n", r.Role, r.Text)
+	}
+	if !res.Tracker.Plain() {
+		fmt.Fprintf(out, "  tracker: %s\n", trackerText(name, res.Tracker))
+	}
+	for _, w := range res.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
+	}
+	noteSharedHarness(cmd, res.SharedHarness)
+}
+
+// startNew starts the coordinator of a task from task.New. The task exists either way, so a
+// launch failure is only a warning (§10.1).
+func startNew(cmd *cobra.Command, l *config.Loaded, name string, res *task.NewResult, in harness.Launch, here bool) {
+	in.Task, in.TaskDir = name, res.Dir
+	if f, err := task.Load(res.Dir); err == nil && f.FullName != "" {
+		in.Task = f.FullName
+	}
+	err := startCoordinator(cmd, l, in, runFlags{here: here, created: res.Created})
+	if _, ok := errors.AsType[*noTerminalError](err); ok {
+		fmt.Fprintln(cmd.OutOrStdout(), err)
+	} else if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %v\n", err)
+		_, refused := errors.AsType[refusedError](err)
+		_, unfocused := errors.AsType[*focusError](err)
+		if !refused && !unfocused {
+			fmt.Fprintf(cmd.ErrOrStderr(), "mh: start it later with: %s\n", taskRunCommand(name, runFlags{here: here}))
+		}
+	}
 }
 
 func completeProfiles(cmd *cobra.Command, _ []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
@@ -403,20 +417,9 @@ func newTaskRunCmd(version string) *cobra.Command {
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs(completeActiveTasks),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			changesRoles := cmd.Flags().Changed("profile") || roleFlagsChanged(cmd)
-			var roles config.RoleOverrides
-			if changesRoles {
-				err := gates.Refused(cmd.CommandPath() + " with --profile, --role or a per-role flag")
-				if err != nil {
-					return err
-				}
-				if cmd.Flags().Changed("profile") && flags.profile == "" {
-					return Usagef("--profile needs a profile name")
-				}
-				if roles, err = roleFlags(cmd); err != nil {
-					return err
-				}
-				flags.roleArgs = repeatRoleFlags(cmd)
+			roles, err := roleChangeFlags(cmd, &flags)
+			if err != nil {
+				return err
 			}
 			l, err := loadConfig(cmd)
 			if err != nil {
@@ -426,24 +429,7 @@ func newTaskRunCmd(version string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := task.CheckFrozen(e.Dir, e.FullName()); err != nil {
-				return err
-			}
-			in := harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: version, Continue: flags.cont}
-			changed := false
-			if changesRoles {
-				if changed, err = changeRolesToRun(cmd, l, e, in, roles, flags); err != nil {
-					return err
-				}
-			}
-			err = startCoordinator(cmd, l, in, flags)
-			if err != nil && changed {
-				err = errors.Join(err, fmt.Errorf("the roles of %s were changed", in.Task))
-			}
-			if _, ok := errors.AsType[*serviceError](err); ok {
-				return errors.Join(err, tryAgain(in.Task, taskRunCommand(in.Task, flags.withoutRoles())))
-			}
-			return err
+			return openTask(cmd, version, l, e, roles, flags)
 		},
 	}
 	f := cmd.Flags()
@@ -453,6 +439,50 @@ func newTaskRunCmd(version string) *cobra.Command {
 	addRoleFlags(cmd, "change one value, as <role>.<key>=<value> (repeatable)")
 	_ = cmd.RegisterFlagCompletionFunc("profile", completeProfiles)
 	return cmd
+}
+
+// roleChangeFlags reads the flags that change the roles of a task before it runs, --profile
+// and those of addRoleFlags, and completes flags for them. It returns nil if none is given.
+func roleChangeFlags(cmd *cobra.Command, flags *runFlags) (config.RoleOverrides, error) {
+	if !cmd.Flags().Changed("profile") && !roleFlagsChanged(cmd) {
+		return nil, nil
+	}
+	if err := gates.Refused(cmd.CommandPath() + " with --profile, --role or a per-role flag"); err != nil {
+		return nil, err
+	}
+	if cmd.Flags().Changed("profile") && flags.profile == "" {
+		return nil, Usagef("--profile needs a profile name")
+	}
+	roles, err := roleFlags(cmd)
+	if err != nil {
+		return nil, err
+	}
+	flags.roleArgs = repeatRoleFlags(cmd)
+	return roles, nil
+}
+
+// openTask goes to the coordinator of an existing task or starts it, after it has changed the
+// task's roles, unless roles is nil.
+func openTask(cmd *cobra.Command, version string, l *config.Loaded, e *task.Entry, roles config.RoleOverrides, flags runFlags) error {
+	if err := task.CheckFrozen(e.Dir, e.FullName()); err != nil {
+		return err
+	}
+	in := harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: version, Continue: flags.cont}
+	changed := false
+	if roles != nil {
+		var err error
+		if changed, err = changeRolesToRun(cmd, l, e, in, roles, flags); err != nil {
+			return err
+		}
+	}
+	err := startCoordinator(cmd, l, in, flags)
+	if err != nil && changed {
+		err = errors.Join(err, fmt.Errorf("the roles of %s were changed", in.Task))
+	}
+	if _, ok := errors.AsType[*serviceError](err); ok {
+		return errors.Join(err, tryAgain(in.Task, taskRunCommand(in.Task, flags.withoutRoles())))
+	}
+	return err
 }
 
 // changeRolesToRun changes the task's roles before the coordinator starts or gets
@@ -493,12 +523,13 @@ func newTaskResolveCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "resolve [hint]",
-		Short: "Find the task a name, issue or the current directory points to",
-		Long: "Find the task a name, issue or the current directory points to.\n\n" +
+		Short: "Find the task a name, issue, pull request or the current directory points to",
+		Long: "Find the task a name, issue, pull request or the current directory points to.\n\n" +
 			"An issue is an ID or URL of any configured tracker ([tracker], or a [trackers.<name>]\n" +
 			"whose kind isn't none), or a GitHub issue as 'owner/repo#12' or its URL. A tracker\n" +
 			"issue, whether an ID or URL, also matches a task folder starting with <id>-; a GitHub\n" +
-			"issue only matches the recorded issues.\n\n" +
+			"issue only matches the recorded issues. A pull request, as 'owner/repo#12' or its URL,\n" +
+			"matches the review task that has a worktree for it.\n\n" +
 			shortIssueHelp +
 			"Prints the status (found, none, ambiguous or conflict) and the matching tasks.\n" +
 			"Exits 0 when exactly one task is found, else 1.",

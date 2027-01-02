@@ -55,7 +55,7 @@ func newRoot(version string, stdout, stderr io.Writer) *cobra.Command {
 		return &UsageError{Err: err}
 	})
 	root.PersistentFlags().StringArray("set", nil, "override a config key, as key=value (repeatable)")
-	root.AddCommand(newVersionCmd(version), newInitCmd(version), newConfigCmd(), newProfileCmd(), newRepoCmd(), newTaskCmd(version), newCleanupCmd(), newDoctorCmd(version), newUpCmd(version), newDownCmd(), newRoleCmd(version), newAgentCmd(version), newServiceCmd(),
+	root.AddCommand(newVersionCmd(version), newInitCmd(version), newConfigCmd(), newProfileCmd(), newRepoCmd(), newTaskCmd(version), newReviewCmd(version), newCleanupCmd(), newDoctorCmd(version), newUpCmd(version), newDownCmd(), newRoleCmd(version), newAgentCmd(version), newServiceCmd(),
 		newInstallCmd(version), newHookCmd(version), newInternalCmd())
 	// Add cobra's built-in commands now so enforceUsageErrors covers them too.
 	root.InitDefaultHelpCmd()
@@ -67,7 +67,7 @@ func newRoot(version string, stdout, stderr io.Writer) *cobra.Command {
 // enforceUsageErrors makes argument errors and unknown subcommands exit with
 // ExitUsage across the command tree. Without it, cobra prints help and exits 0
 // for an unknown subcommand of a group. It only covers commands added before it
-// runs, so every command is added inside newRoot, and groups have no RunE.
+// runs, so every command is added inside newRoot, and groups have no RunE, or Args of their own.
 func enforceUsageErrors(c *cobra.Command) {
 	switch {
 	case !c.Runnable() && c.HasSubCommands():

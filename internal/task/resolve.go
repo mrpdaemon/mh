@@ -173,8 +173,8 @@ func IDPattern(pattern string) (*regexp.Regexp, error) {
 }
 
 // Resolve finds the task a hint and a working directory point to (design
-// §9.5): by exact name or full name, then by issue reference, then by the task
-// folder containing cwd. Either input may be empty. When the hint matches one task
+// §9.5): by exact name or full name, then by issue reference or pull request, then by the
+// task folder containing cwd. Either input may be empty. When the hint matches one task
 // and cwd is inside another, the status is Conflict.
 func Resolve(ctx context.Context, c *config.Config, hint, cwd string) (*Resolution, error) {
 	entries, err := List(c.Paths.TasksDir)
@@ -204,6 +204,11 @@ func Resolve(ctx context.Context, c *config.Config, hint, cwd string) (*Resoluti
 		if len(hits) == 0 {
 			if hits, err = byIssue(c, entries, hint); err != nil {
 				return nil, err
+			}
+			for _, e := range byPR(ctx, c, entries, hint) {
+				if !slices.Contains(hits, e) {
+					hits = append(hits, e)
+				}
 			}
 		}
 	}
@@ -255,6 +260,74 @@ func byIssue(c *config.Config, entries []*Entry, hint string) ([]*Entry, error) 
 		}
 	}
 	return hits, nil
+}
+
+// PR is a pull request that a task has a worktree for.
+type PR struct {
+	Entry    *Entry
+	Worktree Worktree
+	Slug     repo.Slug // its repo on GitHub, which task.toml doesn't record
+}
+
+// Is reports whether p has that number in that repo.
+func (p PR) Is(slug repo.Slug, number int) bool { return p.Worktree.PR == number && p.Slug.Same(slug) }
+
+// PRs returns the pull requests of the tasks, without those whose repo on GitHub can't be told.
+func PRs(ctx context.Context, c *config.Config, entries []*Entry) []PR {
+	ctx = gitx.WithoutHooks(ctx)
+	origins := map[string]repo.Slug{}
+	origin := func(e *Entry, w Worktree) repo.Slug {
+		if r := c.Repos[w.Repo]; r != nil {
+			slug, seen := origins[w.Repo]
+			if !seen {
+				slug, _ = repo.Origin(ctx, r.Path)
+				origins[w.Repo] = slug
+			}
+			if slug != (repo.Slug{}) {
+				return slug
+			}
+		}
+		path := filepath.Join(e.Dir, w.Dir)
+		if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
+			return repo.Slug{} // git would answer for a repo around the task
+		}
+		slug, _ := repo.Origin(ctx, path)
+		return slug
+	}
+	var prs []PR
+	for _, e := range entries {
+		if e.File == nil {
+			continue
+		}
+		for _, w := range e.File.Worktrees {
+			if w.PR == 0 {
+				continue
+			}
+			if slug := origin(e, w); slug != (repo.Slug{}) {
+				prs = append(prs, PR{Entry: e, Worktree: w, Slug: slug})
+			}
+		}
+	}
+	return prs
+}
+
+// byPR matches tasks that have a worktree for the hint's pull request. A GitHub issue counts
+// as one too, since both share their numbers.
+func byPR(ctx context.Context, c *config.Config, entries []*Entry, hint string) []*Entry {
+	if ref, github, _ := parseIssue(c, hint); github {
+		hint = ref
+	}
+	slug, number, ok := ParsePR(hint)
+	if !ok {
+		return nil
+	}
+	var hits []*Entry
+	for _, pr := range PRs(ctx, c, entries) {
+		if pr.Is(slug, number) {
+			hits = append(hits, pr.Entry)
+		}
+	}
+	return hits
 }
 
 func newMatch(ctx context.Context, c *config.Config, e *Entry) *Match {

@@ -20,7 +20,7 @@ changes. The design is in
 [`docs/design/m3.md`](docs/design/m3.md).
 [`docs/design/task-types.md`](docs/design/task-types.md) is the design for
 [types of tasks](#types-of-tasks), which are built, and for tasks that [review other
-people's pull requests](#review-tasks), of which only the type is.
+people's pull requests](#review-tasks), which are built in part.
 
 ## Requirements
 
@@ -381,8 +381,7 @@ Every task has a type, which says what kind of work it is:
   a merged pull request, and is done once its work has landed. Where this README names a
   phase, such as `delivering` or `done`, a document, such as `design.md`, or a step, it's
   about development tasks, unless it says otherwise.
-- **`review`:** such a task [reviews other people's pull requests](#review-tasks). mh knows
-  the type, but has no command yet that creates one.
+- **`review`:** such a task [reviews other people's pull requests](#review-tasks).
 
 The type decides what differs between kinds of work: the phases and the front matter of
 `progress.md`, the documents that mh keeps a history of, the roles and their prompts, the
@@ -390,7 +389,8 @@ commands that fit, and when the task is ready to archive. The rest of mh is the 
 every type.
 
 A type is part of mh, not of your config, and a task keeps the one that it was created
-with. `mh task new` creates development tasks. `task.toml` records the type. A task from
+with. `mh task new` creates development tasks, and [`mh review`](#starting-a-review) review
+tasks. `task.toml` records the type. A task from
 before there were types is a development task, and gets it recorded the next time mh writes
 the file.
 
@@ -408,10 +408,13 @@ the file.
 
 #### Review tasks
 
-**This is being built.** The type is there, so that your config and your [customizations of
-the prompts](#customizing-prompts) can name it, and `mh task status`, `mh task archive` and
-`mh task delete` know its worktrees. But nothing creates such a task yet, there are no
-`mh review` commands, and `mh cleanup` doesn't list the ones that are ready to archive.
+[`mh review <pr>`](#starting-a-review) creates a task that reviews pull requests, and starts
+its session. The session explains the change to you, has it reviewed by the `reviewer` if you
+want that, and goes through the findings with you.
+
+**Some of it isn't built yet.** mh has no command that posts a review: the session shows you
+what the author should hear, and you post it. `mh task status` and `mh task list` don't look up
+the pull requests, and `mh cleanup` doesn't list the review tasks that are ready to archive.
 
 A review task has a worktree per pull request, `<repo>-pr-<n>/`, at the pull request's head
 and on no branch. Other people wrote what's in it, so its prompts tell every role that the
@@ -472,6 +475,127 @@ the shell after the session has ended, and a session that you start by hand don'
 the windows, [services](#services) and processes that mh starts for other tasks from inside
 the session.
 
+##### Starting a review
+
+```sh
+mh review [<pr>...] [--name <name>] [--profile <name>] [--<role> <harness>[,<model>[,<effort>]]]...
+          [--role <role>.<key>=<value>]... [--no-run | --here]
+mh review add <pr>...
+```
+
+```
+$ mh review https://github.com/acme/api/pull/12 'web#7'
+
+task review-api-12: /home/<you>/Code/tasks/review-api-12 (created)
+  acme/api#12: ready, api-pr-12 at 4f2c0ab81d3e
+  acme/web#7: ready, web-pr-7 at 51f0e9d8c7b6
+coordinator started in tmux session home, window review-api-12
+```
+
+One call makes one task for all the pull requests that you name, such as a stack, or a change
+in several repos. Each gets a worktree, and what mh [finds out about it](#refreshing) in `prs/`.
+Your main checkouts keep their files and branches.
+
+- **A pull request** is given as:
+  - its URL, also that of one of its pages, such as `…/pull/12/files`;
+  - `owner/repo#12`;
+  - `repo#12`, with the owner from `identity.github_owner` in [your config](#configuration);
+  - `12`, in the main checkout or a worktree of a registered repo. In a review task's folder,
+    it's first of all the task's own pull request with that number.
+
+  Quote those with a `#` in zsh.
+- **Without one,** `mh review` shows a menu of the open pull requests on GitHub where your
+  review is requested. It marks those that have a task already, and those whose repo isn't
+  registered, and says how many more there are that `gh` has no access to. What you choose
+  becomes one task. Without a terminal, that's a usage error.
+- **If they're all in one task already,** mh opens that, as [`mh task run`](#tasks) does, and
+  asks GitHub nothing. `--here`, `--profile` and the role flags then act as they do there,
+  and `--name` and `--no-run` are refused. If only some of them have a task, or they have
+  different ones, mh changes nothing and names the tasks.
+- **The repo has to be registered,** with `kind = "github"`. mh compares the pull request's
+  repo with the `origin` of each main checkout. If none has it, the message has the
+  `mh repo add` command to run. If several do, mh takes the first by name and says so.
+- **Before it creates anything,** mh checks everything, and lists all that's wrong: a repo that
+  isn't registered or that `gh` can't see, a number that's an issue's or nobody's, a pull
+  request that's merged or closed, and a task name that's taken.
+- **The name** is `review-<repo>-<number>`, from the first pull request, unless you give one
+  with `--name`.
+- **The role flags** and `--profile` are those of [`mh task new`](#profiles-and-per-task-roles).
+  A review has no builder, so a flag for that is refused. `types.review.profile` [can name the
+  profile](#a-profile-per-type-of-task) of new reviews.
+- **If a worktree can't be made,** the others stay, the session isn't started, and mh exits 1.
+  The message has the `mh review add` command that tries again. If only the data in `prs/` is
+  incomplete, that's a warning, and the session starts.
+
+**`mh review add`** puts more pull requests into the review task in whose folder you run it, with
+the same checks. One that's there already is left alone, unless its folder is gone: then it gets
+a new worktree, and mh says which commit the old one was at, if that has changed, and how many
+answers are new since the last refresh. If git can't use the folder as that worktree any more, mh
+says so, and leaves it to you to remove it. One that's in another task is refused. So is the
+command in a task that's frozen or [winding down](#winding-tasks-down), and mh [refuses
+it](#what-mh-blocks) to a process of another role than the coordinator. A running session keeps
+the [block on pushes](#what-mh-blocks) that it started with, so a repo that's new to the task is
+only blocked from the next start on. Nothing takes a pull request out of a task again.
+
+##### Refreshing
+
+```sh
+mh review refresh [<task>] [--json]
+```
+
+It looks up each of the task's pull requests, fetches it, and moves its worktree to the newest
+commit. `<task>` defaults to the task of the current folder, else `$MH_TASK`. It prints a line
+per pull request:
+
+```
+$ mh review refresh
+api#12: moved from 4f2c0ab81d3e to 9d3e1f7a2b60; 2 new answers; your review is requested
+api#13: not moved from 77ab01c2d4e5 to 0c9d8e7f6a5b: uncommitted changes
+web#7: unchanged at 51f0e9d8c7b6; merged
+```
+
+- **A worktree stays where it is** if it has uncommitted changes, an unfinished operation or a
+  branch checked out, or if `HEAD` isn't at the commit that mh moved it to.
+- **New answers** are those that others wrote since the last refresh: comments on the pull
+  request and in its threads, and the texts of reviews.
+- **If one can't be looked up or fetched,** it stays as it was, the others are still done, and
+  mh exits 1. For some seconds after a push, GitHub can name a commit that it doesn't give out
+  yet. Then run it again.
+- **Who may run it:** you and the task's session. mh [refuses it](#what-mh-blocks) to a process
+  of another role.
+- **`--json`** prints `task`, `prs` and `warnings`. Each of `prs` has `repo`, `number`, `url`,
+  `worktree`, `result` (`moved`, `unchanged`, `not-moved` or `failed`), `from` (the commit that
+  the worktree was recorded at), `to` (the pull request's commit on GitHub), `reasons`,
+  `state`, `requested`, `seen` (when the newest comment or answer was written, or `null`),
+  `new_answers` and `notes`. If it failed, `requested`, `seen` and `new_answers` say nothing.
+
+Refresh writes what it found to `prs/<repo>-pr-<n>/` in the task's folder, where only mh
+writes:
+
+| File | Content |
+|---|---|
+| `pr.json` | the title, description, author and state; `head`, its commit on GitHub; `diff_head`, the commit that the worktree was at, which the diffs and the next two are for; `base_sha`, where that branches off the base branch; `rules_sha`, where it branches off the default branch, whose `AGENTS.md` the agents go by; whether the repo is `public`; and when GitHub was `asked` |
+| `full.diff` | the whole change, from `base_sha` to `diff_head` |
+| `since.diff` | what the author changed since your last round |
+| `threads.json` | the review threads, the comments and the reviews, other people's included |
+| `rounds.json` | your rounds |
+
+- **If the worktree didn't move,** the diffs, `base_sha` and `rules_sha` fit the commit that
+  it's at, and the rest is new.
+- **If the pull request has no history in common with the default branch,** as with a base
+  branch for web pages, `rules_sha` is the newest commit of the default branch, and the output
+  says so.
+- **A round** is a review of yours on GitHub whose text starts with `identity.review_marker`
+  in [your config](#configuration). Refresh adds the ones that `rounds.json` lacks, so a new
+  task for a pull request that you've reviewed before has them all. Without a marker in the
+  config it adds none, and says so. The ref `refs/mh/review/<task>/<n>/<round>` keeps the
+  commit of each round in your repo, unless GitHub no longer has it. The refs follow the
+  numbers in `rounds.json`.
+- **`since.diff` leaves out** what came with a merge of the base branch. There's none before
+  the first round, and none if mh can't tell what's new, which the output then says: after a
+  force-push that replaced the commit of the last round, if the merge of the base had a
+  conflict, or if the worktree stayed at a commit from before that round.
+
 ### Tasks
 
 ```sh
@@ -518,8 +642,9 @@ that the type doesn't have. The message names the types that the command is for:
 mh: mh task land is for development tasks; <task> is a review task
 ```
 
-Every command and every role fits a development task. A [review task](#review-tasks) lacks
-some.
+Every role fits a development task, and so does every command except [`mh review
+add`](#starting-a-review) and [`mh review refresh`](#refreshing). A [review
+task](#review-tasks) lacks some.
 
 - `task new` creates the task, or adds to it when run again. Repos come from
   `--repos` (names or menu numbers) or, when stdin is a terminal, a menu. For
@@ -848,14 +973,15 @@ some.
   lists them.
 - `task resolve` finds a task by name, issue reference (an ID or URL of any configured
   tracker, or a GitHub issue as `owner/repo#12`, its URL or, in the default repo,
-  [`'#12'`](#tasks)), or the current directory,
-  and prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
+  [`'#12'`](#tasks)), pull request, or the current directory, and prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
   directory point at different tasks). A tracker issue, whether an ID or URL, also
   matches a task folder starting with `<id>-`; a GitHub issue only matches the
-  recorded `issues`. It exits 0 only for `found`. A `'#12'` that no default repo
-  settles is an error, not `none`. With `--json`, each of `matches` has the task's
-  `name`, `dir`, `issues`, `worktrees` and `branches`, the last with the `repo` and
-  `branch` of those that `task add-branch` recorded.
+  recorded `issues`. A pull request, given by its URL or like an issue as `owner/repo#12`,
+  finds the [review task](#review-tasks) that has a worktree for it. `mh task new` with
+  `--from owner/repo#12` still takes it for an issue. `resolve` exits 0 only for `found`. A
+  `'#12'` that no default repo settles is an error, not `none`. With `--json`, each of
+  `matches` has the task's `name`, `dir`, `issues`, `worktrees` and `branches`, the last
+  with the `repo` and `branch` of those that `task add-branch` recorded.
 - `task roles` shows or changes what each role of the task runs on (see
   [Profiles and per-task roles](#profiles-and-per-task-roles)). Without `--profile`,
   `--reset`, `--role` and the flags per role, it changes nothing, and prints a table with
@@ -1206,9 +1332,9 @@ some.
 
 Where `<task>` is optional, it defaults to the task containing the current
 directory, else to `$MH_TASK`, which mh sets in the panes it opens. A given
-`<task>` may be a name or an issue reference (an ID or URL of any configured
-tracker, or a GitHub issue as `owner/repo#12`, its URL or, in the default repo,
-[`'#12'`](#tasks)), and wins over both.
+`<task>` may be a name, a pull request of a review task (as `owner/repo#12` or its URL) or an
+issue reference (an ID or URL of any configured tracker, or a GitHub issue as
+`owner/repo#12`, its URL or, in the default repo, [`'#12'`](#tasks)), and wins over both.
 
 Each managed task has an append-only event log, `<task>/.mh/events.jsonl`: mh
 adds a line, numbered by a per-task `seq`, whenever it does something to the
@@ -2233,7 +2359,7 @@ bring it back with: mh task unfreeze abc-12-parser
 each of the task's repos, and shows how far each worktree is behind. A fetch that fails is a
 warning, and the numbers then come from what was fetched before. For a [review
 task](#review-tasks), it fetches nothing: it shows the pull request and the commit of each
-worktree, and names `mh review refresh`, the command that will look for new ones.
+worktree, and names [`mh review refresh`](#refreshing), which looks for new ones.
 
 ```
 $ mh task unfreeze abc-12-parser
@@ -3394,9 +3520,9 @@ task](#review-tasks) has the second one, as it was when the session started: a r
 task gets later is only blocked from the next start on.
 
 - **Commands:** `mh task land`, `mh task archive`, `mh task delete`,
-  `mh task rm-worktree`, `mh task roles`, `mh task freeze`, `mh task unfreeze` and
-  `mh cleanup delete` refuse with exit 1 when `MH_ROLE` is `builder`, `explorer` or
-  `reviewer`, printing
+  `mh task rm-worktree`, `mh task roles`, `mh task freeze`, `mh task unfreeze`,
+  `mh review add`, `mh review refresh` and `mh cleanup delete` refuse with exit 1 when
+  `MH_ROLE` is `builder`, `explorer` or `reviewer`, printing
   `<command> is refused for the <role> (MH_ROLE=<role>); only the coordinator does this`.
   `mh task roles` does so even if it would only show the roles. `mh task run` is
   refused in the same way with `--profile`, `--role` or a flag per role, but not without
@@ -3712,7 +3838,8 @@ their own:
 profile = "careful"
 ```
 
-- **`mh task new` without `--profile` then works as with `--profile careful`.** The task
+- **`mh task new` without `--profile` then works as with `--profile careful`,** and so does
+  [`mh review`](#starting-a-review) with `types.review.profile`. The task
   [records](#what-a-task-records) that profile, on top of a copy of the default one, and
   the role flags go on top of it.
 - **`--profile` wins,** also with the default profile's name, which gives a task on that

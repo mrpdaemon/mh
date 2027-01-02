@@ -5,10 +5,12 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/repo"
 )
 
 var (
@@ -166,29 +168,50 @@ func parseGitHubIssue(s string) (string, bool) {
 	if m := fullIssueRE.FindStringSubmatch(s); m != nil && config.ValidIssueRepo(m[1]) {
 		return s, true
 	}
+	repo, num, rest, ok := githubURL(s, "issues")
+	return repo + "#" + num, ok && len(rest) == 0
+}
+
+// githubURL reads the URL of something that has a number on GitHub. kind is its part of the
+// path, and rest what follows the number there.
+func githubURL(s, kind string) (repo, num string, rest []string, ok bool) {
 	if strings.IndexFunc(s, unicode.IsSpace) >= 0 {
-		return "", false
+		return "", "", nil, false
 	}
 	u, err := url.Parse(s)
 	if err != nil || u.User != nil || u.Opaque != "" {
-		return "", false
+		return "", "", nil, false
 	}
 	if !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
-		return "", false
+		return "", "", nil, false
 	}
 	if !strings.EqualFold(u.Host, "github.com") && !strings.EqualFold(u.Host, "www.github.com") {
-		return "", false
+		return "", "", nil, false
 	}
-	p := strings.TrimSuffix(u.EscapedPath(), "/")
-	segs := strings.Split(p, "/")
-	if len(segs) != 5 || segs[0] != "" || segs[3] != "issues" {
-		return "", false
+	segs := strings.Split(strings.TrimSuffix(u.EscapedPath(), "/"), "/")
+	if len(segs) < 5 || segs[0] != "" || segs[3] != kind {
+		return "", "", nil, false
 	}
-	repo, num := segs[1]+"/"+segs[2], segs[4]
-	if !config.ValidIssueRepo(repo) || !issueNumRE.MatchString(num) {
-		return "", false
+	repo, num = segs[1]+"/"+segs[2], segs[4]
+	return repo, num, segs[5:], config.ValidIssueRepo(repo) && issueNumRE.MatchString(num)
+}
+
+// ParsePR reads a pull request on GitHub, given as owner/repo#12 or as the URL of one of its
+// pages.
+func ParsePR(s string) (slug repo.Slug, number int, ok bool) {
+	name, num, _, ok := githubURL(s, "pull")
+	if !ok {
+		if m := fullIssueRE.FindStringSubmatch(s); m == nil || !config.ValidIssueRepo(m[1]) {
+			return repo.Slug{}, 0, false
+		}
+		name, num, _ = strings.Cut(s, "#")
 	}
-	return repo + "#" + num, true
+	number, err := strconv.Atoi(num)
+	if err != nil { // too large
+		return repo.Slug{}, 0, false
+	}
+	slug.Owner, slug.Name, _ = strings.Cut(name, "/")
+	return slug, number, true
 }
 
 // trackerURLIssue matches a URL made by t's url_template. Such a URL may carry

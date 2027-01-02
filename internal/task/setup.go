@@ -212,12 +212,8 @@ func adopt(ctx context.Context, c *config.Config, taskDir string, f *File, res *
 // checkWorktreeOf returns an error unless the existing folder at path is a worktree of
 // the named repo's main checkout, main.
 func checkWorktreeOf(ctx context.Context, path, repoName, main string) error {
-	if fi, err := os.Lstat(filepath.Join(path, ".git")); err != nil || !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s exists and isn't a worktree", path)
-	}
-	top, err := gitx.TopLevel(ctx, path)
-	if err != nil || !samePath(top, path) {
-		return fmt.Errorf("%s exists and isn't a worktree", path)
+	if err := checkWorktree(ctx, path); err != nil {
+		return err
 	}
 	common, err := gitx.CommonDir(ctx, path)
 	if err != nil {
@@ -225,6 +221,21 @@ func checkWorktreeOf(ctx context.Context, path, repoName, main string) error {
 	}
 	if owner := filepath.Dir(common); !samePath(owner, main) {
 		return fmt.Errorf("%s is a worktree of %s, not of %s's main checkout %s", path, owner, repoName, main)
+	}
+	return nil
+}
+
+// checkWorktree returns an error unless git takes the existing folder at path for a worktree.
+func checkWorktree(ctx context.Context, path string) error {
+	if fi, err := os.Lstat(filepath.Join(path, ".git")); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s exists and isn't a worktree", path)
+	}
+	top, err := gitx.TopLevel(ctx, path)
+	if err != nil {
+		return fmt.Errorf("%s exists and isn't a worktree: %w", path, err)
+	}
+	if !samePath(top, path) {
+		return fmt.Errorf("%s exists and isn't a worktree", path)
 	}
 	return nil
 }

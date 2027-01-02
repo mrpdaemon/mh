@@ -19,6 +19,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/session"
 	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 func newTaskRolesCmd(version string) *cobra.Command {
@@ -199,12 +200,20 @@ func saveRoles(cmd *cobra.Command, version string, l *config.Loaded, e *task.Ent
 // checkTypeRoles refuses to change roles that the task's type doesn't have.
 func checkTypeRoles(e *task.Entry, o task.ChangeOptions) error {
 	t := e.File.TaskType()
-	for _, role := range config.RoleNames {
-		if _, given := o.Roles[role]; (given || slices.Contains(o.Reset, role)) && !t.HasRole(role) {
-			return Usagef("%s is a %s task, which has no %s; its roles are %s", e.FullName(), t.Name, role, strings.Join(t.Roles, ", "))
-		}
+	if role := missingRole(t, o.Roles, o.Reset); role != "" {
+		return Usagef("%s is a %s task, which has no %s; its roles are %s", e.FullName(), t.Name, role, strings.Join(t.Roles, ", "))
 	}
 	return nil
+}
+
+// missingRole returns the first role in roles or others that t doesn't have, or "".
+func missingRole(t *tasktype.Type, roles config.RoleOverrides, others []string) string {
+	for _, role := range config.RoleNames {
+		if _, given := roles[role]; (given || slices.Contains(others, role)) && !t.HasRole(role) {
+			return role
+		}
+	}
+	return ""
 }
 
 // printRoleChange prints what a change did. nextStart means that no coordinator

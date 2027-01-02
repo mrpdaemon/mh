@@ -1,6 +1,7 @@
 package task
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -251,5 +252,32 @@ func TestIssueErrorsWithNamedTrackers(t *testing.T) {
 	}
 	if ref, _ := ParseIssue(broken, "ABC-1"); ref != "ABC-1" {
 		t.Errorf("an invalid pattern hid another tracker's issue: %q", ref)
+	}
+}
+
+func TestParsePR(t *testing.T) {
+	for in, want := range map[string]string{
+		"acme/app#12":                                                 "acme/app#12",
+		"https://github.com/acme/app/pull/12":                         "acme/app#12",
+		"http://www.GitHub.com/Acme/App/pull/12/":                     "Acme/App#12",
+		"https://github.com/acme/app/pull/12/changes/0123?w=1#diff-1": "acme/app#12",
+		"https://github.com/acme/app/issues/12":                       "",
+		"https://github.com/acme/app/pulls/12":                        "",
+		"https://github.com/acme/app/pull/new":                        "",
+		"https://github.com/acme/app/pull/012":                        "",
+		"https://github.com/acme/app/pull/99999999999999999999":       "",
+		"https://example.com/acme/app/pull/12":                        "",
+		"https://me@github.com/acme/app/pull/12":                      "",
+		"https://github.com/acme/../pull/12":                          "",
+		"https://github.com/acme/app/pull/12 x":                       "",
+		"app#12":                                                      "", "#12": "", "12": "", "acme/app#0": "", "": "",
+	} {
+		got := ""
+		if slug, n, ok := ParsePR(in); ok {
+			got = fmt.Sprintf("%s#%d", slug, n)
+		}
+		if got != want {
+			t.Errorf("ParsePR(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

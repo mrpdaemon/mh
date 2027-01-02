@@ -86,6 +86,10 @@ func (o Offer) find(ctx context.Context, lookup func(context.Context, []Ref) (An
 	return MergedPRs(prs), nil
 }
 
+// ErrOtherHead says that what GitHub names as a PR's head isn't what it has at
+// refs/pull/<n>/head. For some seconds after a push, either can still be the old one.
+var ErrOtherHead = errors.New("GitHub gave another head than the one it named")
+
 // FetchHead makes sure that the repo at main has head, the head of a PR, and fetches it
 // if it doesn't, without writing a ref.
 func FetchHead(ctx context.Context, main string, number int, head string) error {
@@ -101,7 +105,7 @@ func FetchHead(ctx context.Context, main string, number int, head string) error 
 	if has, err := gitx.CommitExists(ctx, main, head); err != nil || has {
 		return err
 	}
-	return errors.New("GitHub gave another head than the one it named")
+	return ErrOtherHead
 }
 
 // MergedPRs returns the merged ones of prs for landing.Safe.

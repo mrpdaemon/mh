@@ -23,6 +23,7 @@ var Development = &Type{
 
 	Roles:      []string{"coordinator", "builder", "explorer", "reviewer"},
 	Worktrees:  WorktreesBranch,
+	Excludes:   []string{"mh review add", "mh review refresh"},
 	Ready:      ReadyLanded,
 	PRs:        PRsByBranch,
 	PRPhases:   []string{"delivering", "rollout"},

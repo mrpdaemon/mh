@@ -54,9 +54,10 @@ func PRRefs(taskName string) string {
 
 // AddedPRWorktree is what AddPRWorktree did.
 type AddedPRWorktree struct {
-	Worktree        // as task.toml records it now
-	Path     string // of its folder
-	Outcome  string // Ready, Adopted, or Skipped if the task had it already
+	Worktree           // as task.toml records it now
+	Before   *Worktree // the task's record of it until now, or nil if it's new
+	Path     string    // of its folder
+	Outcome  string    // Ready, Adopted, or Skipped if the task had it already
 	Warnings []string
 }
 
@@ -114,6 +115,8 @@ func AddPRWorktree(ctx context.Context, c *config.Config, taskDir string, f *Fil
 	}
 
 	if i >= 0 {
+		before := f.Worktrees[i]
+		res.Before = &before
 		w.Seen, w.Requested = f.Worktrees[i].Seen, f.Worktrees[i].Requested // they're about the pull request
 		f.Worktrees[i] = w
 	} else {
@@ -130,6 +133,23 @@ func AddPRWorktree(ctx context.Context, c *config.Config, taskDir string, f *Fil
 	logWarning(&res.Warnings, taskDir, f.FullName, events.WorktreeAdded, events.WorktreeAddedData{
 		Dir: w.Dir, Repo: w.Repo, PR: w.PR, Head: w.Head, Outcome: outcome})
 	return res, nil
+}
+
+// HasPRWorktree reports whether the folder of w, a pull request's worktree that the task in
+// taskDir has on record, is there. The error says why it's not the worktree that it should be.
+// For a repo that isn't registered any more, any worktree will do.
+func HasPRWorktree(ctx context.Context, c *config.Config, taskDir string, w Worktree) (bool, error) {
+	ctx = gitx.WithoutHooks(ctx)
+	path := filepath.Join(taskDir, w.Dir)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if r := c.Repos[w.Repo]; r != nil {
+		return true, checkWorktreeOf(ctx, path, w.Repo, r.Path)
+	}
+	return true, checkWorktree(ctx, path)
 }
 
 // MovePRWorktree moves the recorded worktree dir of a pull request to the commit head, which

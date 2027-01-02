@@ -29,8 +29,8 @@ func TestDetails(t *testing.T) {
 	issue := hub.OpenIssue(origin)
 	hub.Hide(testutil.OriginFor(t, "acme", "secret"))
 
-	libSlug, secret := Slug{"acme", "lib"}, Slug{"acme", "secret"}
-	shouted := PRRef{Slug{"ACME", "App"}, n}
+	libSlug, secret := Slug{Owner: "acme", Name: "lib"}, Slug{Owner: "acme", Name: "secret"}
+	shouted := PRRef{Slug{Owner: "ACME", Name: "App"}, n}
 	a, err := Details(t.Context(), Run, []PRRef{{app, n}, {libSlug, own}, {app, issue}, {app, 99}, {secret, 1}, {app, own}, shouted, {app, 1 << 40}, {app, n}})
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +132,7 @@ func TestSearch(t *testing.T) {
 	hub.Hide(secret)
 	hub.Edit(last, func(pr *fakegh.PR) { pr.Draft, pr.Author = true, "" })
 	want := []Found{
-		{PRRef: PRRef{Slug{"acme", "lib"}, last}, URL: fmt.Sprintf("https://github.com/acme/lib/pull/%d", last), Title: "Add file.txt", Author: "ghost", Draft: true},
+		{PRRef: PRRef{Slug{Owner: "acme", Name: "lib"}, last}, URL: fmt.Sprintf("https://github.com/acme/lib/pull/%d", last), Title: "Add file.txt", Author: "ghost", Draft: true},
 		{PRRef: PRRef{app, first}, URL: fmt.Sprintf("https://github.com/acme/app/pull/%d", first), Title: "Add file.txt", Author: "octocat"},
 	}
 	if found, leftOut, err := Search(t.Context(), Run); err != nil || leftOut != 0 || !reflect.DeepEqual(found, want) {

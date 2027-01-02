@@ -554,6 +554,41 @@ func TestMergeBase(t *testing.T) {
 	}
 }
 
+func TestBeforeMerge(t *testing.T) {
+	ctx := context.Background()
+	_, clone := setup(t)
+	commit := func(msg string) string { return testutil.Commit(t, clone, msg+".txt", msg+"\n", msg) }
+	merge := func(branch string) string {
+		testutil.Git(t, clone, "merge", "--quiet", "--no-ff", "-m", "Merge", branch)
+		return testutil.Git(t, clone, "rev-parse", "HEAD")
+	}
+	check := func(what, id, want string) {
+		t.Helper()
+		if got, err := gitx.BeforeMerge(ctx, clone, id, "main"); err != nil || got != want {
+			t.Errorf("%s: %q, %v, want %q", what, got, err, want)
+		}
+	}
+	testutil.Git(t, clone, "switch", "--quiet", "-c", "lower")
+	commit("lower")
+	testutil.Git(t, clone, "switch", "--quiet", "-c", "upper")
+	upper := commit("upper")
+	testutil.Git(t, clone, "switch", "--quiet", "main")
+	before := commit("before")
+	check("not merged", upper, "")
+
+	// Into main through another branch.
+	testutil.Git(t, clone, "switch", "--quiet", "lower")
+	merge("upper")
+	testutil.Git(t, clone, "switch", "--quiet", "main")
+	top := merge("lower")
+	check("merged", upper, before)
+	check("its newest commit", top, "")
+	next := commit("next")
+	check("merged, with more on top", upper, before)
+	commit("last")
+	check("moved forward", next, next)
+}
+
 func TestDiffIgnoresConfig(t *testing.T) {
 	_, clone := setup(t)
 	testutil.Commit(t, clone, ".gitattributes", "*.txt diff=custom\n", "Attributes")
@@ -1596,6 +1631,23 @@ func TestOwnRefs(t *testing.T) {
 	list("refs/mh/review/app/", gitx.Ref{Name: "refs/mh/review/app/1/1", SHA: first}, gitx.Ref{Name: "refs/mh/review/app/1/2", SHA: second})
 	list("refs/mh/review/app*/")
 	list("refs/mh/review//")
+
+	one, two := gitx.Ref{Name: "refs/mh/review/app/1/1", SHA: second}, gitx.Ref{Name: "refs/mh/review/app/1/2", SHA: first}
+	if err := gitx.SetRefs(ctx, clone, []gitx.Ref{one, two}); err != nil {
+		t.Error(err)
+	}
+	list("refs/mh/review/app/", one, two)
+	for _, bad := range []gitx.Ref{
+		{Name: "refs/heads/x", SHA: first}, {Name: "refs/mh/review/app/1/2", SHA: "main"}, {Name: "refs/mh/review/app/1/2", SHA: strings.Repeat("ab", 20)},
+	} {
+		if err := gitx.SetRefs(ctx, clone, []gitx.Ref{{Name: one.Name, SHA: first}, bad}); err == nil {
+			t.Errorf("set %+v", bad)
+		}
+	}
+	list("refs/mh/review/app/", one, two) // none of them
+	if err := gitx.SetRefs(ctx, clone, nil); err != nil {
+		t.Error(err)
+	}
 
 	before := testutil.Git(t, clone, "for-each-ref")
 	for _, prefix := range []string{"", "refs/heads/", "refs/", "refs/mh/review/app"} {
