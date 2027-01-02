@@ -334,8 +334,7 @@ func (u *upper) task(ctx context.Context, e *task.Entry) (Window, error) {
 		return w.with(Skipped, keptReason), nil
 	}
 	if u.o.DryRun {
-		// launch.Coordinator would write the harness's files, so only check the config.
-		if _, err := task.Config(ctx, u.l, e.Dir, e.File); err != nil {
+		if err := u.check(ctx, e, w.idle); err != nil {
 			return w.with(Failed, err.Error()), nil
 		}
 		return w.with(WouldCreate, w.Reason), nil
@@ -375,8 +374,7 @@ func (u *upper) restart(ctx context.Context, e *task.Entry, h runner.Handle, w W
 		if !u.o.DryRun {
 			return u.coordinator(ctx, e)
 		}
-		_, err := task.Config(ctx, u.l, e.Dir, e.File)
-		return runner.SessionSpec{}, cmp.Or(err, errPaneFree)
+		return runner.SessionSpec{}, cmp.Or(u.check(ctx, e, false), errPaneFree)
 	})
 	if errors.Is(err, errPaneFree) {
 		return w.with(WouldRestart, "")
@@ -411,6 +409,16 @@ func (u *upper) restart(ctx context.Context, e *task.Entry, h runner.Handle, w W
 
 func (u *upper) launch(e *task.Entry) harness.Launch {
 	return harness.Launch{Task: e.FullName(), TaskDir: e.Dir, Version: u.o.Version}
+}
+
+// check returns why a task's window or coordinator couldn't be started, as far as that can
+// be told without writing the harness's files, as launch.Coordinator does.
+func (u *upper) check(ctx context.Context, e *task.Entry, idle bool) error {
+	l, err := task.Config(ctx, u.l, e.Dir, e.File)
+	if err != nil || idle {
+		return err
+	}
+	return launch.CheckTree(ctx, l.Config, e.Dir, e.File)
 }
 
 // coordinator prepares the task's coordinator session.

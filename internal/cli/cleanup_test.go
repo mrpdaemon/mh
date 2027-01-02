@@ -67,6 +67,11 @@ func TestPrintCleanup(t *testing.T) {
   a b     -      landed   -   -
   1 branch: 1 landed; 1 worktree: 1 prunable
 `},
+		{"reviews", cleanup.Report{Repos: []*cleanup.Repo{{Repo: "lib"}}, ReadyReviews: []cleanup.ReadyReview{
+			{Task: "r1", Command: "mh task archive r1"}, {Task: "r\u009b2", Command: "mh task archive r\u009b2"}}},
+			"nothing to clean up: lib\nreviews that are ready to archive:\n  mh task archive r1\n  mh task archive r 2\n"},
+		{"reviews without repos", cleanup.Report{ReadyReviews: []cleanup.ReadyReview{{Task: "r1", Command: "mh task archive r1"}}},
+			"no repos registered; add one with mh repo add <path|url>\nreviews that are ready to archive:\n  mh task archive r1\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -107,7 +112,7 @@ func TestCleanupCommand(t *testing.T) {
 	}
 	first := func(v any, list string) any { return v.(map[string]any)[list].([]any)[0] }
 	repo := first(rep, "repos")
-	keys(rep, "repos warnings")
+	keys(rep, "ready_reviews repos warnings")
 	keys(repo, "active_worktrees branches default_branch missing path repo warnings worktrees")
 	keys(rep["repos"].([]any)[1], "active_worktrees branches default_branch missing path repo warnings worktrees")
 	keys(first(repo, "worktrees"), "autostash branch class dirty error head ignored ignored_paths locked path task verdict")
@@ -118,6 +123,29 @@ func TestCleanupCommand(t *testing.T) {
 	}
 	if _, out, _ = run(t, "__complete", "cleanup", "--repo", ""); !strings.HasPrefix(out, "app\nlib\n") {
 		t.Errorf("--repo completion: %q", out)
+	}
+}
+
+func TestCleanupReviews(t *testing.T) {
+	dir, _, _ := reviewSetup(t)
+	works := func(want string, args ...string) {
+		t.Helper()
+		if code, out, errOut := run(t, append([]string{"cleanup"}, args...)...); code != ExitOK || !strings.HasSuffix(out, want) || errOut != "" {
+			t.Errorf("%q: exit %d, stderr %q, stdout:\n%s\nwant at the end:\n%s", args, code, errOut, out, want)
+		}
+	}
+	works("nothing to clean up: app, lib\n")
+	writeTestFile(t, filepath.Join(dir, "progress.md"), "---\nphase: done\n---\n")
+	works("nothing to clean up: app, lib\nreviews that are ready to archive:\n  mh task archive rev\n")
+	works("nothing to clean up: app\nreviews that are ready to archive:\n  mh task archive rev\n", "--repo", "app")
+	works("nothing to clean up: lib\n", "--repo", "lib")
+	_, out, _ := run(t, "cleanup", "--json")
+	var rep struct {
+		Ready []map[string]string `json:"ready_reviews"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Ready) != 1 || len(rep.Ready[0]) != 2 ||
+		rep.Ready[0]["task"] != "rev" || rep.Ready[0]["command"] != "mh task archive rev" {
+		t.Errorf("%v\n%s", err, out)
 	}
 }
 

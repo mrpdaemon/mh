@@ -1,5 +1,6 @@
 // Package cleanup finds the worktrees and local branches that no active task
-// owns (design M2 §9).
+// owns (design M2 §9), and the review tasks that are ready to archive
+// (docs/design/task-types.md §9.5).
 package cleanup
 
 import (
@@ -20,6 +21,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/status"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 // Values of Worktree.Class.
@@ -39,8 +41,38 @@ const (
 // Report is what `mh cleanup` found. Its JSON is a public interface: lists are
 // never null.
 type Report struct {
-	Repos    []*Repo  `json:"repos"`
-	Warnings []string `json:"warnings"` // not about one repo, such as unreadable tasks
+	Repos []*Repo `json:"repos"`
+	// ReadyReviews own no branch that could show in Repos.
+	ReadyReviews []ReadyReview `json:"ready_reviews"`
+	Warnings     []string      `json:"warnings"` // not about one of Repos, such as unreadable tasks
+
+	// closed has the PRs of reviews that are known to be merged or closed. It's nil
+	// until askGitHub has run.
+	closed map[reviewedPR]bool
+}
+
+// ReadyReview is a task for reviewing pull requests that's ready to archive.
+type ReadyReview struct {
+	Task    string `json:"task"`
+	Command string `json:"command"` // what archives it
+}
+
+// reviewedPR is a PR that a task's worktree is for. repo is mh's name.
+type reviewedPR struct {
+	repo   string
+	number int
+}
+
+// repo returns the report on a repo, or nil. rep may be nil.
+func (rep *Report) repo(name string) *Repo {
+	if rep != nil {
+		for _, r := range rep.Repos {
+			if r.Repo == name {
+				return r
+			}
+		}
+	}
+	return nil
 }
 
 // Repo is what's left over in one repo.
@@ -95,7 +127,7 @@ type Branch struct {
 	OwnerState     string   `json:"owner_state"`
 	Verdict        string   `json:"verdict"`   // landing.Unique also when the check failed, which is a warning
 	Commits        int      `json:"commits"`   // for unique: those in neither origin/<default> nor the pushed branch
-	Worktrees      []string `json:"worktrees"` // where it's in use, which can be the main checkout
+	Worktrees      []string `json:"worktrees"` // where it's in use; Inspect's Repo.Worktrees lacks the main checkout and active tasks' worktrees
 	ReadyToArchive bool     `json:"ready_to_archive"`
 
 	// PR is nil if there's none, and for a branch that's landed or contained, mostly
@@ -109,8 +141,8 @@ type Branch struct {
 	removable string
 }
 
-// Inspect reports on the named repos, or on all of them. It fetches every branch
-// of each and asks GitHub about their PRs, and changes nothing else.
+// Inspect reports on the named repos and the reviews of their PRs, or on all of them. It
+// fetches every branch of each repo, asks GitHub about the PRs, and changes nothing else.
 func Inspect(ctx context.Context, c *config.Config, repos []string) (*Report, error) {
 	rep, _, err := scan(ctx, c, repos, nil)
 	if err != nil {
@@ -125,10 +157,11 @@ func Inspect(ctx context.Context, c *config.Config, repos []string) (*Report, er
 
 // scan is Inspect with everything that active tasks own. Those worktrees have no
 // state, and those branches no verdict unless their task is ready to archive.
-// Repos in fetched, from an earlier scan, aren't fetched again, nor is GitHub asked
-// about them.
-func scan(ctx context.Context, c *config.Config, names []string, fetched map[string]*Repo) (*Report, *inventory, error) {
-	if len(names) == 0 {
+// With before, an earlier scan of the same repos, nothing is fetched again, nor is GitHub
+// asked.
+func scan(ctx context.Context, c *config.Config, names []string, before *Report) (*Report, *inventory, error) {
+	all := len(names) == 0
+	if all {
 		names = slices.Sorted(maps.Keys(c.Repos))
 	}
 	for _, n := range names {
@@ -136,10 +169,13 @@ func scan(ctx context.Context, c *config.Config, names []string, fetched map[str
 			return nil, nil, fmt.Errorf("no repo named %q", n)
 		}
 	}
-	rep := &Report{Repos: []*Repo{}, Warnings: []string{}}
+	rep := &Report{Repos: []*Repo{}, ReadyReviews: []ReadyReview{}, Warnings: []string{}}
+	if before != nil {
+		rep.closed = before.closed
+	}
 	for i, n := range names {
 		if !slices.Contains(names[:i], n) {
-			rep.Repos = append(rep.Repos, openRepo(ctx, n, c.Repos[n], fetched[n]))
+			rep.Repos = append(rep.Repos, openRepo(ctx, n, c.Repos[n], before.repo(n)))
 		}
 	}
 	// After all the fetches: a task is only ready to archive if it has landed in every repo.
@@ -155,12 +191,23 @@ func scan(ctx context.Context, c *config.Config, names []string, fetched map[str
 			return nil, nil, fmt.Errorf("%s: %w", r.Repo, err)
 		}
 	}
-	inv.askGitHub(ctx, fetched)
+	reviews := slices.DeleteFunc(slices.Clone(inv.active), func(e *task.Entry) bool {
+		return !inv.reviews[e] || !all && !inv.hasPRHere(e)
+	})
+	for _, e := range reviews {
+		inv.readyToArchive(ctx, e) // notes the PRs that it depends on
+	}
+	inv.askGitHub(ctx, before)
 	if err := inv.readyWithPRs(ctx); err != nil {
 		return nil, nil, err
 	}
 	for _, r := range rep.Repos {
 		inv.applyPRs(ctx, r)
+	}
+	for _, e := range reviews {
+		if inv.readyToArchive(ctx, e) {
+			rep.ReadyReviews = append(rep.ReadyReviews, ReadyReview{e.FullName(), archiveCommand(e.FullName())})
+		}
 	}
 	return rep, inv, ctx.Err()
 }
@@ -209,17 +256,30 @@ type inventory struct {
 	landings   []landing.Record
 	landedFrom map[string]bool // the paths of the worktrees that they name
 	ready      map[*task.Entry]bool
-	wantsPRs   map[*task.Entry]bool // tasks that a merged PR could make ready
+	wantsPRs   map[*task.Entry]bool // tasks that a merged PR, or a closed one, could make ready
+
+	// reviews are the active tasks whose worktrees are at the heads of PRs. They own no branch,
+	// not even one that's checked out there, and the trees are other people's.
+	reviews  map[*task.Entry]bool
+	owners   []*task.Entry // the other active tasks
+	reviewed []reviewedPR  // those to ask GitHub about
 }
 
 func takeInventory(c *config.Config, rep *Report) (*inventory, error) {
-	inv := &inventory{c: c, report: rep, landedFrom: map[string]bool{}, ready: map[*task.Entry]bool{}, wantsPRs: map[*task.Entry]bool{}}
+	inv := &inventory{c: c, report: rep, landedFrom: map[string]bool{}, ready: map[*task.Entry]bool{}, wantsPRs: map[*task.Entry]bool{}, reviews: map[*task.Entry]bool{}}
 	var err error
 	if inv.active, err = task.List(c.Paths.TasksDir); err != nil {
 		return nil, err
 	}
 	if inv.archived, err = task.ListArchived(c.Paths.TasksDir); err != nil {
 		return nil, err
+	}
+	for _, e := range inv.active {
+		if t, err := e.Type(); err == nil && t != nil && t.Worktrees == tasktype.WorktreesPRHead {
+			inv.reviews[e] = true
+		} else {
+			inv.owners = append(inv.owners, e)
+		}
 	}
 	warn := func(format string, args ...any) {
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf(format, args...))
@@ -251,14 +311,19 @@ func (inv *inventory) readyToArchive(ctx context.Context, e *task.Entry) bool {
 	ready, known := inv.ready[e]
 	if !known {
 		var err error
-		if ready, err = status.Ready(ctx, inv.c, e, inv.mergedPRs(e), nil); err != nil {
-			if w := fmt.Sprintf("task %s: checking whether it has landed: %v", e.FullName(), err); !slices.Contains(inv.report.Warnings, w) {
-				inv.report.Warnings = append(inv.report.Warnings, w)
-			}
+		if ready, err = status.Ready(ctx, inv.c, e, inv.mergedPRs(e), inv.closedPRs(e)); err != nil {
+			inv.warn("task %s: checking whether it's ready to archive: %v", e.FullName(), err)
 		}
 		inv.ready[e] = ready
 	}
 	return ready
+}
+
+// warn adds a warning that isn't about one of the report's repos, once.
+func (inv *inventory) warn(format string, args ...any) {
+	if w := fmt.Sprintf(format, args...); !slices.Contains(inv.report.Warnings, w) {
+		inv.report.Warnings = append(inv.report.Warnings, w)
+	}
 }
 
 // classify fills in the repo's worktrees and branches.
@@ -288,6 +353,13 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 	r.folders = map[string]*task.Entry{}
 	for i, g := range list {
 		path := gitx.RealPath(g.Path)
+		e := containing(inv.active, path)
+		ctx := ctx
+		if e == nil { // it can be what's left of a review
+			ctx = gitx.WithoutHooks(ctx)
+		} else {
+			ctx = task.GitContext(ctx, e.Dir, e.File)
+		}
 		_, statErr := os.Lstat(g.Path)
 		gone := errors.Is(statErr, fs.ErrNotExist)
 		var problem error
@@ -317,15 +389,17 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 		}
 
 		w := Worktree{Path: g.Path, Branch: g.Branch, Head: g.Head, Locked: g.Locked, IgnoredPaths: []string{}, adminDir: adminDirs[i]}
-		if e := containing(inv.active, path); e != nil {
+		if e != nil {
 			w.Class = ClassActive
 			if problem != nil {
 				w.Error = problem.Error()
 				r.warn("%s: %v", g.Path, problem)
 			}
 			r.folders[path] = e
-			for _, b := range used {
-				holder[b] = e
+			if !inv.reviews[e] {
+				for _, b := range used {
+					holder[b] = e
+				}
 			}
 			r.ActiveWorktrees++
 			r.Worktrees = append(r.Worktrees, w)
@@ -379,7 +453,7 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 			continue
 		}
 		b := Branch{Branch: g.Name, SHA: g.SHA, Worktrees: append([]string{}, inUse[g.Name]...)}
-		e, recorded := recorder(inv.active, r.Repo, g.Name, r.folders)
+		e, recorded := recorder(inv.owners, r.Repo, g.Name, r.folders)
 		if e == nil {
 			e = holder[g.Name]
 		}

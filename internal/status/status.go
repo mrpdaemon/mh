@@ -252,22 +252,20 @@ func Ready(ctx context.Context, c *config.Config, e *task.Entry, known task.Know
 }
 
 // ClosedPRs reports whether the pull request with that number in a repo, by mh's name for it,
-// is known to be merged or closed.
+// is known to be merged or closed. If the phase doesn't make the task ready, it's called for
+// every one of them, so that a caller can collect what it would have to look up.
 type ClosedPRs func(repo string, number int) bool
 
 // all reports whether the task has pull requests, and every one is closed.
 func (closed ClosedPRs) all(in *task.Info) bool {
-	some := false
+	some, every := false, true
 	for _, w := range in.Worktrees {
-		if w.PR == 0 {
-			continue
+		if w.PR != 0 {
+			some = true
+			every = closed != nil && closed(w.Repo, w.PR) && every
 		}
-		if closed == nil || !closed(w.Repo, w.PR) {
-			return false
-		}
-		some = true
 	}
-	return some
+	return some && every
 }
 
 func (s *Status) warn(format string, args ...any) {

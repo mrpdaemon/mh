@@ -118,7 +118,7 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 	if err == nil {
 		in.Type = t.Name
 	}
-	ctx = gitContext(ctx, t)
+	ctx = GitContext(ctx, e.Dir, e.File)
 	if f := e.File; f != nil {
 		in.Playbook, in.Profile, in.Roles, in.Source = f.Playbook, f.Profile, f.Roles, f.Source
 		if d := f.DefaultProfile; d != nil {

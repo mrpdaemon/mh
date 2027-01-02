@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/task"
@@ -212,6 +213,15 @@ func TestReviewSessionTmux(t *testing.T) {
 	if got := land("lib"); strings.Contains(got, "from here") {
 		t.Errorf("land in a repo that the review doesn't have: %q", got)
 	}
+	// Its preview says so, but not outside the session.
+	const warning = "mh: warning: app: it can't be landed from here, "
+	if code, _, errOut := run(t, "task", "preview", "d1"); code != ExitOK || !strings.HasPrefix(errOut, warning) || strings.Count(errOut, "\n") != 1 {
+		t.Errorf("preview: exit %d, stderr %q", code, errOut)
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	if code, _, errOut := run(t, "task", "preview", "d1"); code != ExitOK || errOut != "" {
+		t.Errorf("preview outside the session: exit %d, stderr %q", code, errOut)
+	}
 	f.clean("another task's shell", shell("d1", panes("d1")[0]))
 }
 
@@ -280,6 +290,61 @@ func TestReviewSessionFails(t *testing.T) {
 	}
 }
 
+// A review's task.toml can be broken. mh then can't tell that it's a review, and still runs
+// nothing from its tree.
+func TestBrokenReviewRunsNothing(t *testing.T) {
+	for name, tc := range map[string]struct{ verb, from, to string }{
+		"syntax error, archive": {"archive", "schema = ", "schema = = "},
+		"syntax error, delete":  {"delete", "schema = ", "schema = = "},
+		"unknown type, archive": {"archive", `type = "review"`, `type = "audit"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTreeFixture(t)
+			setTerminal(t, false)
+			t.Setenv("MH_SET", "runner.kind=terminal")
+			dir := filepath.Join(f.tasks, "r1")
+
+			// The development task has the same tree, and keeps its hooks.
+			for _, args := range [][]string{{"task", "status", "d1"}, {"task", "delete", "--force", "d1"}} {
+				if f.mh(args...); !slices.Contains(f.code.Ran(t), "author fsmonitor") {
+					t.Errorf("mh %q ran no fsmonitor in a development task", args)
+				}
+			}
+
+			toml := filepath.Join(dir, ".mh", "task.toml")
+			b, err := os.ReadFile(toml)
+			if err != nil || !strings.Contains(string(b), tc.from) {
+				t.Fatalf("%v\n%s", err, b)
+			}
+			writeTestFile(t, toml, strings.Replace(string(b), tc.from, tc.to, 1))
+			writeTestFile(t, filepath.Join(f.tree, "mine.txt"), "") // so that archive refuses
+			testutil.Git(t, f.tree, "status")
+			if ran := f.code.Ran(t); !slices.Contains(ran, "author fsmonitor") {
+				t.Errorf("control: git status ran %q", ran)
+			}
+			quiet := func(want string, args ...string) {
+				t.Helper()
+				code, out, errOut := run(t, args...)
+				if !strings.Contains(out+errOut, want) {
+					t.Errorf("mh %q: exit %d, stderr %q, stdout:\n%s\nwant %s", args, code, errOut, out, want)
+				}
+				if ran := f.code.Ran(t); ran != nil {
+					t.Errorf("mh %q ran %q", args, ran)
+				}
+			}
+			quiet("r1", "task", "list")
+			quiet("app-pr-1", "task", "list", "--verbose")
+			quiet("uncommitted changes", "task", "status", "r1")
+			quiet("app-pr-1", "task", "resolve", "r1", "--json")
+			quiet("app-pr-1: uncommitted changes", "task", tc.verb, "r1")
+			quiet("app-pr-1: removed worktree", "task", tc.verb, "--force", "r1")
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Errorf("the task is still there: %v", err)
+			}
+		})
+	}
+}
+
 // If the block can't be worked out, mh says so itself, and opens or changes nothing.
 func TestReviewSessionBlockFails(t *testing.T) {
 	f := newTreeFixture(t)
@@ -331,7 +396,18 @@ func TestReviewSessionBlockFails(t *testing.T) {
 	if got := screen(); !strings.HasSuffix(got, " typed") {
 		t.Errorf("the pane was changed: %q", got)
 	}
+	// After mh down, mh up restarts the session in its open window.
+	windDown(t, filepath.Join(f.tasks, "r1"))
+	fails("up", "--dry-run")
+	fails("up")
+	if got := screen(); !strings.HasSuffix(got, " typed") {
+		t.Errorf("mh up changed the pane: %q", got)
+	}
+	if _, err := task.LiftWindDown(filepath.Join(f.tasks, "r1"), "r1", events.LiftedByUp); err != nil {
+		t.Fatal(err)
+	}
 	tmuxOutput(t, sock, "kill-window", "-t", "=home:r1")
+	fails("up", "--dry-run")
 	fails("up")
 	if out, _ := exec.Command("tmux", "-L", sock, "list-windows", "-a", "-F", "#{window_name}").Output(); slices.Contains(strings.Fields(string(out)), "r1") {
 		t.Errorf("mh up opened a window: %s", out)

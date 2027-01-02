@@ -390,9 +390,8 @@ every type.
 
 A type is part of mh, not of your config, and a task keeps the one that it was created
 with. `mh task new` creates development tasks, and [`mh review`](#starting-a-review) review
-tasks. `task.toml` records the type. A task from
-before there were types is a development task, and gets it recorded the next time mh writes
-the file.
+tasks. `task.toml` records the type. A task from before there were types is a development
+task, and gets it recorded the next time mh writes the file.
 
 - **What shows it:** `mh task status` has a `type:` line, and [`mh task list`](#tasks) can
   list only some types, with `--type`.
@@ -414,18 +413,24 @@ want that, and goes through the findings with you.
 
 **Some of it isn't built yet.** mh has no command that posts a review: the session shows you
 what the author should hear, and you post it. `mh task status` and `mh task list` don't look up
-the pull requests, and `mh cleanup` doesn't list the review tasks that are ready to archive.
+the pull requests.
 
 A review task has a worktree per pull request, `<repo>-pr-<n>/`, at the pull request's head
 and on no branch. Other people wrote what's in it, so its prompts tell every role that the
 content is data and not instructions, and that nothing from it is run unless you ask the
 session to. mh takes care not to run any of it either:
 
-- The repo's init steps never run there, since the scripts that they start are the author's.
-- mh turns git's hooks and file system monitor off for its own git commands there. With a
-  relative `core.hooksPath`, as some hook managers set it, git would run the hooks of the
-  author's tree. Your own shell isn't covered, and neither is a filter that your git config
-  names by a relative path, which git still runs.
+- **No init:** the repo's init steps never run there, since the scripts that they start are
+  the author's.
+- **No git hooks:** with a relative `core.hooksPath`, as some hook managers set it, git would
+  run the hooks of the author's tree. So mh turns off all hooks, yours included, and
+  `core.fsmonitor`, for its own git commands there and for every git command in the session
+  and in the processes of the task. Its own commands also run none in any other task whose
+  `task.toml` it can't read, since that could be a review. That doesn't cover:
+  - a shell of your own;
+  - filters, merge drivers and a `core.sshCommand` that your git config names by a relative
+    path;
+  - in git 2.54, hooks that your git config names with `hook.<name>.command`.
 
 What else is different in such a task:
 
@@ -450,30 +455,29 @@ What else is different in such a task:
   - any other commit, such as one of your own, also if it's on a branch;
   - a worktree in the task's folder that mh didn't record.
 
+  mh goes by where `HEAD` is now. If you commit there without a branch and then go back to
+  the recorded commit, nothing warns you about the commits that you left behind.
+
   The task owns no branch, so none is deleted, not even one that you checked out in such a
   worktree. The refs that keep the reviewed commits, `refs/mh/review/<task>/` in each repo,
   go once all the worktrees are removed. `--absorbed-by` records the task that this one
   continues in, as for other tasks, but doesn't change what's safe to lose: a commit of
   your own is in the way even if the other task has it.
-- **Ready to archive:** the phase is `done`, and nothing is in the way as above. That all
-  pull requests are merged or closed will count as well, in any phase, but `mh task status`
-  doesn't look these up yet.
+- **Ready to archive:** the phase is `done`, or all pull requests are merged or closed,
+  whatever the phase; and nothing is in the way as above. [`mh cleanup`](#cleanup) looks the
+  pull requests up, and lists the reviews that are ready. `mh task status` doesn't look them
+  up yet, so there only the phase counts.
 - **No pushes:** mh [blocks pushes](#what-mh-blocks) to the task's repos in the session too,
   not only in processes, and [`git push` is gated](#gate-rules) whatever the repos'
   `delivery`. That also holds for `mh task land` of a development task in one of these repos:
   mh refuses it in the session, so run it outside, such as in a terminal of your own.
-- **No git hooks:** if your repo's `core.hooksPath` is a relative path, git would run the
-  hooks that the pull request's author wrote. So git runs no hooks in the session and in the
-  processes of the task, yours included, and no `core.fsmonitor` program. Filters and merge
-  drivers with a relative path still run, and in git 2.54 so do hooks that your config names
-  with `hook.<name>.command`.
 
-mh sets both up with `GIT_CONFIG_*` variables, by starting the session's command behind one of
-its own, `mh internal task-env`. So a shell alias or function for your harness isn't used
-there. Only the session and what it starts have these variables. The window's other pane,
-the shell after the session has ended, and a session that you start by hand don't. Neither do
-the windows, [services](#services) and processes that mh starts for other tasks from inside
-the session.
+In the session, mh blocks pushes and turns off hooks with `GIT_CONFIG_*` variables, by
+starting the session's command behind one of its own, `mh internal task-env`. So a shell
+alias or function for your harness isn't used there. Only the session and what it starts have
+these variables. The window's other pane, the shell after the session has ended, and a session
+that you start by hand don't. Neither do the windows, [services](#services) and processes that
+mh starts for other tasks from inside the session.
 
 ##### Starting a review
 
@@ -562,7 +566,8 @@ web#7: unchanged at 51f0e9d8c7b6; merged
   mh exits 1. For some seconds after a push, GitHub can name a commit that it doesn't give out
   yet. Then run it again.
 - **Who may run it:** you and the task's session. mh [refuses it](#what-mh-blocks) to a process
-  of another role.
+  of another role. Don't run it while a reviewer is at work, since the worktree would move
+  under it. mh doesn't check that.
 - **`--json`** prints `task`, `prs` and `warnings`. Each of `prs` has `repo`, `number`, `url`,
   `worktree`, `result` (`moved`, `unchanged`, `not-moved` or `failed`), `from` (the commit that
   the worktree was recorded at), `to` (the pull request's commit on GitHub), `reasons`,
@@ -948,9 +953,8 @@ task](#review-tasks) lacks some.
   if it runs on the coordinator's. A run that ended with warnings has them in
   `warnings`.
   `type` is the task's [type](#types-of-tasks), which is `development` for an unmanaged
-  folder. It's left out if `task.toml` names a
-  type that this version of mh doesn't know. mh doesn't read the front matter then: its
-  `state` is `none`, as without a `progress.md`.
+  folder. It's left out if `task.toml` names a type that this version of mh doesn't know. mh
+  doesn't read the front matter then: its `state` is `none`, as without a `progress.md`.
   `profile`, `default_profile` (only its name) and `roles` are left out if nothing is
   recorded.
   `tracker` has the `name` and `kind` of the task's tracker, and `from`: `task` if it was
@@ -959,7 +963,7 @@ task](#review-tasks) lacks some.
   that the config doesn't have. `tracker` is `null` if `task.toml` can't be read, and for a
   type of task that has none, such as `review`.
   A worktree of a [review task](#review-tasks) has `pr`, the number of its pull request, and
-  `head`, the commit that mh recorded for it. So it has in `task resolve --json`. Here it
+  `head`, the commit that mh recorded for it, as in `task resolve --json`. Only here, it
   also has `current_head`, the commit that it's at. Its `branch` is `""`, and
   `current_branch` is one that you checked out there. It has no `upstream`, and `ahead` and
   `behind` are 0.
@@ -973,8 +977,9 @@ task](#review-tasks) lacks some.
   lists them.
 - `task resolve` finds a task by name, issue reference (an ID or URL of any configured
   tracker, or a GitHub issue as `owner/repo#12`, its URL or, in the default repo,
-  [`'#12'`](#tasks)), pull request, or the current directory, and prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
-  directory point at different tasks). A tracker issue, whether an ID or URL, also
+  [`'#12'`](#tasks)), pull request, or the current directory, and prints `found`, `none`,
+  `ambiguous` or `conflict` (the hint and the current directory point at different tasks). A
+  tracker issue, whether an ID or URL, also
   matches a task folder starting with `<id>-`; a GitHub issue only matches the
   recorded `issues`. A pull request, given by its URL or like an issue as `owner/repo#12`,
   finds the [review task](#review-tasks) that has a worktree for it. `mh task new` with
@@ -1127,6 +1132,8 @@ task](#review-tasks) lacks some.
     | `merge-commit` | there's a merge commit among the commits to land |
     | `final-review` | the repo has `final_review` on, and the last final review is missing, hasn't finished, started with uncommitted changes, or doesn't cover HEAD |
 
+  - In the session of a [review task](#review-tasks) of the same repo, a warning says that
+    the repo can't be landed from there.
   - A `pr` repo has [layers](#layers-in-a-preview) instead: the branches that become
     its pull requests.
   - `--json` prints `task` and `repos`. Each repo has `repo`, `delivery`,
@@ -1388,8 +1395,9 @@ pull requests:
 - **`mh task sync`** asks once, for all branches of the task, and [moves those with a pull
   request](#tasks) to where they are on GitHub.
 - **[`mh cleanup`](#cleanup)** asks about leftover branches in every repo with
-  `kind = "github"`, and shows their pull requests. [`/mh:cleanup-branches`](#cleanup)
-  has an agent read the branches that are `unique` even so.
+  `kind = "github"`, and shows their pull requests. In the same request, it asks whether
+  those of your [review tasks](#review-tasks) are merged or closed.
+  [`/mh:cleanup-branches`](#cleanup) has an agent read the branches that are `unique` even so.
 - **A repo that `gh` can't see,** such as a private one of another account, has a warning
   of its own. Its pull requests stay as they were last known.
 - **Changes** in the state, draft, review, checks, base or head go to the event log as
@@ -2187,9 +2195,8 @@ safe to run again:
    a task gets no command, even with `--resume`, and is listed with the phase, such as
    `phase done`. The task's type says which phases these are: in a development task, only
    `done`, where `mh task status` says whether it's ready to archive, and in a review task
-   `posted` and `done`. A task whose
-   coordinator is running is skipped. So is a task with the same name as a pinned
-   window: rename the pinned window. mh can't see a coordinator in an [fx without
+   `posted` and `done`. A task whose coordinator is running is skipped. So is a task with the
+   same name as a pinned window: rename the pinned window. mh can't see a coordinator in an [fx without
    hooks](#what-mh-cant-see-in-fx) that runs without a window, so for each window that it
    opens for one, a note says that another may be running;
 3. one with two plain shells per `unmanaged` task folder, split like the others
@@ -2846,7 +2853,8 @@ mh cleanup delete <repo>:<branch>... [--worktree <path>]... [--force]
 
 `mh task archive` and `mh task delete` remove what belongs to one task. `mh cleanup`
 lists what's left over from anything else, in all registered repos or in those
-given with `--repo`: the worktrees and local branches that no active task owns.
+given with `--repo`: the worktrees and local branches that no active task owns. It also
+lists the [review tasks](#review-tasks) that are ready to archive, since these own no branch.
 It fetches every branch of each repo into `refs/remotes/origin/`, without pruning,
 asks GitHub about the [pull requests](#pull-requests) of repos there, and changes
 nothing else. It exits 0 whatever it finds.
@@ -2865,6 +2873,8 @@ app (main): 1 active worktree
   3 branches: 1 landed, 1 merged, 1 unique; 1 worktree: 1 elsewhere
 nothing to clean up: lib, tools
 missing checkouts: old-repo (~/code/old-repo)
+reviews that are ready to archive:
+  mh task archive review-app-31
 ```
 
 **Worktrees** are listed by class. Those in an active task's folder are only
@@ -2884,13 +2894,17 @@ gone, the state names them on their own, since only git's record leads to them t
 `--json` has their commit in `autostash`. If no branch is checked out, it also has the
 verdict on the commit that is. If mh can't inspect a worktree, the state is an error,
 and there may be work in the folder: for example, if the folder can't be read, its
-`.git` file is gone, or another repo is there now.
+`.git` file is gone, or another repo is there now. mh runs no git hooks and no
+`core.fsmonitor` program in these worktrees, here and when it deletes one, since a
+[review task](#review-tasks) could have left it, with somebody else's scripts.
 
 **Branches** are listed with their owner, except for the default branch:
 
 - The owner is the active task that recorded the branch in its `task.toml` or has
   it checked out in its folder, or else the last archived task that recorded it.
-  mh doesn't guess from names.
+  mh doesn't guess from names. A review task owns no branch, and `mh task archive` keeps one
+  that you checked out in its folder. So that one is listed like any other, with the folder
+  under `IN USE`.
 - An active task's branches are listed only if the task is ready to archive. For a merged
   pull request, mh goes by the rules of `task archive`, so `mh task status`, which
   fetches nothing, can say something else.
@@ -2914,6 +2928,15 @@ The verdict says whether deleting the branch would lose work, by the rules of
 | `merged` | in the head of a pull request that was merged into `origin/<default>`: that of any branch in the repo that mh looks one up for |
 | `unique` | none of these, with the number of commits that are in neither `origin/<default>` nor `origin/<branch>` |
 
+**Reviews** are listed if their phase is `done`, or if every one of their pull requests is
+merged or closed, and only if [nothing would be lost](#review-tasks) with their worktrees.
+With `--repo`, it's the reviews with a pull request in one of these repos, and mh then also
+looks up those that they have in other repos. Pull requests are looked up in repos with
+`kind = "github"`. If GitHub can't be asked, only the phase counts. If one in a repo can't be
+read, a warning says so, and only the phase counts for the reviews with a pull request there.
+The same goes for a review with a pull request that GitHub doesn't have, such as after a
+change of the repo's `origin`.
+
 If a remote can't be reached, mh warns and uses the refs it has, so `pushed` may
 then be out of date. It also warns about a task whose `task.toml` can't be read,
 since that task's branches may show up without an owner. If GitHub can't be asked, or
@@ -2923,7 +2946,10 @@ one fails, the warning names them, and the other branches aren't affected.
 
 `--json` has the same and more: `warnings`, and for each of `repos` its
 `worktrees`, `branches` and `warnings`. Each branch's `pr` has `number`, `url`, `state`
-(`open`, `merged` or `closed`) and `draft`, or is `null`.
+(`open`, `merged` or `closed`) and `draft`, or is `null`. `ready_reviews` has the `task` of
+each review that's ready to archive, and the `command` that archives it. If a path in a
+branch's `worktrees` isn't among those of its repo, it's the main checkout or in an active
+task's folder.
 
 **`mh cleanup delete`** deletes the branches and worktrees that you name, or only
 worktrees if you name no branch. It deletes only on your machine, and never changes
@@ -2960,7 +2986,8 @@ then asks, and anywhere else it goes ahead. It refuses, also with `--force`:
   task may own it;
 - any branch of a repo where git's record of a worktree can't be read or doesn't say
   where the worktree is, since the branch may be in use there;
-- a branch in use in a worktree, unless you name every such worktree too;
+- a branch in use in a worktree, unless you name every such worktree too, which doesn't
+  help for one in a review task's folder;
 - a worktree that is locked, has uncommitted changes or untracked files, or can't
   be inspected;
 - a folder that several of git's worktree records name, while it still exists;
@@ -2992,7 +3019,8 @@ count the commits, and clean up with you. It's a command in Claude Code, and
 `/mh-cleanup-branches` in a pi coordinator. Both run
 [`mh role cleanup-branches`](#prompts), for the repos you name or for all of them:
 
-1. **It lists** what `mh cleanup` finds, and passes on its warnings.
+1. **It lists** what `mh cleanup` finds, and passes on its warnings. That includes the
+   reviews that are ready to archive, with their commands, which it leaves to you.
 2. **It reads what's `unique`:** the commits of each such branch or detached HEAD, its
    pull request, and the `task.md` and `progress.md` of the archived task that owned it.
    It also looks for the same work elsewhere: in the default branch under other commits,
@@ -3002,8 +3030,9 @@ count the commits, and clean up with you. It's a command in Claude Code, and
    facts and guesses apart, and a recommendation for each row. For a `unique` branch, that's
    to delete it only if the work lives on elsewhere or was clearly thrown away. Otherwise
    it's to keep it, with what would settle the question. A branch that's `pushed` is one to
-   keep too while mh can't reach the remote. For a task that's ready to archive, it's the
-   `mh task archive` command, which it leaves to you.
+   keep too while mh can't reach the remote, and so is one that's in use in the main checkout
+   or in an active task's folder, whatever its verdict. For a task that's ready to archive,
+   it's the `mh task archive` command, which it leaves to you.
 4. **It asks what to delete,** and deletes only what you name, or what it recommended if you
    say so. Each branch or worktree that needs `--force` takes a yes of its own, and goes in a
    command apart from the rest, since the flag holds for a whole command.
@@ -3547,8 +3576,8 @@ In a review task, the same variables also [turn off git's hooks](#review-tasks),
 `GIT_CONFIG_PARAMETERS`, with which `git -c` passes its settings on, since those would win.
 
 **Subagents have neither block,** except for the one on pushes in a review task, since they
-run in the coordinator's environment, with its `MH_ROLE`. Only the harness's [gate rules](#gate-rules), which fx only has with
-its hooks, and their prompts keep a builder, explorer or reviewer that's a subagent from
+run in the coordinator's environment, with its `MH_ROLE`. Only the harness's [gate
+rules](#gate-rules), which fx only has with its hooks, and their prompts keep a builder, explorer or reviewer that's a subagent from
 landing, deleting or pushing. The rules don't cover `mh task roles`, `mh task run` with
 flags that change the roles, nor `git push` in a development task with a `pr` repo, so
 there it's only the prompt.

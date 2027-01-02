@@ -206,10 +206,8 @@ func Command(ctx context.Context, l *config.Loaded, in harness.Launch) ([]string
 	if err != nil {
 		return nil, err
 	}
-	if gates.Untrusted(f) {
-		if err := checkTree(ctx, l.Config, in.TaskDir); err != nil {
-			return nil, err
-		}
+	if err := CheckTree(ctx, l.Config, in.TaskDir, f); err != nil {
+		return nil, err
 	}
 	h, err := Harness(l.Config.Roles.Coordinator.Harness)
 	if err != nil {

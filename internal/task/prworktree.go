@@ -23,13 +23,18 @@ func atPRHeads(t *tasktype.Type) bool {
 	return t != nil && t.Worktrees == tasktype.WorktreesPRHead
 }
 
-// gitContext returns ctx for git commands about the worktrees of a task of type t, which may
-// be nil. Hooks are off where the tree's own would be somebody else's.
-func gitContext(ctx context.Context, t *tasktype.Type) context.Context {
-	if atPRHeads(t) {
-		return gitx.WithoutHooks(ctx)
+// GitContext returns ctx for git commands about the worktrees of the task in taskDir. f is its
+// task.toml, or nil if that couldn't be read. Hooks are off where the tree's own would be
+// somebody else's. A task.toml that's there but can't be read could be a review's.
+func GitContext(ctx context.Context, taskDir string, f *File) context.Context {
+	if f == nil {
+		if _, err := os.Lstat(FilePath(taskDir)); errors.Is(err, fs.ErrNotExist) {
+			return ctx
+		}
+	} else if !atPRHeads(f.TaskType()) {
+		return ctx
 	}
-	return ctx
+	return gitx.WithoutHooks(ctx)
 }
 
 // PRRefs returns the prefix of the refs that keep the reviewed commits of the task with that

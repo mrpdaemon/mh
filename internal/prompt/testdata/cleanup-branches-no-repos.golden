@@ -18,7 +18,11 @@ The arguments this prompt was given are names of repos, from **Repos** in the fa
 
 Run `mh cleanup --json` once, with `--repo <name>` for each repo that was given. The fields named below are from its output.
 
-Pass on every warning, the top-level `warnings` and each repo's, and name the repos whose checkout is `missing`. If no repo has any `worktrees` or `branches`, say that there's nothing to clean up, and stop.
+Pass on every warning, the top-level `warnings` and each repo's, and name the repos whose checkout is `missing`.
+
+`ready_reviews` has the review tasks that are ready to archive. They own no branch, so no table shows them. Tell the user about each one, with its `command`, which the user runs, not you. Do that also if nothing else is left over.
+
+If no repo has any `worktrees` or `branches`, say that there are none to clean up, and stop.
 
 If a warning says that a repo was checked against local refs, mh couldn't reach its remote, which may no longer have the `pushed` branches: recommend to keep those until it can, whatever the table below says. If one says that mh checked without pull requests, a `pr` that's `null` doesn't mean that there's none, and a `unique` branch may have been merged, so say that in the report.
 
@@ -53,8 +57,8 @@ The first line that fits a branch gives its recommendation:
 | Branch | Recommendation |
 |---|---|
 | `ready_to_archive` | archive its task: the user runs `mh task archive <owner>`, not you |
-| in use in the main checkout, the repo's `path` | keep: mh refuses to delete it |
-| in use in a worktree that has to stay | keep |
+| in use at a path that isn't the `path` of one of the repo's listed `worktrees` | keep: that's the main checkout or a worktree in an active task's folder, and mh refuses to delete either the branch or that worktree |
+| in use in a listed worktree that has to stay | keep |
 | `landed`, `pushed`, `contained` or `merged` | delete, together with the worktree it's in use in, if any |
 | `unique` with 0 `commits` | keep, until mh can check it |
 | `unique`, and the work lives on elsewhere or was clearly thrown away | delete with `--force`, with the reason |
@@ -76,7 +80,7 @@ Ignored files go with a worktree and can't be restored. Below the table, name th
 Ask which rows to delete, and wait for the answer. The user can answer with names, or with "what you recommended".
 
 - **`--force` needs a yes of its own,** for each branch or worktree that needs it. "All of them" and "what you recommended" don't cover it, and neither does a name alone, unless the user also says to force that one. Ask again, in one message that names each of them and what would be lost.
-- **A branch in use in a worktree only goes together with it.** If the user named only the branch, name the worktree and its ignored paths, and ask whether it goes too. A worktree can go without its branch, which then stays.
+- **A branch in use in a worktree only goes together with it.** If that worktree isn't a listed one, the branch can't go: say so, and leave it out of the command, since mh would then delete nothing else either. If the user named only the branch, name the worktree and its ignored paths, and ask whether it goes too. A worktree can go without its branch, which then stays.
 - **Two commands at most.** `--force` holds for a whole command, so what needs it goes in a command of its own:
   - `mh cleanup delete <repo>:<branch>... [--worktree <path>]...`, with a `--worktree` for each path, for everything that doesn't need `--force`;
   - the same with `--force`, only for what got its own yes, plus the worktrees that those branches are in use in. It goes first if a branch of the other command is in use in a worktree that needs `--force`.

@@ -343,8 +343,7 @@ func newMatch(ctx context.Context, c *config.Config, e *Entry) *Match {
 		return m
 	}
 	// Unmanaged tasks record nothing, so ask git.
-	t, _ := e.Type()
-	ctx = gitContext(ctx, t) // task.toml may only be broken
+	ctx = GitContext(ctx, e.Dir, e.File) // task.toml may only be broken
 	dirs, _ := WorktreeDirs(e.Dir)
 	for _, d := range dirs {
 		w := MatchWorktree{Dir: d, Path: filepath.Join(e.Dir, d)}

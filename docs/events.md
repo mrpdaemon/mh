@@ -106,7 +106,9 @@ These are the types for `v` 1.
   is `ready` (a new worktree), `reused` (an existing branch checked out) or
   `adopted` (an existing worktree recorded as is, which has no base). The worktree of a pull
   request, in a task of the type `review`, has no branch and no base: `branch` is `""`, `pr`
-  is the pull request's number, and `head` the commit that the worktree was made at.
+  is the pull request's number, and `head` the commit that the worktree was made at. If its
+  folder is gone and `mh review add` makes it again, the event is logged again. `mh review
+  refresh`, which moves it to newer commits, logs nothing.
 - **`worktree.removed`:** `dir` and `repo` are as in `worktree.added`, and `branch`
   is the branch that the task recorded for the worktree. `branches` are the ones
   that were deleted (an array, possibly empty), each with its `name` and `sha`, the
@@ -287,9 +289,9 @@ and pi:
   `bash`, and it's logged as soon as the question appears.
 - **`docs.edited`:** `files` lists the documents that changed since the last
   snapshot, of those whose edits the task's type shows. In a development task
-  that's `task.md`, `design.md`, or both, in that order; `progress.md` and
-  `notes/` don't trigger it, and neither do mid-turn background-task
-  notifications and messages from agents. After an interrupted turn (where
+  that's `task.md`, `design.md`, or both, in that order, and in a review task
+  `review.md`. The other documents, such as `progress.md` and `notes/`, don't trigger it, and
+  neither do mid-turn background-task notifications and messages from agents. After an interrupted turn (where
   `Stop` did not run), the coordinator's own edits from that turn are included.
 - **`frontmatter.invalid`:** `errors` are the messages the agent gets, each cut
   to 500 bytes. The first time, the turn goes on so that the agent can fix them.

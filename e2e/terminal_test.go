@@ -148,6 +148,18 @@ func (p *pane) run(t *testing.T, line string) (screen string, code int) {
 	return "", 0
 }
 
+// wait waits until the screen has want, and returns it.
+func (p *pane) wait(t *testing.T, want string) (screen string) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if screen = tmuxOut(t, p.sock, "capture-pane", "-p", "-J", "-t", p.id); strings.Contains(screen, want) {
+			return screen
+		}
+	}
+	t.Fatalf("the screen never showed %q:\n%s", want, screen)
+	return ""
+}
+
 // terminalSetup registers repo app, puts mh on PATH, and returns the tasks folder.
 func terminalSetup(t *testing.T, e *testutil.Environment, runner string) (tasks string) {
 	t.Helper()
