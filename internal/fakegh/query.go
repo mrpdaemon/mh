@@ -85,6 +85,10 @@ func (s *state) repository(name string) (any, error) {
 			name = pr.Repo // GitHub's spelling
 		}
 	}
+	return s.repo(name), nil
+}
+
+func (s *state) repo(name string) object {
 	return object{
 		"nameWithOwner": name,
 		"visibility":    s.visibility(name),
@@ -120,7 +124,7 @@ func (s *state) repository(name string) (any, error) {
 			}
 			return nil, notFound(fmt.Sprintf("Could not resolve to an issue or pull request with the number of %d.", number))
 		}),
-	}, nil
+	}
 }
 
 func (s *state) visibility(repo string) string {
@@ -253,7 +257,7 @@ func (s *state) node(pr *PR) object {
 		"__typename": "PullRequest",
 		"number":     pr.Number, "url": pr.url(), "title": pr.Title, "body": pr.Body,
 		"author": orNull(pr.Author, "login"), "viewerDidAuthor": pr.Author == s.login(),
-		"repository":     object{"nameWithOwner": pr.Repo, "visibility": s.visibility(pr.Repo)},
+		"repository":     s.repo(pr.Repo),
 		"reviewRequests": requests, "viewerLatestReviewRequest": own,
 		"state": pr.State, "isDraft": pr.Draft, "mergeable": pr.Mergeable, "isCrossRepository": pr.Fork,
 		"baseRefName": pr.Base, "headRefName": pr.Branch, "headRefOid": pr.Head,

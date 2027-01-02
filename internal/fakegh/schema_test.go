@@ -46,16 +46,18 @@ func TestSchemaFitsObjects(t *testing.T) {
 				}
 				typ = name
 			}
+			// Every object is compared, but only the first of its type is followed, since they form cycles.
+			fields := schema()[typ]
+			want := slices.Sorted(maps.Keys(fields))
+			if got := slices.Sorted(maps.Keys(v)); !slices.Equal(got, want) {
+				t.Errorf("%s:\n the objects have %q\nthe schema has %q", typ, got, want)
+			}
 			if met[typ] {
 				return
 			}
 			met[typ] = true
-			fields := schema()[typ]
-			if got, want := slices.Sorted(maps.Keys(v)), slices.Sorted(maps.Keys(fields)); !slices.Equal(got, want) {
-				t.Errorf("%s:\n the objects have %q\nthe schema has %q", typ, got, want)
-			}
-			for name, f := range fields {
-				visit(f.of, v[name])
+			for _, name := range want {
+				visit(fields[name].of, v[name])
 			}
 		default:
 			if value != nil && (schema()[typ] != nil || members[typ] != nil) {
