@@ -64,11 +64,11 @@ A new package holds one `Type` value per type, in a closed table:
 
 **The description is data.** Code branches on a value in the description, such as the worktree policy, and never on a type's name. So two types can share a policy, and a new type is mostly a new entry.
 
-**A name that isn't in the table is an unknown type,** and until item DB lands, `review` is one:
-- `[types.review]` in the config is an error on load that lists the types there are;
-- `mh task list --type review` is a usage error;
-- a `review/` folder in `roles_dir` is ignored with a warning, as a folder for an unknown role is today;
-- a `task.toml` with `type = "review"` can't be read (§5.1).
+**A name that isn't in the table is an unknown type,** as `review` was until item DB. For a type `audit`:
+- `[types.audit]` in the config is an error on load that lists the types there are;
+- `mh task list --type audit` is a usage error;
+- an `audit/` folder in `roles_dir` is ignored with a warning, as a folder for an unknown role is today;
+- a `task.toml` with `type = "audit"` can't be read (§5.1).
 
 ### 4.2 The description
 
@@ -604,7 +604,7 @@ DC and DD can be built at the same time. Both change `internal/github` and `fake
 - a `task.toml` from before the change is read as a development task, and gets its `type` the next time it's written;
 - the test-only type goes through its whole life without code that knows its name (§14);
 - a command that the type excludes refuses with §6's message, exits 1 and has changed nothing, which the test-only type shows;
-- `review` is an unknown type, with §4.1's outcome in each of its four places;
+- a name that isn't in the table, as `review` was until item DB, is an unknown type, with §4.1's outcome in each of its four places;
 - additions work at both levels, a replacement at the top level fails with the path where it belongs, and `mh doctor` reports it;
 - `types.<type>.profile` is checked on load, and `mh profile rm` refuses to remove the profile it names;
 - the README describes types and the new customization paths, with how to move existing files, and `docs/events.md` has `type`;
@@ -670,7 +670,7 @@ DC and DD can be built at the same time. Both change `internal/github` and `fake
 | T5 | pi, session and process |
 | T6 | fx, session, subagent and process |
 
-**To do,** each before its item is built. They need a public scratch repo, and every real run needs the user's go-ahead.
+**The others,** each before its item is built. They need a public scratch repo, and every real run needs the user's go-ahead. G1 and item DB's parts of G2 and G3 ran on 2027-01-01, and §19.2 has the results. The rest is to do.
 
 | # | Item | Check |
 |---|---|---|
@@ -718,7 +718,9 @@ Decided by the user on 2026-12-30:
 
 ## 19. Deviations and clarifications
 
-All of these are from item DA, 2026-12-31. Most say what the sections above leave open. Where one adds to a section, narrows it or corrects it, it says so.
+Most of these say what the sections above leave open. Where one adds to a section, narrows it or corrects it, it says so.
+
+### 19.1 Item DA (2026-12-31)
 
 - **§4.2, more fields (an addition):** the description also has the phase in which nothing is left to do, the phases in which a step may be active, the phases in which a PR can need the user by the author's rules, and the phases in which `mh up` opens an idle window. Without them, code outside the description would have to compare phase names. It also has a place for the prompt files of a type that tests register, which no type of mh's own uses.
 - **§4.2 and §6, the commands that development refuses:** the list is empty until item DB adds the commands of `mh review`. `mh task new` is recognized by not naming a type when it opens an existing task. So `mh review` has to pass its type then, or it's refused in a review task as `mh task new` is.
@@ -737,3 +739,78 @@ All of these are from item DA, 2026-12-31. Most say what the sections above leav
   - An empty file is only the warning that it's empty, as it is elsewhere.
   - A file for a section that no type lets the user replace, since it's unknown or protected, is only a warning too. It had no effect before there were types, and would have none in a type's folder.
 - **§12, archiving without worktrees (a correction):** a task without worktrees could already be archived. What changes is that "the task has no worktrees" no longer keeps a task whose worktree policy is `none` from being ready to archive.
+
+### 19.2 Item DB (2027-01-02)
+
+**The type and its record**
+- **§4.2, `mh up` until item DD (decided by the user):** `posted` and `done` are phases with an idle window, as `done` is for development. "No window" needs the attention of §10.
+- **§4.2 and §6, the commands that development refuses:** `mh review add` and `refresh`. Item DC adds `preview`, `post` and `approve`.
+- **§5.1, no new schema number:** an mh from before item DB can't read a `task.toml` with the type `review` at all, so it can't drop the new keys either.
+- **§9.5, a `task.toml` that can't be parsed (a limit):** the task then counts as a development task (§19.1). `mh task delete --force` also deletes a branch that was checked out by hand in its worktree then, and keeps refs in repos that have no worktree left in the folder.
+
+**Starting one (§9.1)**
+- **For PRs that have a task,** `--here`, `--profile` and the role flags act as in `mh task run` (decided by the user). `--name` and `--no-run` are usage errors. The task is opened without asking GitHub, so also if its PRs are closed by then.
+- **Two registered repos with the same `origin`:** the first by name is taken, and the command says so. In the folder of the other one, a bare number is that one's PR. A repo with the right `origin` but another `kind` has a message of its own.
+- **`mh review add` makes a worktree again** if its folder is gone, if the PR is still open. Since that moves the recorded `head` and `seen`, it says which commit the old one was at and how many answers are new. A folder that git can't use as the PR's worktree any more is a problem, which the user has to remove by hand.
+- **§9.2, `mh task resolve owner/repo#12` is ambiguous** if a development task has recorded that number as an issue, with `--from`, and a review task has it as a PR. If a PR's repo isn't registered any more, mh reads the `origin` in the worktree. If that can't be read either, the PR isn't found.
+
+**Hooks and other code from the tree (§9.3)**
+- **More than `core.hooksPath` (an addition):** `/dev/null` there doesn't keep git from running all scripts of the tree. mh also sets `core.fsmonitor=false`, since a relative one runs from the tree, and `hook.<event>.enabled=false` for each event, for hooks that the config names (both decided by the user). mh's own commands get this as `-c` options, which `MH_DEBUG` and error messages leave out. A session and its processes get it in `GIT_CONFIG_*` variables. Their `GIT_CONFIG_PARAMETERS` is dropped, since its settings would win.
+- **Where mh runs git:** patches, `merge-tree` and fetches run in the main checkout. In the worktree, a `.gitattributes` of the author's could hide changes from a patch, and a relative merge driver or `core.sshCommand` would be the author's.
+- **mh's own git in a session or process of a review** runs outside the push block, except for `git push`, but keeps hooks off. So an mh command there that works on another task runs without that repo's hooks.
+- **Limits:**
+  - A filter with a relative path in the config still runs from the tree, also in mh's own `git worktree add` and `git status`. In a git command of the user's or an agent's, so do a merge driver and `core.sshCommand`.
+  - git 2.54.0 and 2.54.1 run hooks that the config names, and ignore the key that turns them off by event. From 2.55 on, git obeys it. Before 2.54, there are no such hooks.
+  - If the config has `hook.<event>.command` for a hook that's named like an event, without `hook.<event>.event`, mh's key turns off only that hook, and others for the event still run. git's documentation forbids such names.
+
+**Refresh, and the PR's data (§9.4)**
+- **`pr.json` has one field more, `diff_head` (an addition):** the commit that the diffs, `base_sha` and `rules_sha` are for. It differs from `head` if the worktree wasn't moved. An earlier `base_sha` is only used for the same commit and the same base branch.
+- **`rules_sha` without common history (an addition):** for a PR that has no history in common with the default branch, such as one for a branch with web pages, it's the newest commit of `origin/<default>`, and refresh says so. It's never empty, since `git show :AGENTS.md` would read the author's version from the index.
+- **A merged PR (an addition):** after a merge commit, both merge bases would be the head itself. mh then keeps what it had found for the same commit before, or takes the base branch as it was before the merge. If the commits were pushed to the base branch directly and mh hadn't seen them, nothing tells: `full.diff` is empty, and refresh says so. If the base branch of a closed or merged PR is gone, its last known commit counts.
+- **If the diffs for the new head can't be worked out,** a clean worktree stays where it is, and the PR counts as failed. So the data and the tree always fit together.
+- **The last round is the newest by time,** not by number, since a review whose posting timed out can be added after a later one. There's also no `since.diff` if the worktree stayed at a commit from before that round.
+- **The refs follow `rounds.json`.** If it's built again with other numbers, they move along. For a round whose commit GitHub no longer has, each refresh tries the fetch again.
+- **`threads.json` has more than the table says,** such as the original lines of an outdated thread, which has no others. The user's own review that isn't submitted yet is left out.
+- **Refresh works in a frozen task** and in one that's winding down. Only `add` is refused there.
+- **Limits:**
+  - A refresh moves the tree under a reviewer that's at work. Only the session's prompt stands against that.
+  - A comment from the same second as `seen`, which GitHub showed only after the refresh, never counts as new.
+
+**Pushes (§9.5)**
+- **The session's command runs behind `mh internal task-env`,** which works out the block and sets the environment. The launcher can't do that: a tmux pane that's reused keeps the environment it has. So a shell alias or function for the harness isn't used in a review. If the block can't be worked out, as with a worktree whose remotes can't be read, the session doesn't start, and `mh task run`, `mh up` and its `--dry-run` say so.
+- **Landing another task from inside a review session is refused** if the review has the same repo, since the block holds for mh's own `git push` too. `mh task land` says to run it outside the session, and `mh task preview` warns there.
+- **What mh starts for other tasks from there,** windows, services, processes and init steps, doesn't inherit the block or the hooks setting.
+- **Limit:** a harness that the user starts by hand in the task folder has neither of them.
+
+**Archive, delete and cleanup (§9.5)**
+- **What's safe to lose,** in full: a folder that's gone, or a worktree without changes, untracked files or an operation in progress, whose HEAD is at the recorded `head` or at a kept ref. A branch that was checked out by hand is no obstacle there and is kept (decided by the user). `--absorbed-by` changes nothing about it. A worktree in the task's folder that mh didn't record needs `--force` (decided by the user).
+- **If the kept refs can't be deleted,** the task folder stays. With `--force`, that's a warning. If a worktree's folder is gone and its repo isn't registered any more, its refs stay, with a warning.
+- **`mh cleanup --repo`** lists the reviews with a PR in one of these repos (decided by the user), and also looks up those that they have elsewhere, since every PR has to be closed. A PR number that GitHub doesn't have counts as not closed, with a warning.
+- **A branch that was checked out by hand in a review** is listed without an owner. `mh cleanup delete` refuses it while the worktree is there.
+- **Limits:**
+  - Commits made on a detached HEAD and then left behind, with HEAD back at the recorded commit, go with the worktree without a word. Telling them from heads that a force-push replaced would need a look at the reflog. git keeps such commits until it next prunes.
+  - git warns about some `.gitattributes`, such as one with `!foo text`. Archive and refresh tell that from a real problem, but `mh cleanup` shows a worktree like that, left over from a review, with an error, and doesn't delete it.
+
+**The prompts (§8.2, §11.2)**
+- **`task-summary` gets the `untrusted` section too (an addition):** it reads `prs/`, and can run in a session that never loaded the review's instructions. Limit: it goes by the session's own task. A summary of a review that's asked for from another task's session, or outside any, doesn't have it.
+- **Until items DC and DE,** the prompts are short, the names of the sections that aren't protected are provisional, and the session leaves posting to the user. Item DC has to change `gates`, `choices` and `posted`, which say so, and adds `posting`.
+
+**What the probes showed (§16),** with gh 2.104.0 and git 2.98.0, each case once:
+
+| Probe | Result |
+|---|---|
+| G1 | `refs/pull/<n>/head` in the base repo has the head of a PR from a fork, and follows a force-push. For some seconds after a push, the ref and the head that GitHub names can both be old. If they differ, refresh reports that PR as not fetched and says to try again |
+| G2, the commit | A replaced commit could still be fetched by its full ID: days and months later for forks, and in the scratch repo also after the PR was closed and its branch deleted. GitHub doesn't promise that, so "gone" stays a case |
+| G2, the review | A review of a replaced commit keeps its ID, text, time and commit. The comments of a thread that isn't outdated move to the new head, and only their original commit stays |
+| G3, fields | `issueOrPullRequest` tells a PR, an issue and a missing number apart. A query with a fragment that it doesn't use is refused as a whole |
+| G3, replies | A reply in a thread is a review of its own, with an empty text. So it's never a round, and `answers` mustn't count it twice |
+| G3, search | `is:pr is:open review-requested:@me` is accepted. For another login, the same search found all requests that the PRs themselves showed |
+| G3, cost | 1 point of 5000 per hour for one PR with all its threads, 100 per page, and about 1 more per further PR in the same request |
+
+**Never observed on GitHub:**
+- **The user's own review being requested,** directly or through a team. `requested` is a guess from two fields: a requested reviewer that's the viewer, or the viewer's latest review request. If the second stays set after the review, mh reports a request that's over. The menu's search for the user only came back empty.
+- **mh's queries as they're built.** The probe sent fuller ones, and the tests run against a fake, which checks them against a copy of the part of GitHub's schema that they use.
+- **A PR from a fork that the probe made and force-pushed itself.** Those cases were read from other people's PRs.
+- **A search result that `gh` may not see,** a thread on a whole file, a review that's pending or dismissed, a repo that isn't public, and how long GitHub keeps a replaced commit.
+
+Whether a real harness passes `GIT_CONFIG_*` on to its shell tool wasn't tried either. Item DE's exit run should look at that, at `requested`, and at the menu.

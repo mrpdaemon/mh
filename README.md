@@ -390,9 +390,8 @@ every type.
 
 A type is part of mh, not of your config, and a task keeps the one that it was created
 with. `mh task new` creates development tasks, and [`mh review`](#starting-a-review) review
-tasks. `task.toml` records the type. A task from
-before there were types is a development task, and gets it recorded the next time mh writes
-the file.
+tasks. `task.toml` records the type. A task from before there were types is a development
+task, and gets it recorded the next time mh writes the file.
 
 - **What shows it:** `mh task status` has a `type:` line, and [`mh task list`](#tasks) can
   list only some types, with `--type`.
@@ -421,11 +420,15 @@ and on no branch. Other people wrote what's in it, so its prompts tell every rol
 content is data and not instructions, and that nothing from it is run unless you ask the
 session to. mh takes care not to run any of it either:
 
-- The repo's init steps never run there, since the scripts that they start are the author's.
-- mh turns git's hooks and file system monitor off for its own git commands there. With a
-  relative `core.hooksPath`, as some hook managers set it, git would run the hooks of the
-  author's tree. Your own shell isn't covered, and neither is a filter that your git config
-  names by a relative path, which git still runs.
+- **No init:** the repo's init steps never run there, since the scripts that they start are
+  the author's.
+- **No git hooks:** with a relative `core.hooksPath`, as some hook managers set it, git would
+  run the hooks of the author's tree. So mh turns off all hooks, yours included, and
+  `core.fsmonitor`, for its own git commands there and for every git command in the session
+  and in the processes of the task. That doesn't cover:
+  - a shell of your own;
+  - filters and merge drivers that your git config names by a relative path;
+  - in git 2.54, hooks that your git config names with `hook.<name>.command`.
 
 What else is different in such a task:
 
@@ -450,6 +453,9 @@ What else is different in such a task:
   - any other commit, such as one of your own, also if it's on a branch;
   - a worktree in the task's folder that mh didn't record.
 
+  mh goes by where `HEAD` is now. If you commit there without a branch and then go back to
+  the recorded commit, nothing warns you about the commits that you left behind.
+
   The task owns no branch, so none is deleted, not even one that you checked out in such a
   worktree. The refs that keep the reviewed commits, `refs/mh/review/<task>/` in each repo,
   go once all the worktrees are removed. `--absorbed-by` records the task that this one
@@ -463,18 +469,13 @@ What else is different in such a task:
   not only in processes, and [`git push` is gated](#gate-rules) whatever the repos'
   `delivery`. That also holds for `mh task land` of a development task in one of these repos:
   mh refuses it in the session, so run it outside, such as in a terminal of your own.
-- **No git hooks:** if your repo's `core.hooksPath` is a relative path, git would run the
-  hooks that the pull request's author wrote. So git runs no hooks in the session and in the
-  processes of the task, yours included, and no `core.fsmonitor` program. Filters and merge
-  drivers with a relative path still run, and in git 2.54 so do hooks that your config names
-  with `hook.<name>.command`.
 
-mh sets both up with `GIT_CONFIG_*` variables, by starting the session's command behind one of
-its own, `mh internal task-env`. So a shell alias or function for your harness isn't used
-there. Only the session and what it starts have these variables. The window's other pane,
-the shell after the session has ended, and a session that you start by hand don't. Neither do
-the windows, [services](#services) and processes that mh starts for other tasks from inside
-the session.
+In the session, mh blocks pushes and turns off hooks with `GIT_CONFIG_*` variables, by
+starting the session's command behind one of its own, `mh internal task-env`. So a shell
+alias or function for your harness isn't used there. Only the session and what it starts have
+these variables. The window's other pane, the shell after the session has ended, and a session
+that you start by hand don't. Neither do the windows, [services](#services) and processes that
+mh starts for other tasks from inside the session.
 
 ##### Starting a review
 
@@ -563,7 +564,8 @@ web#7: unchanged at 51f0e9d8c7b6; merged
   mh exits 1. For some seconds after a push, GitHub can name a commit that it doesn't give out
   yet. Then run it again.
 - **Who may run it:** you and the task's session. mh [refuses it](#what-mh-blocks) to a process
-  of another role.
+  of another role. Don't run it while a reviewer is at work, since the worktree would move
+  under it. mh doesn't check that.
 - **`--json`** prints `task`, `prs` and `warnings`. Each of `prs` has `repo`, `number`, `url`,
   `worktree`, `result` (`moved`, `unchanged`, `not-moved` or `failed`), `from` (the commit that
   the worktree was recorded at), `to` (the pull request's commit on GitHub), `reasons`,
@@ -949,9 +951,8 @@ task](#review-tasks) lacks some.
   if it runs on the coordinator's. A run that ended with warnings has them in
   `warnings`.
   `type` is the task's [type](#types-of-tasks), which is `development` for an unmanaged
-  folder. It's left out if `task.toml` names a
-  type that this version of mh doesn't know. mh doesn't read the front matter then: its
-  `state` is `none`, as without a `progress.md`.
+  folder. It's left out if `task.toml` names a type that this version of mh doesn't know. mh
+  doesn't read the front matter then: its `state` is `none`, as without a `progress.md`.
   `profile`, `default_profile` (only its name) and `roles` are left out if nothing is
   recorded.
   `tracker` has the `name` and `kind` of the task's tracker, and `from`: `task` if it was
@@ -960,7 +961,7 @@ task](#review-tasks) lacks some.
   that the config doesn't have. `tracker` is `null` if `task.toml` can't be read, and for a
   type of task that has none, such as `review`.
   A worktree of a [review task](#review-tasks) has `pr`, the number of its pull request, and
-  `head`, the commit that mh recorded for it. So it has in `task resolve --json`. Here it
+  `head`, the commit that mh recorded for it, as in `task resolve --json`. Only here, it
   also has `current_head`, the commit that it's at. Its `branch` is `""`, and
   `current_branch` is one that you checked out there. It has no `upstream`, and `ahead` and
   `behind` are 0.
@@ -974,8 +975,9 @@ task](#review-tasks) lacks some.
   lists them.
 - `task resolve` finds a task by name, issue reference (an ID or URL of any configured
   tracker, or a GitHub issue as `owner/repo#12`, its URL or, in the default repo,
-  [`'#12'`](#tasks)), pull request, or the current directory, and prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
-  directory point at different tasks). A tracker issue, whether an ID or URL, also
+  [`'#12'`](#tasks)), pull request, or the current directory, and prints `found`, `none`,
+  `ambiguous` or `conflict` (the hint and the current directory point at different tasks). A
+  tracker issue, whether an ID or URL, also
   matches a task folder starting with `<id>-`; a GitHub issue only matches the
   recorded `issues`. A pull request, given by its URL or like an issue as `owner/repo#12`,
   finds the [review task](#review-tasks) that has a worktree for it. `mh task new` with
@@ -2191,9 +2193,8 @@ safe to run again:
    a task gets no command, even with `--resume`, and is listed with the phase, such as
    `phase done`. The task's type says which phases these are: in a development task, only
    `done`, where `mh task status` says whether it's ready to archive, and in a review task
-   `posted` and `done`. A task whose
-   coordinator is running is skipped. So is a task with the same name as a pinned
-   window: rename the pinned window. mh can't see a coordinator in an [fx without
+   `posted` and `done`. A task whose coordinator is running is skipped. So is a task with the
+   same name as a pinned window: rename the pinned window. mh can't see a coordinator in an [fx without
    hooks](#what-mh-cant-see-in-fx) that runs without a window, so for each window that it
    opens for one, a note says that another may be running;
 3. one with two plain shells per `unmanaged` task folder, split like the others
@@ -2871,7 +2872,7 @@ app (main): 1 active worktree
 nothing to clean up: lib, tools
 missing checkouts: old-repo (~/code/old-repo)
 reviews that are ready to archive:
-  mh task archive app-pr-31
+  mh task archive review-app-31
 ```
 
 **Worktrees** are listed by class. Those in an active task's folder are only
@@ -3573,8 +3574,8 @@ In a review task, the same variables also [turn off git's hooks](#review-tasks),
 `GIT_CONFIG_PARAMETERS`, with which `git -c` passes its settings on, since those would win.
 
 **Subagents have neither block,** except for the one on pushes in a review task, since they
-run in the coordinator's environment, with its `MH_ROLE`. Only the harness's [gate rules](#gate-rules), which fx only has with
-its hooks, and their prompts keep a builder, explorer or reviewer that's a subagent from
+run in the coordinator's environment, with its `MH_ROLE`. Only the harness's [gate
+rules](#gate-rules), which fx only has with its hooks, and their prompts keep a builder, explorer or reviewer that's a subagent from
 landing, deleting or pushing. The rules don't cover `mh task roles`, `mh task run` with
 flags that change the roles, nor `git push` in a development task with a `pr` repo, so
 there it's only the prompt.

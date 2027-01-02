@@ -88,8 +88,19 @@ maintainer's approval.
   pi with a fake model, to check mh's extension for pi by hand. No test calls it.
 - **GitHub** is a `fakegh.Hub`. `testutil.FakeGH(t)` puts its `gh` on `PATH`, over PRs
   that the test opens for bare repos from `testutil.OriginFor`. Without it, running
-  `gh` fails. The fake answers only the queries of `internal/github`: change both
-  together.
+  `gh` fails. The fake answers only the queries of `internal/github`, and checks each
+  against the part of GitHub's schema in `internal/fakegh/schema.go`: change them together.
+  - **A PR from a fork** is pushed from a clone of `testutil.Fork` and opened with
+    `Hub.OpenFork`. As on GitHub, the base repo has its commits only at
+    `refs/pull/<n>/head`.
+  - **Clone the main checkout before the PR is pushed.** A clone of a local repo copies all
+    of its objects, so one made later has the PR's commits already, and a test that mh
+    fetches them passes for nothing.
+- **Code in somebody else's tree:** `testutil.NewTreeCode` makes a repo whose git config runs
+  hooks and an fsmonitor from the tree, and whose commits have an init script. Its `Ran`
+  says what has run. Test with it whatever runs git in the worktree of a review task, or
+  makes, moves or removes one, next to a control that shows that the scripts do run without
+  mh's care.
 - **Task types:** `tasktypetest.Register(t)` adds the type `survey` until the test ends. It
   differs from `development` in everything that a description has, so a test of what
   depends on the type covers both. In `internal/cli`, an mh that the test starts from its own
@@ -177,4 +188,8 @@ issue IDs and home paths of anyone but a placeholder user, but not the rest.
   cobra flag groups, whose errors would exit 1. Check flags in `RunE` and return
   `cli.Usagef(…)`.
 - Errors go to stderr. Agent-facing commands accept `--json`.
+- In the worktree of a review task, mh runs git only with a context from
+  `gitx.WithoutHooks`, and it makes patches, merges trees and fetches in the main checkout.
+  Otherwise git could run scripts of the pull request's author
+  (`docs/design/task-types.md` §9.3, §19.2).
 - Comments only where the code isn't self-explanatory, usually one line.
