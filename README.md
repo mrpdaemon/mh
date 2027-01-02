@@ -529,12 +529,12 @@ Your main checkouts keep their files and branches.
 
 **`mh review add`** puts more pull requests into the review task in whose folder you run it, with
 the same checks. One that's there already is left alone, unless its folder is gone: then it gets
-a new worktree, and mh says how many answers are new since the last refresh. One that's in
-another task is refused. So is the command in a task that's frozen or [winding
-down](#winding-tasks-down), and mh [refuses it](#what-mh-blocks) to a process of another role
-than the coordinator. A running session keeps the [block on pushes](#what-mh-blocks) that it
-started with, so a repo that's new to the task is only blocked from the next start on. Nothing
-takes a pull request out of a task again.
+a new worktree, and mh says which commit the old one was at, if that has changed, and how many
+answers are new since the last refresh. One that's in another task is refused. So is the command
+in a task that's frozen or [winding down](#winding-tasks-down), and mh [refuses
+it](#what-mh-blocks) to a process of another role than the coordinator. A running session keeps
+the [block on pushes](#what-mh-blocks) that it started with, so a repo that's new to the task is
+only blocked from the next start on. Nothing takes a pull request out of a task again.
 
 ##### Refreshing
 

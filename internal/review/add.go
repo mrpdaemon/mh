@@ -82,10 +82,14 @@ func (r *refresher) add(ctx context.Context, a *Added, pr Checked) {
 	}
 	it := &item{worktree: res.Worktree, repo: main, ref: pr.PRRef,
 		PR: &PR{Repo: pr.Repo, Number: pr.Number, Worktree: res.Dir, From: res.Head}}
+	// The next refresh counts from what is recorded now, so these notes are the only word of
+	// what's new since the last one.
+	if res.Before != nil && res.Before.Head != res.Head {
+		a.Notes = append(a.Notes, "the worktree was at "+short(res.Before.Head)+" before")
+	}
 	a.DataErr = r.refresh(ctx, it, d, pr.found.asOf)
 	a.Notes = append(a.Notes, it.Notes...)
-	// The next refresh counts from here on, so this is the only word of them.
-	if !res.Seen.IsZero() && it.NewAnswers > 0 {
+	if res.Before != nil && it.NewAnswers > 0 {
 		a.Notes = append(a.Notes, fmt.Sprintf("answers that are new since the last refresh: %d", it.NewAnswers))
 	}
 }

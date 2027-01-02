@@ -54,9 +54,10 @@ func PRRefs(taskName string) string {
 
 // AddedPRWorktree is what AddPRWorktree did.
 type AddedPRWorktree struct {
-	Worktree        // as task.toml records it now
-	Path     string // of its folder
-	Outcome  string // Ready, Adopted, or Skipped if the task had it already
+	Worktree           // as task.toml records it now
+	Before   *Worktree // the task's record of it until now, or nil if it's new
+	Path     string    // of its folder
+	Outcome  string    // Ready, Adopted, or Skipped if the task had it already
 	Warnings []string
 }
 
@@ -114,6 +115,8 @@ func AddPRWorktree(ctx context.Context, c *config.Config, taskDir string, f *Fil
 	}
 
 	if i >= 0 {
+		before := f.Worktrees[i]
+		res.Before = &before
 		w.Seen, w.Requested = f.Worktrees[i].Seen, f.Worktrees[i].Requested // they're about the pull request
 		f.Worktrees[i] = w
 	} else {

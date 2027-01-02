@@ -577,6 +577,39 @@ func TestReviewAdd(t *testing.T) {
 	refused(" is frozen")
 }
 
+// The record moves on when a missing worktree is made again, so what's new since then is said.
+func TestReviewAddAgain(t *testing.T) {
+	f := newPRFixture(t)
+	f.create(f.ref(f.own), f.ref(f.fork))
+	t.Chdir(filepath.Join(f.tasks, f.name(f.own)))
+	again := func(number int, notes string) {
+		t.Helper()
+		folder := fmt.Sprintf("app-pr-%d", number)
+		if err := os.RemoveAll(folder); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut := run(t, "review", "add", f.ref(number))
+		if want := fmt.Sprintf("  %s: ready, %s at %s\n", f.ref(number), folder, f.heads[number][:12]) + notes; code != ExitOK || out != want || errOut != "" {
+			t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, errOut, out, want)
+		}
+	}
+
+	// New commits.
+	before := f.heads[f.own]
+	author := testutil.Clone(t, f.origins["app"])
+	testutil.Git(t, author, "switch", "--quiet", "b0")
+	f.heads[f.own] = testutil.Commit(t, author, "b0.txt", "more\n", "Change b0 again")
+	f.hub.Push(author, "b0")
+	again(f.own, "    note: the worktree was at "+before[:12]+" before\n")
+	again(f.own, "")
+
+	// An answer, where there was none at the last refresh.
+	f.hub.Comment(f.fork, "octocat", "First")
+	again(f.fork, "    note: answers that are new since the last refresh: 1\n")
+	again(f.fork, "")
+	f.wantPRs(f.name(f.own), fmt.Sprintf("app-pr-%d", f.own), fmt.Sprintf("app-pr-%d", f.fork))
+}
+
 func TestReviewMenu(t *testing.T) {
 	f := newPRFixture(t)
 	f.create(f.ref(f.own))
