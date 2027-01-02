@@ -173,8 +173,8 @@ func IDPattern(pattern string) (*regexp.Regexp, error) {
 }
 
 // Resolve finds the task a hint and a working directory point to (design
-// §9.5): by exact name or full name, then by issue reference, then by the task
-// folder containing cwd. Either input may be empty. When the hint matches one task
+// §9.5): by exact name or full name, then by issue reference or pull request, then by the
+// task folder containing cwd. Either input may be empty. When the hint matches one task
 // and cwd is inside another, the status is Conflict.
 func Resolve(ctx context.Context, c *config.Config, hint, cwd string) (*Resolution, error) {
 	entries, err := List(c.Paths.TasksDir)
@@ -204,6 +204,11 @@ func Resolve(ctx context.Context, c *config.Config, hint, cwd string) (*Resoluti
 		if len(hits) == 0 {
 			if hits, err = byIssue(c, entries, hint); err != nil {
 				return nil, err
+			}
+			for _, e := range byPR(ctx, c, entries, hint) {
+				if !slices.Contains(hits, e) {
+					hits = append(hits, e)
+				}
 			}
 		}
 	}
@@ -304,6 +309,25 @@ func PRs(ctx context.Context, c *config.Config, entries []*Entry) []PR {
 		}
 	}
 	return prs
+}
+
+// byPR matches tasks that have a worktree for the hint's pull request. A GitHub issue counts
+// as one too, since both share their numbers.
+func byPR(ctx context.Context, c *config.Config, entries []*Entry, hint string) []*Entry {
+	if ref, github, _ := parseIssue(c, hint); github {
+		hint = ref
+	}
+	slug, number, ok := ParsePR(hint)
+	if !ok {
+		return nil
+	}
+	var hits []*Entry
+	for _, pr := range PRs(ctx, c, entries) {
+		if pr.Is(slug, number) {
+			hits = append(hits, pr.Entry)
+		}
+	}
+	return hits
 }
 
 func newMatch(ctx context.Context, c *config.Config, e *Entry) *Match {

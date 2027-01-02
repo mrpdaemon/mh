@@ -625,6 +625,45 @@ Which ones, for one task (numbers from the first column, comma-separated): `, f.
 	}
 }
 
+func TestResolvePR(t *testing.T) {
+	f := newPRFixture(t)
+	f.create(f.ref(f.fork), fmt.Sprintf("web#%d", f.web))
+	issue := f.hub.OpenIssue(f.origins["app"])
+	if code, _, errOut := run(t, "task", "new", "dev", "--repos", "app", "--from", f.ref(issue), "--no-run"); code != ExitOK {
+		t.Fatal(errOut)
+	}
+	name := f.name(f.fork)
+	for hint, want := range map[string]string{
+		f.ref(f.fork): name, strings.ToUpper(f.ref(f.fork)): name, fmt.Sprintf("acme/web#%d", f.web): name,
+		fmt.Sprintf("https://github.com/acme/app/pull/%d/commits", f.fork): name,
+		f.ref(issue): "dev", f.ref(f.own): "", fmt.Sprintf("acme/web#%d", f.fork): "", fmt.Sprintf("https://github.com/acme/app/pull/%d", f.own): "",
+	} {
+		code, out, errOut := run(t, "task", "resolve", hint)
+		wantCode, wantOut := ExitOK, "found\n"+want+"\t"+filepath.Join(f.tasks, want)+"\n"
+		if want == "" {
+			wantCode, wantOut = ExitFailure, "none\n"
+		}
+		if code != wantCode || out != wantOut || errOut != "" {
+			t.Errorf("%s: exit %d, stderr %q, stdout %q, want %q", hint, code, errOut, out, wantOut)
+		}
+	}
+	// As the argument of another command.
+	if code, out, errOut := run(t, "review", "refresh", f.ref(f.fork)); code != ExitOK || strings.Count(out, "unchanged at") != 2 {
+		t.Errorf("refresh: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+
+	// mh task new still takes it for an issue, and then both have it.
+	if code, _, errOut := run(t, "task", "new", "dev2", "--repos", "app", "--from", f.ref(f.fork), "--no-run"); code != ExitOK {
+		t.Fatal(errOut)
+	}
+	if file, err := task.Load(filepath.Join(f.tasks, "dev2")); err != nil || !slices.Equal(file.Issues, []string{f.ref(f.fork)}) || file.TaskType().Name != "development" {
+		t.Errorf("--from: %+v, %v", file, err)
+	}
+	if code, out, _ := run(t, "task", "resolve", f.ref(f.fork)); code != ExitFailure || !strings.HasPrefix(out, "ambiguous\ndev2\t") || !strings.Contains(out, "\n"+name+"\t") {
+		t.Errorf("both: exit %d\n%s", code, out)
+	}
+}
+
 // The whole command, with what GitHub answers, at a real terminal.
 func TestReviewMenuAtTerminal(t *testing.T) {
 	f := newPRFixture(t)

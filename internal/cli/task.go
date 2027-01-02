@@ -523,12 +523,13 @@ func newTaskResolveCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "resolve [hint]",
-		Short: "Find the task a name, issue or the current directory points to",
-		Long: "Find the task a name, issue or the current directory points to.\n\n" +
+		Short: "Find the task a name, issue, pull request or the current directory points to",
+		Long: "Find the task a name, issue, pull request or the current directory points to.\n\n" +
 			"An issue is an ID or URL of any configured tracker ([tracker], or a [trackers.<name>]\n" +
 			"whose kind isn't none), or a GitHub issue as 'owner/repo#12' or its URL. A tracker\n" +
 			"issue, whether an ID or URL, also matches a task folder starting with <id>-; a GitHub\n" +
-			"issue only matches the recorded issues.\n\n" +
+			"issue only matches the recorded issues. A pull request, as 'owner/repo#12' or its URL,\n" +
+			"matches the review task that has a worktree for it.\n\n" +
 			shortIssueHelp +
 			"Prints the status (found, none, ambiguous or conflict) and the matching tasks.\n" +
 			"Exits 0 when exactly one task is found, else 1.",

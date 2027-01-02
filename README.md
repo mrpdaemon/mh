@@ -972,14 +972,15 @@ task](#review-tasks) lacks some.
   lists them.
 - `task resolve` finds a task by name, issue reference (an ID or URL of any configured
   tracker, or a GitHub issue as `owner/repo#12`, its URL or, in the default repo,
-  [`'#12'`](#tasks)), or the current directory,
-  and prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
+  [`'#12'`](#tasks)), pull request, or the current directory, and prints `found`, `none`, `ambiguous` or `conflict` (the hint and the current
   directory point at different tasks). A tracker issue, whether an ID or URL, also
   matches a task folder starting with `<id>-`; a GitHub issue only matches the
-  recorded `issues`. It exits 0 only for `found`. A `'#12'` that no default repo
-  settles is an error, not `none`. With `--json`, each of `matches` has the task's
-  `name`, `dir`, `issues`, `worktrees` and `branches`, the last with the `repo` and
-  `branch` of those that `task add-branch` recorded.
+  recorded `issues`. A pull request, given by its URL or like an issue as `owner/repo#12`,
+  finds the [review task](#review-tasks) that has a worktree for it. `mh task new` with
+  `--from owner/repo#12` still takes it for an issue. `resolve` exits 0 only for `found`. A
+  `'#12'` that no default repo settles is an error, not `none`. With `--json`, each of
+  `matches` has the task's `name`, `dir`, `issues`, `worktrees` and `branches`, the last
+  with the `repo` and `branch` of those that `task add-branch` recorded.
 - `task roles` shows or changes what each role of the task runs on (see
   [Profiles and per-task roles](#profiles-and-per-task-roles)). Without `--profile`,
   `--reset`, `--role` and the flags per role, it changes nothing, and prints a table with
@@ -1330,9 +1331,9 @@ task](#review-tasks) lacks some.
 
 Where `<task>` is optional, it defaults to the task containing the current
 directory, else to `$MH_TASK`, which mh sets in the panes it opens. A given
-`<task>` may be a name or an issue reference (an ID or URL of any configured
-tracker, or a GitHub issue as `owner/repo#12`, its URL or, in the default repo,
-[`'#12'`](#tasks)), and wins over both.
+`<task>` may be a name, a pull request of a review task (as `owner/repo#12` or its URL) or an
+issue reference (an ID or URL of any configured tracker, or a GitHub issue as
+`owner/repo#12`, its URL or, in the default repo, [`'#12'`](#tasks)), and wins over both.
 
 Each managed task has an append-only event log, `<task>/.mh/events.jsonl`: mh
 adds a line, numbered by a per-task `seq`, whenever it does something to the
