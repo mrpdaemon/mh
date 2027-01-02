@@ -257,6 +257,55 @@ func byIssue(c *config.Config, entries []*Entry, hint string) ([]*Entry, error) 
 	return hits, nil
 }
 
+// PR is a pull request that a task has a worktree for.
+type PR struct {
+	Entry    *Entry
+	Worktree Worktree
+	Slug     repo.Slug // its repo on GitHub, which task.toml doesn't record
+}
+
+// Is reports whether p has that number in that repo.
+func (p PR) Is(slug repo.Slug, number int) bool { return p.Worktree.PR == number && p.Slug.Same(slug) }
+
+// PRs returns the pull requests of the tasks, without those whose repo on GitHub can't be told.
+func PRs(ctx context.Context, c *config.Config, entries []*Entry) []PR {
+	ctx = gitx.WithoutHooks(ctx)
+	origins := map[string]repo.Slug{}
+	origin := func(e *Entry, w Worktree) repo.Slug {
+		if r := c.Repos[w.Repo]; r != nil {
+			slug, seen := origins[w.Repo]
+			if !seen {
+				slug, _ = repo.Origin(ctx, r.Path)
+				origins[w.Repo] = slug
+			}
+			if slug != (repo.Slug{}) {
+				return slug
+			}
+		}
+		path := filepath.Join(e.Dir, w.Dir)
+		if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
+			return repo.Slug{} // git would answer for a repo around the task
+		}
+		slug, _ := repo.Origin(ctx, path)
+		return slug
+	}
+	var prs []PR
+	for _, e := range entries {
+		if e.File == nil {
+			continue
+		}
+		for _, w := range e.File.Worktrees {
+			if w.PR == 0 {
+				continue
+			}
+			if slug := origin(e, w); slug != (repo.Slug{}) {
+				prs = append(prs, PR{Entry: e, Worktree: w, Slug: slug})
+			}
+		}
+	}
+	return prs
+}
+
 func newMatch(ctx context.Context, c *config.Config, e *Entry) *Match {
 	m := &Match{Name: e.FullName(), Dir: e.Dir, Issues: []string{}, Worktrees: []MatchWorktree{}, Branches: []MatchBranch{}, Entry: e}
 	if e.File != nil {

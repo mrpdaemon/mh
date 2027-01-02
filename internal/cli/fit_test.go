@@ -83,6 +83,10 @@ func TestCommandsByType(t *testing.T) {
 	}
 	covered["rev"] = append(covered["rev"], "mh task add-issue")
 	refuses("rev", devSurvey, outside, "", "mh task add-issue", "rev", "acme/widgets#1")
+	for _, name := range []string{"dev", "sur"} {
+		covered[name] = append(covered[name], "mh review add")
+		refuses(name, "review", filepath.Join(tasks, name), "", "mh review add", "acme/app#1")
+	}
 	survey, _ := tasktype.Get("survey")
 	for name, typ := range map[string]*tasktype.Type{"dev": tasktype.Development, "sur": survey, "rev": tasktype.Review} {
 		for _, c := range typ.Excludes {

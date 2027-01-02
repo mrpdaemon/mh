@@ -72,8 +72,16 @@ func Refresh(ctx context.Context, c *config.Config, e *task.Entry) (*Report, err
 		return nil, fmt.Errorf("%s isn't managed by mh (no %s/%s)", e.Dir, task.MetaDir, task.FileName)
 	}
 	rep := &Report{Task: e.FullName(), PRs: []*PR{}, Warnings: []string{}}
-	started := false
-	err := fsx.WithLock(filepath.Join(e.Dir, task.MetaDir, task.LockName), func() error {
+	started, err := locked(ctx, c, e, func(ctx context.Context, r *refresher) error { return r.all(ctx, rep) })
+	if !started {
+		rep = nil
+	}
+	return rep, err
+}
+
+// locked runs fn with the task's lock held and hooks off, and says whether it got that far.
+func locked(ctx context.Context, c *config.Config, e *task.Entry, fn func(context.Context, *refresher) error) (started bool, err error) {
+	err = fsx.WithLock(filepath.Join(e.Dir, task.MetaDir, task.LockName), func() error {
 		f, err := task.Load(e.Dir)
 		if errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("%s was archived or deleted meanwhile", e.FullName())
@@ -81,13 +89,9 @@ func Refresh(ctx context.Context, c *config.Config, e *task.Entry) (*Report, err
 			return err
 		}
 		started = true
-		r := &refresher{c: c, name: e.FullName(), dir: e.Dir, file: f, fetched: map[[2]string]error{}}
-		return r.all(gitx.WithoutHooks(ctx), rep)
+		return fn(gitx.WithoutHooks(ctx), &refresher{c: c, name: e.FullName(), dir: e.Dir, file: f, fetched: map[[2]string]error{}})
 	})
-	if !started {
-		rep = nil
-	}
-	return rep, err
+	return started, err
 }
 
 // refresher works on a task whose lock is held. Its git commands run in the main checkouts:
@@ -132,7 +136,7 @@ func (r *refresher) all(ctx context.Context, rep *Report) error {
 		items, refs = append(items, it), append(refs, it.ref)
 	}
 	if len(rep.PRs) > 0 && r.marker() == "" {
-		rep.Warnings = append(rep.Warnings, "identity.review_marker isn't set, so mh can't tell which reviews on GitHub are rounds of yours, and adds none to "+roundsFile)
+		rep.Warnings = append(rep.Warnings, noMarker)
 	}
 	if len(items) == 0 {
 		return ctx.Err()
@@ -157,6 +161,8 @@ func (r *refresher) all(ctx context.Context, rep *Report) error {
 }
 
 func (it *item) fail(err error) { it.Result, it.Reasons = Failed, []string{err.Error()} }
+
+const noMarker = "identity.review_marker isn't set, so mh can't tell which reviews on GitHub are rounds of yours, and adds none to " + roundsFile
 
 // marker is what the user's reviews start with that are rounds, or "".
 func (r *refresher) marker() string { return strings.TrimSpace(r.c.Identity.ReviewMarker) }
@@ -272,9 +278,7 @@ func (r *refresher) refresh(ctx context.Context, it *item, d github.PRDetails, a
 
 // fetch gets the head of d, and the branches that its data is measured against.
 func (r *refresher) fetch(ctx context.Context, data *data, def string, d github.PRDetails) error {
-	if err := github.FetchHead(ctx, data.main, d.Number, d.Head); errors.Is(err, github.ErrOtherHead) {
-		return fmt.Errorf("%w, as it can for some seconds after a push; try again", err)
-	} else if err != nil {
+	if err := fetchHead(ctx, data.main, d); err != nil {
 		return err
 	}
 	if err := r.fetchBranch(ctx, data.main, def); err != nil {
@@ -291,6 +295,14 @@ func (r *refresher) fetch(ctx context.Context, data *data, def string, d github.
 		data.noBase = err
 	}
 	return nil
+}
+
+func fetchHead(ctx context.Context, main string, d github.PRDetails) error {
+	err := github.FetchHead(ctx, main, d.Number, d.Head)
+	if errors.Is(err, github.ErrOtherHead) {
+		return fmt.Errorf("%w, as it can for some seconds after a push; try again", err)
+	}
+	return err
 }
 
 // fetchBranch updates origin/<branch>, once for all pull requests.

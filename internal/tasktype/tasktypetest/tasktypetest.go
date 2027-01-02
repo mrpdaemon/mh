@@ -36,7 +36,7 @@ func New() *tasktype.Type {
 		Worktrees: tasktype.WorktreesNone,
 		Excludes: []string{"mh task land", "mh task preview", "mh task add-worktree", "mh task add-repo",
 			"mh task rm-worktree", "mh task add-branch", "mh task sync", "mh task new", "mh repo init",
-			"mh review refresh"},
+			"mh review add", "mh review refresh"},
 		Ready:      tasktype.ReadyNever,
 		PRs:        tasktype.PRsNone,
 		IdlePhases: []string{"shelved"},

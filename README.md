@@ -20,7 +20,7 @@ changes. The design is in
 [`docs/design/m3.md`](docs/design/m3.md).
 [`docs/design/task-types.md`](docs/design/task-types.md) is the design for
 [types of tasks](#types-of-tasks), which are built, and for tasks that [review other
-people's pull requests](#review-tasks), of which only the type is.
+people's pull requests](#review-tasks), which are built in part.
 
 ## Requirements
 
@@ -381,8 +381,7 @@ Every task has a type, which says what kind of work it is:
   a merged pull request, and is done once its work has landed. Where this README names a
   phase, such as `delivering` or `done`, a document, such as `design.md`, or a step, it's
   about development tasks, unless it says otherwise.
-- **`review`:** such a task [reviews other people's pull requests](#review-tasks). mh knows
-  the type, but has no command yet that creates one.
+- **`review`:** such a task [reviews other people's pull requests](#review-tasks).
 
 The type decides what differs between kinds of work: the phases and the front matter of
 `progress.md`, the documents that mh keeps a history of, the roles and their prompts, the
@@ -390,7 +389,8 @@ commands that fit, and when the task is ready to archive. The rest of mh is the 
 every type.
 
 A type is part of mh, not of your config, and a task keeps the one that it was created
-with. `mh task new` creates development tasks. `task.toml` records the type. A task from
+with. `mh task new` creates development tasks, and [`mh review`](#starting-a-review) review
+tasks. `task.toml` records the type. A task from
 before there were types is a development task, and gets it recorded the next time mh writes
 the file.
 
@@ -408,10 +408,13 @@ the file.
 
 #### Review tasks
 
-**This is being built.** The type is there, so that your config and your [customizations of
-the prompts](#customizing-prompts) can name it, and `mh task status`, `mh task archive` and
-`mh task delete` know its worktrees, which `mh review refresh` brings up to date. But nothing
-creates such a task yet, and `mh cleanup` doesn't list the ones that are ready to archive.
+[`mh review <pr>`](#starting-a-review) creates a task that reviews pull requests, and starts
+its session. The session explains the change to you, has it reviewed by the `reviewer` if you
+want that, and goes through the findings with you.
+
+**Some of it isn't built yet.** mh has no command that posts a review: the session shows you
+what the author should hear, and you post it. `mh task status` and `mh task list` don't look up
+the pull requests, and `mh cleanup` doesn't list the review tasks that are ready to archive.
 
 A review task has a worktree per pull request, `<repo>-pr-<n>/`, at the pull request's head
 and on no branch. Other people wrote what's in it, so its prompts tell every role that the
@@ -471,6 +474,67 @@ there. Only the session and what it starts have these variables. The window's ot
 the shell after the session has ended, and a session that you start by hand don't. Neither do
 the windows, [services](#services) and processes that mh starts for other tasks from inside
 the session.
+
+##### Starting a review
+
+```sh
+mh review [<pr>...] [--name <name>] [--profile <name>] [--<role> <harness>[,<model>[,<effort>]]]...
+          [--role <role>.<key>=<value>]... [--no-run | --here]
+mh review add <pr>...
+```
+
+```
+$ mh review https://github.com/acme/api/pull/12 'web#7'
+
+task review-api-12: /home/<you>/Code/tasks/review-api-12 (created)
+  acme/api#12: ready, api-pr-12 at 4f2c0ab81d3e
+  acme/web#7: ready, web-pr-7 at 51f0e9d8c7b6
+coordinator started in tmux session home, window review-api-12
+```
+
+One call makes one task for all the pull requests that you name, such as a stack, or a change
+in several repos. Each gets a worktree, and what mh [finds out about it](#refreshing) in `prs/`.
+Your main checkouts keep their files and branches.
+
+- **A pull request** is given as:
+  - its URL, also that of one of its pages, such as `…/pull/12/files`;
+  - `owner/repo#12`;
+  - `repo#12`, with the owner from `identity.github_owner` in [your config](#configuration);
+  - `12`, in the main checkout or a worktree of a registered repo. In a review task's folder,
+    it's first of all the task's own pull request with that number.
+
+  Quote those with a `#` in zsh.
+- **Without one,** `mh review` shows a menu of the open pull requests on GitHub where your
+  review is requested. It marks those that have a task already, and those whose repo isn't
+  registered, and says how many more there are that `gh` has no access to. What you choose
+  becomes one task. Without a terminal, that's a usage error.
+- **If they're all in one task already,** mh opens that, as [`mh task run`](#tasks) does, and
+  asks GitHub nothing. `--here`, `--profile` and the role flags then act as they do there,
+  and `--name` and `--no-run` are refused. If only some of them have a task, or they have
+  different ones, mh changes nothing and names the tasks.
+- **The repo has to be registered,** with `kind = "github"`. mh compares the pull request's
+  repo with the `origin` of each main checkout. If none has it, the message has the
+  `mh repo add` command to run. If several do, mh takes the first by name and says so.
+- **Before it creates anything,** mh checks everything, and lists all that's wrong: a repo that
+  isn't registered or that `gh` can't see, a number that's an issue's or nobody's, a pull
+  request that's merged or closed, and a task name that's taken.
+- **The name** is `review-<repo>-<number>`, from the first pull request, unless you give one
+  with `--name`.
+- **The role flags** and `--profile` are those of [`mh task new`](#profiles-and-per-task-roles).
+  A review has no builder, so a flag for that is refused. `types.review.profile` [can name the
+  profile](#a-profile-per-type-of-task) of new reviews.
+- **If a worktree can't be made,** the others stay, the session isn't started, and mh exits 1.
+  The message has the `mh review add` command that tries again. If only the data in `prs/` is
+  incomplete, that's a warning, and the session starts.
+
+**`mh review add`** puts more pull requests into the review task in whose folder you run it, with
+the same checks. One that's there already is left alone, unless its folder is gone: then it gets
+a new worktree, and mh says how many answers are new since the last refresh. One that's in
+another task is refused. So is the command in a task that's frozen or [winding
+down](#winding-tasks-down), and mh [refuses it](#what-mh-blocks) to a process of another role
+than the coordinator. A running session keeps the [block on pushes](#what-mh-blocks) that it
+started with, so a repo that's new to the task is only blocked from the next start on. Nothing
+takes a pull request out of a task again.
 
 ##### Refreshing
 
@@ -577,8 +641,9 @@ that the type doesn't have. The message names the types that the command is for:
 mh: mh task land is for development tasks; <task> is a review task
 ```
 
-Every role fits a development task, and so does every command except
-[`mh review refresh`](#refreshing). A [review task](#review-tasks) lacks some.
+Every role fits a development task, and so does every command except [`mh review
+add`](#starting-a-review) and [`mh review refresh`](#refreshing). A [review
+task](#review-tasks) lacks some.
 
 - `task new` creates the task, or adds to it when run again. Repos come from
   `--repos` (names or menu numbers) or, when stdin is a terminal, a menu. For
@@ -3454,8 +3519,8 @@ task gets later is only blocked from the next start on.
 
 - **Commands:** `mh task land`, `mh task archive`, `mh task delete`,
   `mh task rm-worktree`, `mh task roles`, `mh task freeze`, `mh task unfreeze`,
-  `mh review refresh` and `mh cleanup delete` refuse with exit 1 when `MH_ROLE` is `builder`,
-  `explorer` or `reviewer`, printing
+  `mh review add`, `mh review refresh` and `mh cleanup delete` refuse with exit 1 when
+  `MH_ROLE` is `builder`, `explorer` or `reviewer`, printing
   `<command> is refused for the <role> (MH_ROLE=<role>); only the coordinator does this`.
   `mh task roles` does so even if it would only show the roles. `mh task run` is
   refused in the same way with `--profile`, `--role` or a flag per role, but not without
@@ -3771,7 +3836,8 @@ their own:
 profile = "careful"
 ```
 
-- **`mh task new` without `--profile` then works as with `--profile careful`.** The task
+- **`mh task new` without `--profile` then works as with `--profile careful`,** and so does
+  [`mh review`](#starting-a-review) with `types.review.profile`. The task
   [records](#what-a-task-records) that profile, on top of a copy of the default one, and
   the role flags go on top of it.
 - **`--profile` wins,** also with the default profile's name, which gives a task on that

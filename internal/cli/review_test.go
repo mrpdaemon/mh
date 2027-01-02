@@ -148,13 +148,8 @@ func TestReviewRefreshUsage(t *testing.T) {
 	if code, out, errOut := run(t, "review", "refresh", "rev"); code != ExitOK || out != "rev has no pull requests\n" || errOut != "" {
 		t.Errorf("without pull requests: exit %d, stderr %q, stdout %q", code, errOut, out)
 	}
-	for _, args := range [][]string{{"review", "refresh", "rev", "x"}, {"review", "nope"}} {
-		if code, _, errOut := run(t, args...); code != ExitUsage {
-			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
-		}
-	}
-	if code, out, _ := run(t, "review"); code != ExitOK || !strings.Contains(out, "\n  refresh ") {
-		t.Errorf("mh review: exit %d\n%s", code, out)
+	if code, _, errOut := run(t, "review", "refresh", "rev", "x"); code != ExitUsage {
+		t.Errorf("two tasks: exit %d, stderr %q", code, errOut)
 	}
 }
 
