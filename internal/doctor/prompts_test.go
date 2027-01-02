@@ -16,7 +16,7 @@ func TestPrompts(t *testing.T) {
 	roles := filepath.Join(filepath.Dir(e.ConfigFile), "roles")
 	put := func(name, text string) { t.Helper(); write(t, filepath.Join(roles, name), text) }
 	wantIn(t, run(), "prompts", "ok development coordinator: "+builtIn, "ok development reviewer: "+builtIn, "ok development builder: "+builtIn,
-		"ok development explorer: "+builtIn, "ok task-summary: "+builtIn, "ok find-task-repos: "+builtIn, "ok cleanup-branches: "+builtIn)
+		"ok development explorer: "+builtIn, "ok review coordinator: "+builtIn, "ok review reviewer: "+builtIn, "ok review explorer: "+builtIn, "ok task-summary: "+builtIn, "ok find-task-repos: "+builtIn, "ok cleanup-branches: "+builtIn)
 
 	put("_all.d/house.md", "House rules.")
 	put("_all/sections/principles.md", "Mine.")
@@ -32,6 +32,9 @@ func TestPrompts(t *testing.T) {
 		"warn development reviewer: roles/development/reviewer.md replaces the whole prompt (and has 1 addition), so improvements in new versions of mh don't reach it [use additions in roles/development/reviewer.d/ or replace single sections, unless you want this]",
 		"ok development builder: replaces principles; 1 addition",
 		"ok development explorer: 2 additions",
+		"ok review coordinator: replaces principles; 1 addition",
+		"ok review reviewer: 1 addition",
+		"ok review explorer: 2 additions",
 		"ok task-summary: 1 addition",
 		"ok find-task-repos: 1 addition",
 		"ok cleanup-branches: 1 addition",
@@ -56,7 +59,7 @@ func TestUnreadablePrompts(t *testing.T) {
 	}
 	reviewer := broken("reviewer.d/a.md")
 	got := in(run(), "prompts")
-	if len(got) != 7 || got[6] != "fail development reviewer: "+reviewer {
+	if len(got) != 9 || got[8] != "fail development reviewer, review reviewer: "+reviewer {
 		t.Errorf("prompts: %q", got)
 	}
 	remove(t, filepath.Join(roles, "reviewer.d"))
@@ -96,22 +99,29 @@ func TestPromptsByType(t *testing.T) {
 	put("survey/coordinator/sections/design.md")
 	put("survey/builder.md")
 	put("explorer/sections/nope.md")
+	put("explorer/sections/untrusted.md") // only a review has it
 	put("development/explorer.md")
 	put("task-summary/sections/role.md")
-	put("review/coordinator.d/c.md")
+	put("review/explorer/sections/untrusted.md")
+	put("audit/coordinator.d/c.md")
 	const known = "coordinator, reviewer, builder, explorer, task-summary, find-task-repos, cleanup-branches"
 	wantIn(t, run(), "prompts",
 		"ok development coordinator: 1 addition",
 		"ok development reviewer: built in",
 		"ok development builder: built in",
 		"warn development explorer: roles/development/explorer.md replaces the whole prompt, so improvements in new versions of mh don't reach it [use additions in roles/development/explorer.d/ or replace single sections, unless you want this]",
+		"ok review coordinator: 1 addition",
+		"ok review reviewer: built in",
+		"ok review explorer: built in",
 		"ok survey coordinator: replaces design; 2 additions",
 		"ok survey explorer: built in",
 		"ok task-summary: replaces role",
 		"ok find-task-repos: built in",
 		"ok cleanup-branches: built in",
-		`warn roles/review: ignored: there's no role or type of task "review"; use one of the roles `+known+`, one of the types development, survey, or _all [rename, move or remove ~/.config/mh/roles/review]`,
+		`warn roles/audit: ignored: there's no role or type of task "audit"; use one of the roles `+known+`, one of the types development, review, survey, or _all [rename, move or remove ~/.config/mh/roles/audit]`,
 		`warn roles/explorer/sections/nope.md: ignored: the explorer has no section "nope"; it can replace role, report [rename, move or remove ~/.config/mh/roles/explorer/sections/nope.md]`,
+		`warn roles/explorer/sections/untrusted.md: ignored: the explorer's section "untrusted" is protected and can't be replaced; roles/explorer.d can add to it [rename, move or remove ~/.config/mh/roles/explorer/sections/untrusted.md]`,
+		`warn roles/review/explorer/sections/untrusted.md: ignored: the explorer's section "untrusted" is protected and can't be replaced; roles/review/explorer.d can add to it [rename, move or remove ~/.config/mh/roles/review/explorer/sections/untrusted.md]`,
 		`warn roles/survey/builder.md: ignored: the type survey has no role "builder"; use one of coordinator, explorer [rename, move or remove ~/.config/mh/roles/survey/builder.md]`)
 }
 
@@ -129,9 +139,9 @@ func TestMisplacedPrompts(t *testing.T) {
 		"fail roles/coordinator/sections/design.md" + problem + "coordinator [move it to ~/.config/mh/roles/development/coordinator/sections/design.md" +
 			" or ~/.config/mh/roles/survey/coordinator/sections/design.md, or copy it to each one that should have it]",
 		"fail roles/coordinator/sections/steps.md" + problem + "coordinator [move it to ~/.config/mh/roles/development/coordinator/sections/steps.md]",
-		"fail roles/reviewer.md" + problem + "reviewer [move it to ~/.config/mh/roles/development/reviewer.md]",
+		"fail roles/reviewer.md" + problem + "reviewer [move it to ~/.config/mh/roles/development/reviewer.md or ~/.config/mh/roles/review/reviewer.md, or copy it to each one that should have it]",
 		"ok development builder: built in",
-	}; len(got) != 9 || !slices.Equal(got[:4], want) {
+	}; len(got) != 10 || !slices.Equal(got[:4], want) {
 		t.Errorf("prompts:\n%s\nwant, among others:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if !Failed(findings) {

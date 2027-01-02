@@ -122,5 +122,5 @@ func wantedSettings(l *config.Loaded, taskDir string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Settings(gates.GatesPushes(l.Config, f.Worktrees))
+	return Settings(gates.GatesPushes(l.Config, f))
 }

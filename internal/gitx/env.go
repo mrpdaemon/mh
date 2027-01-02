@@ -68,6 +68,11 @@ func addConfig(env []string, mark string, entries []ConfigEntry) ([]string, erro
 	return append(add, fmt.Sprintf("%s=%d", configCount, n)), nil
 }
 
+// HooksOff reports whether env has the entries of AddNoHooks.
+func HooksOff(env []string) bool {
+	return len(stripConfig(env, noHooksMark)) != len(env)
+}
+
 // StripConfig returns env without the entries of AddPushBlock and AddNoHooks. The others
 // are renumbered.
 func StripConfig(env []string) []string {

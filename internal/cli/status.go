@@ -363,7 +363,11 @@ func printWorktreeList(out io.Writer, tasks []*status.Status, withType bool, wid
 			rows = append(rows, append(taskCells(name, s, withType), "-", "-", "-"))
 		}
 		for _, w := range s.Worktrees {
-			rows = append(rows, append(taskCells(name, s, withType), table.Printable(w.Dir), table.Printable(table.OrDash(w.Branch)), table.Printable(worktreeState(w))))
+			branch := w.Branch
+			if w.PR != 0 {
+				branch = prName(w) + " at " + shortSHA(w.Head)
+			}
+			rows = append(rows, append(taskCells(name, s, withType), table.Printable(w.Dir), table.Printable(table.OrDash(branch)), table.Printable(worktreeState(w))))
 		}
 	}
 	return table.Print(out, header, rows, width)
@@ -554,7 +558,12 @@ func printWorktrees(out io.Writer, worktrees []task.WorktreeInfo, branches []tas
 		fmt.Fprintf(out, "  %s (repo %s)\n", w.Dir, table.OrDash(w.Repo))
 		tw := tabwriter.NewWriter(out, 0, 0, 1, ' ', 0)
 		fmt.Fprintf(tw, "    path:\t%s\n", w.Path)
-		fmt.Fprintf(tw, "    branch:\t%s\n", table.OrDash(w.Branch))
+		if w.PR != 0 {
+			fmt.Fprintf(tw, "    pr:\t%s\n", prName(w))
+			fmt.Fprintf(tw, "    commit:\t%s\n", table.OrDash(shortSHA(w.Head)))
+		} else {
+			fmt.Fprintf(tw, "    branch:\t%s\n", table.OrDash(w.Branch))
+		}
 		if w.Base != "" {
 			fmt.Fprintf(tw, "    base:\t%s (%s)\n", w.Base, shortSHA(w.BaseSHA))
 		}
@@ -602,6 +611,9 @@ func sharedBranch(b task.BranchInfo, dir string) string {
 	return table.Printable(s)
 }
 
+// prName names the pull request that the worktree is for.
+func prName(w task.WorktreeInfo) string { return fmt.Sprintf("%s#%d", w.Repo, w.PR) }
+
 func shortSHA(s string) string {
 	if len(s) > 12 {
 		return s[:12]
@@ -615,7 +627,15 @@ func worktreeState(w task.WorktreeInfo) string {
 		return "missing"
 	}
 	var parts []string
-	if w.Branch != "" && w.CurrentBranch != w.Branch {
+	switch {
+	case w.PR != 0:
+		if w.CurrentBranch != "" {
+			parts = append(parts, "on branch "+w.CurrentBranch)
+		}
+		if w.CurrentHead != "" && w.CurrentHead != w.Head {
+			parts = append(parts, "HEAD at "+shortSHA(w.CurrentHead))
+		}
+	case w.Branch != "" && w.CurrentBranch != w.Branch:
 		parts = append(parts, "on "+table.OrDash(w.CurrentBranch))
 	}
 	if w.Dirty {

@@ -41,7 +41,7 @@ type Attention struct {
 type inputs struct {
 	typ         *tasktype.Type // nil if mh doesn't know it
 	ready       bool
-	blockers    []string // why a task in the done phase isn't ready
+	blockers    []string // see Status.ArchiveBlockers
 	unmanaged   bool
 	unreported  string // see the function
 	front       *FrontMatter

@@ -96,8 +96,8 @@ type Agent struct{ Role, Harness, Model, RunAs, Command, Timeout string }
 
 func (a Agent) IsProcess() bool { return a.RunAs == config.RunProcess }
 
-// Tracker is a tracker of the config. From and Mixed are as in task.TrackerChoice,
-// and empty for one of the OtherTrackers.
+// Tracker is a tracker of the config, or of kind none for a task whose type has none. From
+// and Mixed are as in task.TrackerChoice, and empty for one of the OtherTrackers.
 type Tracker struct {
 	Name, Kind, DefaultTeam, DefaultRepo, IDPattern, URLTemplate string
 	From                                                         string
@@ -127,6 +127,9 @@ type Task struct {
 type Worktree struct {
 	Dir, Path, Repo, Branch, Base, Delivery, DefaultBranch, Stacking string
 	SlowInit                                                         bool
+	// PR and Head, its recorded commit, are set for a pull request's worktree, which has no Branch.
+	PR   int
+	Head string
 	// Branches are the recorded branches that share the folder with Branch, as text, or "".
 	Branches string
 }
@@ -205,6 +208,7 @@ func NewData(ctx context.Context, l *config.Loaded, in Input) *Data {
 		wt := Worktree{
 			Dir: w.Dir, Path: filepath.Join(e.Dir, w.Dir), Repo: w.Repo,
 			Branch: w.Branch, Base: w.Base, DefaultBranch: branches[w.Repo],
+			PR: w.PR, Head: w.Head,
 		}
 		if r := c.Repos[w.Repo]; r != nil {
 			wt.Delivery, wt.Stacking, wt.SlowInit = r.Delivery, r.Stacking, r.SlowInit
@@ -235,6 +239,9 @@ func (d *Data) setTrackers(c *config.Config, f *task.File) {
 	d.Tracker = newTracker(choice.Name, choice.Tracker)
 	d.Tracker.From, d.Tracker.Mixed = choice.From, choice.Mixed
 	d.OtherTrackers = nil
+	if choice.Name == "" {
+		return
+	}
 	for _, name := range c.TrackerNames() {
 		if t, ok := c.TrackerNamed(name); ok && name != choice.Name && t.Kind != "none" {
 			d.OtherTrackers = append(d.OtherTrackers, newTracker(name, t))

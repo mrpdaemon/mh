@@ -28,7 +28,14 @@ var developmentUses = []string{
 // otherMeanings are the places that have a type's word for something else: a file, for its
 // constants and variables, or one of its functions, as in developmentUses.
 var otherMeanings = map[string][]string{
-	"internal/frontmatter/frontmatter.go": {"implementing", "done"}, // the status of a step
+	"internal/cli/agent.go newAgentFinishCmd":                {"review"},               // a flag
+	"internal/frontmatter/frontmatter.go":                    {"implementing", "done"}, // the status of a step
+	"internal/frontmatter/parse.go waiting":                  {"summary"},              // a key
+	"internal/gates/gates.go":                                {"review"},               // gh's command
+	"internal/github/remarks.go":                             {"review"},               // what a remark is
+	"internal/harness/claudecode/transcript.go notification": {"summary"},              // an XML tag
+	"internal/status/attention.go NewReviews":                {"review"},
+	"internal/status/prs.go prChanges":                       {"review"}, // a field
 }
 
 // TestNoNames checks that only this package knows the types by name, or what a type calls

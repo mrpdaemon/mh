@@ -144,7 +144,7 @@ func TestLayerProblems(t *testing.T) {
 		return fmt.Sprintf("there's no role %q; use one of %s, or _all", name, roles)
 	}
 	unknownFolder := func(name string) string {
-		return fmt.Sprintf("there's no role or type of task %q; use one of the roles %s, one of the types development, or _all", name, roles)
+		return fmt.Sprintf("there's no role or type of task %q; use one of the roles %s, one of the types development, review, or _all", name, roles)
 	}
 	notInType := func(name string) string {
 		return fmt.Sprintf("the type development has no role %q; use one of coordinator, builder, explorer, reviewer", name)
@@ -175,8 +175,8 @@ func TestLayerProblems(t *testing.T) {
 				"coordinatr.d: " + unknownRole("coordinatr"), "reviwer.md: " + unknownRole("reviwer")}},
 		{"_all.md", RoleBuilder, map[string]string{"_all.md": "x"},
 			[]string{"_all.md: only a single role can be replaced; roles/_all.d adds to every role"}},
-		{"unknown types", RoleBuilder, map[string]string{"review/builder.md": "x", "development.d/x.md": "x", "development.md": "x"},
-			[]string{"development.d: " + unknownRole("development"), "development.md: " + unknownRole("development"), "review: " + unknownFolder("review")}},
+		{"unknown types", RoleBuilder, map[string]string{"audit/builder.md": "x", "development.d/x.md": "x", "development.md": "x"},
+			[]string{"audit: " + unknownFolder("audit"), "development.d: " + unknownRole("development"), "development.md: " + unknownRole("development")}},
 		{"unknown roles in a type", RoleBuilder, map[string]string{"development/_all.d/x.md": "x", "development/bilder/sections/role.md": "x",
 			"development/tester.md": "x", "development/explorer.md": "x", "development/.git/x": "x", "development/notes.txt": "x"},
 			[]string{"development/_all.d: " + notInType("_all"), "development/bilder: " + notInType("bilder"), "development/tester.md: " + notInType("tester")}},
@@ -391,20 +391,20 @@ func TestMisplacedReplacements(t *testing.T) {
 		files      []string
 		want       []string // "<path>: <fix>"
 	}{
-		{"all of a role of both types", RoleCoordinator, []string{"coordinator.md"},
-			[]string{"coordinator.md: move it to roles/development/coordinator.md or roles/survey/coordinator.md" + everywhere}},
+		{"all of a role of every type", RoleCoordinator, []string{"coordinator.md"},
+			[]string{"coordinator.md: move it to roles/development/coordinator.md, roles/review/coordinator.md or roles/survey/coordinator.md" + everywhere}},
 		{"all of a role of one type", RoleBuilder, []string{"builder.md"}, []string{"builder.md: move it to roles/development/builder.md"}},
 		{"protected in one", RoleCoordinator, []string{"coordinator/sections/state.md"},
 			[]string{"coordinator/sections/state.md: move it to roles/survey/coordinator/sections/state.md"}},
-		{"sections of both, of one and of none", RoleCoordinator,
+		{"sections of two types, of one and of none", RoleCoordinator,
 			[]string{"coordinator/sections/steps.md", "coordinator/sections/nope.md", "coordinator/sections/design.md"},
 			[]string{
 				"coordinator/sections/design.md: move it to roles/development/coordinator/sections/design.md or roles/survey/coordinator/sections/design.md" + everywhere,
 				"coordinator/sections/steps.md: move it to roles/development/coordinator/sections/steps.md",
 			}},
 		{"a role and its section", RoleReviewer, []string{"reviewer/sections/scope.md", "reviewer.md", "development/reviewer.md"}, []string{
-			"reviewer.md: move it to roles/development/reviewer.md",
-			"reviewer/sections/scope.md: move it to roles/development/reviewer/sections/scope.md",
+			"reviewer.md: move it to roles/development/reviewer.md or roles/review/reviewer.md" + everywhere,
+			"reviewer/sections/scope.md: move it to roles/development/reviewer/sections/scope.md or roles/review/reviewer/sections/scope.md" + everywhere,
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -448,8 +448,27 @@ func TestMisplacedReplacements(t *testing.T) {
 	}
 }
 
-// Design M2 §7.2.
+// Design M2 §7.2, and docs/design/task-types.md §8.2.
 func TestSectionNames(t *testing.T) {
+	review := map[string]string{
+		"coordinator": "role, state*, untrusted*, gates*, agents, summary, full-review, choices, posted, finish",
+		"explorer":    "role, report, untrusted*",
+		"reviewer":    "role, scope, untrusted*, read-only*, format*",
+
+		"task-summary": "role, untrusted*",
+	}
+	for role, want := range review {
+		var got []string
+		for _, name := range sectionNames(tasktype.Review, role) {
+			if isProtected(tasktype.Review, role, name) {
+				name += "*"
+			}
+			got = append(got, name)
+		}
+		if strings.Join(got, ", ") != want {
+			t.Errorf("a review's %s has %q, want %q", role, got, want)
+		}
+	}
 	table := map[string]string{
 		"coordinator": "locate, state*, resume, gates*, agents, sources, task-doc, design, approval, " +
 			"coordinate, steps, reviews, parallelism, deliver, pull-requests, delivered",
@@ -496,28 +515,37 @@ func TestReadmeSectionNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, rest, _ := strings.Cut(string(readme), "\n| Role | Sections |\n|---|---|\n")
-	got, _, ok := strings.Cut(rest, "\n\n")
-	if !ok {
-		t.Fatal("the README has no table of section names")
-	}
-	var rows []string
-	for _, role := range Roles {
-		var names []string
-		for _, name := range sectionNames(tasktype.Development, role) {
-			cell := "`" + name + "`"
-			if isProtected(tasktype.Development, role, name) {
-				cell += `\*`
-			}
-			names = append(names, cell)
+	for _, table := range []struct {
+		typ    *tasktype.Type
+		header string
+		roles  []string
+	}{
+		{tasktype.Development, "| Role | Sections |", Roles},
+		{tasktype.Review, "| Role in a review task | Sections |", append(slices.Clone(tasktype.Review.Roles), RoleTaskSummary)},
+	} {
+		_, rest, _ := strings.Cut(string(readme), "\n"+table.header+"\n|---|---|\n")
+		got, _, ok := strings.Cut(rest, "\n\n")
+		if !ok {
+			t.Fatalf("the README has no table of section names with %q", table.header)
 		}
-		rows = append(rows, "| "+role+" | "+strings.Join(names, ", ")+" |")
-	}
-	lines := strings.Split(got, "\n")
-	slices.Sort(lines)
-	slices.Sort(rows)
-	if !slices.Equal(lines, rows) {
-		t.Errorf("the README has\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(rows, "\n"))
+		var rows []string
+		for _, role := range table.roles {
+			var names []string
+			for _, name := range sectionNames(table.typ, role) {
+				cell := "`" + name + "`"
+				if isProtected(table.typ, role, name) {
+					cell += `\*`
+				}
+				names = append(names, cell)
+			}
+			rows = append(rows, "| "+role+" | "+strings.Join(names, ", ")+" |")
+		}
+		lines := strings.Split(got, "\n")
+		slices.Sort(lines)
+		slices.Sort(rows)
+		if !slices.Equal(lines, rows) {
+			t.Errorf("the README has\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(rows, "\n"))
+		}
 	}
 	for _, name := range sharedTexts {
 		if !strings.Contains(string(readme), "`roles/_all/sections/"+name+".md`") {

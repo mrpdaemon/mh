@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/gates"
 	"github.com/mrpdaemon/mh/internal/harness"
 	"github.com/mrpdaemon/mh/internal/harness/agy"
 	"github.com/mrpdaemon/mh/internal/harness/claudecode"
@@ -78,6 +79,11 @@ func Coordinator(ctx context.Context, l *config.Loaded, in harness.Launch, submi
 	l, spec, err := session(ctx, l, in)
 	if err != nil {
 		return runner.SessionSpec{}, Messages{}, err
+	}
+	if spec.AgentWrapper != nil {
+		if err := checkTree(ctx, l.Config, in.TaskDir); err != nil {
+			return runner.SessionSpec{}, Messages{}, err
+		}
 	}
 	h, err := Harness(l.Config.Roles.Coordinator.Harness)
 	if err != nil {
@@ -195,7 +201,16 @@ func RemoveTaskFiles(ctx context.Context, l *config.Loaded, in harness.Launch, h
 // Command returns the command that Coordinator would run, or why there's none, such
 // as nothing to continue. It takes the coordinator's harness from l, not from
 // task.toml, and writes nothing.
-func Command(l *config.Loaded, in harness.Launch) ([]string, error) {
+func Command(ctx context.Context, l *config.Loaded, in harness.Launch) ([]string, error) {
+	f, err := task.Load(in.TaskDir)
+	if err != nil {
+		return nil, err
+	}
+	if gates.Untrusted(f) {
+		if err := checkTree(ctx, l.Config, in.TaskDir); err != nil {
+			return nil, err
+		}
+	}
 	h, err := Harness(l.Config.Roles.Coordinator.Harness)
 	if err != nil {
 		return nil, err
@@ -253,13 +268,19 @@ func session(ctx context.Context, l *config.Loaded, in harness.Launch) (*config.
 	if h := l.Config.Harnesses[l.Config.Roles.Coordinator.Harness]; h != nil {
 		unset = h.UnsetEnv
 	}
+	var wrapper []string
+	if gates.Untrusted(f) {
+		if wrapper, err = treeWrapper(in.TaskDir); err != nil {
+			return nil, runner.SessionSpec{}, err
+		}
+	}
 	return l, runner.SessionSpec{
 		Task: in.Task, TaskDir: in.TaskDir,
 		Session:  l.Config.Runner.Tmux.TaskSession(f.Project),
 		Stacked:  l.Config.Runner.Tmux.Split == config.SplitStacked,
 		Zoom:     l.Config.Runner.Tmux.Zoom,
 		Env:      map[string]string{"MH_TASK": in.Task, "MH_TASK_DIR": in.TaskDir},
-		AgentEnv: map[string]string{"MH_ROLE": "coordinator"}, AgentUnset: unset,
+		AgentEnv: map[string]string{"MH_ROLE": "coordinator"}, AgentUnset: unset, AgentWrapper: wrapper,
 		Services: l.CoordinatorNeeds(f.TaskType().Roles),
 	}, nil
 }

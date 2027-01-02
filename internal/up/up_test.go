@@ -694,7 +694,10 @@ func TestIdlePhase(t *testing.T) {
 		{survey.Name, "phase: shelved\napproved: 2026-01-01", "shelved"},
 		{survey.Name, "phase: sort\napproved: 2026-01-01", ""},
 		{survey.Name, "phase: done\napproved: 2026-01-01", ""}, // invalid
-		{"review", "phase: done\napproved: 2026-01-01", ""},    // unknown
+		{tasktype.Review.Name, "phase: done", "done"},
+		{tasktype.Review.Name, "phase: posted", "posted"},
+		{tasktype.Review.Name, "phase: choosing", ""},
+		{"audit", "phase: done\napproved: 2026-01-01", ""}, // unknown
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "progress.md"), []byte("---\n"+tc.front+"\n---\n"), 0o644); err != nil {
 			t.Fatal(err)

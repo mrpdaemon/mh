@@ -35,7 +35,7 @@ type Info struct {
 	Roles     config.RoleOverrides `json:"roles,omitempty"`
 	Issues    []string             `json:"issues"`
 	Source    string               `json:"source,omitempty"`
-	Tracker   *TrackerChoice       `json:"tracker"` // nil if task.toml can't be read
+	Tracker   *TrackerChoice       `json:"tracker"` // nil if task.toml can't be read, or the task's type has none
 	Worktrees []WorktreeInfo       `json:"worktrees"`
 	Branches  []BranchInfo         `json:"branches"` // the [[branches]] records
 
@@ -66,10 +66,13 @@ type WorktreeInfo struct {
 	Base          string     `json:"base,omitempty"`
 	BaseSHA       string     `json:"base_sha,omitempty"`
 	Created       *time.Time `json:"created,omitempty"`
+	PR            int        `json:"pr,omitempty"`   // the pull request that it's for, which has no Branch recorded
+	Head          string     `json:"head,omitempty"` // the recorded commit of that
 	Exists        bool       `json:"exists"`
 	CurrentBranch string     `json:"current_branch"`
+	CurrentHead   string     `json:"current_head,omitempty"` // where HEAD is, in a task whose worktrees are for pull requests
 	Dirty         bool       `json:"dirty"`
-	Upstream      string     `json:"upstream,omitempty"` // origin/<default>, which ahead and behind count against
+	Upstream      string     `json:"upstream,omitempty"` // origin/<default>, which ahead and behind count against; "" for a pull request
 	Ahead         int        `json:"ahead"`
 	Behind        int        `json:"behind"`
 	Error         string     `json:"error,omitempty"`
@@ -79,6 +82,7 @@ type WorktreeInfo struct {
 	main   string // main checkout; "" when unknown
 	common string // git's common dir of Path; if it's set, CurrentBranch is known too
 	extra  bool   // recorded as an extra worktree
+	tree   prTree // for a pull request's
 }
 
 // BranchInfo is a recorded branch that shares its repo's main worktree with others.
@@ -106,11 +110,15 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 	if e.Err != nil {
 		in.Error = e.Err.Error()
 	} else {
-		in.Tracker = new(TrackerOf(c, e.File))
+		if t := TrackerOf(c, e.File); t.Name != "" {
+			in.Tracker = &t
+		}
 	}
-	if t, err := e.Type(); err == nil {
+	t, err := e.Type()
+	if err == nil {
 		in.Type = t.Name
 	}
+	ctx = gitContext(ctx, t)
 	if f := e.File; f != nil {
 		in.Playbook, in.Profile, in.Roles, in.Source = f.Playbook, f.Profile, f.Roles, f.Source
 		if d := f.DefaultProfile; d != nil {
@@ -122,7 +130,7 @@ func Describe(ctx context.Context, c *config.Config, e *Entry) *Info {
 		}
 		for _, w := range f.Worktrees {
 			wi := WorktreeInfo{Dir: w.Dir, Repo: w.Repo, Path: filepath.Join(e.Dir, w.Dir), Recorded: true,
-				Branch: w.Branch, Base: w.Base, BaseSHA: w.BaseSHA, extra: w.Extra()}
+				Branch: w.Branch, Base: w.Base, BaseSHA: w.BaseSHA, PR: w.PR, Head: w.Head, extra: f.Extra(w)}
 			if !w.Created.IsZero() {
 				wi.Created = &w.Created
 			}
@@ -264,34 +272,36 @@ func (in *Info) DefaultBranch(ctx context.Context, main, configured string) stri
 	return in.defaults[main]
 }
 
+// liveState fills in what git says about w, one of in's task.
 func (in *Info) liveState(ctx context.Context, c *config.Config, w *WorktreeInfo) {
+	t := in.TaskType()
 	_, err := os.Lstat(w.Path)
 	if errors.Is(err, fs.ErrNotExist) {
 		w.Error = "missing"
 		// Its recorded branch can still be there.
-		if r := c.Repos[w.Repo]; r != nil {
+		if r := c.Repos[w.Repo]; r != nil && !atPRHeads(t) {
 			w.main, w.Upstream = r.Path, "origin/"+in.DefaultBranch(ctx, r.Path, r.DefaultBranch)
 		}
 		return
 	}
 	w.Exists = true
 	if err != nil {
-		w.Error = err.Error()
+		w.Error, w.tree.err = err.Error(), err
 		return
 	}
-	if w.CurrentBranch, err = gitx.CurrentBranch(ctx, w.Path); err != nil {
-		w.Error = err.Error()
-		return
+	if atPRHeads(t) {
+		w.tree = readPRTree(ctx, w.Path)
+		w.CurrentBranch, w.CurrentHead, w.Dirty, err = w.tree.branch, w.tree.head, w.tree.dirty, w.tree.err
+	} else {
+		w.CurrentBranch, w.Dirty, err = branchState(ctx, w.Path)
 	}
-	if w.Branch == "" {
+	if w.Branch == "" && w.PR == 0 {
 		w.Branch = w.CurrentBranch
 	}
-	status, err := gitx.StatusPorcelain(ctx, w.Path)
 	if err != nil {
 		w.Error = err.Error()
 		return
 	}
-	w.Dirty = status != ""
 
 	if common, err := gitx.CommonDir(ctx, w.Path); err == nil {
 		w.common, w.main = common, filepath.Dir(common)
@@ -302,7 +312,7 @@ func (in *Info) liveState(ctx context.Context, c *config.Config, w *WorktreeInfo
 	} else if name, ok := repo.ByPath(c, w.main); ok {
 		w.Repo, configured = name, c.Repos[name].DefaultBranch
 	}
-	if w.main == "" {
+	if w.main == "" || atPRHeads(t) {
 		return
 	}
 	w.Upstream = "origin/" + in.DefaultBranch(ctx, w.main, configured)
@@ -311,7 +321,17 @@ func (in *Info) liveState(ctx context.Context, c *config.Config, w *WorktreeInfo
 	}
 }
 
-// Blocker is a reason why a task's work hasn't all landed.
+// branchState returns the branch that's checked out at path, and whether there are changes.
+func branchState(ctx context.Context, path string) (branch string, dirty bool, err error) {
+	if branch, err = gitx.CurrentBranch(ctx, path); err != nil {
+		return "", false, err
+	}
+	status, err := gitx.StatusPorcelain(ctx, path)
+	return branch, status != "", err
+}
+
+// Blocker is a reason why a task's work hasn't all landed, or why archiving the task would
+// lose something.
 type Blocker struct {
 	Text     string // starts with the worktree's folder, if it's about one
 	Worktree string // that folder, or ""
@@ -334,13 +354,14 @@ type KnownPRs func(repo, main, branch string) landing.PRs
 // all of them, Branches included, are in origin/<default> or gone. A missing
 // worktree's branch that an archive would keep doesn't count. A task.toml that can't
 // be read is a reason too, since the recorded worktrees are then unknown. So is having no
-// worktrees, unless the task's type has none. It uses local refs; nothing is fetched.
+// worktrees, if the task's type has them on branches. Of worktrees for pull requests, it lists
+// what would be lost with them, since nothing in them is to land. It uses local refs; nothing is fetched.
 // known may be nil. err is the first check that failed, which is also among the reasons.
 func Unlanded(ctx context.Context, in *Info, known KnownPRs) (blockers []Blocker, err error) {
 	t := in.TaskType()
 	if in.Error != "" {
 		blockers = append(blockers, Blocker{Text: in.Error})
-	} else if len(in.Worktrees)+len(in.homeless) == 0 && (t == nil || t.Worktrees != tasktype.WorktreesNone) {
+	} else if len(in.Worktrees)+len(in.homeless) == 0 && (t == nil || t.Worktrees == tasktype.WorktreesBranch) {
 		blockers = append(blockers, Blocker{Text: "the task has no worktrees"})
 	}
 	for _, w := range slices.Concat(in.Worktrees, in.homeless) {
@@ -360,6 +381,15 @@ func Unlanded(ctx context.Context, in *Info, known KnownPRs) (blockers []Blocker
 }
 
 func (w *WorktreeInfo) unlanded(ctx context.Context, in *Info, known KnownPRs) (reasons []string, err error) {
+	if atPRHeads(in.TaskType()) {
+		switch {
+		case !w.Exists:
+			return nil, nil
+		case w.Error == "" && w.main == "":
+			return []string{"mh can't find its repo"}, nil
+		}
+		return w.tree.wouldLose(ctx, w.main, in.Name, w.PR, w.Head)
+	}
 	if w.Dirty {
 		reasons = append(reasons, "uncommitted changes")
 	}

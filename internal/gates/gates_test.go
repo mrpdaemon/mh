@@ -5,6 +5,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/task"
+	"github.com/mrpdaemon/mh/internal/tasktype"
 )
 
 func TestGatesPushes(t *testing.T) {
@@ -20,12 +21,16 @@ func TestGatesPushes(t *testing.T) {
 		{[]string{"gone"}, true},
 		{[]string{"gone", "p"}, false},
 	} {
-		var worktrees []task.Worktree
+		f := &task.File{}
 		for _, r := range tt.repos {
-			worktrees = append(worktrees, task.Worktree{Repo: r})
+			f.Worktrees = append(f.Worktrees, task.Worktree{Repo: r})
 		}
-		if got := GatesPushes(cfg, worktrees); got != tt.want {
+		if got := GatesPushes(cfg, f); got != tt.want {
 			t.Errorf("%q: %v, want %v", tt.repos, got, tt.want)
+		}
+		f.Type = tasktype.Review.Name
+		if !GatesPushes(cfg, f) {
+			t.Errorf("%q: not gated in a review", tt.repos)
 		}
 	}
 }

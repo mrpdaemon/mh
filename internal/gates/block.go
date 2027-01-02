@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/gitx"
@@ -28,7 +29,7 @@ func Refused(command string) error {
 
 // pushBlock replaces the start of a blocked URL. git takes it for the path of a
 // local repo and shows it in the error, so it says why the push failed.
-const pushBlock = "/mh blocks pushes to this repo; only the coordinator pushes: "
+const pushBlock = "/mh blocks pushes to this repo in this session or process: "
 
 // PushBlock returns the variables that make git refuse to push to the repos of
 // the task in taskDir, by remote name or URL. env is the rest of the process's
@@ -63,6 +64,13 @@ func PushBlock(ctx context.Context, c *config.Config, taskDir string, env []stri
 		return nil, fmt.Errorf("can't block pushes, since %w", err)
 	}
 	return vars, nil
+}
+
+// PushBlocked reports whether the environment that mh runs in blocks mh's own push to
+// origin from the checkout at dir.
+func PushBlocked(ctx context.Context, dir string) bool {
+	urls, _ := gitx.PushURLs(ctx, dir) // a push would report the error
+	return slices.ContainsFunc(urls, func(url string) bool { return strings.HasPrefix(url, pushBlock) })
 }
 
 // repoDirs returns a checkout of each of the task's repos: its worktrees,

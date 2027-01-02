@@ -5,6 +5,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/fakeagent"
 	"github.com/mrpdaemon/mh/internal/fakegh"
+	"github.com/mrpdaemon/mh/internal/launch"
 	"github.com/mrpdaemon/mh/internal/service"
 )
 
@@ -45,6 +46,22 @@ func newInternalCmd() *cobra.Command {
 		Short: "Become a service, with the start command that mh service start wrote to <file>",
 		Args:  cobra.ExactArgs(1),
 		RunE:  func(_ *cobra.Command, args []string) error { return service.RunProcess(args[0]) },
+	}, &cobra.Command{
+		Use:   launch.TreeCommand + " <task folder> -- <command>...",
+		Short: "Become the session of a task whose worktrees other people wrote: block pushes and turn off git hooks",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if cmd.ArgsLenAtDash() != 1 || len(args) < 2 {
+				return Usagef("give the task folder, then -- and the command")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			l, err := loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			return launch.ExecInTree(cmd.Context(), l.Config, args[0], args[1:])
+		},
 	})
 	return cmd
 }

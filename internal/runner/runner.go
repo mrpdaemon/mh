@@ -5,8 +5,11 @@ package runner
 import (
 	"context"
 	"maps"
+	"os"
 	"slices"
 	"strings"
+
+	"github.com/mrpdaemon/mh/internal/gitx"
 )
 
 type Runner interface {
@@ -43,6 +46,9 @@ type SessionSpec struct {
 	Services []string
 	// AgentCommand is the argv; the runner shell-quotes it when typing.
 	AgentCommand []string
+	// AgentWrapper, if any, goes in front of AgentCommand: a command that changes its own
+	// environment and then replaces itself with its arguments.
+	AgentWrapper []string
 	// Submit false types the command without pressing Enter (used by `mh up` in M1).
 	Submit bool
 }
@@ -80,6 +86,12 @@ const (
 // TaskVars tie a process to a task. Anything that outlives the task, such as a
 // tmux server or a service, runs without them.
 var TaskVars = []string{"MH_TASK", "MH_TASK_DIR", "MH_ROLE"}
+
+// Outside returns mh's environment for what isn't part of the task whose agent mh may run
+// under: without TaskVars, and without the git settings that mh gives to agents.
+func Outside() []string {
+	return gitx.StripConfig(Unset(os.Environ(), TaskVars))
+}
 
 // Quote renders argv as a POSIX shell command line. Elements made only of safe
 // characters stay bare; everything else is single-quoted. "=" counts as unsafe

@@ -93,7 +93,7 @@ func TestRole(t *testing.T) {
 		}
 	}
 	code, out, _ = run(t, "__complete", "role", "coordinator", "--phase", "")
-	if code != ExitOK || !strings.HasPrefix(out, "outline\ndesign\nawaiting-approval\nimplementing\ndelivering\nrollout\ndone\nall\n") {
+	if code != ExitOK || !strings.HasPrefix(out, "outline\ndesign\nawaiting-approval\nimplementing\ndelivering\nrollout\ndone\nsummary\nreviewing\nchoosing\nposted\nall\n") {
 		t.Errorf("--phase completion: %q", out)
 	}
 
@@ -172,7 +172,7 @@ func TestRolePhaseByType(t *testing.T) {
 	if code, out, _ := run(t, "role", "coordinator", "--sections", "--task", "sur"); code != ExitOK || !strings.Contains(out, "\nrules         core           built in, protected\n") || strings.Contains(out, "outline") {
 		t.Errorf("--sections: exit %d\n%s", code, out)
 	}
-	if _, out, _ := run(t, "__complete", "role", "coordinator", "--phase", ""); !strings.HasPrefix(out, strings.ReplaceAll(strings.TrimSuffix(development, "all")+survey, ", ", "\n")+"\n") {
+	if _, out, _ := run(t, "__complete", "role", "coordinator", "--phase", ""); !strings.HasPrefix(out, strings.ReplaceAll(strings.TrimSuffix(development, "all")+"summary, reviewing, choosing, posted, "+survey, ", ", "\n")+"\n") {
 		t.Errorf("completion: %q", out)
 	}
 }

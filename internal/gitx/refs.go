@@ -142,6 +142,15 @@ func MoveBranch(ctx context.Context, repo, branch, from, to, message string) err
 	return err
 }
 
+// RefreshIndex records the files' current times in the index of the worktree at dir, so that
+// ResetKeep doesn't take one with a new time and the same content for changed. It fails if a
+// file has changed.
+func RefreshIndex(ctx context.Context, dir string) error {
+	// Not -q, with which git ignores a changed file, and doesn't say that the index is locked.
+	_, err := run(ctx, dir, "update-index", "--refresh")
+	return err
+}
+
 // ResetKeep moves the branch checked out in the worktree at dir to commit to, with its
 // files. It fails if that would overwrite an uncommitted change.
 func ResetKeep(ctx context.Context, dir, to string) error {

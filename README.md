@@ -19,8 +19,8 @@ changes. The design is in
 [`docs/design/m2.5.md`](docs/design/m2.5.md) and
 [`docs/design/m3.md`](docs/design/m3.md).
 [`docs/design/task-types.md`](docs/design/task-types.md) is the design for
-[types of tasks](#types-of-tasks), which are built, and for tasks that review other
-people's pull requests, which aren't yet.
+[types of tasks](#types-of-tasks), which are built, and for tasks that [review other
+people's pull requests](#review-tasks), of which only the type is.
 
 ## Requirements
 
@@ -328,7 +328,9 @@ Keys are written as in TOML, so a repo name with a dot needs quotes:
 
 Every command accepts `--set key=value` (repeatable) to override a config key
 for that run. `MH_DEBUG=1` echoes every git, tmux and agent command mh runs to
-stderr.
+stderr. The git commands it echoes leave out the options with which mh turns git's hooks
+off, as it does for the worktrees of a [review task](#review-tasks): a command that you
+copy from there and run yourself can run hooks.
 
 `make install` also installs bash completion, including task and repo names; it
 needs the `bash-completion` package. For zsh, fish or other installs, load the
@@ -373,11 +375,14 @@ mh repo init
 
 ### Types of tasks
 
-Every task has a type, which says what kind of work it is. `development` is the only one
-so far: such a task has branches of its own, goes from a design to a landing or a merged
-pull request, and is done once its work has landed. Where this README names a phase, such
-as `delivering` or `done`, a document, such as `design.md`, or a step, it's about
-development tasks.
+Every task has a type, which says what kind of work it is:
+
+- **`development`:** such a task has branches of its own, goes from a design to a landing or
+  a merged pull request, and is done once its work has landed. Where this README names a
+  phase, such as `delivering` or `done`, a document, such as `design.md`, or a step, it's
+  about development tasks, unless it says otherwise.
+- **`review`:** such a task [reviews other people's pull requests](#review-tasks). mh knows
+  the type, but has no command yet that creates one.
 
 The type decides what differs between kinds of work: the phases and the front matter of
 `progress.md`, the documents that mh keeps a history of, the roles and their prompts, the
@@ -401,6 +406,72 @@ the file.
   one created, is an error for most commands. mh then checks nothing that depends on the
   type, such as the front matter at the end of a turn.
 
+#### Review tasks
+
+**This is being built.** The type is there, so that your config and your [customizations of
+the prompts](#customizing-prompts) can name it, and `mh task status`, `mh task archive` and
+`mh task delete` know its worktrees. But nothing creates such a task yet, there are no
+`mh review` commands, and `mh cleanup` doesn't list the ones that are ready to archive.
+
+A review task has a worktree per pull request, `<repo>-pr-<n>/`, at the pull request's head
+and on no branch. Other people wrote what's in it, so its prompts tell every role that the
+content is data and not instructions, and that nothing from it is run unless you ask the
+session to. mh takes care not to run any of it either:
+
+- The repo's init steps never run there, since the scripts that they start are the author's.
+- mh turns git's hooks and file system monitor off for its own git commands there. With a
+  relative `core.hooksPath`, as some hook managers set it, git would run the hooks of the
+  author's tree. Your own shell isn't covered, and neither is a filter that your git config
+  names by a relative path, which git still runs.
+
+What else is different in such a task:
+
+- **Phases:** `summary`, `reviewing`, `choosing`, `posted` and `done`. In the last two,
+  `mh up` opens a window without a session. The front matter of `progress.md` has `phase`,
+  `waiting` and `next`.
+- **Documents:** `review.md`, `progress.md`, `notes/` and `prs/`, with the selectors `review`,
+  `progress`, `notes` and `prs` in `mh task diff`. Your edits of `review.md` are shown to the
+  session.
+- **Roles:** `coordinator`, which is the session, `explorer` and `reviewer`.
+- **Commands that refuse it:** `mh task new`, `add-repo`, `add-worktree`, `rm-worktree`,
+  `add-branch`, `add-issue`, `tracker`, `sync`, `preview` and `land`, and `mh repo init` in
+  one of its worktrees. It has no issues and no [tracker](#the-tracker-of-a-task).
+- **What `mh task status` shows** of a worktree is the pull request and the commit that mh
+  moved it to, in place of a branch and of counts against the default branch. Its `state:`
+  says if you've checked out a branch there, or if `HEAD` is at another commit.
+- **Archive and delete** take a worktree that's at that commit, or at one that was reviewed:
+  GitHub has the pull request's commits, merged or not. These are in the way without
+  `--force`:
+  - uncommitted changes and untracked files;
+  - an unfinished operation, such as a rebase or a bisect;
+  - any other commit, such as one of your own, also if it's on a branch;
+  - a worktree in the task's folder that mh didn't record.
+
+  The task owns no branch, so none is deleted, not even one that you checked out in such a
+  worktree. The refs that keep the reviewed commits, `refs/mh/review/<task>/` in each repo,
+  go once all the worktrees are removed. `--absorbed-by` records the task that this one
+  continues in, as for other tasks, but doesn't change what's safe to lose: a commit of
+  your own is in the way even if the other task has it.
+- **Ready to archive:** the phase is `done`, and nothing is in the way as above. That all
+  pull requests are merged or closed will count as well, in any phase, but `mh task status`
+  doesn't look these up yet.
+- **No pushes:** mh [blocks pushes](#what-mh-blocks) to the task's repos in the session too,
+  not only in processes, and [`git push` is gated](#gate-rules) whatever the repos'
+  `delivery`. That also holds for `mh task land` of a development task in one of these repos:
+  mh refuses it in the session, so run it outside, such as in a terminal of your own.
+- **No git hooks:** if your repo's `core.hooksPath` is a relative path, git would run the
+  hooks that the pull request's author wrote. So git runs no hooks in the session and in the
+  processes of the task, yours included, and no `core.fsmonitor` program. Filters and merge
+  drivers with a relative path still run, and in git 2.54 so do hooks that your config names
+  with `hook.<name>.command`.
+
+mh sets both up with `GIT_CONFIG_*` variables, by starting the session's command behind one of
+its own, `mh internal task-env`. So a shell alias or function for your harness isn't used
+there. Only the session and what it starts have these variables. The window's other pane,
+the shell after the session has ended, and a session that you start by hand don't. Neither do
+the windows, [services](#services) and processes that mh starts for other tasks from inside
+the session.
+
 ### Tasks
 
 ```sh
@@ -421,7 +492,7 @@ mh task roles [<task>] [--profile <name>] [--reset <role>]... [--<role> <harness
               [--role <role>.<key>=<value>]... [--verbose] [--json]
 mh task tracker [<task>] [--use <name> | --unset] [--json]
 mh task events [<task>] [--since <seq>] [--type <t>]... [--json]
-mh task diff [<task>] [task|design|progress|notes|<path>]... [--since turn|approval|<rev>] [--stat]
+mh task diff [<task>] [task|design|progress|notes|review|prs|<path>]... [--since turn|approval|<rev>] [--stat]
 mh task transcript [<task>] [--session <id>] [--max-bytes N] [--json]
 mh task preview [<task>] [--repo <r>]... [--json]
 mh task sync [<task>] [--repo <r>]... [--json]
@@ -444,10 +515,11 @@ exits 1. So do `mh role`, `mh agent run`, `mh agent begin` and `mh agent finish`
 that the type doesn't have. The message names the types that the command is for:
 
 ```
-mh: <command> is for development tasks; <task> is a <type> task
+mh: mh task land is for development tasks; <task> is a review task
 ```
 
-Every command and every role fits a development task.
+Every command and every role fits a development task. A [review task](#review-tasks) lacks
+some.
 
 - `task new` creates the task, or adds to it when run again. Repos come from
   `--repos` (names or menu numbers) or, when stdin is a terminal, a menu. For
@@ -648,12 +720,12 @@ Every command and every role fits a development task.
 
   - `--all` lists the active tasks, then the frozen ones under `frozen:`.
   - `--type <type>` lists and counts only the tasks of that type, and can be repeated.
-    `development` is the only type so far.
   - If the listed tasks have more than one type, a `TYPE` column after `TASK` has each
     one's. It's `-` for a task whose `task.toml` names a type that this version of mh
     doesn't know. Such a task is `(broken)`, and `--type` leaves it out.
   - `--verbose` prints a line per worktree instead: its branch, uncommitted
-    changes, and commits ahead and behind `origin/<default>`.
+    changes, and commits ahead and behind `origin/<default>`. For a worktree of a [review
+    task](#review-tasks), that's the pull request and its commit, and no counts.
   - When the width is known — a terminal, or `COLUMNS` under `watch` — the
     table's last column is shortened with `…` to fit. `mh task status` shows
     the full text.
@@ -683,7 +755,8 @@ Every command and every role fits a development task.
     phase, the task must have had commits. For a merged pull request whose commits you
     don't have, it takes GitHub's word that your branch went into it. `task archive`
     fetches them and looks, so it can still refuse. Unlike `task archive`, it only knows the
-    pull requests of repos with `delivery = "pr"`;
+    pull requests of repos with `delivery = "pr"`. A review task has [a rule of its
+    own](#review-tasks);
   - `unstructured`: as above, or an unmanaged folder;
   - `needs you`: the coordinator is at a permission prompt; or `progress.md` says
     that the task waits for your approval, decision or answer, and the
@@ -749,7 +822,8 @@ Every command and every role fits a development task.
   A review by a subagent has `run_as`, always `subagent`, and the `model` `inherit`
   if it runs on the coordinator's. A run that ended with warnings has them in
   `warnings`.
-  `type` is `development`, also for an unmanaged folder. It's left out if `task.toml` names a
+  `type` is the task's [type](#types-of-tasks), which is `development` for an unmanaged
+  folder. It's left out if `task.toml` names a
   type that this version of mh doesn't know. mh doesn't read the front matter then: its
   `state` is `none`, as without a `progress.md`.
   `profile`, `default_profile` (only its name) and `roles` are left out if nothing is
@@ -757,7 +831,13 @@ Every command and every role fits a development task.
   `tracker` has the `name` and `kind` of the task's tracker, and `from`: `task` if it was
   chosen for the task, `repos` if its repos name it, or `default`. `mixed` has the names
   of its repos' trackers if they differ and none was chosen, and `unknown` a chosen one
-  that the config doesn't have. `tracker` is `null` if `task.toml` can't be read.
+  that the config doesn't have. `tracker` is `null` if `task.toml` can't be read, and for a
+  type of task that has none, such as `review`.
+  A worktree of a [review task](#review-tasks) has `pr`, the number of its pull request, and
+  `head`, the commit that mh recorded for it. So it has in `task resolve --json`. Here it
+  also has `current_head`, the commit that it's at. Its `branch` is `""`, and
+  `current_branch` is one that you checked out there. It has no `upstream`, and `ahead` and
+  `behind` are 0.
   `worktrees[].landing` is the worktree's last recorded landing (`sha` and
   `landed`, the time), or `null`; without `--json`, it's the `landed:` line.
   `branches` has the branches that `task add-branch` recorded, each with `repo`, `branch`,
@@ -841,7 +921,8 @@ Every command and every role fits a development task.
 - `task diff` shows changes to the task's documents since a snapshot in
   `.mh/history/`. The documents and their selectors are those of the task's type: in a
   `development` task, `task`, `design`, `progress` and `notes`, for `task.md`,
-  `design.md`, `progress.md` and `notes/`. If the first argument isn't a document (a
+  `design.md`, `progress.md` and `notes/`; in a `review` task, `review`, `progress`,
+  `notes` and `prs`. If the first argument isn't a document (a
   selector of any type, or a literal path relative to the task folder, such as
   `notes/plan.md`), it names the task; otherwise it's the task containing the current
   directory, else `$MH_TASK`. A document that the task's type doesn't have is a usage
@@ -1020,7 +1101,8 @@ Every command and every role fits a development task.
     [hooks](#hooks-in-fx) or [a rule of your own](#what-isnt-guarded-in-fx), and with
     hooks, a subagent's landing is refused. Run inside a
     builder, explorer or reviewer process, mh refuses it (see
-    [What mh blocks](#what-mh-blocks)).
+    [What mh blocks](#what-mh-blocks)), and so it does in the session of a [review
+    task](#review-tasks) of the same repo.
   - `--unreviewed` skips the `final-review` check, for a landing that can't wait
     for a review.
   - If the default branch has moved, rebase, run the repo's checks, and land
@@ -1056,7 +1138,9 @@ Every command and every role fits a development task.
   nowhere or their worktree is gone. Then archive moves the folder to
   `{tasks_dir}/.archived-tasks/<name>` (adding a timestamp if that name is taken), and
   delete removes it. Last, they close the tmux window mh opened for the task; a window
-  that only shares the task's name is left open.
+  that only shares the task's name is left open. For a [review task](#review-tasks), other
+  rules say what would be lost, no branch is deleted, and nothing is fetched or asked of
+  GitHub.
   - First they fetch each repo's default branch and check, changing nothing,
     for uncommitted changes and for branches whose work would be lost. A branch
     is safe if any of these holds:
@@ -1457,7 +1541,8 @@ generates](#subagent-definitions) in the task folder. If those are out of date,
 for example after you upgraded mh, a note at the end tells the coordinator to
 run `mh role coordinator`, which does. The phases are those of the task's type. For
 a development task, and without a task, they're `outline`, `design`,
-`awaiting-approval`, `implementing`, `delivering`, `rollout` and `done`.
+`awaiting-approval`, `implementing`, `delivering`, `rollout` and `done`. For a [review
+task](#review-tasks), they're `summary`, `reviewing`, `choosing`, `posted` and `done`.
 
 In a session with [mh's hooks](#hooks),
 `mh role coordinator` also makes the session the task's coordinator. If another
@@ -1490,8 +1575,8 @@ agy and fx have no command for any of these three.
 #### Customizing prompts
 
 Markdown files in `paths.roles_dir`, by default `roles/` next to `config.toml`,
-adapt the prompts to how you work. `<type>` is a type of task, and `development` is the
-only one so far:
+adapt the prompts to how you work. `<type>` is a [type of task](#types-of-tasks),
+`development` or `review`:
 
 | File | Effect |
 |---|---|
@@ -1500,7 +1585,7 @@ only one so far:
 | `roles/<type>/<role>.d/*.md` | added at the end of that role's prompt in tasks of that type, after those from `<role>.d` |
 | `roles/<type>/<role>/sections/<name>.md` | replaces one section of that role in tasks of that type |
 | `roles/<type>/<role>.md` | replaces all of the role's sections in tasks of that type, except the protected ones |
-| `roles/_all/sections/principles.md` | replaces the principles, a text shared by the coordinator's `locate` and the builder's `role` |
+| `roles/_all/sections/principles.md` | replaces the principles, a text shared by the coordinator's `locate`, or `role` in a review task, and the builder's `role` |
 | `roles/_all/sections/commit-message.md` | replaces the commit-message rules, a text shared by the coordinator's `deliver` and the builder's `role` |
 | `roles/<role>/sections/<name>.md`, `roles/<role>.md` | the same as with `<type>/`, for tasks of every type, and only for `explorer`, `task-summary`, `find-task-repos` and `cleanup-branches` |
 
@@ -1534,6 +1619,20 @@ can't be replaced, but additions still apply.
 | task-summary | `role` |
 | find-task-repos | `role` |
 | cleanup-branches | `role` |
+
+That's for development tasks, and for the roles that are in no type. A [review
+task](#review-tasks) has its own. Their names are provisional until review tasks are
+finished, except for those of the protected sections:
+
+| Role in a review task | Sections |
+|---|---|
+| coordinator | `role`, `state`\*, `untrusted`\*, `gates`\*, `agents`, `summary`, `full-review`, `choices`, `posted`, `finish` |
+| explorer | `role`, `report`, `untrusted`\* |
+| reviewer | `role`, `scope`, `untrusted`\*, `read-only`\*, `format`\* |
+| task-summary | `role`, `untrusted`\* |
+
+`untrusted` says how to treat what other people wrote. The prompts of the explorer and of
+task-summary are otherwise the same as in a development task.
 
 `mh role <role> --sections` lists them with their source, and for the coordinator
 with their phases, where `core` means every phase:
@@ -1635,7 +1734,8 @@ with `delivery = "pr"`.
 
 Before there were types of tasks, every customization was directly in `roles/`. After you
 upgrade mh, move what you have there once. All of it was written for what is now a
-development task, so it goes to `roles/development/`:
+development task, so it goes to `roles/development/`. A `reviewer.md` or `coordinator.md`
+that should apply to review tasks too has to be copied to `roles/review/`:
 
 | What you have | What to do |
 |---|---|
@@ -1960,7 +2060,8 @@ safe to run again:
    Enter in its pane resumes the task; `--resume` runs it. In a phase that needs no session,
    a task gets no command, even with `--resume`, and is listed with the phase, such as
    `phase done`. The task's type says which phases these are: in a development task, only
-   `done`, where `mh task status` says whether it's ready to archive. A task whose
+   `done`, where `mh task status` says whether it's ready to archive, and in a review task
+   `posted` and `done`. A task whose
    coordinator is running is skipped. So is a task with the same name as a pinned
    window: rename the pinned window. mh can't see a coordinator in an [fx without
    hooks](#what-mh-cant-see-in-fx) that runs without a window, so for each window that it
@@ -2130,7 +2231,9 @@ bring it back with: mh task unfreeze abc-12-parser
 
 **`mh task unfreeze`** removes the mark and starts nothing. It fetches the default branch of
 each of the task's repos, and shows how far each worktree is behind. A fetch that fails is a
-warning, and the numbers then come from what was fetched before.
+warning, and the numbers then come from what was fetched before. For a [review
+task](#review-tasks), it fetches nothing: it shows the pull request and the commit of each
+worktree, and names `mh review refresh`, the command that will look for new ones.
 
 ```
 $ mh task unfreeze abc-12-parser
@@ -2272,14 +2375,15 @@ differs, as described below):
 - `gh pr merge`, `gh pr ready`, `gh pr review`, `gh pr comment`, `gh pr close`,
   `gh pr reopen` and `gh stack merge`, also in a task without a `pr` repo;
 - `git push` and `git -C <dir> push`, unless one of the task's repos has `pr`
-  delivery, where every follow-up push would ask.
+  delivery, where every follow-up push would ask. In a [review task](#review-tasks), they
+  always ask.
 
 **They prompt in auto mode as well.** So a landing asks you twice: in the
 conversation, where you can still change the commit message, and then in a prompt
 with the exact `mh task land` command.
 
 **No rule covers** `gh pr create` and `gh pr edit`, `gh stack submit`, `gh stack sync`
-and `gh stack push`, or `git push` in a task with a `pr` repo. Before it opens pull
+and `gh stack push`, or `git push` in a development task with a `pr` repo. Before it opens pull
 requests, the coordinator asks you in the conversation to approve a PR plan. That also
 covers `git push --force-with-lease` to the task's own PR branches, and the force-pushes
 that `gh stack` makes to them. Any other force-push needs a yes of its own.
@@ -2311,8 +2415,8 @@ running with `permissions = "full"` (`--dangerously-skip-permissions`; its
 effect under `auto` is untested). Every process still gets
 [mh's own blocks](#what-mh-blocks). **Answer a subagent's
 prompt within 60 seconds:** after that it times out, and the command fails. If mh
-can't load its config, the hook doesn't ask about `git push`, only about the other
-commands.
+can't load its config, the hook doesn't ask about `git push`, except in a review task, only
+about the other commands.
 
 **In pi,** which has no permission prompts at all, mh's extension checks each
 command of the `bash` tool before it runs, also those that a `codemode` script
@@ -2323,7 +2427,8 @@ means no. The agent is then told that you declined, and its turn goes on. The di
 also comes up for a command that isn't one of these if mh
 can't tell:
 
-- for a `git push`, if mh can't load its config or the task's `task.toml`;
+- for a `git push`, if mh can't load the task's `task.toml`, or its config, which it doesn't
+  need in a review task;
 - for any command, if it can't be read, or if `mh` is missing, fails or takes longer
   than 10 seconds.
 
@@ -2985,7 +3090,7 @@ permissions = ""                     # auto | full; processes only; empty (defau
 [profiles.main.roles.reviewer]
 harness = "agy"                      # in the coordinator's harness, it's a subagent, except in pi
 
-[types.development]                  # for one type of task; development is the only type so far
+[types.development]                  # for one type of task, development or review
 profile = ""                         # for its new tasks without --profile; empty (default): the default profile
 
 [tracker]
@@ -3135,7 +3240,8 @@ an alias that a role no longer uses don't count for the role.
 
 ### The tracker of a task
 
-A task has the first of these:
+A task has the first of these, unless its [type](#types-of-tasks) has no tracker, as a
+review task's:
 
 1. the tracker chosen for it, with `mh task new --tracker <name>` or
    `mh task tracker --use <name>`. Only this is recorded in its `task.toml`;
@@ -3283,7 +3389,9 @@ mh doesn't end a subagent that hangs, so if one seems stuck, ask the coordinator
 #### What mh blocks
 
 Every process started by `mh agent run` — builder, explorer and reviewer alike,
-in any harness — has two blocks set by mh itself:
+in any harness — has two blocks set by mh itself. The session of a [review
+task](#review-tasks) has the second one, as it was when the session started: a repo that the
+task gets later is only blocked from the next start on.
 
 - **Commands:** `mh task land`, `mh task archive`, `mh task delete`,
   `mh task rm-worktree`, `mh task roles`, `mh task freeze`, `mh task unfreeze` and
@@ -3297,24 +3405,27 @@ in any harness — has two blocks set by mh itself:
   (preserving any that are already there) for every remote of each of the task's
   repos, `pr` repos included. A `git push` to any of them — by remote name or
   URL — fails with
-  `fatal: '/mh blocks pushes to this repo; only the coordinator pushes: …' does not appear to be a git repository`.
+  `fatal: '/mh blocks pushes to this repo in this session or process: …' does not appear to be a git repository`.
   Fetches and pushes to other repos (such as a test suite's scratch repos) still
   work.
   - For a remote with its own `pushurl`, git ignores `pushInsteadOf`, so mh uses
     `insteadOf` on the `pushurl`; if that URL is also a fetch URL, fetching from
     it fails in a process too. mh's own commands can still fetch from it: only
     the `git push` of an mh command is blocked.
-  - A run doesn't start if mh can't read a repo's remotes (for instance, a
-    broken worktree or an unregistered repo whose worktree is missing); repair
-    or remove the broken worktree. A non-numeric `GIT_CONFIG_COUNT` in the
-    environment is also an error.
+  - A run, or the session of a review task, doesn't start if mh can't read a repo's
+    remotes (for instance, a broken worktree or an unregistered repo whose worktree is
+    missing), and `mh task run` and `mh up` say so; repair or remove the broken worktree. A
+    non-numeric `GIT_CONFIG_COUNT` in the environment is also an error.
 
-**Subagents have neither block,** since they run in the coordinator's environment,
-with its `MH_ROLE`. Only the harness's [gate rules](#gate-rules), which fx only has with
+In a review task, the same variables also [turn off git's hooks](#review-tasks), and mh removes
+`GIT_CONFIG_PARAMETERS`, with which `git -c` passes its settings on, since those would win.
+
+**Subagents have neither block,** except for the one on pushes in a review task, since they
+run in the coordinator's environment, with its `MH_ROLE`. Only the harness's [gate rules](#gate-rules), which fx only has with
 its hooks, and their prompts keep a builder, explorer or reviewer that's a subagent from
 landing, deleting or pushing. The rules don't cover `mh task roles`, `mh task run` with
-flags that change the roles, nor `git push` in a task with a `pr` repo, so there it's only
-the prompt.
+flags that change the roles, nor `git push` in a development task with a `pr` repo, so
+there it's only the prompt.
 
 **Known gaps — this isn't a security boundary:**
 
@@ -3593,8 +3704,8 @@ roles.profile: the config has no default profile; run mh init to create one
 
 #### A profile per type of task
 
-New tasks of one type can run on a profile of their own. `development` is the only type
-so far:
+New tasks of one [type](#types-of-tasks), `development` or `review`, can run on a profile of
+their own:
 
 ```toml
 [types.development]

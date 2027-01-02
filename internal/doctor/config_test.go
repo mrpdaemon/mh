@@ -103,7 +103,7 @@ kind = "screen"
 	if got := in(findings, "tools"); len(got) != 2 || !strings.HasPrefix(got[0], "ok git: ") || !strings.HasPrefix(got[1], "ok claude: ") {
 		t.Errorf("tools: %q", got)
 	}
-	if got := in(findings, "prompts"); len(got) != 7 {
+	if got := in(findings, "prompts"); len(got) != 10 {
 		t.Errorf("prompts: %q", got)
 	}
 }
@@ -234,11 +234,11 @@ func TestConfigHasAnInvalidProfile(t *testing.T) {
 }
 
 func TestTypesAreInvalid(t *testing.T) {
-	e, _ := setup(t, "[types.development]\nprofile = \"nope\"\n[types.review]\nprofile = \"test\"\n")
+	e, _ := setup(t, "[types.development]\nprofile = \"nope\"\n[types.audit]\nprofile = \"test\"\n")
 	from := " (from " + e.ConfigFile + ") [correct it with mh config edit]"
 	wantIn(t, run(), "config",
+		`fail types.audit: unknown type of task "audit"; the types are: development, review`+from,
 		`fail types.development.profile: no profile named "nope"; want one of test`+from,
-		`fail types.review: unknown type of task "review"; the types are: development`+from,
 		"ok aliases: none names another alias",
 		"ok task repos: no active tasks")
 }

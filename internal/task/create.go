@@ -145,14 +145,14 @@ func New(ctx context.Context, l *config.Loaded, o NewOptions) (*NewResult, error
 func checkType(taskDir string, f *File, o NewOptions) error {
 	switch o.Type {
 	case nil:
-		return CheckCommand(&Entry{Name: filepath.Base(taskDir), Dir: taskDir, File: f}, "mh task new")
+		return CheckCommand(&Entry{Name: filepath.Base(taskDir), Dir: taskDir, File: f}, newCommand)
 	case f.TaskType():
 		return nil
 	}
 	return fmt.Errorf("%s is a %s task, not a %s task (nothing was changed)", f.nameIn(taskDir), f.TaskType().Name, o.Type.Name)
 }
 
-// checkRepos refuses repos for a task whose type has no worktrees.
+// checkRepos refuses repos for a task whose type takes none.
 func checkRepos(t *tasktype.Type, o NewOptions) error {
 	if len(o.Repos) == 0 {
 		return nil

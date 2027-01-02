@@ -30,7 +30,7 @@ func TestDoctor(t *testing.T) {
 	writeFile(t, e.ConfigFile, base+"[repos.app]\npath = \""+app+"\"\n")
 
 	r := mh(t, e.Root, nil, "doctor")
-	if r.code != 0 || r.stderr != "" || !strings.HasSuffix(r.stdout, "\n0 failures, 0 warnings, 22 ok\n") {
+	if r.code != 0 || r.stderr != "" || !strings.HasSuffix(r.stdout, "\n0 failures, 0 warnings, 25 ok\n") {
 		t.Fatalf("no tasks: %+v", r)
 	}
 

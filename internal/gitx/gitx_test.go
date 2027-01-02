@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/testutil"
@@ -918,6 +919,46 @@ func TestRemoteTip(t *testing.T) {
 	}
 }
 
+func TestRefreshIndex(t *testing.T) {
+	_, clone := setup(t)
+	path := filepath.Join(clone, "file.txt")
+	// stale is whether the index has another time for the file than the file itself.
+	stale := func() bool { return testutil.Git(t, clone, "diff-files", "--name-only") != "" }
+	touch := func() {
+		t.Helper()
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		if !stale() {
+			t.Fatal("the index has the new time already")
+		}
+	}
+	if err := gitx.RefreshIndex(ctx, clone); err != nil {
+		t.Errorf("nothing new: %v", err)
+	}
+	touch()
+	lock := filepath.Join(clone, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.RefreshIndex(ctx, clone); err == nil || !strings.Contains(err.Error(), lock) {
+		t.Errorf("a locked index: %v", err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.RefreshIndex(ctx, clone); err != nil || stale() {
+		t.Errorf("a touched file: %v, stale %v", err, stale())
+	}
+	if err := os.WriteFile(path, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.RefreshIndex(ctx, clone); err == nil {
+		t.Error("a changed file passed")
+	}
+}
+
 // GitHub replaces a branch that was pushed from here.
 func TestRemoteReflog(t *testing.T) {
 	origin, clone := setup(t)
@@ -1303,6 +1344,68 @@ func TestWorktreeFiles(t *testing.T) {
 	changed, ignored, err := gitx.WorktreeFiles(ctx, clone)
 	if err != nil || !reflect.DeepEqual(changed, []string{"file.txt", "moved.txt", "new/"}) || !reflect.DeepEqual(ignored, []string{"a b.log", "out/"}) {
 		t.Errorf("changed %q, ignored %q, %v", changed, ignored, err)
+	}
+}
+
+// A harmless pattern in .gitattributes makes git status warn in a clean worktree.
+func TestChangedFiles(t *testing.T) {
+	_, clone := setup(t)
+	if err := os.Mkdir(filepath.Join(clone, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Commit(t, clone, "docs/a.md", "a\n", "Docs")
+	testutil.Commit(t, clone, ".gitattributes", "!foo text\n", "Attributes")
+	wt := filepath.Join(filepath.Dir(clone), "wt")
+	testutil.Git(t, clone, "worktree", "add", "--quiet", "--detach", wt)
+	// git only warns when it compares a file, which it may not do for one that's as in the index.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(wt, "file.txt"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := gitx.WorktreeFiles(ctx, wt); err == nil || !strings.Contains(err.Error(), "git status: warning: ") {
+		t.Fatalf("git status doesn't warn: %v", err)
+	}
+	if changed, err := gitx.ChangedFiles(ctx, wt); err != nil || len(changed) != 0 {
+		t.Errorf("clean: %q, %v", changed, err)
+	}
+	sub := filepath.Join(wt, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "mine.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := gitx.ChangedFiles(ctx, wt); err != nil || !slices.Equal(changed, []string{"sub/"}) {
+		t.Errorf("an untracked file: %q, %v", changed, err)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every folder")
+	}
+	if err := os.Chmod(sub, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sub, 0o755) })
+	if changed, err := gitx.ChangedFiles(ctx, wt); err == nil || !strings.Contains(err.Error(), "sub/") {
+		t.Errorf("a folder that can't be read: %q, %v", changed, err)
+	}
+	if err := os.Chmod(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(sub); err != nil {
+		t.Fatal(err)
+	}
+
+	docs := filepath.Join(wt, "docs")
+	if err := os.WriteFile(filepath.Join(docs, "a.md"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(docs, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(docs, 0o755) })
+	if changed, err := gitx.ChangedFiles(ctx, wt); err == nil || !strings.Contains(err.Error(), "docs/a.md: ") {
+		t.Errorf("a folder that can be listed but not entered: %q, %v", changed, err)
 	}
 }
 

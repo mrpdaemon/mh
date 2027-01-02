@@ -186,6 +186,19 @@ func TestCoordinatorLength(t *testing.T) {
 			}
 		}
 	}
+	for _, phase := range tasktype.Review.Phases {
+		for _, reviewer := range []string{config.RunProcess, config.RunSubagent} {
+			d := reviewPhase(phase, false)
+			if reviewer == config.RunSubagent {
+				withSubagentReviewer(d, d.Harness)
+			}
+			lines := strings.Count(render(t, d), "\n")
+			d.PhaseOnly = true
+			if size := len(render(t, d)); lines >= 400 || size >= 8500 {
+				t.Errorf("a review in %s with the reviewer as a %s renders to %d lines, and alone to %d bytes, want under 400 and 8500", phase, reviewer, lines, size)
+			}
+		}
+	}
 	github := largeData("outline")
 	github.Tracker = sampleData(RoleCoordinator, true, config.TrackerGitHub).Tracker
 	lines := strings.Count(render(t, github), "\n")
@@ -254,6 +267,23 @@ func TestCrossReferences(t *testing.T) {
 						!strings.Contains(line, "`delivering` and `rollout` phases") {
 						t.Errorf("%s refers to %q, which it doesn't contain", phase, m[1])
 					}
+				}
+			}
+		}
+	}
+}
+
+func TestReviewCrossReferences(t *testing.T) {
+	for _, phase := range tasktype.Review.Phases {
+		for _, d := range []*Data{
+			reviewPhase(phase, false),
+			withProcesses(reviewPhase(phase, false), RoleExplorer),
+			withSubagentReviewer(reviewPhase(phase, false), "claude-code"),
+		} {
+			out := render(t, d)
+			for _, m := range quotedRef.FindAllStringSubmatch(out, -1) {
+				if !strings.Contains(out, "\n## "+m[1]+"\n") {
+					t.Errorf("%s refers to %q, which it doesn't contain", phase, m[1])
 				}
 			}
 		}

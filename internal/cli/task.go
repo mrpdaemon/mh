@@ -211,6 +211,9 @@ func newTaskNewCmd(version string) *cobra.Command {
 			if _, ok := c.TrackerNamed(tracker); !ok {
 				return &UsageError{Err: c.UnknownTracker(tracker)}
 			}
+			if err := task.CheckNew(c, args[0]); err != nil {
+				return err
+			}
 			var items []string
 			for _, r := range repos {
 				items = append(items, splitList(r)...)
@@ -877,7 +880,7 @@ func extraWorktrees(cmd *cobra.Command, hint string) []string {
 	}
 	var dirs []string
 	for _, w := range e.File.Worktrees {
-		if w.Extra() {
+		if e.File.Extra(w) {
 			dirs = append(dirs, w.Dir)
 		}
 	}

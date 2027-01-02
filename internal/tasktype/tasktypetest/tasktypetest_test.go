@@ -16,7 +16,7 @@ func TestRegister(t *testing.T) {
 			t.Errorf("got %v, %v", got, ok)
 		}
 	})
-	if got := tasktype.All(); len(got) != 1 {
+	if got := tasktype.All(); len(got) != 2 {
 		t.Errorf("%d types after the test", len(got))
 	}
 }
@@ -41,9 +41,11 @@ func TestRoles(t *testing.T) {
 	if got := tasktype.Development.Roles; !slices.Equal(got, config.RoleNames) {
 		t.Errorf("development has the roles %q, and the config %q", got, config.RoleNames)
 	}
-	for _, r := range New().Roles {
-		if !slices.Contains(config.RoleNames, r) {
-			t.Errorf("unknown role %q", r)
+	for _, typ := range []*tasktype.Type{tasktype.Review, New()} {
+		for _, r := range typ.Roles {
+			if !slices.Contains(config.RoleNames, r) {
+				t.Errorf("%s has the unknown role %q", typ.Name, r)
+			}
 		}
 	}
 }

@@ -18,7 +18,8 @@ const (
 	TrackerFromDefault = "default" // the config's [tracker]
 )
 
-// TrackerChoice is the tracker that a task has, and why.
+// TrackerChoice is the tracker that a task has, and why. Without a Name, it's that of a
+// task whose type has none.
 type TrackerChoice struct {
 	Name    string
 	Tracker config.Tracker
@@ -32,7 +33,7 @@ type TrackerChoice struct {
 
 // Plain reports whether the task just has [tracker], with nothing to say about it.
 func (t TrackerChoice) Plain() bool {
-	return t.From == TrackerFromDefault && len(t.Mixed) == 0 && t.Unknown == ""
+	return t.Name == "" || t.From == TrackerFromDefault && len(t.Mixed) == 0 && t.Unknown == ""
 }
 
 // differs reports whether a task that had t now gets another tracker, or gets it
@@ -52,11 +53,15 @@ func (t TrackerChoice) MarshalJSON() ([]byte, error) {
 }
 
 // TrackerOf returns the tracker of the task with the task.toml f: its own choice,
-// else the one that its repos agree on, else [tracker]. A nil f gives [tracker].
+// else the one that its repos agree on, else [tracker]. A nil f gives [tracker], and a
+// task whose type refuses mh task tracker has none.
 func TrackerOf(c *config.Config, f *File) TrackerChoice {
 	choice := TrackerChoice{Name: config.DefaultTracker, Tracker: c.Tracker, From: TrackerFromDefault}
 	if f == nil {
 		return choice
+	}
+	if !f.TaskType().Allows("mh task tracker") {
+		return TrackerChoice{Tracker: config.Tracker{Kind: "none"}}
 	}
 	if f.Tracker != "" {
 		if t, ok := c.TrackerNamed(f.Tracker); ok {

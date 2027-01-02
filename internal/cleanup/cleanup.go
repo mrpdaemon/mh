@@ -251,7 +251,7 @@ func (inv *inventory) readyToArchive(ctx context.Context, e *task.Entry) bool {
 	ready, known := inv.ready[e]
 	if !known {
 		var err error
-		if ready, err = status.Ready(ctx, inv.c, e, inv.mergedPRs(e)); err != nil {
+		if ready, err = status.Ready(ctx, inv.c, e, inv.mergedPRs(e), nil); err != nil {
 			if w := fmt.Sprintf("task %s: checking whether it has landed: %v", e.FullName(), err); !slices.Contains(inv.report.Warnings, w) {
 				inv.report.Warnings = append(inv.report.Warnings, w)
 			}
@@ -385,7 +385,7 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 		}
 		if e != nil {
 			b.Owner, b.OwnerState = e.FullName(), OwnerActive
-			if recorded.Extra() && !inv.landedFrom[filepath.Join(e.Dir, recorded.Dir)] {
+			if e.File != nil && e.File.Extra(recorded) && !inv.landedFrom[filepath.Join(e.Dir, recorded.Dir)] {
 				b.removable = recorded.Dir
 			}
 			if b.ReadyToArchive = inv.readyToArchive(ctx, e); !b.ReadyToArchive {

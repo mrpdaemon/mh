@@ -1,0 +1,26 @@
+## Facts
+
+From mh {{.Version}} and the user's mh config. The sections above refer to these.
+
+{{with .Task -}}
+- **Task:** `{{.FullName}}` in `{{.Dir}}`, playbook `{{.Playbook}}`.
+- **Pull requests,** each with its worktree:
+{{- range .Worktrees}}
+  - `{{.Dir}}/`: #{{.PR}} in repo `{{.Repo}}`, recorded at `{{.Head}}`; its data is in `prs/{{.Dir}}/`; default branch `{{or .DefaultBranch "unknown"}}`
+{{- else}} none yet.
+{{- end}}
+{{- else -}}
+- **Task:** none found.
+{{- end}}
+- **Main checkouts** (reference only: never edit, branch or check out anything there):
+{{- range .Repos}}
+  - `{{.Name}}`{{if ne .Label .Name}} ({{.Label}}){{end}}: `{{.Path}}`
+{{- else}} none registered.
+{{- end}}
+- **Roles:**
+{{- range .Agents}}
+  - {{.Role}}: `{{.Harness}}` harness, {{if .Model}}model `{{.Model}}`{{else if .IsProcess}}the harness's default model{{else}}your model{{end}}; {{if .IsProcess}}a separate process, limited to `{{.Timeout}}` per run{{else}}a subagent{{end}}
+{{- end}}
+{{- with .Identity}}{{if or .DisplayName .GithubOwner .ReviewMarker}}
+- **User:**{{with .DisplayName}} {{.}}.{{end}}{{with .GithubOwner}} GitHub owner `{{.}}`.{{end}}{{with .ReviewMarker}} Review marker: `{{.}}`.{{end}}
+{{- end}}{{end}}

@@ -224,7 +224,7 @@ func checkLaunch(cmd *cobra.Command, merged *config.Loaded, in harness.Launch, f
 	if err := refuseAgentStart(merged, in); err != nil {
 		return false, err
 	}
-	argv, err := launch.Command(merged, in)
+	argv, err := launch.Command(cmd.Context(), merged, in)
 	if err != nil {
 		return false, err
 	}

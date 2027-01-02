@@ -118,7 +118,9 @@ type Section struct {
 // sections, playbook sections for the coordinator, the harness add-on if there
 // is one, the facts, then the user's additions. The coordinator gets only the
 // sections for d's phase, plus the core unless d.PhaseOnly is set (design M1
-// §12.1). A full replacement takes the place of all but the protected sections.
+// §12.1). In a type whose worktrees aren't trusted, a role whose prompt is the same in
+// every type also gets the section untrusted (docs/design/task-types.md §11.2). A full
+// replacement takes the place of all but the protected sections.
 //
 // A replaceable shared text follows each built-in section that includes it. It's
 // there for listing: the section's own text contains it.
@@ -128,7 +130,7 @@ func Sections(d *Data) ([]Section, error) {
 	if err != nil {
 		return nil, err
 	}
-	files := filesIn(all, t, "roles/"+d.Role)
+	files := roleFiles(all, t, d.Role)
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no prompt sections for role %q", d.Role)
 	}

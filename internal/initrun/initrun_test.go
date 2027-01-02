@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
@@ -216,4 +217,35 @@ func TestSymlinkedPaths(t *testing.T) {
 	if err := Run(context.Background(), s); err == nil || !strings.Contains(err.Error(), "main checkout") {
 		t.Errorf("symlinked main checkout as worktree: %v", err)
 	}
+}
+
+// A builder's process keeps its push block for the init steps that it runs. An mh in the
+// session of a review passes on neither that nor the settings that turn off hooks.
+func TestAgentSettings(t *testing.T) {
+	f := setup(t)
+	set := func(vars []string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kv := range vars {
+			name, value, _ := strings.Cut(kv, "=")
+			t.Setenv(name, value)
+		}
+	}
+	prints := func(want string) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := Run(context.Background(), f.spec(&out, `echo "url: $(git config url.blocked.insteadOf), count: ${GIT_CONFIG_COUNT-unset}"`)); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), want+"\n") {
+			t.Errorf("output %q, want %q", &out, want)
+		}
+	}
+	t.Setenv("MH_TASK_DIR", f.taskDir)
+	set(gitx.AddPushBlock(os.Environ(), []gitx.ConfigEntry{{Key: "url.blocked.insteadOf", Value: "origin"}}))
+	prints("url: origin, count: 2")
+	set(gitx.AddNoHooks(os.Environ()))
+	prints("url: , count: unset")
 }

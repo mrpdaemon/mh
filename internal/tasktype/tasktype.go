@@ -65,6 +65,7 @@ type WorktreePolicy int
 const (
 	WorktreesBranch WorktreePolicy = iota + 1 // on branches that the task owns
 	WorktreesNone                             // the task has none
+	WorktreesPRHead                           // detached at the heads of pull requests, whose content isn't trusted
 )
 
 // ReadyRule says when a task is ready to archive.
@@ -73,6 +74,7 @@ type ReadyRule int
 const (
 	ReadyLanded ReadyRule = iota + 1 // in DonePhase, once everything has landed
 	ReadyNever
+	ReadyClosed // in DonePhase, or once every pull request is merged or closed; and nothing would be lost
 )
 
 // PRRule says how a task's pull requests are found.
@@ -81,10 +83,11 @@ type PRRule int
 const (
 	PRsByBranch PRRule = iota + 1
 	PRsNone
+	PRsByNumber // those that the worktrees are for
 )
 
 // types is every type, in display order.
-var types = []*Type{Development}
+var types = []*Type{Development, Review}
 
 // Get returns the type with that name.
 func Get(name string) (*Type, bool) {
@@ -208,13 +211,17 @@ func (t *Type) check() error {
 	}
 
 	switch {
-	case t.Worktrees != WorktreesBranch && t.Worktrees != WorktreesNone:
+	case t.Worktrees < WorktreesBranch || t.Worktrees > WorktreesPRHead:
 		return fmt.Errorf("unknown worktree policy %d", t.Worktrees)
-	case t.Ready != ReadyLanded && t.Ready != ReadyNever:
+	case t.Ready < ReadyLanded || t.Ready > ReadyClosed:
 		return fmt.Errorf("unknown ready rule %d", t.Ready)
-	case t.PRs != PRsByBranch && t.PRs != PRsNone:
+	case t.PRs < PRsByBranch || t.PRs > PRsByNumber:
 		return fmt.Errorf("unknown pull request rule %d", t.PRs)
-	case t.Ready == ReadyLanded && t.DonePhase == "":
+	case (t.Worktrees == WorktreesPRHead) != (t.PRs == PRsByNumber):
+		return fmt.Errorf("worktrees at the heads of pull requests and pull requests by number need each other")
+	case t.Ready == ReadyClosed && t.PRs == PRsNone:
+		return fmt.Errorf("ready to archive needs pull requests")
+	case t.Ready != ReadyNever && t.DonePhase == "":
 		return fmt.Errorf("ready to archive needs a done phase")
 	case t.PRs == PRsNone && len(t.PRPhases) > 0:
 		return fmt.Errorf("phases for pull requests, but no pull requests")

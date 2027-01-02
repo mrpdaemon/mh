@@ -236,11 +236,15 @@ func belongs(role, section string) []string {
 // useless says why a file outside a type's folder, for a section of role that no type lets
 // the user replace, has no effect. It's the same text whatever the type of the prompt is.
 func useless(role, section string) string {
-	if slices.ContainsFunc(tasktype.All(), func(t *tasktype.Type) bool { return isProtected(t, role, section) }) {
+	if protectedInAny(role, section) {
 		return protected(role, section, role)
 	}
 	return fmt.Sprintf("no type of task has a section %q of the %s; replacements belong in %s/",
 		section, role, label("<type>", role, sectionsDir))
+}
+
+func protectedInAny(role, section string) bool {
+	return slices.ContainsFunc(tasktype.All(), func(t *tasktype.Type) bool { return isProtected(t, role, section) })
 }
 
 // protected says that owner's file can't replace a section of role.
@@ -263,7 +267,8 @@ func (ls *Layers) replace(rolesDir, owner string, t *tasktype.Type, role string)
 		switch {
 		case ls.Replacement != nil:
 			return fmt.Sprintf("%s replaces all of the role's sections", ls.Replacement.Label)
-		case isProtected(t, role, name):
+		// Outside a type's folder, the text is the same whatever the type of the prompt is.
+		case isProtected(t, role, name), owner == role && protectedInAny(role, name):
 			return protected(role, name, owner)
 		case !slices.Contains(names, name):
 			return fmt.Sprintf("the %s has no section %q; it can replace %s", role, name, strings.Join(names, ", "))

@@ -313,8 +313,20 @@ func typeSetup(t *testing.T) (tasks string) {
 			t.Fatal(err)
 		}
 	}
-	writeTestFile(t, filepath.Join(tasks, "next", ".mh", "task.toml"), "schema = 5\ntype = \"review\"\n")
+	writeTestFile(t, filepath.Join(tasks, "next", ".mh", "task.toml"), "schema = 5\ntype = \"audit\"\n")
 	return tasks
+}
+
+// newReview creates a review task without pull requests.
+func newReview(t *testing.T, name string) {
+	t.Helper()
+	l, err := config.Load(context.Background(), config.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.New(context.Background(), l, task.NewOptions{Name: name, Type: tasktype.Review}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTaskStatusType(t *testing.T) {
@@ -332,7 +344,7 @@ func TestTaskStatusType(t *testing.T) {
 		t.Errorf("a survey:\n%s", out)
 	}
 	code, out, errOut := run(t, "task", "status", "next")
-	want := "mh: " + filepath.Join(tasks, "next", ".mh", "task.toml") + ` has the unknown type "review"; this mh knows: development, survey` + "\n"
+	want := "mh: " + filepath.Join(tasks, "next", ".mh", "task.toml") + ` has the unknown type "audit"; this mh knows: development, review, survey` + "\n"
 	if code != ExitFailure || strings.Contains(out, "type: ") || errOut != want {
 		t.Errorf("an unknown type: exit %d, stderr %q, want %q, stdout:\n%s", code, errOut, want, out)
 	}
@@ -410,13 +422,13 @@ shelf  survey       -      -      2d      -
 	list("no frozen tasks of type survey in "+tasks+"\n", "--type", "survey", "--frozen")
 	list("[]\n", "--type", "survey", "--json", "--all")
 
-	for _, name := range []string{"review", ""} {
+	for _, name := range []string{"audit", ""} {
 		code, out, errOut := run(t, "task", "list", "--type", name)
-		if want := fmt.Sprintf("mh: --type: unknown type %q; the types are: development, survey\n", name); code != ExitUsage || out != "" || !strings.HasPrefix(errOut, want) {
+		if want := fmt.Sprintf("mh: --type: unknown type %q; the types are: development, review, survey\n", name); code != ExitUsage || out != "" || !strings.HasPrefix(errOut, want) {
 			t.Errorf("--type %q: exit %d, stdout %q, stderr %q", name, code, out, errOut)
 		}
 	}
-	completes(t, "development\nsurvey\n:4\n", "task", "list", "--type", "")
+	completes(t, "development\nreview\nsurvey\n:4\n", "task", "list", "--type", "")
 }
 
 func TestTaskListSteps(t *testing.T) {

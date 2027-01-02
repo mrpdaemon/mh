@@ -7,9 +7,23 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
+
+// ownSettings gives the test the git settings that mh gives to an agent.
+func ownSettings(t *testing.T) {
+	t.Helper()
+	vars, err := gitx.AddNoHooks(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range vars {
+		name, value, _ := strings.Cut(kv, "=")
+		t.Setenv(name, value)
+	}
+}
 
 func TestOpen(t *testing.T) {
 	var dir, argv0 string
@@ -45,7 +59,19 @@ func TestOpen(t *testing.T) {
 	if _, ok, _ := r.FindPane(context.Background(), "%1"); ok {
 		t.Error("FindPane found something")
 	}
+	ownSettings(t)
+	_, err = r.Open(context.Background(), runner.SessionSpec{AgentCommand: []string{"sh", "-c", "true"}, AgentWrapper: []string{"env", "A=b"}})
+	wrapper, _ := exec.LookPath("env")
+	if err != nil || argv0 != wrapper || !slices.Equal(argv, []string{"env", "A=b", "sh", "-c", "true"}) {
+		t.Errorf("with a wrapper: %v, exec %q %v", err, argv0, argv)
+	}
+	if strings.Contains(strings.Join(env, "\n"), "GIT_CONFIG_COUNT") {
+		t.Errorf("mh's settings for another agent are passed on: %q", env)
+	}
 	argv = nil
+	if _, err := r.Open(context.Background(), runner.SessionSpec{AgentCommand: []string{"mh-no-such-binary"}, AgentWrapper: []string{"env"}}); err == nil || argv != nil {
+		t.Errorf("a missing binary behind a wrapper: %v, ran %v", err, argv)
+	}
 	build := func() (runner.SessionSpec, error) { return runner.SessionSpec{AgentCommand: []string{"sh"}}, nil }
 	if _, err := r.Relaunch(context.Background(), runner.Handle{}, "/tasks/t1", build); err == nil || argv != nil {
 		t.Errorf("Relaunch = %v, ran %v", err, argv)

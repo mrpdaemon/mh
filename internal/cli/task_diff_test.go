@@ -241,22 +241,22 @@ func TestTaskDiffByType(t *testing.T) {
 	fails(ExitUsage, `unknown document "design" in a task of type survey (expected survey, progress, notes, finds, or a path under notes/ or finds/)`, "sur", "design")
 	fails(ExitUsage, `unknown document "finds/a.md" in a task of type development (expected task, design, progress, notes, or a path under notes/)`, "dev", "finds/a.md")
 	fails(ExitUsage, `unknown document "bogus" in a task of type survey (expected survey, progress, notes, finds, or a path under notes/ or finds/)`, "sur", "bogus")
-	fails(ExitUsage, `unknown document "bogus" (expected task, design, progress, notes, survey, finds, or a path under notes/ or finds/)`, "no-such-task", "bogus")
+	fails(ExitUsage, `unknown document "bogus" (expected task, design, progress, notes, review, prs, survey, finds, or a path under notes/ or prs/ or finds/)`, "no-such-task", "bogus")
 	fails(ExitFailure, "tasks of type survey have no approval to compare with", "sur", "--since", "approval")
 	fails(ExitFailure, "no approval snapshot recorded yet", "dev", "--since", "approval")
 	for _, args := range [][]string{{"next"}, {"next", "task"}, {"next", "review"}, {"next", "--since", "approval"}} {
-		fails(ExitFailure, `has the unknown type "review"`, args...)
+		fails(ExitFailure, `has the unknown type "audit"`, args...)
 	}
 
 	t.Chdir(filepath.Join(tasks, "sur"))
 	files("survey.md", "survey")
 	fails(ExitUsage, `unknown document "task" in a task of type survey`, "task")
 
-	if _, out, _ := run(t, "task", "diff", "--help"); !strings.Contains(out, "[task|design|progress|notes|survey|finds|<path>]") ||
-		!strings.Contains(out, "\n  development: task, design, progress, notes\n  survey: survey, progress, notes, finds\n") {
+	if _, out, _ := run(t, "task", "diff", "--help"); !strings.Contains(out, "[task|design|progress|notes|review|prs|survey|finds|<path>]") ||
+		!strings.Contains(out, "\n  development: task, design, progress, notes\n  review: review, progress, notes, prs\n  survey: survey, progress, notes, finds\n") {
 		t.Errorf("help:\n%s", out)
 	}
-	if _, out, _ := run(t, "__complete", "task", "diff", "sur", ""); !strings.HasPrefix(out, "task\ndesign\nprogress\nnotes\nsurvey\nfinds\n") {
+	if _, out, _ := run(t, "__complete", "task", "diff", "sur", ""); !strings.HasPrefix(out, "task\ndesign\nprogress\nnotes\nreview\nprs\nsurvey\nfinds\n") {
 		t.Errorf("completions: %q", out)
 	}
 }

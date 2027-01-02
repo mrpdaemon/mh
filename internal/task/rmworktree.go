@@ -87,7 +87,7 @@ func removeWorktree(ctx context.Context, c *config.Config, taskDir string, f *Fi
 		return nil, fmt.Errorf("%q isn't a worktree the task records %s", dir, nothingChanged)
 	}
 	rec := f.Worktrees[i]
-	if !rec.Extra() {
+	if !f.Extra(rec) {
 		return nil, fmt.Errorf("%s is the task's worktree for %s; mh task archive removes it %s", dir, rec.Repo, nothingChanged)
 	}
 	landings, err := landing.Load(taskDir)
