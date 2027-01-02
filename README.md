@@ -427,7 +427,8 @@ session to. mh takes care not to run any of it either:
   `core.fsmonitor`, for its own git commands there and for every git command in the session
   and in the processes of the task. That doesn't cover:
   - a shell of your own;
-  - filters and merge drivers that your git config names by a relative path;
+  - filters, merge drivers and a `core.sshCommand` that your git config names by a relative
+    path;
   - in git 2.54, hooks that your git config names with `hook.<name>.command`.
 
 What else is different in such a task:

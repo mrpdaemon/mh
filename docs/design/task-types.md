@@ -746,7 +746,7 @@ Most of these say what the sections above leave open. Where one adds to a sectio
 - **§4.2, `mh up` until item DD (decided by the user):** `posted` and `done` are phases with an idle window, as `done` is for development. "No window" needs the attention of §10.
 - **§4.2 and §6, the commands that development refuses:** `mh review add` and `refresh`. Item DC adds `preview`, `post` and `approve`.
 - **§5.1, no new schema number:** an mh from before item DB can't read a `task.toml` with the type `review` at all, so it can't drop the new keys either.
-- **§9.5, a `task.toml` that can't be parsed (a limit):** the task then counts as a development task (§19.1). `mh task delete --force` also deletes a branch that was checked out by hand in its worktree then, and keeps refs in repos that have no worktree left in the folder.
+- **§9.5, a `task.toml` that can't be parsed (a limit):** the task then counts as a development task (§19.1). `mh task archive --force` and `delete --force` then also delete a branch that was checked out by hand in its worktree, and delete none of the refs of §9.4. If the file can be parsed but fails a check, the type still counts: no branch is deleted, and only the refs in repos that have no worktree left in the folder stay.
 
 **Starting one (§9.1)**
 - **For PRs that have a task,** `--here`, `--profile` and the role flags act as in `mh task run` (decided by the user). `--name` and `--no-run` are usage errors. The task is opened without asking GitHub, so also if its PRs are closed by then.
@@ -793,6 +793,7 @@ Most of these say what the sections above leave open. Where one adds to a sectio
 
 **The prompts (§8.2, §11.2)**
 - **`task-summary` gets the `untrusted` section too (an addition):** it reads `prs/`, and can run in a session that never loaded the review's instructions. Limit: it goes by the session's own task. A summary of a review that's asked for from another task's session, or outside any, doesn't have it.
+- **§8.1, `task-summary` and the documents of another type (a limit):** what §19.1 says can't happen with one type now does. In the session of a development task, or outside any, a summary of a review is told to read `task.md` and `design.md`, and not `review.md` or `prs/`. In a review's session, it's the other way round for a development task. That's left to item DE.
 - **Until items DC and DE,** the prompts are short, the names of the sections that aren't protected are provisional, and the session leaves posting to the user. Item DC has to change `gates`, `choices` and `posted`, which say so, and adds `posting`.
 
 **What the probes showed (§16),** with gh 2.104.0 and git 2.98.0, each case once:
@@ -811,6 +812,6 @@ Most of these say what the sections above leave open. Where one adds to a sectio
 - **The user's own review being requested,** directly or through a team. `requested` is a guess from two fields: a requested reviewer that's the viewer, or the viewer's latest review request. If the second stays set after the review, mh reports a request that's over. The menu's search for the user only came back empty.
 - **mh's queries as they're built.** The probe sent fuller ones, and the tests run against a fake, which checks them against a copy of the part of GitHub's schema that they use.
 - **A PR from a fork that the probe made and force-pushed itself.** Those cases were read from other people's PRs.
-- **A search result that `gh` may not see,** a thread on a whole file, a review that's pending or dismissed, a repo that isn't public, and how long GitHub keeps a replaced commit.
+- **A search result that `gh` may not see,** a thread on a whole file, a review that's pending or dismissed, an author whose account is deleted, a repo that isn't public, and how long GitHub keeps a replaced commit.
 
 Whether a real harness passes `GIT_CONFIG_*` on to its shell tool wasn't tried either. Item DE's exit run should look at that, at `requested`, and at the menu.
