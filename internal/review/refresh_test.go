@@ -1,6 +1,7 @@
 package review
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -293,6 +294,60 @@ func TestRefreshAfterPush(t *testing.T) {
 	if err != nil || len(files) != 5 { // no temp file is left
 		t.Errorf("files %v, %v", files, err)
 	}
+}
+
+// What git says about a repo is asked once for all of its pull requests, or again after a fetch
+// that could have changed it.
+func TestRefreshAsksGitOncePerRepo(t *testing.T) {
+	f := newFixture(t, "r1")
+	for _, branch := range []string{"a", "b", "c"} {
+		f.branch(branch, branch+".txt", "one\n")
+		f.open(branch)
+	}
+	var debug bytes.Buffer
+	old := gitx.DebugOut
+	gitx.DebugOut = &debug
+	t.Cleanup(func() { gitx.DebugOut = old })
+	t.Setenv("MH_DEBUG", "1")
+	rep := f.refreshAll()
+	t.Setenv("MH_DEBUG", "")
+	if len(rep.PRs) != 3 || rep.Failures() > 0 {
+		t.Fatalf("%+v", rep)
+	}
+	// The first pull request fetches main, after which origin/HEAD is read again.
+	for command, want := range map[string]int{"remote get-url": 1, "symbolic-ref --quiet refs/remotes/origin/HEAD": 2} {
+		if got := strings.Count(debug.String(), command); got != want {
+			t.Errorf("%d times %s, want %d:\n%s", got, command, want, &debug)
+		}
+	}
+}
+
+// A fetch of a branch can set origin/HEAD in some versions of git.
+func TestDefaultBranchAfterFetch(t *testing.T) {
+	f := newFixture(t, "r1")
+	r := &refresher{fetched: map[[2]string]error{}, defaults: map[string]string{}}
+	ctx := context.Background()
+	want := func(configured, want string) {
+		t.Helper()
+		if got := r.defaultBranch(ctx, f.app, configured); got != want {
+			t.Errorf("default branch %q, want %q", got, want)
+		}
+	}
+	fetch := func() {
+		t.Helper()
+		if err := r.fetchBranch(ctx, f.app, "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want("", "main")
+	testutil.Git(t, f.app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+	want("", "main")
+	want("release", "release")
+	fetch()
+	want("", "trunk")
+	testutil.Git(t, f.app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	fetch() // does nothing the second time
+	want("", "trunk")
 }
 
 func TestRefreshAfterForcePush(t *testing.T) {

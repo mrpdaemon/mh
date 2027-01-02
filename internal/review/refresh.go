@@ -89,7 +89,8 @@ func locked(ctx context.Context, c *config.Config, e *task.Entry, fn func(contex
 			return err
 		}
 		started = true
-		return fn(gitx.WithoutHooks(ctx), &refresher{c: c, name: e.FullName(), dir: e.Dir, file: f, fetched: map[[2]string]error{}})
+		return fn(gitx.WithoutHooks(ctx), &refresher{c: c, name: e.FullName(), dir: e.Dir, file: f,
+			fetched: map[[2]string]error{}, origins: map[string]origin{}, defaults: map[string]string{}})
 	})
 	return started, err
 }
@@ -98,11 +99,19 @@ func locked(ctx context.Context, c *config.Config, e *task.Entry, fn func(contex
 // in a worktree, the author's .gitattributes could hide changes from a patch, and git would
 // take a relative merge driver or core.sshCommand from the author's tree.
 type refresher struct {
-	c       *config.Config
-	name    string // the task's full name
-	dir     string
-	file    *task.File
-	fetched map[[2]string]error // by main checkout and branch
+	c        *config.Config
+	name     string // the task's full name
+	dir      string
+	file     *task.File
+	fetched  map[[2]string]error // by main checkout and branch
+	origins  map[string]origin   // by main checkout
+	defaults map[string]string   // the default branches that git detected, by main checkout
+}
+
+// origin is what github.Origin returned.
+type origin struct {
+	slug github.Slug
+	err  error
 }
 
 // item is a pull request on its way through a refresh.
@@ -127,7 +136,7 @@ func (r *refresher) all(ctx context.Context, rep *Report) error {
 			it.fail(fmt.Errorf("not looked up: repo %s isn't registered", w.Repo))
 			continue
 		}
-		slug, err := github.Origin(ctx, it.repo.Path)
+		slug, err := r.origin(ctx, it.repo.Path)
 		if err != nil {
 			it.fail(fmt.Errorf("not looked up: %w", err))
 			continue
@@ -224,7 +233,7 @@ func (r *refresher) refresh(ctx context.Context, it *item, d github.PRDetails, a
 	if err := data.read(); err != nil {
 		return err
 	}
-	def := gitx.DefaultBranch(ctx, data.main, it.repo.DefaultBranch)
+	def := r.defaultBranch(ctx, data.main, it.repo.DefaultBranch)
 	if err := r.fetch(ctx, data, def, d); err != nil {
 		return fmt.Errorf("not fetched: %w", err)
 	}
@@ -312,8 +321,30 @@ func (r *refresher) fetchBranch(ctx context.Context, main, branch string) error 
 	if !done {
 		err = gitx.FetchBranches(ctx, main, branch)
 		r.fetched[key] = err
+		delete(r.defaults, main) // some versions of git set origin/HEAD in such a fetch
 	}
 	return err
+}
+
+// origin is github.Origin, but asks git once for each main checkout.
+func (r *refresher) origin(ctx context.Context, main string) (github.Slug, error) {
+	o, ok := r.origins[main]
+	if !ok {
+		o.slug, o.err = github.Origin(ctx, main)
+		r.origins[main] = o
+	}
+	return o.slug, o.err
+}
+
+// defaultBranch is gitx.DefaultBranch, but asks git again only after fetchBranch has fetched.
+func (r *refresher) defaultBranch(ctx context.Context, main, configured string) string {
+	if configured != "" {
+		return configured
+	}
+	if r.defaults[main] == "" {
+		r.defaults[main] = gitx.DefaultBranch(ctx, main, "")
+	}
+	return r.defaults[main]
 }
 
 // count returns the time of the newest text that anyone wrote on a pull request, and how many
