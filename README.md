@@ -425,7 +425,8 @@ session to. mh takes care not to run any of it either:
 - **No git hooks:** with a relative `core.hooksPath`, as some hook managers set it, git would
   run the hooks of the author's tree. So mh turns off all hooks, yours included, and
   `core.fsmonitor`, for its own git commands there and for every git command in the session
-  and in the processes of the task. That doesn't cover:
+  and in the processes of the task. Its own commands also run none in any other task whose
+  `task.toml` it can't read, since that could be a review. That doesn't cover:
   - a shell of your own;
   - filters, merge drivers and a `core.sshCommand` that your git config names by a relative
     path;

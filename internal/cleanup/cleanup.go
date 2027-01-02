@@ -355,8 +355,10 @@ func (inv *inventory) classify(ctx context.Context, r *Repo) error {
 		path := gitx.RealPath(g.Path)
 		e := containing(inv.active, path)
 		ctx := ctx
-		if e == nil || inv.reviews[e] { // without a task, it can be what's left of a review
+		if e == nil { // it can be what's left of a review
 			ctx = gitx.WithoutHooks(ctx)
+		} else {
+			ctx = task.GitContext(ctx, e.Dir, e.File)
 		}
 		_, statErr := os.Lstat(g.Path)
 		gone := errors.Is(statErr, fs.ErrNotExist)

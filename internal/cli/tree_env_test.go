@@ -290,6 +290,61 @@ func TestReviewSessionFails(t *testing.T) {
 	}
 }
 
+// A review's task.toml can be broken. mh then can't tell that it's a review, and still runs
+// nothing from its tree.
+func TestBrokenReviewRunsNothing(t *testing.T) {
+	for name, tc := range map[string]struct{ verb, from, to string }{
+		"syntax error, archive": {"archive", "schema = ", "schema = = "},
+		"syntax error, delete":  {"delete", "schema = ", "schema = = "},
+		"unknown type, archive": {"archive", `type = "review"`, `type = "audit"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTreeFixture(t)
+			setTerminal(t, false)
+			t.Setenv("MH_SET", "runner.kind=terminal")
+			dir := filepath.Join(f.tasks, "r1")
+
+			// The development task has the same tree, and keeps its hooks.
+			for _, args := range [][]string{{"task", "status", "d1"}, {"task", "delete", "--force", "d1"}} {
+				if f.mh(args...); !slices.Contains(f.code.Ran(t), "author fsmonitor") {
+					t.Errorf("mh %q ran no fsmonitor in a development task", args)
+				}
+			}
+
+			toml := filepath.Join(dir, ".mh", "task.toml")
+			b, err := os.ReadFile(toml)
+			if err != nil || !strings.Contains(string(b), tc.from) {
+				t.Fatalf("%v\n%s", err, b)
+			}
+			writeTestFile(t, toml, strings.Replace(string(b), tc.from, tc.to, 1))
+			writeTestFile(t, filepath.Join(f.tree, "mine.txt"), "") // so that archive refuses
+			testutil.Git(t, f.tree, "status")
+			if ran := f.code.Ran(t); !slices.Contains(ran, "author fsmonitor") {
+				t.Errorf("control: git status ran %q", ran)
+			}
+			quiet := func(want string, args ...string) {
+				t.Helper()
+				code, out, errOut := run(t, args...)
+				if !strings.Contains(out+errOut, want) {
+					t.Errorf("mh %q: exit %d, stderr %q, stdout:\n%s\nwant %s", args, code, errOut, out, want)
+				}
+				if ran := f.code.Ran(t); ran != nil {
+					t.Errorf("mh %q ran %q", args, ran)
+				}
+			}
+			quiet("r1", "task", "list")
+			quiet("app-pr-1", "task", "list", "--verbose")
+			quiet("uncommitted changes", "task", "status", "r1")
+			quiet("app-pr-1", "task", "resolve", "r1", "--json")
+			quiet("app-pr-1: uncommitted changes", "task", tc.verb, "r1")
+			quiet("app-pr-1: removed worktree", "task", tc.verb, "--force", "r1")
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Errorf("the task is still there: %v", err)
+			}
+		})
+	}
+}
+
 // If the block can't be worked out, mh says so itself, and opens or changes nothing.
 func TestReviewSessionBlockFails(t *testing.T) {
 	f := newTreeFixture(t)

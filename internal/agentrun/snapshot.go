@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/mrpdaemon/mh/internal/gates"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/task"
 )
@@ -29,10 +28,8 @@ type worktreeState struct {
 // worktreeDirs leaves out an unrecorded one without its .git file.
 func snapshot(ctx context.Context, taskDir string, builders ...string) state {
 	s := state{}
-	f, err := task.Load(taskDir)
-	if err == nil && gates.Untrusted(f) {
-		ctx = gitx.WithoutHooks(ctx)
-	}
+	f, _ := task.Load(taskDir) // nil with an error
+	ctx = task.GitContext(ctx, taskDir, f)
 	dirs := worktreeDirs(taskDir)
 	for _, d := range builders {
 		if d != "" && !slices.Contains(dirs, d) {

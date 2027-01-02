@@ -155,3 +155,19 @@ output.format = "text"
 		t.Errorf("development: ran %q", ran)
 	}
 }
+
+// A task.toml that breaks during a run could be a review's.
+func TestSnapshotRunsNoHooks(t *testing.T) {
+	f := newFixture(t, "")
+	code := testutil.NewTreeCode(t, f.app)
+	code.Commit(t, filepath.Join(f.taskDir, "app"), "author")
+	code.Ran(t)
+	snapshot(context.Background(), f.taskDir)
+	if ran := code.Ran(t); len(ran) == 0 {
+		t.Error("control: nothing ran in a development task")
+	}
+	write(t, task.FilePath(f.taskDir), "[")
+	if s := snapshot(context.Background(), f.taskDir); len(s) == 0 || code.Ran(t) != nil {
+		t.Errorf("with a broken task.toml: %+v, or something ran", s)
+	}
+}

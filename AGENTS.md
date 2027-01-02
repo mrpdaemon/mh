@@ -189,7 +189,7 @@ issue IDs and home paths of anyone but a placeholder user, but not the rest.
   `cli.Usagef(…)`.
 - Errors go to stderr. Agent-facing commands accept `--json`.
 - In the worktree of a review task, mh runs git only with a context from
-  `gitx.WithoutHooks`, and it makes patches, merges trees and fetches in the main checkout.
-  Otherwise git could run scripts of the pull request's author
-  (`docs/design/task-types.md` §9.3, §19.2).
+  `gitx.WithoutHooks`, or from `task.GitContext` where the task can be of any type. It makes
+  patches, merges trees and fetches in the main checkout. Otherwise git could run scripts of
+  the pull request's author (`docs/design/task-types.md` §9.3, §19.2).
 - Comments only where the code isn't self-explanatory, usually one line.

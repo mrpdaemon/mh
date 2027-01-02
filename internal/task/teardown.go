@@ -139,7 +139,7 @@ func teardown(ctx context.Context, c *config.Config, e *Entry, o TeardownOptions
 	res := &TeardownResult{Name: e.FullName(), Dir: e.Dir}
 	prs := &foundPRs{find: o.PRs, repos: map[string]*repoPRs{}}
 	t, _ := e.Type() // nil if this mh doesn't know it
-	ctx = gitContext(ctx, t)
+	ctx = GitContext(ctx, e.Dir, e.File)
 	run := func() error {
 		stamp := now()
 		var dest string
