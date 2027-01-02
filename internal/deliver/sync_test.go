@@ -458,6 +458,29 @@ func TestSyncFastForward(t *testing.T) {
 	f.archives()
 }
 
+// A file that the move changes has a new time but the same content.
+func TestSyncTouchedFile(t *testing.T) {
+	f := newSyncFixture(t, true)
+	other := testutil.Clone(t, f.origin)
+	testutil.Git(t, other, "switch", "--quiet", "t1-ui")
+	testutil.Commit(t, other, "t1-ui.txt", "fixed\n", "Apply a suggestion")
+	f.hub.Push(other, "t1-ui")
+	wt := f.wt("t1-ui")
+	path := filepath.Join(wt, "t1-ui.txt")
+	testutil.Git(t, wt, "update-index", "--refresh") // the fixture is a copy, with new times for all files
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if stale := testutil.Git(t, wt, "diff-files", "--name-only"); stale != "t1-ui.txt" {
+		t.Fatalf("the index has old times for %q", stale)
+	}
+	f.want(SyncCurrent, SyncCurrent, SyncMoved)
+	if text, err := os.ReadFile(path); err != nil || string(text) != "fixed\n" {
+		t.Errorf("the file has %q, %v", text, err)
+	}
+}
+
 // A commit that was never pushed stays on the branch, and the command from the refusal puts
 // it on the new head.
 func TestSyncLocalCommit(t *testing.T) {

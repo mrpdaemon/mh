@@ -186,9 +186,6 @@ func MovePRWorktree(ctx context.Context, taskDir string, f *File, dir, head stri
 		return nil, fmt.Errorf("%q isn't a full commit ID", head)
 	}
 	if tree.head != head {
-		if err := gitx.RefreshIndex(ctx, path); err != nil {
-			return nil, err
-		}
 		if err := gitx.ResetKeep(ctx, path, head); err != nil {
 			return nil, err
 		}

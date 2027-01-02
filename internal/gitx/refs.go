@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -143,17 +144,24 @@ func MoveBranch(ctx context.Context, repo, branch, from, to, message string) err
 }
 
 // RefreshIndex records the files' current times in the index of the worktree at dir, so that
-// ResetKeep doesn't take one with a new time and the same content for changed. It fails if a
-// file has changed.
+// git doesn't take one with a new time and the same content for changed. It fails if a file
+// has changed.
 func RefreshIndex(ctx context.Context, dir string) error {
 	// Not -q, with which git ignores a changed file, and doesn't say that the index is locked.
-	_, err := run(ctx, dir, "update-index", "--refresh")
+	out, err := run(ctx, dir, "update-index", "--refresh")
+	if e := (*Error)(nil); errors.As(err, &e) {
+		e.Stderr = out + e.Stderr // git names the changed files on stdout, and may warn on stderr
+	}
 	return err
 }
 
 // ResetKeep moves the branch checked out in the worktree at dir to commit to, with its
-// files. It fails if that would overwrite an uncommitted change.
+// files. It refreshes the index first, since git would refuse a file that was only touched.
+// Unlike git's own --keep, it fails for any unstaged change to a tracked file.
 func ResetKeep(ctx context.Context, dir, to string) error {
+	if err := RefreshIndex(ctx, dir); err != nil {
+		return err
+	}
 	_, err := run(ctx, dir, "reset", "--quiet", "--keep", to)
 	return err
 }

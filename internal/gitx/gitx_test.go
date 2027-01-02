@@ -899,15 +899,32 @@ func TestMoveBranch(t *testing.T) {
 	if err := os.WriteFile(path, []byte("mine\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := gitx.ResetKeep(ctx, clone, base); err == nil {
-		t.Error("reset over an uncommitted change")
+	if err := gitx.ResetKeep(ctx, clone, base); err == nil || !strings.Contains(err.Error(), "x.txt") {
+		t.Errorf("reset over an uncommitted change: %v", err)
 	}
 	if text, _ := os.ReadFile(path); string(text) != "mine\n" || testutil.Git(t, clone, "rev-parse", "main") != next {
 		t.Errorf("a failed reset left %q", text)
 	}
 	testutil.Git(t, clone, "checkout", "--quiet", "--", "x.txt")
-	if err := gitx.ResetKeep(ctx, clone, base); err != nil {
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
+	}
+	if testutil.Git(t, clone, "diff-files", "--name-only") != "x.txt" {
+		t.Fatal("the index has the new time already")
+	}
+	lock := filepath.Join(clone, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.ResetKeep(ctx, clone, base); err == nil || !strings.Contains(err.Error(), lock) {
+		t.Errorf("a locked index: %v", err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitx.ResetKeep(ctx, clone, base); err != nil {
+		t.Fatalf("a touched file: %v", err)
 	}
 	if _, err := os.Stat(path); err == nil || testutil.Git(t, clone, "rev-parse", "main") != base {
 		t.Error("the reset didn't move the branch with its files")
@@ -989,8 +1006,12 @@ func TestRefreshIndex(t *testing.T) {
 	if err := os.WriteFile(path, []byte("mine\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := gitx.RefreshIndex(ctx, clone); err == nil {
-		t.Error("a changed file passed")
+	if err := gitx.RefreshIndex(ctx, clone); err == nil || !strings.Contains(err.Error(), "file.txt") {
+		t.Errorf("a changed file: %v", err)
+	}
+	testutil.Commit(t, clone, ".gitattributes", "!foo text\n", "Attributes")
+	if err := gitx.RefreshIndex(ctx, clone); err == nil || !strings.Contains(err.Error(), "warning: ") || !strings.Contains(err.Error(), "file.txt") {
+		t.Errorf("a changed file and a warning: %v", err)
 	}
 }
 
