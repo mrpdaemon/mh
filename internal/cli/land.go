@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/deliver"
 	"github.com/mrpdaemon/mh/internal/gates"
 	"github.com/mrpdaemon/mh/internal/gitx"
+	"github.com/mrpdaemon/mh/internal/repo"
 	"github.com/mrpdaemon/mh/internal/table"
 	"github.com/mrpdaemon/mh/internal/task"
 )
@@ -55,6 +57,10 @@ func newTaskPreviewCmd() *cobra.Command {
 				fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s\n", w)
 			}
 			for _, r := range rep.Repos {
+				// An agent's process can't land either, but it's told that by mh task land.
+				if c := l.Config.Repos[r.Repo]; c != nil && r.Delivery == repo.DeliveryMerge && gitx.HooksOff(os.Environ()) && gates.PushBlocked(cmd.Context(), c.Path) {
+					r.Warnings = append(r.Warnings, "it can't be landed from here, since mh blocks pushes to it in the session of a review task; land it outside the review session, such as in a terminal of your own")
+				}
 				for _, w := range r.Warnings {
 					fmt.Fprintf(cmd.ErrOrStderr(), "mh: warning: %s: %s\n", r.Repo, w)
 				}

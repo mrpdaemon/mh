@@ -212,6 +212,15 @@ func TestReviewSessionTmux(t *testing.T) {
 	if got := land("lib"); strings.Contains(got, "from here") {
 		t.Errorf("land in a repo that the review doesn't have: %q", got)
 	}
+	// Its preview says so, but not outside the session.
+	const warning = "mh: warning: app: it can't be landed from here, "
+	if code, _, errOut := run(t, "task", "preview", "d1"); code != ExitOK || !strings.HasPrefix(errOut, warning) || strings.Count(errOut, "\n") != 1 {
+		t.Errorf("preview: exit %d, stderr %q", code, errOut)
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	if code, _, errOut := run(t, "task", "preview", "d1"); code != ExitOK || errOut != "" {
+		t.Errorf("preview outside the session: exit %d, stderr %q", code, errOut)
+	}
 	f.clean("another task's shell", shell("d1", panes("d1")[0]))
 }
 
@@ -332,6 +341,7 @@ func TestReviewSessionBlockFails(t *testing.T) {
 		t.Errorf("the pane was changed: %q", got)
 	}
 	tmuxOutput(t, sock, "kill-window", "-t", "=home:r1")
+	fails("up", "--dry-run")
 	fails("up")
 	if out, _ := exec.Command("tmux", "-L", sock, "list-windows", "-a", "-F", "#{window_name}").Output(); slices.Contains(strings.Fields(string(out)), "r1") {
 		t.Errorf("mh up opened a window: %s", out)

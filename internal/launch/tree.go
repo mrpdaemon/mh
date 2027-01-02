@@ -9,6 +9,7 @@ import (
 
 	"github.com/mrpdaemon/mh/internal/config"
 	"github.com/mrpdaemon/mh/internal/gates"
+	"github.com/mrpdaemon/mh/internal/task"
 )
 
 // TreeCommand is the subcommand of mh internal that runs ExecInTree.
@@ -30,6 +31,16 @@ func treeWrapper(taskDir string) ([]string, error) {
 func checkTree(ctx context.Context, c *config.Config, taskDir string) error {
 	_, err := gates.TreeEnv(ctx, c, taskDir, nil)
 	return err
+}
+
+// CheckTree returns what would keep Coordinator from starting a session in the task's
+// worktrees, whose record is f. It writes nothing, and there's none for a task whose
+// worktrees are its own.
+func CheckTree(ctx context.Context, c *config.Config, taskDir string, f *task.File) error {
+	if !gates.Untrusted(f) {
+		return nil
+	}
+	return checkTree(ctx, c, taskDir)
 }
 
 // ExecInTree replaces mh with argv, in the environment of gates.TreeEnv. It only returns

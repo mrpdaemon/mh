@@ -1128,6 +1128,8 @@ task](#review-tasks) lacks some.
     | `merge-commit` | there's a merge commit among the commits to land |
     | `final-review` | the repo has `final_review` on, and the last final review is missing, hasn't finished, started with uncommitted changes, or doesn't cover HEAD |
 
+  - In the session of a [review task](#review-tasks) of the same repo, a warning says that
+    the repo can't be landed from there.
   - A `pr` repo has [layers](#layers-in-a-preview) instead: the branches that become
     its pull requests.
   - `--json` prints `task` and `repos`. Each repo has `repo`, `delivery`,
