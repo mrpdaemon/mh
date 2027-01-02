@@ -17,35 +17,7 @@ import (
 	"github.com/mrpdaemon/mh/internal/testutil"
 )
 
-var app = Slug{"acme", "app"}
-
-func TestParseRemote(t *testing.T) {
-	for remote, want := range map[string]string{
-		"https://github.com/acme/app.git":        "acme/app",
-		"https://github.com/acme/app":            "acme/app",
-		"https://github.com/acme/app/":           "acme/app",
-		"https://user@example.com:8443/acme/app": "acme/app",
-		"ssh://git@github.com:22/acme/app.git":   "acme/app",
-		"git@github.com:acme/app.git":            "acme/app",
-		"work-alias:acme/app":                    "acme/app",
-		"git@github.com:/acme/app.git":           "acme/app",
-		"file:///srv/git/acme/app.git":           "acme/app",
-		"/tmp/x/acme/app.git":                    "acme/app",
-		"../acme/app.with.dots.git":              "acme/app.with.dots",
-		"https://github.com/app":                 "",
-		"git@github.com:app.git":                 "",
-		"../app":                                 "",
-		"/app.git":                               "",
-		"/acme/.git":                             "",
-		"https://bad host/%zz":                   "",
-		"":                                       "",
-	} {
-		s, ok := ParseRemote(remote)
-		if ok != (want != "") || ok && s.String() != want {
-			t.Errorf("ParseRemote(%q) = %v, %v; want %q", remote, s, ok, want)
-		}
-	}
-}
+var app = Slug{Owner: "acme", Name: "app"}
 
 // answers is a Runner that gives one answer after the other. It fails as gh does on an
 // answer with errors, and records the requests.
@@ -140,7 +112,7 @@ func TestLookupAnswer(t *testing.T) {
 }
 
 func TestLookupBatches(t *testing.T) {
-	other := Slug{"acme", "lib"}
+	other := Slug{Owner: "acme", Name: "lib"}
 	var asked []Ref
 	for i := range 60 {
 		asked = append(asked, Ref{app, fmt.Sprintf("branch-%d", i)}, Ref{other, fmt.Sprintf("branch-%d", i)})
@@ -192,7 +164,7 @@ func TestLookupErrors(t *testing.T) {
 		{"not JSON", "<html>", nil, "something other than GitHub's answer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a, err := Lookup(t.Context(), (&answers{t: t, out: []string{tc.out}}).run, []Ref{{app, "b"}, {Slug{"acme", "lib"}, "b"}})
+			a, err := Lookup(t.Context(), (&answers{t: t, out: []string{tc.out}}).run, []Ref{{app, "b"}, {Slug{Owner: "acme", Name: "lib"}, "b"}})
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("error %v, want %q", err, tc.want)
 			}
@@ -303,7 +275,7 @@ func TestLookupFromGh(t *testing.T) {
 
 	hub.Close(first)
 	hub.Hide(testutil.OriginFor(t, "acme", "secret"))
-	secret := Slug{"acme", "secret"}
+	secret := Slug{Owner: "acme", Name: "secret"}
 	a, err = Lookup(t.Context(), Run, []Ref{{secret, "x"}, {app, "123"}})
 	if err != nil || !slices.Equal(a.Unseen, []Slug{secret}) || len(a.PRs[Ref{app, "123"}]) != 1 || a.PRs[Ref{app, "123"}][0].State != Closed {
 		t.Errorf("with a hidden repo: %+v, %v", a, err)
@@ -320,10 +292,10 @@ func TestLookupAll(t *testing.T) {
 	own, byNumber, other := hub.Open(origin, "b", "main"), hub.Open(origin, "main", "main"), hub.Open(lib, "main", "main")
 	fork := hub.Open(lib, "main", "main")
 	hub.Edit(fork, func(pr *fakegh.PR) { pr.Fork = true })
-	secret := Slug{"acme", "secret"}
+	secret := Slug{Owner: "acme", Name: "secret"}
 	hub.Hide(testutil.OriginFor(t, "acme", "secret"))
 
-	libSlug := Slug{"acme", "lib"}
+	libSlug := Slug{Owner: "acme", Name: "lib"}
 	a, err := LookupAll(t.Context(), Run,
 		[]Ref{{app, "b"}, {libSlug, "main"}, {app, "none"}, {app, "b"}},
 		[]PRRef{{app, byNumber}, {libSlug, fork}, {secret, 1}, {app, other}, {app, 99}, {app, 0}, {app, 1 << 32}, {app, byNumber}})
@@ -347,7 +319,7 @@ func TestLookupAll(t *testing.T) {
 // A PR that can't be read by its number costs only the numbers of its own repo.
 func TestLookupAllFailures(t *testing.T) {
 	hub, origin, _ := fixture(t)
-	lib := Slug{"acme", "lib"}
+	lib := Slug{Owner: "acme", Name: "lib"}
 	good, bad := hub.Open(origin, "main", "main"), hub.Open(origin, "main", "main")
 	other := hub.Open(testutil.OriginFor(t, "acme", "lib"), "main", "main")
 	hub.Edit(bad, func(pr *fakegh.PR) { pr.Checks, pr.Branch = "NEW", "elsewhere" })
@@ -516,7 +488,7 @@ func TestCache(t *testing.T) {
 	review := Remark{Kind: KindReview, URL: "r", Author: "octocat", State: Commented, Commit: "c", Comments: 3, At: at}
 	own := Remark{Kind: KindComment, URL: "c", Author: "dev", Own: true, At: at}
 	want := Cache{
-		AsOf: at, Asked: refs("a", "b"), Unseen: []Slug{{"acme", "secret"}}, Failed: &Failure{At: at, Reason: "gh isn't logged in"},
+		AsOf: at, Asked: refs("a", "b"), Unseen: []Slug{{Owner: "acme", Name: "secret"}}, Failed: &Failure{At: at, Reason: "gh isn't logged in"},
 		PRs: []PR{
 			{Repo: "app", Branch: "a", Number: 1, State: Merged, Stack: &Stack{3, 1, 2}, MergedAt: &at, AsOf: at, Remarks: []Remark{}, NewReviews: []Remark{}},
 			{Repo: "app", Branch: "b", Number: 2, State: Open, AsOf: at, Fork: true, HeadAt: &at, Remarks: []Remark{own, review}, NewReviews: []Remark{review}},

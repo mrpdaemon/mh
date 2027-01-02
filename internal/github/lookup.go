@@ -8,6 +8,8 @@ import (
 	"math"
 	"slices"
 	"time"
+
+	"github.com/mrpdaemon/mh/internal/repo"
 )
 
 // batch is how many branches or PRs one request asks about.
@@ -16,6 +18,12 @@ const batch = 50
 // perBranch is how many PRs a request asks for per branch, the newest first. PRs from
 // forks count towards it, since GitHub has no filter for them.
 const perBranch = 20
+
+// Slug names a repo on GitHub.
+type Slug = repo.Slug
+
+// Origin returns the repo on GitHub that a checkout's origin names.
+func Origin(ctx context.Context, checkout string) (Slug, error) { return repo.Origin(ctx, checkout) }
 
 // Ref is a branch of a repo on GitHub.
 type Ref struct {

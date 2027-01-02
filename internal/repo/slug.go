@@ -1,10 +1,9 @@
-package github
+package repo
 
 import (
 	"context"
 	"errors"
 	"net/url"
-	"regexp"
 	"strings"
 
 	"github.com/mrpdaemon/mh/internal/gitx"
@@ -18,8 +17,10 @@ type Slug struct {
 
 func (s Slug) String() string { return s.Owner + "/" + s.Name }
 
-// scpHost is the start of git's scp-like syntax, [user@]host:path: a colon before any slash.
-var scpHost = regexp.MustCompile(`^[^/:]+:`)
+// Same reports whether both name the same repo. GitHub ignores the case.
+func (s Slug) Same(o Slug) bool {
+	return strings.EqualFold(s.Owner, o.Owner) && strings.EqualFold(s.Name, o.Name)
+}
 
 // ParseRemote returns the repo that a remote's URL names: the last two segments of
 // its path, without .git. It doesn't look at the host, since that can be an ssh alias.
@@ -32,7 +33,7 @@ func ParseRemote(remote string) (Slug, bool) {
 		}
 		path = u.Path
 	} else {
-		path = strings.TrimPrefix(path, scpHost.FindString(path))
+		path = strings.TrimPrefix(path, scpURL.FindString(path))
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) < 2 {

@@ -204,5 +204,5 @@ func parseSlug(name string) (Slug, error) {
 	if !ok {
 		return Slug{}, fmt.Errorf("GitHub's answer names a repo %q", name)
 	}
-	return Slug{owner, repo}, nil
+	return Slug{Owner: owner, Name: repo}, nil
 }
