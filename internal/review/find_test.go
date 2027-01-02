@@ -70,6 +70,10 @@ func TestTargetsInTask(t *testing.T) {
 	if e, err := x.Task(web13); err != nil || e == nil || e.Name != "r1" {
 		t.Errorf("the task of an unregistered repo's pull request: %v, %v", e, err)
 	}
+	// There's no main checkout to compare its worktree with, and GitHub isn't asked.
+	if add, there, err := x.CheckAdd(context.Background(), x.tasks[0], web13); err != nil || len(add) != 0 || len(there) != 1 {
+		t.Errorf("adding it again: %v, %v, %v", add, there, err)
+	}
 	if got := x.unregistered(web13[0].Slug); !strings.HasSuffix(got, "https://github.com/acme/web (the origin of gone couldn't be read)") {
 		t.Error(got)
 	}

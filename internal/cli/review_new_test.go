@@ -610,6 +610,55 @@ func TestReviewAddAgain(t *testing.T) {
 	f.wantPRs(f.name(f.own), fmt.Sprintf("app-pr-%d", f.own), fmt.Sprintf("app-pr-%d", f.fork))
 }
 
+// A folder that git can't use any more isn't taken for the worktree.
+func TestReviewAddBroken(t *testing.T) {
+	f := newPRFixture(t)
+	f.create(f.ref(f.own), f.ref(f.fork))
+	dir := filepath.Join(f.tasks, f.name(f.own))
+	own, fork := fmt.Sprintf("app-pr-%d", f.own), fmt.Sprintf("app-pr-%d", f.fork)
+	t.Chdir(dir)
+	remove := func(path string) {
+		t.Helper()
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clone := func(to string) { testutil.Git(t, dir, "clone", "--quiet", f.origins["app"], to) }
+	broken := func(number int, want string) {
+		t.Helper()
+		before := testutil.Tree(t, dir)
+		code, out, errOut := run(t, "review", "add", f.ref(number))
+		if code != ExitFailure || out != "" || !strings.HasPrefix(errOut, "mh: nothing was changed, since there are problems:\n  "+f.ref(number)+": "+want) ||
+			!strings.HasSuffix(errOut, "; once that folder is removed, mh review add makes the worktree again\n") {
+			t.Errorf("exit %d, stdout %q, stderr %q", code, out, errOut)
+		}
+		if !maps.Equal(before, testutil.Tree(t, dir)) {
+			t.Error("it changed something")
+		}
+	}
+
+	// The main checkout was cloned again, and knows nothing of the worktrees.
+	remove(f.app)
+	clone(f.app)
+	broken(f.own, filepath.Join(dir, own)+" exists and isn't a worktree: ")
+	// Something else is in the folder's place.
+	remove(fork)
+	writeTestFile(t, filepath.Join(fork, "notes.txt"), "mine\n")
+	broken(f.fork, filepath.Join(dir, fork)+" exists and isn't a worktree")
+	remove(fork)
+	other := filepath.Join(t.TempDir(), "app")
+	clone(other)
+	testutil.Git(t, other, "worktree", "add", "--quiet", "--detach", filepath.Join(dir, fork))
+	broken(f.fork, filepath.Join(dir, fork)+" is a worktree of "+other+", not of app's main checkout "+f.app)
+
+	remove(own)
+	remove(fork)
+	if code, out, errOut := run(t, "review", "add", f.ref(f.own), f.ref(f.fork)); code != ExitOK || strings.Count(out, ": ready, ") != 2 || errOut != "" {
+		t.Errorf("made again: exit %d, stderr %q\n%s", code, errOut, out)
+	}
+	f.wantPRs(f.name(f.own), own, fork)
+}
+
 func TestReviewMenu(t *testing.T) {
 	f := newPRFixture(t)
 	f.create(f.ref(f.own))

@@ -135,6 +135,23 @@ func AddPRWorktree(ctx context.Context, c *config.Config, taskDir string, f *Fil
 	return res, nil
 }
 
+// HasPRWorktree reports whether the folder of w, a pull request's worktree that the task in
+// taskDir has on record, is there. The error says why it's not the worktree that it should be.
+// For a repo that isn't registered any more, any worktree will do.
+func HasPRWorktree(ctx context.Context, c *config.Config, taskDir string, w Worktree) (bool, error) {
+	ctx = gitx.WithoutHooks(ctx)
+	path := filepath.Join(taskDir, w.Dir)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if r := c.Repos[w.Repo]; r != nil {
+		return true, checkWorktreeOf(ctx, path, w.Repo, r.Path)
+	}
+	return true, checkWorktree(ctx, path)
+}
+
 // MovePRWorktree moves the recorded worktree dir of a pull request to the commit head, which
 // the caller has fetched, and records that. It leaves a worktree alone in which somebody has
 // done something, and why then says what. The caller holds the task's lock; see AddPRWorktree.

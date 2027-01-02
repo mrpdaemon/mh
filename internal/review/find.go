@@ -292,21 +292,28 @@ func AddLine(dir string, targets []Target) string {
 // CheckAdd asks GitHub about those of targets for which the task e has no worktree yet, or
 // whose folder is gone. there are the others. The error lists everything that's in the way.
 func (x *Index) CheckAdd(ctx context.Context, e *task.Entry, targets []Target) (add []Checked, there []Target, err error) {
-	dirs, err := task.WorktreeDirs(e.Dir)
-	if err != nil {
-		return nil, nil, err
-	}
 	var p problems
 	var missing []Target
 	for _, t := range targets {
 		i := slices.IndexFunc(x.prs, func(pr task.PR) bool { return pr.Entry.Dir == e.Dir && pr.Is(t.Slug, t.Number) })
-		if i >= 0 && slices.Contains(dirs, x.prs[i].Worktree.Dir) {
-			there = append(there, t)
-			continue
-		}
-		if i >= 0 && x.l.Config.Repos[x.prs[i].Worktree.Repo] != nil {
-			t.Repo, t.Also = x.prs[i].Worktree.Repo, nil // it gets that folder again
-		} else if others := x.TasksOf(t); i < 0 && len(others) > 0 {
+		if i >= 0 {
+			w := x.prs[i].Worktree
+			has, err := task.HasPRWorktree(ctx, x.l.Config, e.Dir, w)
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			if err != nil {
+				p.add(t.String(), fmt.Sprintf("%v; once that folder is removed, %s makes the worktree again", err, AddCommand))
+				continue
+			}
+			if has {
+				there = append(there, t)
+				continue
+			}
+			if x.l.Config.Repos[w.Repo] != nil {
+				t.Repo, t.Also = w.Repo, nil // it gets that folder again
+			}
+		} else if others := x.TasksOf(t); len(others) > 0 {
 			p.add(t.String(), "it's in the task "+strings.Join(others, ", ")+" already")
 		}
 		missing = append(missing, t)
