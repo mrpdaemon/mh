@@ -33,7 +33,31 @@ type prFixture struct {
 	heads          map[int]string
 }
 
+var prTemplate testutil.Template[*prFixture]
+
 func newPRFixture(t *testing.T) *prFixture {
+	t.Helper()
+	built, c := prTemplate.Copy(t, func() *prFixture { return buildPRFixture(t) })
+	f := &prFixture{t: t, hub: c.Hub, config: c.Env.ConfigFile, tasks: c.Path(built.tasks), app: c.Path(built.app), origins: map[string]string{},
+		own: built.own, fork: built.fork, web: built.web, heads: maps.Clone(built.heads)}
+	for name, origin := range built.origins {
+		f.origins[name] = c.Path(origin)
+	}
+	// Another mh on PATH would be a warning.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.Symlink(self, filepath.Join(bin, "mh")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Chdir(c.Env.Root)
+	return f
+}
+
+func buildPRFixture(t *testing.T) *prFixture {
 	t.Helper()
 	e := testutil.Env(t)
 	f := &prFixture{t: t, hub: testutil.FakeGH(t), config: e.ConfigFile, tasks: filepath.Join(e.Root, "tasks"), origins: map[string]string{}, heads: map[int]string{}}
@@ -50,17 +74,6 @@ func newPRFixture(t *testing.T) *prFixture {
 	if err := os.Mkdir(f.tasks, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Another mh on PATH would be a warning.
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	if err := os.Symlink(self, filepath.Join(bin, "mh")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Chdir(e.Root)
 	f.own = f.open("app", "")
 	f.fork = f.open("app", testutil.Fork(t, f.origins["app"], "octocat"))
 	f.web = f.open("web", "")
