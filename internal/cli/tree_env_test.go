@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mrpdaemon/mh/internal/config"
+	"github.com/mrpdaemon/mh/internal/events"
 	"github.com/mrpdaemon/mh/internal/gitx"
 	"github.com/mrpdaemon/mh/internal/runner"
 	"github.com/mrpdaemon/mh/internal/task"
@@ -339,6 +340,16 @@ func TestReviewSessionBlockFails(t *testing.T) {
 	fails("task", "run", "r1")
 	if got := screen(); !strings.HasSuffix(got, " typed") {
 		t.Errorf("the pane was changed: %q", got)
+	}
+	// After mh down, mh up restarts the session in its open window.
+	windDown(t, filepath.Join(f.tasks, "r1"))
+	fails("up", "--dry-run")
+	fails("up")
+	if got := screen(); !strings.HasSuffix(got, " typed") {
+		t.Errorf("mh up changed the pane: %q", got)
+	}
+	if _, err := task.LiftWindDown(filepath.Join(f.tasks, "r1"), "r1", events.LiftedByUp); err != nil {
+		t.Fatal(err)
 	}
 	tmuxOutput(t, sock, "kill-window", "-t", "=home:r1")
 	fails("up", "--dry-run")

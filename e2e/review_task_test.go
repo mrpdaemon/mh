@@ -318,8 +318,10 @@ func TestReviewLifecycle(t *testing.T) {
 }
 
 // TestReviewMissingWorktree has a pull request whose head GitHub doesn't give out at first.
+// The session only starts once the user runs mh task run.
 func TestReviewMissingWorktree(t *testing.T) {
-	r := newReviewRepos(t, inTerminal, "")
+	sock := testutil.Tmux(t)
+	r := newReviewRepos(t, "kind = \"tmux\"\ntmux.socket = \""+sock+"\"", "")
 	log := testutil.StubClaude(t)
 	n, m, further := r.simple(r.inApp, "one"), r.simple(r.inFork, "two"), r.simple(r.inWeb, "three")
 	var head string
@@ -329,15 +331,28 @@ func TestReviewMissingWorktree(t *testing.T) {
 	dir := filepath.Join(r.tasks, name)
 	res := mh(t, r.root, nil, "review", fmt.Sprintf("app#%d", n), fmt.Sprintf("app#%d", m))
 	want := fmt.Sprintf("mh: no worktree for acme/app#%d; to try again, run: cd %s && mh review add 'acme/app#%d'\n", m, dir, m)
-	if res.code != 1 || !strings.Contains(res.stdout, fmt.Sprintf("  acme/app#%d: ready, ", n)) || !strings.HasSuffix(res.stderr, want) || exists(log) {
+	if res.code != 1 || !strings.Contains(res.stdout, fmt.Sprintf("  acme/app#%d: ready, ", n)) || !strings.HasPrefix(res.stderr, "mh: not starting the coordinator; ") || !strings.HasSuffix(res.stderr, want) {
 		t.Errorf("review: %+v, want %s", res, want)
 	}
+	noWindow := func(when string) {
+		t.Helper()
+		if out, err := exec.Command("tmux", "-L", sock, "list-windows", "-a", "-F", "#{window_name}").Output(); err == nil || exists(log) {
+			t.Errorf("%s: a session was started, in one of the windows %q", when, out)
+		}
+	}
+	noWindow("mh review")
 	r.at(filepath.Join(dir, fmt.Sprintf("app-pr-%d", n)), testutil.Git(t, r.inApp, "rev-parse", "one"))
 
 	r.hub.Edit(m, func(pr *fakegh.PR) { pr.Head = head })
 	mustMH(t, dir, "review", "add", fmt.Sprintf("app#%d", m), fmt.Sprintf("web#%d", further))
 	r.at(filepath.Join(dir, fmt.Sprintf("app-pr-%d", m)), head)
 	r.at(filepath.Join(dir, fmt.Sprintf("web-pr-%d", further)), testutil.Git(t, r.inWeb, "rev-parse", "three"))
+	noWindow("mh review add")
+
+	if res := mustMH(t, r.root, "task", "run", name); !strings.HasPrefix(res.stdout, "coordinator started in tmux session home, window "+name) {
+		t.Errorf("run: %+v", res)
+	}
+	waitFile(t, log, "ENV coordinator "+name+"\n")
 }
 
 // TestReviewArguments has what mh review makes of a pull request that it can't begin a task
@@ -575,7 +590,6 @@ func TestReviewUntrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, script, string(commands))
-	code.Ran(t)
 	res := mh(t, dir, []string{"MH_FAKE_SCRIPT=" + script}, "agent", "run", "reviewer", "--brief", "notes/b.md", "--out", "notes/r.md")
 	if res.code != 0 || !strings.Contains(res.stdout, status+": ok\n"+push+": exit status 128\n"+mhBin+" review refresh: exit status 1\n") {
 		t.Errorf("reviewer: %+v", res)
@@ -587,7 +601,7 @@ func TestReviewUntrusted(t *testing.T) {
 			t.Errorf("the %s isn't told that the content is untrusted:\n%s", role, out)
 		}
 	}
-	code.Ran(t)
+	nothing("mh role")
 	mustMH(t, r.root, "task", "archive", name)
 	nothing("archive")
 	if got := testutil.Git(t, r.origin, "for-each-ref", "--format=%(refname)", "refs/heads/pushed"); got != "" {
